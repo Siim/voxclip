@@ -85,6 +85,14 @@ public sealed class HarnessReviewTests
         Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
         var imageFile = $"{editor.Project.Id}/illustration-{new string('f', 64)}.png";
         var sent = 0;
+        var saves = 0;
+        editor.SaveProjectWork = () =>
+        {
+            Assert.True(editor.HasProjectWorkInFlight);
+            Assert.Equal(0.03m, AgentOffers.Spent(editor.Project));
+            saves++;
+            return Task.CompletedTask;
+        };
         var leave = new ProjectLeaveBoundary(editor);
         Exception? refused = null;
         editor.AskClaudeServices = new()
@@ -126,6 +134,8 @@ public sealed class HarnessReviewTests
         Assert.Equal((AgentOfferState.Bought, failure is null ? imageFile : null), (bought.State, bought.AssetId));
         Assert.Equal(0.03m, AgentOffers.Spent(editor.Project));
         Assert.IsType<ProjectLeaveHeldException>(refused);
+        Assert.Equal(1, saves);
+        Assert.False(editor.HasProjectWorkInFlight);
     }
 
     [Theory]

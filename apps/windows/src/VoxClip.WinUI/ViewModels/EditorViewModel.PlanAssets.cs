@@ -90,28 +90,33 @@ public sealed partial class EditorViewModel
 
         JsonElement? effect = null;
         var canPlace = false;
-        var settled = await chat.PurchaseOfferAsync(offer, amount, async (token, bill) =>
+        var recorded = false;
+        bool placed;
+        try
         {
-            decimal charged = 0;
-            effect = await assets.CollectAsync(request, snapshot.Id, quote =>
+            var settled = await chat.PurchaseOfferAsync(offer, amount, async (token, bill) =>
             {
-                if (quote != amount || !Current()) return false;
-                charged = quote;
-                return true;
-            }, token, bill);
-            canPlace = Current();
-            if (effect is not { } saved)
-            {
-                if (canPlace) chat.SetNotice("No illustration was generated. Check your fal.ai key in Settings.");
-                return null;
-            }
-            return new(IllustrationAssetId(saved, request.Id), charged);
-        }, ct);
+                decimal charged = 0;
+                effect = await assets.CollectAsync(request, snapshot.Id, quote =>
+                {
+                    if (quote != amount || !Current()) return false;
+                    charged = quote;
+                    return true;
+                }, token, bill);
+                canPlace = Current();
+                if (effect is not { } saved)
+                {
+                    if (canPlace) chat.SetNotice("No illustration was generated. Check your fal.ai key in Settings.");
+                    return null;
+                }
+                return new(IllustrationAssetId(saved, request.Id), charged);
+            }, ct, onRecorded: () => recorded = true);
 
-        if (!settled) return false;
-        var placed = canPlace && !ct.IsCancellationRequested && HarnessKeepBlocked is null && ReferenceEquals(snapshot.Edits, project.Edits) &&
-            effect is { } value && ReplaceProject(ClipEffects.Adding([value], project), "Place timeline asset");
-        await SaveProjectWorkAsync();
+            if (!settled) return false;
+            placed = canPlace && !ct.IsCancellationRequested && HarnessKeepBlocked is null && ReferenceEquals(snapshot.Edits, project.Edits) &&
+                effect is { } value && ReplaceProject(ClipEffects.Adding([value], project), "Place timeline asset");
+        }
+        finally { if (recorded) await SaveProjectWorkAsync(); }
         if (placed) return true;
         chat.SetNotice("No illustration was placed. Your project and paid output are intact.");
         return false;
