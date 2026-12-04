@@ -723,6 +723,7 @@ enum SidebarItem: Hashable {
         exportReturnJob = .captions
         outlineHasPendingHunk = { [weak model] words in model?.hasUnreviewedChange(inWords: words) ?? false }
         document = next
+        model.wantsTranscriptFocus = true
         editor = model
         if model.claudeModeOn { model.keepSpokenRetakes() }
         selection = next.project.edits.activeClipId.map(SidebarItem.clip) ?? .fullTake

@@ -286,6 +286,8 @@ L1 **Chat centre** is the default project workspace on Mac and the Windows layou
 
 One app-owned window hosts the Projects split and editor. Each project remains an `NSDocument` attached to that window. The workspace hosts independent Chat and Stage columns above the timeline. Selecting a clip updates the existing scope for the transcript, viewer, timeline and export. The Transcript tab retains the selection bar, cuts, corrections, Find, ⌘K and keyboard focus.
 
+Opening a project or choosing Transcript requests keyboard focus for its text. A Stage panel update does not request it on its own; moving focus to Chat or choosing another Stage tab cancels a pending Transcript focus request.
+
 ### 3.3 Windows 11 main window
 
 The diagram below records the previous Windows layout. The Windows L1 implementation follows the three regions in §3.1.

@@ -361,6 +361,18 @@ import Testing
         #expect(requested)
     }
 
+    @Test func focusingChatSupersedesPendingTranscriptFocus() async throws {
+        let (shell, editor) = try await openShell()
+        defer { editor.close() }
+        #expect(editor.wantsTranscriptFocus)
+        let revision = editor.agentChat.focusRevision
+        shell.focusChat(for: editor)
+        #expect(editor.agentChat.focusRevision == revision + 1)
+        #expect(!editor.wantsTranscriptFocus && shell.panelJob(for: editor) == .transcript)
+        shell.choosePanelJob(.transcript, for: editor)
+        #expect(editor.wantsTranscriptFocus)
+    }
+
     @Test(arguments: [PanelJob.rewrite, .makeIt]) func chatCanBeSelectedWithoutDismissingActivePanelWork(_ job: PanelJob) async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }

@@ -113,7 +113,7 @@ import VoxClipCore
                 AgentChatView(chat: chat, shell: shell)
                     .modifier(EditorPaneFocus(model: model, pane: .chat, focusNative: {
                         guard chat.disabledReason == nil else { return false }
-                        chat.focusComposer(includeSelection: false)
+                        shell.focusChat(for: model, includeSelection: false)
                         return true
                     }))
             } else {
@@ -134,10 +134,8 @@ import VoxClipCore
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard let window, let model, !model.findVisible,
-                  model.wantsTranscriptFocus || !(window.firstResponder is NSTableView) else { return }
+            guard window != nil, let model, !model.findVisible, model.wantsTranscriptFocus else { return }
             // An untranscribed take keeps asking until its transcript arrives.
-            model.wantsTranscriptFocus = true
             Task { @MainActor [weak self] in
                 for _ in 0..<40 {
                     guard let window = self?.window, let model = self?.model, model.wantsTranscriptFocus else { return }

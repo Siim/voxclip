@@ -815,8 +815,8 @@ struct EditorRenderSnapshot {
     @ObservationIgnored var onClipsChange: (() -> Void)?
     /// Work on a preview belongs to a pinned tab, regardless of the Rewrite entry point.
     @ObservationIgnored var onRewriteSessionOpen: ((String?) -> Void)?
-    /// A new editor puts keyboard focus in its transcript once it shows.
-    @ObservationIgnored var wantsTranscriptFocus = true
+    /// The workspace has asked for keyboard focus once the transcript shows.
+    @ObservationIgnored var wantsTranscriptFocus = false
     /// Shows the sidebar for the Find Clips setup callout and a run's progress (design §6.2).
     @ObservationIgnored var onNeedsSidebar: (() -> Void)?
     /// Progress and keyboard focus must have visible rows even after a disclosure collapsed.

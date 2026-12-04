@@ -117,6 +117,7 @@ extension WorkspaceShell {
 
     func focusChat(for editor: EditorModel, includeSelection: Bool = true) {
         layout.chatVisible = true
+        editor.wantsTranscriptFocus = false
         editor.agentChat.focusComposer(includeSelection: includeSelection)
     }
 
@@ -175,7 +176,7 @@ extension WorkspaceShell {
     func choosePanelJob(_ job: PanelJob, for model: EditorModel) {
         guard PanelJob.available(in: model).contains(job) else { return }
         guard job != .timelineEdit else { return }
-        if job == .transcript { model.wantsTranscriptFocus = !model.findVisible }
+        model.wantsTranscriptFocus = job == .transcript && !model.findVisible
         if model.timelineEditor != nil { model.resetTimelineEditor() }
         let current = panelJob(for: model)
         model.askClaude.inView = job == .askClaude
