@@ -55,7 +55,7 @@
       },
       {
         "id": "w8",
-        "text": "beat8",
+        "text": "beat8.",
         "start": 4.0,
         "end": 4.5
       },
@@ -691,6 +691,223 @@
         },
         "kept": [],
         "dropped": null
+      },
+      {
+        "id": "cut-removes-sentence-opening",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 13,
+              "endWord": 22
+            },
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ],
+          "cuts": [
+            {
+              "startWord": 13,
+              "endWord": 13,
+              "reason": "Trim the opening."
+            }
+          ]
+        },
+        "kept": [
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": "parts[0]"
+      },
+      {
+        "id": "cut-removes-sentence-ending",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 13,
+              "endWord": 22
+            },
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ],
+          "cuts": [
+            {
+              "startWord": 22,
+              "endWord": 22,
+              "reason": "Trim the ending."
+            }
+          ]
+        },
+        "kept": [
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": "parts[0]"
+      },
+      {
+        "id": "saved-selection-with-cut-edge",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 8,
+              "endWord": 12
+            }
+          ]
+        },
+        "kept": [
+          [
+            9,
+            12
+          ]
+        ],
+        "dropped": null,
+        "cutWordIds": [
+          "w8"
+        ],
+        "offered": [
+          [
+            8,
+            12
+          ]
+        ]
+      },
+      {
+        "id": "saved-selection-with-normalized-cut-edge",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 9,
+              "endWord": 12
+            }
+          ]
+        },
+        "kept": [
+          [
+            9,
+            12
+          ]
+        ],
+        "dropped": null,
+        "cutWordIds": [
+          "w8"
+        ],
+        "offered": [
+          [
+            8,
+            12
+          ]
+        ]
+      },
+      {
+        "id": "unpunctuated-final-sentence",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 13,
+              "endWord": 22
+            }
+          ]
+        },
+        "kept": [
+          [
+            13,
+            22
+          ]
+        ],
+        "dropped": null,
+        "wordText": {
+          "22": "shore"
+        }
+      },
+      {
+        "id": "arabic-question-mark",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ]
+        },
+        "kept": [
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": null,
+        "wordText": {
+          "7": "pond؟"
+        }
+      },
+      {
+        "id": "closing-guillemet",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ]
+        },
+        "kept": [
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": null,
+        "wordText": {
+          "7": "pond!»"
+        }
+      },
+      {
+        "id": "quoted-ellipsis",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ]
+        },
+        "kept": [
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": null,
+        "wordText": {
+          "7": "pond…'"
+        }
+      },
+      {
+        "id": "closing-brackets",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ]
+        },
+        "kept": [
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": null,
+        "wordText": {
+          "7": "pond.])"
+        }
       }
     ]
   },
@@ -1779,7 +1996,8 @@
           "startWord": 38,
           "endWord": 46
         }
-      ]
+      ],
+      "cuts": []
     },
     "planParts": [
       [
@@ -1799,7 +2017,36 @@
       null,
       null,
       "Only take with “the largest ship”"
-    ]
+    ],
+    "shapeMinimumCase": {
+      "id": "sentences-stop-at-recording-boundaries",
+      "reply": {
+        "parts": [
+          {
+            "startWord": 10,
+            "endWord": 18
+          },
+          {
+            "startWord": 19,
+            "endWord": 26
+          }
+        ]
+      },
+      "kept": [
+        [
+          10,
+          18
+        ],
+        [
+          19,
+          26
+        ]
+      ],
+      "dropped": null,
+      "wordText": {
+        "18": "storms"
+      }
+    }
   },
   "moments": [
     {

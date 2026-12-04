@@ -130,10 +130,20 @@ def recording_parts_vector():
                   captionStyle='karaoke', captionReason='', score=8, verdict='post', scoreReason='',
                   parts=[part(alternate, reasons[0]), part(spans[0][0]), part(spans[0][1], '“A whale knocked it over”'), part(unique, reasons[2])])
     tightened = [[alternate[0] + 1, alternate[1]], story[1], unique]
+    last_sentence = spans[0][-1]
+    next_sentence = [alternate[0], alternate[0] + 7]
     return dict(project=project, momentsReply={'clips': [moment]}, momentParts=story, momentReasons=reasons,
                 crossRecordingReply={'clips': [{**moment, 'parts': [part([spans[0][0][0], alternate[1]])]}]},
-                planReply={'parts': [part(span) for span in tightened]}, planParts=tightened,
-                planReasons=[None, None, reasons[2]])
+                planReply={'parts': [part(span) for span in tightened], 'cuts': []}, planParts=tightened,
+                planReasons=[None, None, reasons[2]],
+                shapeMinimumCase=shape_case('sentences-stop-at-recording-boundaries', [last_sentence, next_sentence],
+                                            [last_sentence, next_sentence], word_text={last_sentence[1]: 'storms'}))
+
+
+def shape_case(identifier, parts, kept, dropped=None, *, word_text=None, cut_word_ids=None, offered=None, **edits):
+    return {'id': identifier, 'reply': {'parts': [{'startWord': start, 'endWord': end} for start, end in parts], **edits},
+            'kept': kept, 'dropped': dropped, **({'wordText': word_text} if word_text else {}),
+            **({'cutWordIds': cut_word_ids} if cut_word_ids else {}), **({'offered': offered} if offered else {})}
 
 
 def shape_minimum_vectors():
@@ -141,9 +151,7 @@ def shape_minimum_vectors():
             'Silver lanterns lit up too. '
             'The keeper shut the gate and walked along the shore.').split()
 
-    def case(identifier, parts, kept, dropped=None, **edits):
-        return {'id': identifier, 'reply': {'parts': [{'startWord': start, 'endWord': end} for start, end in parts], **edits},
-                'kept': kept, 'dropped': dropped}
+    case = shape_case
 
     return {'words': [{'id': f'w{index}', 'text': word, 'start': index, 'end': index + 1}
                       for index, word in enumerate(text)],
@@ -157,6 +165,17 @@ def shape_minimum_vectors():
                 case('complete-stretch-at-eight-seconds', [[0, 7]], [[0, 7]]),
                 case('complete-story', [[13, 22], [0, 7]], [[13, 22], [0, 7]]),
                 case('no-complete-part', [[8, 12]], []),
+                case('cut-removes-sentence-opening', [[13, 22], [0, 7]], [[0, 7]], 'parts[0]',
+                     cuts=[{'startWord': 13, 'endWord': 13, 'reason': 'Trim the opening.'}]),
+                case('cut-removes-sentence-ending', [[13, 22], [0, 7]], [[0, 7]], 'parts[0]',
+                     cuts=[{'startWord': 22, 'endWord': 22, 'reason': 'Trim the ending.'}]),
+                case('saved-selection-with-cut-edge', [[8, 12]], [[9, 12]], cut_word_ids=['w8'], offered=[[8, 12]]),
+                case('saved-selection-with-normalized-cut-edge', [[9, 12]], [[9, 12]], cut_word_ids=['w8'], offered=[[8, 12]]),
+                case('unpunctuated-final-sentence', [[13, 22]], [[13, 22]], word_text={22: 'shore'}),
+                *[case(identifier, [[0, 7]], [[0, 7]], word_text={7: ending}) for identifier, ending in [
+                    ('arabic-question-mark', 'pond؟'), ('closing-guillemet', 'pond!»'),
+                    ('quoted-ellipsis', "pond…'"), ('closing-brackets', 'pond.])'),
+                ]],
             ]}
 
 
@@ -176,7 +195,7 @@ def parts_vectors():
                    'segments': [{'startWord': 14, 'endWord': 18, 'songFrom': 2, 'loop': False, 'gainDb': -3}]}
     return {
         'schema': 'voxclip-autopilot-parts/1', 'sources': {'shared/prompts/clip-autopilot.json': prompt_sha()},
-        'transcript': {'words': [{'id': f'w{index}', 'text': f'beat{index}' + ('.' if index in {0, 6, 7, 15, 23, 25, 31, 35, 43} else ''),
+        'transcript': {'words': [{'id': f'w{index}', 'text': f'beat{index}' + ('.' if index in {0, 6, 7, 8, 15, 23, 25, 31, 35, 43} else ''),
                                  'start': index / 2, 'end': (index + 1) / 2}
                                  for index in range(60)]},
         'scope': [0, 59], 'footageSources': {'companion': 12}, 'musicTrackId': 'saved-bed',

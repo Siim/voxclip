@@ -144,20 +144,43 @@ public sealed class ClipAutopilotTests
 
     // MARK: Prompt file
 
-    [Fact]
-    public void ReplaysMinimumPartSize()
+    public static TheoryData<string> MinimumPartSizeCases() =>
+        [.. Fixture("plan-parts-cases.json")["shapeMinimum"]!["cases"]!.AsArray().Select(vector => vector!["id"]!.GetValue<string>())];
+
+    [Theory]
+    [MemberData(nameof(MinimumPartSizeCases))]
+    public void ReplaysMinimumPartSize(string id)
     {
         var fixture = Fixture("plan-parts-cases.json")["shapeMinimum"]!;
         var transcript = Transcript(new JsonObject { ["transcript"] = fixture.DeepClone() }, fixture["words"]!.AsArray().Count);
-        var context = Context(transcript, new(0, transcript.Words.Count - 1));
-        foreach (var vector in fixture["cases"]!.AsArray())
+        var vector = fixture["cases"]!.AsArray().Single(item => item!["id"]!.GetValue<string>() == id)!;
+        ExpectMinimumPartSize(vector, transcript);
+    }
+
+    [Fact]
+    public void ReplaysMinimumPartSizeAcrossRecordings()
+    {
+        var fixture = Fixture("plan-parts-cases.json")["withRecordings"]!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var clock = ProjectClock.Build(project);
+        ExpectMinimumPartSize(fixture["shapeMinimumCase"]!, Assert.IsType<Transcript>(clock.Transcript),
+            Assert.IsType<RecordingProposalContext>(RecordingProposalContext.Create(clock)));
+    }
+
+    private static void ExpectMinimumPartSize(JsonNode vector, Transcript transcript, RecordingProposalContext? recordings = null)
+    {
+        var words = transcript.Words.Select((word, index) => vector["wordText"]?[index.ToString(System.Globalization.CultureInfo.InvariantCulture)] is { } text
+            ? word with { Text = text.GetValue<string>() } : word).ToArray();
+        var context = Context(transcript, new(0, words.Length - 1), Edits(vector)) with
         {
-            var plan = ClipAutopilotValidator.Plan(vector!["reply"], context);
-            var kept = vector["kept"]!.AsArray().Select(Range).ToArray();
-            Assert.Equal(kept, plan?.Parts.Select(part => new WordSpan(part.StartWord, part.EndWord)).ToArray() ?? []);
-            if (vector["dropped"]?.GetValue<string>() is { } field)
-                Assert.Contains(plan!.Repairs, repair => repair.Field == field && repair.Dropped);
-        }
+            Words = words, Recordings = recordings, KeepsOfferedShape = vector["offered"] is not null,
+            OfferedParts = vector["offered"]?.AsArray().Select(item => Range(item)).Select(part => new ClipProposal.Part(part.Start, part.End)).ToArray(),
+        };
+        var plan = ClipAutopilotValidator.Plan(vector["reply"], context);
+        var kept = vector["kept"]!.AsArray().Select(Range).ToArray();
+        Assert.Equal(kept, plan?.Parts.Select(part => new WordSpan(part.StartWord, part.EndWord)).ToArray() ?? []);
+        if (vector["dropped"]?.GetValue<string>() is { } field)
+            Assert.Contains(plan!.Repairs, repair => repair.Field == field && repair.Dropped);
     }
 
     [Fact]
@@ -973,6 +996,7 @@ public sealed class ClipAutopilotTests
         var input = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Series(null)) { Recordings = recordings };
         var planReply = Sendable(Reply("valid-clip"));
         planReply["parts"] = vector["planReply"]!["parts"]!.DeepClone();
+        planReply["cuts"] = vector["planReply"]!["cuts"]!.DeepClone();
         var stub = Stub(vector["momentsReply"]!.ToJsonString(), planReply.ToJsonString());
         var result = await Service().PlanAsync(input, stub, "fixture", ct: TestContext.Current.CancellationToken);
         var moment = Assert.Single(result.Series.Moments);

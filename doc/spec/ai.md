@@ -1900,7 +1900,7 @@ Every send checks the model's context as Voice Lab sends do (§12.8): `est()` of
 
 ### 16.5 Validation
 
-Each newly proposed stretch or story part must span a complete transcript sentence and play for at least 8 s after cuts, pause tightening and speed. Drop any part that misses either minimum with a note, then recalculate the plan from the remaining parts; drop the plan if none remain. An unchanged, already selected shape, legacy spans, and the 2–5 s showreel beats keep their own rules.
+Each newly proposed stretch or story part must play every word of at least one complete transcript sentence and play for at least 8 s after cuts, pause tightening and speed. A sentence may end in terminal punctuation (including multilingual marks and trailing quotes or brackets) or at the recording's last word; it never crosses a recording boundary. Drop any part that misses either minimum with a note, then recalculate the plan from the remaining parts; drop the plan if none remain. An unchanged, already selected shape (compared after ignoring already-cut boundary words), legacy spans, and the 2–5 s showreel beats keep their own rules.
 
 `ClipAutopilotValidator` checks a reply item by item and never refuses the whole plan. Each invalid item is repaired when one safe repair exists, otherwise dropped, and recorded in `repairs`. A *listed* item is one inside the scope and not already cut. Integers are finite whole numbers within ±10⁹. Shown text is trimmed, loses control characters other than newlines, and is cut to its limit (a repair). A version 2 field the reply leaves out (only possible outside a send, since the shared parser requires every key) keeps its default without a repair.
 

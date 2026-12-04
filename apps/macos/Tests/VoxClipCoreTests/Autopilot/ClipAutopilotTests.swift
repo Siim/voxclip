@@ -421,6 +421,7 @@ import Testing
         let input = try Self.recordingsInput(vector)
         var planReply = try #require(try Self.sendable(try Self.reply("valid-clip")).aiObject)
         planReply["parts"] = vector[ai: "planReply"][ai: "parts"]
+        planReply["cuts"] = vector[ai: "planReply"][ai: "cuts"]
         let stub = AutopilotStub(replies: [try vector[ai: "momentsReply"].aiCompact(),
                                            try JSONValue.object(planReply).aiCompact()])
         let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared())

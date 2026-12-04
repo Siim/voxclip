@@ -107,16 +107,38 @@ import Testing
             TimedWord(id: try #require(word[ai: "id"].aiString), text: try #require(word[ai: "text"].aiString),
                       start: try #require(word[ai: "start"].aiDouble), end: try #require(word[ai: "end"].aiDouble))
         }
-        let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
-        let context = ClipAutopilotContext(words: words, scope: 0...(words.count - 1), styleIDs: [prompt.defaults.styleID], fonts: [:], prompt: prompt)
         for vector in fixture[ai: "cases"].aiArray {
-            let id = Comment(rawValue: vector[ai: "id"].aiString ?? "")
-            let plan = ClipAutopilotValidator.plan(vector[ai: "reply"], context: context)
-            let expected = vector[ai: "kept"].aiArray.map { $0.aiArray.compactMap(\.aiInt) }
-            #expect(plan?.parts.map { [$0.startWord, $0.endWord] } ?? [] == expected, id)
-            if let field = vector[ai: "dropped"].aiString {
-                #expect(plan?.repairs.contains { $0.field == field && $0.action == .dropped } == true, id)
+            try expectMinimumPartSize(vector, words: words)
+        }
+    }
+
+    @Test func replaysMinimumPartSizeAcrossRecordings() throws {
+        let fixture = try ClipAutopilotTests.recordingsVector()
+        let input = try ClipAutopilotTests.recordingsInput(fixture)
+        try expectMinimumPartSize(fixture[ai: "shapeMinimumCase"], words: input.transcript.words, recordings: input.recordings)
+    }
+
+    private func expectMinimumPartSize(_ vector: JSONValue, words: [TimedWord], recordings: RecordingProposalContext? = nil) throws {
+        var words = words
+        for (index, text) in vector[ai: "wordText"].aiObject ?? [:] {
+            words[try #require(Int(index))].text = try #require(text.aiString)
+        }
+        let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
+        var context = ClipAutopilotContext(words: words, cutWordIDs: Set(vector[ai: "cutWordIds"].aiArray.compactMap(\.aiString)),
+                                           scope: 0...(words.count - 1), styleIDs: [prompt.defaults.styleID], fonts: [:], prompt: prompt)
+        context.recordings = recordings
+        if vector[ai: "offered"] != .null {
+            context.keepsOfferedShape = true
+            context.offeredParts = try vector[ai: "offered"].aiArray.map { part in
+                .init(startWord: try #require(part.aiArray.first?.aiInt), endWord: try #require(part.aiArray.last?.aiInt))
             }
+        }
+        let id = Comment(rawValue: vector[ai: "id"].aiString ?? "")
+        let plan = ClipAutopilotValidator.plan(vector[ai: "reply"], context: context)
+        let expected = vector[ai: "kept"].aiArray.map { $0.aiArray.compactMap(\.aiInt) }
+        #expect(plan?.parts.map { [$0.startWord, $0.endWord] } ?? [] == expected, id)
+        if let field = vector[ai: "dropped"].aiString {
+            #expect(plan?.repairs.contains { $0.field == field && $0.action == .dropped } == true, id)
         }
     }
 
