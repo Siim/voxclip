@@ -921,6 +921,9 @@ Voice Lab (only when you turn it on; each provider action requires your approval
     return document
 }
 @MainActor final class FileOpenRouter {
+    static func supportsVideo(_ url: URL) -> Bool {
+        ["mov", "mp4", "m4v"].contains(url.pathExtension.lowercased())
+    }
     private var bufferedMovies: [URL] = []
     private var movieOpener: ((URL) -> Void)?
     var projectOpener: (URL) -> Void = { url in
@@ -939,7 +942,7 @@ Voice Lab (only when you turn it on; each provider action requires your approval
                 shell.selection = .home
                 shell.cardImport.offer(url)
             } else if url.pathExtension.lowercased() == "voxclip" { projectOpener(url) }
-            else if ["mov", "mp4", "m4v"].contains(url.pathExtension.lowercased()) {
+            else if Self.supportsVideo(url) {
                 if let movieOpener { movieOpener(url) } else { bufferedMovies.append(url) }
             } else { AppModel.sharedModel.shell.notice = "VoxClip can't open \(url.pathExtension.uppercased()) files on Mac yet. Export the video as MP4 or MOV and try again." }
         }

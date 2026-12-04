@@ -4,6 +4,13 @@ import VoxClipCore
 /// The v2 Explorer: a native plain List on the shell's flat chrome (impl-plan V2).
 @MainActor struct ExplorerView: View {
     @Bindable var shell: WorkspaceShell
+
+    static func acceptProjectVideoDrop(_ urls: [URL], open: (URL) -> Void) -> Bool {
+        guard let video = urls.first(where: { $0.isFileURL && !$0.hasDirectoryPath && FileOpenRouter.supportsVideo($0) }) else { return false }
+        open(video)
+        return true
+    }
+
     var body: some View {
         ExplorerList(shell: shell)
             .modifier(EditorPaneFocus(model: shell.editor, pane: .sidebar))
@@ -39,6 +46,7 @@ import VoxClipCore
     @Bindable var shell: WorkspaceShell
     var overlay = false
     @FocusState private var listFocused: Bool
+    @State private var projectDropTargeted = false
 
     var body: some View {
         ScrollViewReader { rows in
@@ -74,9 +82,11 @@ import VoxClipCore
             if !shell.showsHome, let document = shell.document, let editor = shell.editor {
                 ProjectSection(shell: shell, document: document, editor: editor, listFocused: listFocused)
             }
-            if shell.showsHome { RecentSection(shell: shell, listFocused: listFocused) }
+            RecentSection(shell: shell, listFocused: listFocused)
+            projectDropTarget
         }
         .listStyle(.plain)
+        .task(id: shell.app.recent) { shell.app.recentProjects.refresh(shell.app.recent) }
         .scrollContentBackground(.hidden)
         .background(DesignValues.color("bg.window"))
         .environment(\.defaultMinListRowHeight, ExplorerMetrics.outlineHeight)
@@ -94,6 +104,27 @@ import VoxClipCore
         } primaryAction: { rows in shell.pinExplorerRows(rows) }
         .focused($listFocused)
         .onChange(of: listFocused) { _, focused in if focused { shell.editor?.focusedPane = .sidebar } }
+    }
+
+    private var projectDropTarget: some View {
+        Button {
+            chooseFile(app: shell.app, moviesOnly: true)
+        } label: {
+            Label("Drop a video to start a project", systemImage: "plus")
+                .font(.system(size: 11))
+                .padding(8)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
+                    projectDropTargeted ? DesignValues.accentText : DesignValues.color("line.strong"),
+                    style: StrokeStyle(lineWidth: projectDropTargeted ? 2 : 1, dash: [4, 3])))
+        }
+        .buttonStyle(.plain)
+        .dropDestination(for: URL.self) { urls, _ in
+            ExplorerView.acceptProjectVideoDrop(urls) { url in Task { await shell.importVideo(url) } }
+        } isTargeted: { projectDropTargeted = $0 }
+        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+        .listRowSeparator(.hidden)
     }
     /// Return, Escape, the arrow keys and Delete (design §6.2 and §3.7).
     private func keys(_ list: some View) -> some View {
@@ -880,19 +911,26 @@ private struct ExplorerVoiceGlyph: View {
         } label: {
             HStack(spacing: 8) {
                 MediaThumbnail(status: status, sources: sources, surface: .row, unread: item == nil, cornerRadius: 3).frame(width: 36, height: 20)
-                Text(title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+                    if let item {
+                        Text("\(durationLabel(item.duration)) · \(RecentProjects.relativeDay(item.modified))")
+                            .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
                 Spacer(minLength: 4)
                 if status == .missing || status == .unreadable {
                     Label(status == .missing ? "Not found" : "Can't read video", systemImage: "exclamationmark.triangle")
                         .font(.system(size: 11)).foregroundStyle(DesignValues.color("status.warning")).lineLimit(1)
                 }
             }
-            .frame(height: ExplorerMetrics.rowHeight)
+            .frame(minHeight: 34)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .modifier(ExplorerRowForeground(emphasized: emphasized))
         .accessibilityLabel(status.spokenState.map { "\(title), \($0)" } ?? title)
+        .accessibilityValue(item.map { "\(durationLabel($0.duration)), opened \(RecentProjects.relativeDay($0.modified))" } ?? "")
     }
 }
 
