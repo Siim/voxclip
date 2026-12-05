@@ -332,6 +332,9 @@ import VoxClipCore
         }
         let shell = model.shell
         switch item.tag {
+        case 120...122:
+            shell.selectWorkspaceVariant(WorkspaceVariant.allCases[item.tag - 120])
+            return
         case 100:
             if let window = keyShell, let editor = window.editor { window.focusChat(for: editor) }
             return
@@ -533,6 +536,10 @@ import VoxClipCore
             return NSApp.keyWindow != nil
         }
         if item.action == #selector(performEditorCommand(_:)) {
+            if (120...122).contains(item.tag) {
+                item.state = model.shell.layout.variant == WorkspaceVariant.allCases[item.tag - 120] ? .on : .off
+                return true
+            }
             if item.tag == 100 || item.tag == 104 || item.tag == 105 { return keyEditor != nil }
             if item.tag == 106 || item.tag == 107 {
                 guard let bar = keyEditor?.agentChat.proposalBar else { return false }
@@ -570,7 +577,8 @@ import VoxClipCore
             case 56:
                 // While the right column is hidden the timeline carries play and the timecode, so it stays (WorkspaceShell.toggleTimeline).
                 let shell = model.shell
-                item.title = shell.layout.timelineVisible ? "Hide Timeline" : "Show Timeline"
+                let showing = shell.timelineShown
+                item.title = showing ? "Hide Timeline" : "Show Timeline"
                 return mainWindowIsKey && shell.editor != nil && !shell.showsHome && (shell.canHideTimeline || !shell.layout.timelineVisible)
             case 35, 36, 61: return true
             case 50, 51: return keyShell.map { $0.tabsShown && $0.tabs.open.count > 1 } ?? false
@@ -777,6 +785,13 @@ import VoxClipCore
         command(edit, "Split All at Playhead", 73, "b", [.command, .shift])
         command(edit, "Duplicate Item", 74, "d")
         let view = menu("View")
+        let layout = NSMenu(title: "Layout")
+        let layoutItem = NSMenuItem(title: "Layout", action: nil, keyEquivalent: "")
+        layoutItem.submenu = layout
+        view.addItem(layoutItem)
+        for (index, variant) in WorkspaceVariant.allCases.enumerated() {
+            command(layout, variant.title, 120 + index)
+        }
         command(view, "Show Cuts", 60, "c", [.command, .option])
         command(view, "Show Pauses", 11)
         command(view, "Hide Viewer", 12, "i", [.command, .option])

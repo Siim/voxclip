@@ -319,7 +319,8 @@ private final class FullScreenStandIn: NSWindow {
         shell.toggleViewer()
         work.apply(rightVisible: shell.layout.rightVisible, timelineVisible: shell.layout.timelineVisible, rightOverlay: shell.rightOverlay)
         #expect(work.rightOverlay == nil && overlay.superview == nil)
-        #expect(work.rightColumnHost.view.superview === docked && DebugShell.rightColumnHosts(in: work).count == 1)
+        // The overlay carries the whole Stage stack (viewer and, in L4, timeline), so the host returns inside it.
+        #expect(work.rightColumnHost.view.isDescendant(of: docked) && DebugShell.rightColumnHosts(in: work).count == 1)
     }
 
     /// A resize between ⌃⌘S and the next `apply` is no drag: the Explorer the user hid stays

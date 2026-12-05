@@ -1,9 +1,11 @@
 namespace VoxClip.App.ViewModels;
 
-public sealed record ShellCommand(string Id, string Title, string Shortcut, Func<bool> Available, Action Execute, string UnavailableReason = "Finish the current task first.")
+public sealed record ShellCommand(string Id, string Title, string Shortcut, Func<bool> Available, Action Execute,
+    string UnavailableReason = "Finish the current task first.", Func<bool>? Checked = null)
 {
     public bool IsEnabled => Available();
-    public string Detail => IsEnabled ? Shortcut : UnavailableReason;
+    public bool IsChecked => Checked?.Invoke() == true;
+    public string Detail => IsEnabled ? IsChecked ? "Current layout" : Shortcut : UnavailableReason;
     public bool TryExecute()
     {
         if (!Available()) return false;

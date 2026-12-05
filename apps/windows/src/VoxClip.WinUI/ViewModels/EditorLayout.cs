@@ -1,16 +1,60 @@
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.App.ViewModels;
+
+internal enum WorkspaceVariant { ChatCentre, StageCentre, TwoPaneFocus }
+internal enum WorkspaceCanvasTab { Viewer, Transcript }
+
+internal static class WorkspaceLayouts
+{
+    internal const string SettingKey = "ui.layout.variant";
+    internal static WorkspaceVariant Parse(string? value) => value switch
+    {
+        "stageCentre" => WorkspaceVariant.StageCentre,
+        "twoPaneFocus" => WorkspaceVariant.TwoPaneFocus,
+        _ => WorkspaceVariant.ChatCentre
+    };
+
+    internal static WorkspaceVariant Read(AppSettings settings) => Parse(settings.GetString(SettingKey));
+    internal static string SettingValue(this WorkspaceVariant variant) => variant switch
+    {
+        WorkspaceVariant.StageCentre => "stageCentre",
+        WorkspaceVariant.TwoPaneFocus => "twoPaneFocus",
+        _ => "chatCentre"
+    };
+
+    internal static string Title(this WorkspaceVariant variant) => variant switch
+    {
+        WorkspaceVariant.StageCentre => "Stage Centre",
+        WorkspaceVariant.TwoPaneFocus => "Two-Pane Focus",
+        _ => "Chat Centre"
+    };
+
+    internal static bool StageBeforeChat(this WorkspaceVariant variant) => variant == WorkspaceVariant.StageCentre;
+    internal static bool TimelineInCanvas(this WorkspaceVariant variant) => variant == WorkspaceVariant.TwoPaneFocus;
+}
 
 /// <summary>The editor's layout rules (delta §3.3, §3.5, §3.7 and §5.1), kept apart from the page so they can be tested.
 /// Sizes come in from the page's tokens.</summary>
 public static class EditorLayout
 {
-    internal static (double ProjectsWidth, bool ProjectsRail, bool PanelMenu) WorkspaceLayout(double windowWidth) =>
-        (windowWidth < 1200 ? 48 : 224, windowWidth < 1200, windowWidth < 1040);
+    internal static (double ProjectsWidth, bool ProjectsRail, bool PanelMenu) WorkspaceLayout(double windowWidth,
+        WorkspaceVariant variant = WorkspaceVariant.ChatCentre) =>
+        (windowWidth < 1200 ? 48 : 224, windowWidth < 1200, windowWidth < (variant == WorkspaceVariant.ChatCentre ? 1040 : 1200));
 
-    internal static double WorkspaceStageWidth(double pageWidth, double chatMinimum, double splitterWidth, double stageMinimum, double preferredWidth) =>
-        Math.Min(preferredWidth, Math.Max(stageMinimum, pageWidth - chatMinimum - splitterWidth));
+    internal static double WorkspaceStageWidth(double pageWidth, double chatMinimum, double splitterWidth, double stageMinimum, double preferredWidth,
+        WorkspaceVariant variant = WorkspaceVariant.ChatCentre, double windowWidth = 1280)
+    {
+        var room = pageWidth - splitterWidth;
+        var target = variant switch
+        {
+            WorkspaceVariant.StageCentre => room - (windowWidth < 1200 ? 435 : 484),
+            WorkspaceVariant.TwoPaneFocus => room - Math.Max(chatMinimum, Math.Floor(room * 0.4475)),
+            _ => preferredWidth
+        };
+        return Math.Clamp(target, stageMinimum, Math.Max(stageMinimum, room - chatMinimum));
+    }
 
     internal static (double TimelineHeight, double ViewerHeight) WorkspaceStageHeights(double innerWidth, double availableHeight,
         double chromeHeight, double preferredTimelineHeight, double minimumTimelineHeight, bool timelineMaximized = false)

@@ -176,6 +176,7 @@ extension WorkspaceShell {
     func choosePanelJob(_ job: PanelJob, for model: EditorModel) {
         guard PanelJob.available(in: model).contains(job) else { return }
         guard job != .timelineEdit else { return }
+        if layout.variant.timelineInCanvas { layout.canvasTab = job == .transcript ? .transcript : .viewer }
         model.showFindClips = false
         model.wantsTranscriptFocus = job == .transcript && !model.findVisible
         if model.timelineEditor != nil { model.resetTimelineEditor() }
@@ -259,7 +260,7 @@ extension WorkspaceShell {
                 }
                 else if job == .voice, model.hasVoiceJob { DirectorVoiceSteps(session: model.app.voiceLabSession, model: model) }
                 else if job == .voice, let feedback = model.currentVoiceFeedback { VoiceRewriteDone(model: model, feedback: feedback) }
-                else if job == .transcript {
+                else if job == .transcript, !shell.layout.variant.timelineInCanvas || shell.layout.canvasTab == .transcript {
                     TranscriptColumn(model: model, shell: shell)
                         .columnLayoutEvidence("stage.transcript")
                         .background(TranscriptFocusOnShow(model: model))
@@ -278,7 +279,7 @@ extension WorkspaceShell {
                 }
                 else if job == .makeIt, let run = model.makeIt.shown { MakeItPanel(model: model, run: run).modifier(EditorPaneFocus(model: model, pane: .panel)) }
                 else if job == .askClaude, model.askClaude.isOpen { AskClaudePanel(model: model).modifier(EditorPaneFocus(model: model, pane: .panel)) }
-                else { CaptionsSection(model: model, fineTune: fineTune, width: width).modifier(EditorPaneFocus(model: model, pane: .panel)) }
+                else if job != .transcript { CaptionsSection(model: model, fineTune: fineTune, width: width).modifier(EditorPaneFocus(model: model, pane: .panel)) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .controlSize(.small)
@@ -375,9 +376,9 @@ extension WorkspaceShell {
     }
     private var viewer: ViewerSection {
         #if DEBUG
-        ViewerSection(model: model, columnWidth: width, boxHeight: Self.viewerHeight(width: width, height: height), timelineVisible: shell.layout.timelineVisible, hovering: hovering)
+        ViewerSection(model: model, columnWidth: width, boxHeight: Self.viewerHeight(width: width, height: height), timelineVisible: shell.timelineShown, hovering: hovering)
         #else
-        ViewerSection(model: model, columnWidth: width, boxHeight: Self.viewerHeight(width: width, height: height), timelineVisible: shell.layout.timelineVisible)
+        ViewerSection(model: model, columnWidth: width, boxHeight: Self.viewerHeight(width: width, height: height), timelineVisible: shell.timelineShown)
         #endif
     }
 }
