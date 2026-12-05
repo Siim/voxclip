@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CommunityToolkit.Mvvm.ComponentModel;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
@@ -112,12 +113,15 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         try
         {
             var path = Path.Combine(SharedResources.ResolveRoot(), "data", "agent-shape-chips.json");
-            return JsonSerializer.Deserialize<ShapeIdeas>(File.ReadAllText(path), JsonSerializerOptions.Web);
+            if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject catalog ||
+                catalog["noWordsReason"] is not JsonValue reason || catalog["ideas"] is not JsonArray ideas) return null;
+            return new(reason.GetValue<string>(), ideas.OfType<JsonObject>().Select(idea =>
+                new ShapeIdea(idea["id"]!.GetValue<string>(), idea["label"]!.GetValue<string>())).ToArray());
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or VoxClipException) { return null; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or VoxClipException) { return null; }
     }
 
-    private string? ShapeReason(ShapeIdeas catalog, Project current) => ProjectClock.Build(current).Words.Any(word => word.Kind == WordKind.Word)
+    private string? ShapeReason(ShapeIdeas catalog, Project current) => (WorkspaceEditor?.RecordingClock ?? ProjectClock.Build(current)).Words.Any(word => word.Kind == WordKind.Word)
         ? SendReason : catalog.NoWordsReason;
 
     internal string? ChipReason(AgentSuggestions.Chip chip)

@@ -131,7 +131,8 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         let before = editor.project
         let chat = editor.agentChat
         #expect(chat.turns.isEmpty)
-        #expect(chat.chips.filter { !$0.prompt.isEmpty }.count == 4)
+        #expect(chat.chips.filter { !$0.prompt.isEmpty && !$0.id.hasPrefix("shape-") }.count == 4)
+        #expect(chat.chips.filter { $0.id.hasPrefix("shape-") }.count == 4)
         #expect(chat.disabledReason == "Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one.")
         #expect(editor.project == before)
         #expect(!editor.document.isDocumentEdited)

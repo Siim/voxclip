@@ -213,7 +213,8 @@ import VoxClipCore
     }()
 
     private func shapeReason(_ catalog: ShapeIdeas) -> String? {
-        guard ProjectClock.build(editor.project).words.contains(where: { $0.kind == .word }) else { return catalog.noWordsReason }
+        let clock = editor.recordingClock ?? ProjectClock.build(editor.project)
+        guard clock.words.contains(where: { $0.kind == .word }) else { return catalog.noWordsReason }
         return disabledReason
     }
 
