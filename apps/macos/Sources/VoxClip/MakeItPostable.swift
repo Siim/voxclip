@@ -695,7 +695,7 @@ extension EditorModel {
                 deferredLooks[index] = look
                 run.seriesColourPending = look != nil
                 stopped = await applyPlanned(runs[index], plan: plan, span: spans[index], words: request.transcript.words,
-                                             services: services, clock: clock, clip: index + 1, music: music, deferredLook: look)
+                                             services: services, clock: clock, clip: index + 1, music: music, activityID: activityID, deferredLook: look)
                 if stopped { planning.cancel() }
             }
         } onCancel: { planning.cancel() }
@@ -734,7 +734,7 @@ extension EditorModel {
                 run.phase = .failed("Claude couldn't plan this clip. Nothing was changed."); continue
             }
             if await applyPlanned(run, plan: plan, span: spans[index], words: request.transcript.words,
-                                  services: services, clock: clock, clip: index + 1, music: music) {
+                                  services: services, clock: clock, clip: index + 1, music: music, activityID: activityID) {
                 for later in runs where later.running { later.phase = .stopped }
                 break
             }
@@ -759,7 +759,8 @@ extension EditorModel {
     /// Applies one planned clip of a series as its own undo step, kept first, sharing the planner's AI lease with its own
     /// Rewrite steps while the other clips are still planned. True when the run was stopped.
     private func applyPlanned(_ run: MakeItRun, plan: ClipAutopilotPlan, span: ClosedRange<Int>, words: [TimedWord], services: MakeItServices,
-                              clock: ClaudeModeClock?, clip: Int, music: MakeItSeriesMusic, deferredLook: MakeItDeferredLook? = nil) async -> Bool {
+                              clock: ClaudeModeClock?, clip: Int, music: MakeItSeriesMusic, activityID: UUID, deferredLook: MakeItDeferredLook? = nil) async -> Bool {
+        defer { makeIt.agentWorkers.finishApplying(clip: clip - 1, succeeded: run.phase == .ready, in: activityID) }
         guard !run.cancelled else { run.phase = .stopped; return true }
         // A plan may tighten its span; it stays inside the span it was asked for.
         guard span.contains(plan.startWord), span.contains(plan.endWord) else {

@@ -45,6 +45,7 @@ extension AgentChatViewModel {
         switch worker.state {
         case .planning: status = "Planning"
         case .checking: status = "Checking"
+        case .applying: status = "Applying"
         case .done: status = "Done"
         case .failed: status = "Failed"
         case .waitingForRateLimit(let retryAt):

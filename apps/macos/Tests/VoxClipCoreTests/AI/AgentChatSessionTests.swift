@@ -5,6 +5,19 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func workerStaysActiveAfterPlanning() throws {
+        let workers = AgentChatWorkers()
+        let series = workers.begin(clipIDs: ["synthetic-clip"])
+        let start = Date(timeIntervalSince1970: 0)
+        workers.report(.planning(clip: 0, of: 1), in: series, at: start)
+        workers.report(.planned(clip: 0, of: 1), in: series, at: start.addingTimeInterval(2))
+        #expect(try #require(workers.snapshot.first).endedAt == nil)
+        workers.finishApplying(clip: 0, succeeded: true, in: series, at: start.addingTimeInterval(5))
+        workers.report(.planned(clip: 0, of: 1), in: series, at: start.addingTimeInterval(6))
+        #expect(workers.snapshot.first?.state == .done)
+        #expect(workers.snapshot.first?.endedAt == start.addingTimeInterval(5))
+    }
+
     private func reply(_ say: String, done: Bool = true, calls: [JSONValue] = []) -> JSONValue {
         .object(["say": .string(say), "calls": .array(calls), "done": .bool(done)])
     }

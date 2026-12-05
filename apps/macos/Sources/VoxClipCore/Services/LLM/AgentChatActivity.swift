@@ -17,7 +17,7 @@ public struct AgentChatActivity: Equatable, Sendable {
 
     public struct Worker: Equatable, Sendable {
         public enum State: Equatable, Sendable {
-            case planning, waitingForRateLimit(retryAt: Date), checking, done, failed
+            case planning, waitingForRateLimit(retryAt: Date), checking, applying, done, failed
         }
 
         public let id: String
@@ -85,11 +85,19 @@ public final class AgentChatWorkers: Sendable {
         case .planning(let clip, _): (clip, .planning)
         case .waitingForRateLimit(let clip, let seconds): (clip, .waitingForRateLimit(retryAt: at.addingTimeInterval(Double(seconds))))
         case .checking(let clip): (clip, .checking)
-        case .planned(let clip, _), .ready(let clip, _, _): (clip, .done)
+        case .planned(let clip, _), .ready(let clip, _, _): (clip, .applying)
         case .failed(let clip, _): (clip, .failed)
         default: (-1, .planning)
         }
         let (clip, state) = update
+        updateWorker(clip, state: state, in: id, at: at)
+    }
+
+    public func finishApplying(clip: Int, succeeded: Bool, in id: UUID, at: Date = Date()) {
+        updateWorker(clip, state: succeeded ? .done : .failed, in: id, at: at)
+    }
+
+    private func updateWorker(_ clip: Int, state: AgentChatActivity.Worker.State, in id: UUID, at: Date) {
         series.withLock { series in
             guard series.id == id, series.clipIDs.indices.contains(clip), series.workers[clip]?.endedAt == nil else { return }
             let worker = AgentChatActivity.Worker(id: series.clipIDs[clip], clipNumber: clip + 1, state: state,

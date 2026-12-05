@@ -508,7 +508,7 @@ public sealed partial class EditorViewModel
                     deferredLooks.Add(index, look);
                     run.SeriesColourPending = true;
                 }
-                stopped = await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1, music, look);
+                stopped = await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1, music, activityId, look);
                 if (stopped) await linked.CancelAsync();
             }
             var (series, error) = await planning;
@@ -545,7 +545,7 @@ public sealed partial class EditorViewModel
                 }
                 if (!run.Running) continue;
                 if (plan is null) { Fail(run, "Claude couldn't plan this clip. Nothing was changed."); continue; }
-                if (await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1, music)) break;
+                if (await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1, music, activityId)) break;
             }
         }
         finally
@@ -578,7 +578,14 @@ public sealed partial class EditorViewModel
     /// <summary>Applies one planned clip of a series as its own undo step, kept first, sharing the planner's AI lease with its own Rewrite
     /// steps while the other clips are still planned. True when the run was stopped.</summary>
     private async Task<bool> ApplyPlannedAsync(MakeItRun run, ClipAutopilotPlan plan, WordSpan span, MakeItServices services, ClaudeModeClock? clock, int clip,
-        MakeItSeriesMusic music, MakeItDeferredLook? deferredLook = null)
+        MakeItSeriesMusic music, Guid activityId, MakeItDeferredLook? deferredLook = null)
+    {
+        try { return await ApplyPlannedEditsAsync(run, plan, span, services, clock, clip, music, deferredLook); }
+        finally { MakeIt.AgentWorkers.FinishApplying(clip - 1, run.Phase == MakeItPhase.Ready, activityId); }
+    }
+
+    private async Task<bool> ApplyPlannedEditsAsync(MakeItRun run, ClipAutopilotPlan plan, WordSpan span, MakeItServices services, ClaudeModeClock? clock,
+        int clip, MakeItSeriesMusic music, MakeItDeferredLook? deferredLook)
     {
         if (run.Cancelled) { run.Phase = MakeItPhase.Stopped; return true; }
         // A plan may tighten its span; it stays inside the span it was asked for.

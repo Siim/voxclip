@@ -37,6 +37,7 @@ internal sealed partial class AgentChatViewModel
         {
             AgentChatActivity.WorkerState.Planning => "Planning",
             AgentChatActivity.WorkerState.Checking => "Checking",
+            AgentChatActivity.WorkerState.Applying => "Applying",
             AgentChatActivity.WorkerState.Done => "Done",
             AgentChatActivity.WorkerState.Failed => "Failed",
             _ => "Waiting for Claude (rate limited)",
