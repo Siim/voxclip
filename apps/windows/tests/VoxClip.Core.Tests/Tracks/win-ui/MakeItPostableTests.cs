@@ -34,12 +34,14 @@ public sealed class MakeItPostableTests
         var run = workers.Begin(["clip-paper"], queued.Add);
         workers.Report(new ClipAutopilotProgress.Checking(0), run);
         workers.Report(new ClipAutopilotProgress.Planned(0, 1), run);
+        Assert.Equal(AgentChatActivity.WorkerState.Applying, Assert.Single(workers.Snapshot).State);
+        workers.FinishApplying(0, true, run);
 
         Assert.Equal(AgentChatActivity.WorkerState.Done, Assert.Single(workers.Snapshot).State);
         var delivered = new List<AgentChatActivity.WorkerState>();
         chat.Changed += (_, _) => delivered.AddRange(chat.Activity.Workers.Select(worker => worker.State));
         foreach (var snapshot in queued) chat.UpdateWorkerActivity(snapshot);
-        Assert.Equal(new[] { AgentChatActivity.WorkerState.Checking, AgentChatActivity.WorkerState.Done }, delivered);
+        Assert.Equal(new[] { AgentChatActivity.WorkerState.Checking, AgentChatActivity.WorkerState.Applying, AgentChatActivity.WorkerState.Done }, delivered);
     }
     internal static string Root => SharedResources.ResolveRoot();
 
