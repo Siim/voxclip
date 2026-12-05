@@ -673,6 +673,7 @@
     }
   },
   "momentsSchemaName": "clip_autopilot_moments",
+  "outlineThreshold": { "seconds": 300, "words": 800 },
   "takeReason": { "type": "string", "maxLength": 160 },
   "momentsSchema": {
     "type": "object",

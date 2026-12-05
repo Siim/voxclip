@@ -424,8 +424,9 @@ import Testing
     @Test func seriesPlannerReceivesOnlyWordsFromThreeDistantParts() async throws {
         let parts = [850...880, 10...40, 400...430]
         let bounds = parts.map { ["startWord": $0.lowerBound, "endWord": $0.upperBound] }
+        let nonce = UUID().uuidString
         let words = (0..<900).map { index in
-            TimedWord(id: "w\(index)", text: "w\(index)", kind: .word, start: Double(index) * 0.6, end: Double(index) * 0.6 + 0.5)
+            TimedWord(id: "w\(index)", text: index == 899 ? nonce : "w\(index)", kind: .word, start: Double(index) * 0.6, end: Double(index) * 0.6 + 0.5)
         }
         var transcript = try Self.transcript()
         transcript.words = words
@@ -435,13 +436,13 @@ import Testing
         let reply = String(decoding: try JSONSerialization.data(withJSONObject: ["clips": [moment]]), as: UTF8.self)
         var plan = try #require(try Self.sendable(try Self.reply("valid-clip")).aiObject)
         plan["parts"] = .array(parts.map { .object(["startWord": .number(Double($0.lowerBound)), "endWord": .number(Double($0.upperBound))]) })
-        let stub = AutopilotStub(replies: [reply, try JSONValue.object(plan).aiCompact()])
+        let stub = AutopilotStub(replies: [#"{"throughLines":[],"beats":[]}"#, reply, try JSONValue.object(plan).aiCompact()])
         let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared())
         _ = try await service.plan(ClipAutopilotRequest(transcript: transcript, mode: .series(nil)), connector: stub, model: "fixture")
         let requests = await stub.requests
         let block = try #require(requests.last?.cachedBlock)
         let sent = block.matches(of: /\[\d+\](w\d+)/).map { String($0.output.1) }
-        #expect(requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan"])
+        #expect(requests.map(\.schemaName) == ["clip_autopilot_outline", "clip_autopilot_moments", "clip_autopilot_plan"])
         #expect(sent == parts.sorted(by: { $0.lowerBound < $1.lowerBound }).flatMap { $0.map { "w\($0)" } })
     }
 
@@ -517,7 +518,7 @@ import Testing
         let legacyTemplateRule = "With any other effect use empty name and text and zero from/to."
         let hookLimit = "hook: the on-screen text for the first 2 seconds, at most "
         let version12 = current.components(separatedBy: "\n").filter { line in
-            !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":")
+            !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":") && !line.hasPrefix("  \"outlineThreshold\":")
                 && !line.hasPrefix("    \"graphics\":") && line != "      \"graphics\","
         }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 20", with: "\"promptVersion\": 12")
             .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")

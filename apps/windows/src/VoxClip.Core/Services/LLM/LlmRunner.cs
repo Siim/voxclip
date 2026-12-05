@@ -2,7 +2,8 @@ namespace VoxClip.Core.Services.LLM;
 
 public sealed partial class LlmRunner
 {
-    internal async Task<LlmResult> RunCoreAsync(LlmRequest request, ILlmConnector connector, string model, CancellationToken ct, bool reportErrors = true, bool allowRetries = true)
+    internal async Task<LlmResult> RunCoreAsync(LlmRequest request, ILlmConnector connector, string model, CancellationToken ct,
+        bool reportErrors = true, bool allowRetries = true, Action<LlmUsage>? rejectedUsage = null)
     {
         try
         {
@@ -17,10 +18,12 @@ public sealed partial class LlmRunner
                     for (var correction = 0; ; correction++)
                     {
                         var raw = await connector.SendAsync(currentRequest, chosen, ct).ConfigureAwait(false);
+                        if (raw.Stop is StopKind.Truncated or StopKind.Refused && raw.Usage is { } stoppedUsage) rejectedUsage?.Invoke(stoppedUsage);
                         if (raw.Stop is StopKind.Truncated) throw LlmErrors.Create(LlmErrorKind.Truncated, label, chosen, request.Feature, redactor: log);
                         if (raw.Stop is StopKind.Refused refused) throw LlmErrors.Create(LlmErrorKind.Refused, label, chosen, request.Feature, detail: refused.Category, redactor: log);
                         var validated = LlmOutput.Validate(raw, request.Schema);
                         if (validated.Object is { } result) return new(result, validated.Dropped, raw.Model, fallbackUsed || (connector.Id == ConnectorId.ClaudeCode && chosen != "default" && !ClaudeModelMatches(chosen, raw.Model)), raw.Usage, raw.RequestId);
+                        if (raw.Usage is { } usage) rejectedUsage?.Invoke(usage);
                         if (!allowRetries || correction > 0) throw LlmErrors.Create(LlmErrorKind.InvalidOutput, label, chosen, request.Feature, detail: validated.Reason, redactor: log);
                         currentRequest = request with { Instruction = request.Instruction + $"\n\nYour previous reply was not valid JSON for the required schema ({validated.Reason}). Reply with only the JSON object." };
                     }

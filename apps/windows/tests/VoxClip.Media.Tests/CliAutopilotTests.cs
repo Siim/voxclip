@@ -40,6 +40,7 @@ public sealed partial class CliAutopilotTests
             string reply;
             if (request.SchemaName == "clip_listen_through") reply = HoldsTogether;
             else if (request.SchemaName == "clips") reply = """{"clips":[]}""";
+            else if (request.SchemaName == "clip_autopilot_outline") reply = """{"throughLines":[],"beats":[]}""";
             else if (request.SchemaName == "clip_autopilot_moments")
                 reply = new JsonObject { ["clips"] = new JsonArray(
                     Clip("Coffee", 7, 2, 25), Clip("Sleep wins", 9, 32, 55), Clip("Mornings", 8, 64, 87)) }.ToJsonString();
@@ -148,10 +149,15 @@ public sealed partial class CliAutopilotTests
         var path = Project();
         try
         {
+            var ct = TestContext.Current.CancellationToken;
+            var project = ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, ct));
+            var updated = project with { Transcript = project.Transcript! with { DurationSeconds = 350 } };
+            await File.WriteAllTextAsync(path, ProjectSerialization.Serialize(updated), ct);
             var stub = new Stub();
             await AutopilotAsync(stub, "--open", path, "--connector", "ollama", "--model", "fixture", "--preset", "quotes", "--count", "1", "--json");
             var request = Assert.Single(stub.Requests, request => request.SchemaName == "clip_autopilot_moments");
             Assert.Contains("quotable lines of 6 to 15 seconds", request.Instruction, StringComparison.Ordinal);
+            Assert.Contains("\n<outline>\n", request.Instruction, StringComparison.Ordinal);
         }
         finally { Directory.Delete(Path.GetDirectoryName(path)!, true); }
     }

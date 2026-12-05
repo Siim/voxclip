@@ -94,6 +94,8 @@ public sealed partial class ClipAutopilotPrompt
     public string System { get; }
     /// <summary>The series' first stage: picking the moments.</summary>
     public string MomentsSystem { get; }
+    internal double OutlineSeconds { get; }
+    internal int OutlineWords { get; }
     internal string TakesSystem { get; }
     internal JsonNode? TakesReason { get; }
     /// <summary>The limits.</summary>
@@ -215,6 +217,8 @@ public sealed partial class ClipAutopilotPrompt
         Sha256 = sha256;
         System = SystemPrompt(document, "plan", templateValues, zoomSection);
         MomentsSystem = SystemPrompt(document, "moments", templateValues);
+        OutlineSeconds = AiJson.Number(document["outlineThreshold"]?["seconds"]) ?? double.PositiveInfinity;
+        OutlineWords = Int(document["outlineThreshold"]?["words"]) ?? int.MaxValue;
         TakesSystem = AiJson.String(document["sections"]?["takes"]) ?? "";
         TakesReason = document["takeReason"]?.DeepClone();
         Limits = limits;
@@ -234,7 +238,7 @@ public sealed partial class ClipAutopilotPrompt
     }
 
     /// <summary>An object schema whose properties are objects and whose required keys are properties.</summary>
-    private static bool IsSchema(JsonNode? node) =>
+    internal static bool IsSchema(JsonNode? node) =>
         node is JsonObject schema && AiJson.String(schema["type"]) == "object" && schema["properties"] is JsonObject properties &&
         properties.All(item => item.Value is JsonObject) &&
         AiJson.Array(schema["required"]).All(key => AiJson.String(key) is { } text && properties.ContainsKey(text));

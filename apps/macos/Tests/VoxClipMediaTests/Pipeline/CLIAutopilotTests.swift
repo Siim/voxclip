@@ -98,6 +98,9 @@ private actor LatencyStub: LLMConnector {
             checkRequests[request.feature, default: 0] += 1
             return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
         }
+        if request.schemaName == "clip_autopilot_outline" {
+            return RawCompletion(text: #"{"throughLines":[],"beats":[]}"#, model: model, stop: .complete)
+        }
         if request.schemaName == "clip_autopilot_moments" {
             selectionRequest = request
             findImages += request.images.count
@@ -431,6 +434,7 @@ struct CLIAutopilotTests {
                                             report: AutopilotReport(quiet: true), dataRoot: dataRoot, export: { _, _, _ in [] })
         let request = try #require(await connector.selectionRequest)
         #expect(request.instruction.contains("quotable lines of 6 to 15 seconds"))
+        #expect(request.instruction.contains("\n<outline>\n"))
     }
 
     @Test func theCommandValidatesItsOptions() throws {

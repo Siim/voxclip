@@ -1,7 +1,7 @@
 {
   "schema": "voxclip-autopilot-parts/1",
   "sources": {
-    "shared/prompts/clip-autopilot.json": "eb631552f5fcc697503c9a55abb4efdd2f7439baefa4f0270b61f110538f8018"
+    "shared/prompts/clip-autopilot.json": "268d33ed3452829394b75d57225cc2a02f2e6d9f97161a25c9becfa059603099"
   },
   "transcript": {
     "words": [

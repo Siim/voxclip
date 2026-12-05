@@ -261,6 +261,12 @@ public actor LLMRunner {
     public init(keys: any KeyProvider, catalog: LLMCatalog, log: any Redacting) { self.keys = keys; self.catalog = catalog; self.log = log }
     public func run(_ request: LLMRequest, on connector: any LLMConnector, model: String,
                     captureOnce: (@Sendable (RawCompletion) async throws -> Void)? = nil) async throws -> LLMResult {
+        try await run(request, on: connector, model: model, captureOnce: captureOnce, rejectedUsage: nil)
+    }
+
+    func run(_ request: LLMRequest, on connector: any LLMConnector, model: String,
+             captureOnce: (@Sendable (RawCompletion) async throws -> Void)? = nil,
+             rejectedUsage: (@Sendable (LLMUsage) -> Void)?) async throws -> LLMResult {
         guard !active else { throw LLMError.unavailable(reason: "An AI request is already running.") }
         active = true
         defer { active = false }
@@ -276,7 +282,7 @@ public actor LLMRunner {
                 catch LLMError.cancelled { throw LLMError.cancelled }
                 catch { throw LLMError.missingKey }
             }
-            do { return try await validated(request, connector: connector, model: model, fallback: false, captureOnce: captureOnce) }
+            do { return try await validated(request, connector: connector, model: model, fallback: false, captureOnce: captureOnce, rejectedUsage: rejectedUsage) }
             catch let failure as LLMError {
                 guard captureOnce == nil, permitsFallback(failure, id: connector.id),
                       let fallback = catalog.fallback(for: connector.id, model: model) else { throw failure }
@@ -285,7 +291,7 @@ public actor LLMRunner {
                 }
                 var retry = request
                 if connector.id == .codex { retry.allowsCodexModelRedirect = false }
-                return try await validated(retry, connector: connector, model: fallback, fallback: true)
+                return try await validated(retry, connector: connector, model: fallback, fallback: true, rejectedUsage: rejectedUsage)
             }
         } catch {
             let failure = try await logFailure(error, connector: connector, feature: request.feature, model: model)
@@ -342,7 +348,8 @@ public actor LLMRunner {
     }
 
     private func validated(_ request: LLMRequest, connector: any LLMConnector, model: String, fallback: Bool,
-                           captureOnce: (@Sendable (RawCompletion) async throws -> Void)? = nil) async throws -> LLMResult {
+                           captureOnce: (@Sendable (RawCompletion) async throws -> Void)? = nil,
+                           rejectedUsage: (@Sendable (LLMUsage) -> Void)?) async throws -> LLMResult {
         var current = request
         for correction in 0...1 {
             try Task.checkCancellation()
@@ -354,7 +361,9 @@ public actor LLMRunner {
                     allowingMissing: request.feature == .clipAutopilot ? ["music", "musicPick"] : [])
                 let redirected = connector.id == .codex && raw.model != model
                 return LLMResult(object: parsed.object, droppedItems: parsed.droppedItems, model: raw.model, usedFallback: fallback || redirected || nativeFallback(connector: connector.id, requested: model, actual: raw.model), usage: raw.usage, requestID: raw.requestID)
-            } catch LLMError.invalidOutput(let reason) {
+            } catch {
+                if let usage = raw.usage { rejectedUsage?(usage) }
+                guard let failure = error as? LLMError, case .invalidOutput(let reason) = failure else { throw error }
                 guard captureOnce == nil, correction == 0 else { throw LLMError.invalidOutput(reason: reason) }
                 current.instruction += "\n\nYour previous reply was not valid JSON for the required schema (\(reason)). Reply with only the JSON object."
             }

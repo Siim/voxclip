@@ -9,7 +9,8 @@ enum FoundationModelsFixtures {
     /// Shared files the corpora pin as `sources`, each checked by hash: the catalog and prompts every comparison reads, and
     /// the Autopilot and rewrite prompts whose schemas `connector-requests.json`'s Codex cases carry.
     static let sharedInputs = ["catalog/llm-providers.json", "prompts/ai-tighten.json", "prompts/clip-finder.json",
-                               "prompts/voice-rewrite.json", "prompts/patch-rewrite.json", "prompts/clip-autopilot.json"]
+                               "prompts/voice-rewrite.json", "prompts/patch-rewrite.json", "prompts/clip-autopilot.json",
+                               "prompts/clip-autopilot-outline.json"]
 
     struct Failure: Error, CustomStringConvertible, LocalizedError {
         let description: String

@@ -81,6 +81,8 @@ public struct ClipAutopilotPrompt: Sendable {
     public let system: String
     /// The series' first stage: picking the moments.
     public let momentsSystem: String
+    let outlineSeconds: Double
+    let outlineWords: Int
     let takesSystem: String
     let takesReason: JSONValue
     let shapeInstructions: String
@@ -177,6 +179,8 @@ public struct ClipAutopilotPrompt: Sendable {
         self.sha256 = sha256
         self.system = try Self.system(document, "plan", templateValues, zoomSection: zoomSection)
         self.momentsSystem = try Self.system(document, "moments", templateValues)
+        self.outlineSeconds = document[ai: "outlineThreshold"][ai: "seconds"].aiDouble ?? .infinity
+        self.outlineWords = document[ai: "outlineThreshold"][ai: "words"].aiInt ?? .max
         self.takesSystem = document[ai: "sections"][ai: "takes"].aiString ?? ""
         self.takesReason = document[ai: "takeReason"]
         self.shapeInstructions = document[ai: "sections"][ai: "shapes"].aiString ?? ""

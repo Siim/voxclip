@@ -8,13 +8,16 @@ package actor ScriptedConnector: LLMConnector {
     package nonisolated let authMethod: String?
     private var script: [Reply]
     private let availability: @Sendable () async -> ConnectorStatus
+    private let contextSize: Int?
     package private(set) var requests: [LLMRequest] = []
 
     package init(id: ConnectorID = .claudeCode, authMethod: String? = "plan", script: [Reply],
+         contextSize: Int? = nil,
          availability: @escaping @Sendable () async -> ConnectorStatus = { .ready }) {
         self.id = id
         self.authMethod = authMethod
         self.script = script
+        self.contextSize = contextSize
         self.availability = availability
     }
 
@@ -31,7 +34,7 @@ package actor ScriptedConnector: LLMConnector {
     package func status() async -> ConnectorStatus { await availability() }
     package func knownCLIAuthMethod() -> String? { authMethod }
     package func models(refresh: Bool) -> [LLMModel] { [] }
-    package func contextTokens(model: String) -> Int? { nil }
+    package func contextTokens(model: String) -> Int? { contextSize }
 
     package func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
         let index = requests.count

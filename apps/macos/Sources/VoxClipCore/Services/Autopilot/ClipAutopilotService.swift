@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A checked plan and where it came from (ai.md §16).
 public struct ClipAutopilotResult: Sendable, Equatable {
@@ -102,10 +103,10 @@ public actor ClipAutopilotService {
         guard input.isSeries, VoiceLabLLMChecks.isValidModel(model) else { throw VoiceLabError.invalidInput }
         let resources = try Resources(shared: shared)
         let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
-        let reply = try await Self.send(prepared, lane: Lane(runner: runner, connector: connector), model: model, catalog: resources.catalog)
+        let (reply, replies) = try await sendMoments(prepared, lane: Lane(runner: runner, connector: connector), model: model, catalog: resources.catalog)
         let (moments, repairs) = ClipAutopilotValidator.moments(reply.object, context: prepared.context)
         let series = ClipAutopilotSeries(plans: [], moments: moments, repairs: repairs)
-        return (Self.result(series, replies: [reply], model: reply.model, resources: resources), AIHash.sha256(prepared.request.cachedBlock ?? ""))
+        return (Self.result(series, replies: replies, model: reply.model, resources: resources), AIHash.sha256(prepared.request.cachedBlock ?? ""))
     }
 
     /// `frames` gives each clip plan its frames when it is about to be sent (never the series' moments stage).
@@ -149,8 +150,8 @@ public actor ClipAutopilotService {
             if moments.isEmpty {
                 let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
                 progress?(.pickingMoments)
-                let reply = try await Self.send(prepared, lane: all[0], model: model, catalog: resources.catalog)
-                selection = [reply]
+                let (reply, replies) = try await sendMoments(prepared, lane: all[0], model: model, catalog: resources.catalog)
+                selection = replies
                 (moments, repairs) = ClipAutopilotValidator.moments(reply.object, context: prepared.context)
                 progress?(.picked(moments))
             }
@@ -178,7 +179,7 @@ public actor ClipAutopilotService {
     }
 
     struct Prepared: Sendable {
-        let request: LLMRequest
+        var request: LLMRequest
         let context: ClipAutopilotContext
         /// What it was prepared from, so the clip's frames can be added when they arrive.
         let input: ClipAutopilotRequest
@@ -213,23 +214,109 @@ public actor ClipAutopilotService {
     }
 
     /// One send through `lane`, after the model's context check (§12.8).
-    static func send(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog) async throws -> LLMResult {
-        let request = prepared.request
-        if lane.connector.id != .appleFoundation {
-            let policy = AITokenPolicy(catalog.document[ai: "policy"])
-            let context = try await catalog.resolvedContextTokens(connector: lane.connector, model: model)
-            // The frames count too: Anthropic's estimate per image, which only a connector that takes images is sent.
-            let images = await lane.connector.supportsImages() ? request.images.map { FrameSheet.imageTokens(width: $0.width, height: $0.height) }.reduce(0, +) : 0
-            let required = VoiceLabLLMChecks.requiredTokens(policy, text: request.system + (request.cachedBlock ?? "") + request.instruction,
-                schema: try request.schema.aiCompact(), maxOutputTokens: request.maxOutputTokens) + images
-            guard VoiceLabLLMChecks.contextFits(context: context, required: required, safetyFactor: policy.safetyFactor) else {
-                throw LLMError.contextTooLong
+    private struct OutlinePrompt: Decodable {
+        let promptVersion: Int
+        let schemaName: String
+        let maxOutputTokens: Int
+        let system: String
+        let instruction: String
+        let momentsPrefix: String
+        let momentsSuffix: String
+        let schema: JSONValue
+    }
+
+    private func sendMoments(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog) async throws -> (LLMResult, [LLMResult]) {
+        let context = prepared.context
+        let promptURL = shared.root.appendingPathComponent("prompts/clip-autopilot-outline.json")
+        let seconds = switch prepared.input.mode {
+        case .series(nil): prepared.input.transcript.durationSeconds
+        default: context.words[context.scope.upperBound].end - context.words[context.scope.lowerBound].start
+        }
+        let count = context.scope.lazy.filter(context.isListedWord).count
+        guard seconds > context.prompt.outlineSeconds || count > context.prompt.outlineWords,
+              let promptData = try? Data(contentsOf: promptURL),
+              let prompt = try? JSONDecoder().decode(OutlinePrompt.self, from: promptData),
+              prompt.promptVersion > 0, prompt.maxOutputTokens > 0,
+              CanonicalResponseParser.validateSchemaSubset(prompt.schema) else {
+            let reply = try await Self.send(prepared, lane: lane, model: model, catalog: catalog)
+            return (reply, [reply])
+        }
+
+        let block = try ClipAutopilotRequestBuilder.transcript(words: context.words, listed: context.scope.filter(context.isListed),
+            corrections: context.corrections, pauses: context.pauses.filter { !context.cutPauseIDs.contains($0.id) }, prompt: context.prompt)
+        let language = prepared.request.language ?? ""
+        let promptHash = AIHash.sha256(String(decoding: promptData, as: UTF8.self))
+        let key = AIHash.sha256("\(prompt.promptVersion)\n\(promptHash)\n\(language)\n\(block)")
+        let cache = (TestProcess.isRunning && ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"]?.isEmpty != false
+            ? TestProcess.logs.deletingLastPathComponent() : DataLocations().cache).appendingPathComponent("AutopilotOutlines", isDirectory: true)
+        let file = cache.appendingPathComponent(key + ".json")
+        var outline: JSONValue?
+        var replies: [LLMResult] = []
+        let rejected = Mutex<[LLMUsage]>([])
+        if let data = try? Data(contentsOf: file), let value = try? JSONDecoder().decode(JSONValue.self, from: data),
+           let cached = try? CanonicalResponseParser.validate(RawCompletion(object: value, model: model, stop: .complete), schema: prompt.schema) {
+            outline = cached.object
+        } else {
+            let cap = catalog.connector(lane.connector.id)[ai: "maxOutputTokensCap"].aiInt ?? prompt.maxOutputTokens
+            var first = prepared
+            first.request.system = prompt.system
+            first.request.cachedBlock = block
+            first.request.instruction = prompt.instruction
+            first.request.schemaName = prompt.schemaName
+            first.request.schema = prompt.schema
+            first.request.maxOutputTokens = min(prompt.maxOutputTokens, cap)
+            first.request.tag = "clip-autopilot-outline"
+            do {
+                let reply = try await Self.send(first, lane: lane, model: model, catalog: catalog, rejectedUsage: { usage in
+                    rejected.withLock { $0.append(usage) }
+                })
+                replies.append(reply)
+                outline = reply.object
+                try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+                try? JSONEncoder().encode(reply.object).write(to: file, options: .atomic)
+            } catch LLMError.invalidOutput, LLMError.truncated, LLMError.refused, LLMError.timeout, LLMError.rateLimited, LLMError.contextTooLong {
+                try Task.checkCancellation()
             }
         }
-        try Task.checkCancellation()
-        let reply = try await lane.runner.run(request, on: lane.connector, model: model)
-        try Task.checkCancellation()
-        return reply
+
+        var outlinedRequest: LLMRequest?
+        if let outline {
+            var request = prepared.request
+            let data = try outline.aiCompact().replacingOccurrences(of: "<", with: "\\u003C").replacingOccurrences(of: ">", with: "\\u003E")
+            request.instruction += "\n\n" + prompt.momentsPrefix + data + prompt.momentsSuffix
+            outlinedRequest = request
+        }
+        var reply = try await Self.send(prepared, lane: lane, model: model, catalog: catalog, withOutline: outlinedRequest)
+        reply.usage = Self.sumUsage(rejected.withLock { $0 } + [reply.usage].compactMap { $0 })
+        return (reply, replies + [reply])
+    }
+
+    static func send(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog, withOutline: LLMRequest? = nil,
+                     rejectedUsage: (@Sendable (LLMUsage) -> Void)? = nil) async throws -> LLMResult {
+        func text(_ request: LLMRequest) -> String { request.system + (request.cachedBlock ?? "") + request.instruction }
+        guard text(prepared.request).utf8.count <= 400_000 else { throw LLMError.contextTooLong }
+        let policy = AITokenPolicy(catalog.document[ai: "policy"])
+        let context = try await catalog.resolvedContextTokens(connector: lane.connector, model: model)
+        // The frames count too: Anthropic's estimate per image, which only a connector that takes images is sent.
+        let images = await lane.connector.supportsImages() ? prepared.request.images.map { FrameSheet.imageTokens(width: $0.width, height: $0.height) }.reduce(0, +) : 0
+        func fits(_ request: LLMRequest) throws -> Bool {
+            let required = VoiceLabLLMChecks.requiredTokens(policy, text: text(request), schema: try request.schema.aiCompact(),
+                maxOutputTokens: request.maxOutputTokens) + images
+            return VoiceLabLLMChecks.contextFits(context: context, required: required, safetyFactor: policy.safetyFactor)
+        }
+        func run(_ request: LLMRequest) async throws -> LLMResult {
+            try Task.checkCancellation()
+            let reply = try await lane.runner.run(request, on: lane.connector, model: model, rejectedUsage: rejectedUsage)
+            try Task.checkCancellation()
+            return reply
+        }
+        if let withOutline, text(withOutline).utf8.count <= 400_000, try fits(withOutline) {
+            do { return try await run(withOutline) }
+            catch LLMError.contextTooLong { try Task.checkCancellation() }
+        }
+        // The estimate only decides whether the outline rides along; Apple's on-device session checks its own context.
+        if lane.connector.id != .appleFoundation { guard try fits(prepared.request) else { throw LLMError.contextTooLong } }
+        return try await run(prepared.request)
     }
 
     /// The clip plans of `items`, each lane sending one at a time, in item order as lanes free up. A failed plan is nil and
@@ -350,13 +437,17 @@ public actor ClipAutopilotService {
         return try await send(prepared, lane: lane, model: model, catalog: catalog)
     }
 
-    static func result(_ series: ClipAutopilotSeries, replies: [LLMResult], model: String, resources: Resources) -> ClipAutopilotResult {
+    private static func sumUsage(_ usages: [LLMUsage]) -> LLMUsage? {
+        guard !usages.isEmpty else { return nil }
         func sum(_ part: (LLMUsage) -> Int?) -> Int? {
-            let values = replies.compactMap { $0.usage.flatMap(part) }
+            let values = usages.compactMap(part)
             return values.isEmpty ? nil : values.reduce(0, +)
         }
-        let reported = replies.contains { $0.usage != nil }
-        let usage = reported ? LLMUsage(input: sum(\.input), output: sum(\.output), cacheRead: sum(\.cacheRead), cacheWrite: sum(\.cacheWrite)) : nil
+        return LLMUsage(input: sum(\.input), output: sum(\.output), cacheRead: sum(\.cacheRead), cacheWrite: sum(\.cacheWrite))
+    }
+
+    static func result(_ series: ClipAutopilotSeries, replies: [LLMResult], model: String, resources: Resources) -> ClipAutopilotResult {
+        let usage = sumUsage(replies.compactMap(\.usage))
         return ClipAutopilotResult(series: series, model: model, usedFallback: replies.contains(where: \.usedFallback),
                                    droppedItems: replies.reduce(0) { $0 + $1.droppedItems }, usage: usage,
                                    promptVersion: resources.prompt.promptVersion, promptSHA256: resources.prompt.sha256)
