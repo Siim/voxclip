@@ -446,6 +446,7 @@ attribute VoxClip.Core.Domain.Editing.AgentPatch :: property BeforeMissing @ Sys
 attribute VoxClip.Core.Domain.Editing.AgentPatch :: property NextId @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentPatch :: property PreviousId @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property Check @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentTurn :: property CompletedAt @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property IsPending @ System.Text.Json.Serialization.JsonIgnoreAttribute()
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property Links @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property ProposedClips @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -1000,7 +1001,10 @@ literal "character_start_index"
 literal "character_start_times_seconds"
 literal "claude_ai"
 literal "completion_tokens"
+literal "content_block"
+literal "content_block_delta"
 literal "content_block_start"
+literal "content_block_stop"
 literal "content_filter"
 literal "content_type"
 literal "context_length_exceeded"
@@ -1149,8 +1153,8 @@ literal "subscription_required"
 literal "sync_mode"
 literal "tag_audio_events"
 literal "take_reason"
-literal "text_delta"
 literal "text_to_speech"
+literal "thinking_delta"
 literal "timestamps_granularity"
 literal "title_band"
 literal "transcription_id"
@@ -7014,8 +7018,8 @@ member VoxClip.Core.Domain.Editing.AgentTurn :: method internal IsIndividuallyKe
 member VoxClip.Core.Domain.Editing.AgentTurn :: method private .ctor(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method private get_EqualityContract()
-member VoxClip.Core.Domain.Editing.AgentTurn :: method public .ctor(string,VoxClip.Core.Domain.Editing.AgentTurnKind,System.DateTimeOffset,VoxClip.Core.Domain.Editing.AgentRequest,string,string,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentStep>,VoxClip.Core.Domain.Editing.AgentTurnState,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentOffer>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentEvent>,string,VoxClip.Core.Domain.Editing.AgentCheck,System.Nullable`1<bool>)
-member VoxClip.Core.Domain.Editing.AgentTurn :: method public Deconstruct(string&,VoxClip.Core.Domain.Editing.AgentTurnKind&,System.DateTimeOffset&,VoxClip.Core.Domain.Editing.AgentRequest&,string&,string&,string&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentStep>&,VoxClip.Core.Domain.Editing.AgentTurnState&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChange>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentOffer>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentEvent>&,string&,VoxClip.Core.Domain.Editing.AgentCheck&,System.Nullable`1<bool>&)
+member VoxClip.Core.Domain.Editing.AgentTurn :: method public .ctor(string,VoxClip.Core.Domain.Editing.AgentTurnKind,System.DateTimeOffset,VoxClip.Core.Domain.Editing.AgentRequest,string,string,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentStep>,VoxClip.Core.Domain.Editing.AgentTurnState,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentOffer>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentEvent>,string,VoxClip.Core.Domain.Editing.AgentCheck,System.Nullable`1<bool>,System.Nullable`1<System.DateTimeOffset>)
+member VoxClip.Core.Domain.Editing.AgentTurn :: method public Deconstruct(string&,VoxClip.Core.Domain.Editing.AgentTurnKind&,System.DateTimeOffset&,VoxClip.Core.Domain.Editing.AgentRequest&,string&,string&,string&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentStep>&,VoxClip.Core.Domain.Editing.AgentTurnState&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChange>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentOffer>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentEvent>&,string&,VoxClip.Core.Domain.Editing.AgentCheck&,System.Nullable`1<bool>&,System.Nullable`1<System.DateTimeOffset>&)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public Equals(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public GetHashCode()
@@ -7023,6 +7027,7 @@ member VoxClip.Core.Domain.Editing.AgentTurn :: method public IsIndividuallyKept
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public ToString()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_Changes()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_Check()
+member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_CompletedAt()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_Connector()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_CreatedAt()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_Events()
@@ -7043,6 +7048,7 @@ member VoxClip.Core.Domain.Editing.AgentTurn :: method public op_Equality(VoxCli
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public op_Inequality(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_Changes(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChange>)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_Check(VoxClip.Core.Domain.Editing.AgentCheck)
+member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_CompletedAt(System.Nullable`1<System.DateTimeOffset>)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_Connector(string)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_CreatedAt(System.DateTimeOffset)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_Events(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentEvent>)
@@ -19519,6 +19525,7 @@ member VoxClip.Core.Services.LLM.AgentChatActivity+Worker :: method public set_I
 member VoxClip.Core.Services.LLM.AgentChatActivity+Worker :: method public set_RetryAt(System.Nullable`1<System.DateTimeOffset>)
 member VoxClip.Core.Services.LLM.AgentChatActivity+Worker :: method public set_StartedAt(System.DateTimeOffset)
 member VoxClip.Core.Services.LLM.AgentChatActivity+Worker :: method public set_State(VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState)
+member VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState :: field public Applying
 member VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState :: field public Checking
 member VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState :: field public Done
 member VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState :: field public Failed
@@ -19635,6 +19642,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private BeginActivit
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ChangeList(System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Editing.AgentChange>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ClipTarget(System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private CompleteAsync(VoxClip.Core.Services.LLM.LlmRequest,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private CompleteWithRetriesAsync(VoxClip.Core.Services.LLM.LlmRequest,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private DigestAsync(System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private DrainAsync(System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ExecuteAsync(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Threading.CancellationToken)
@@ -19873,9 +19881,11 @@ member VoxClip.Core.Services.LLM.AgentChatWorkers :: field private gate
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: field private seriesId
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: field private workers
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: method private Capture()
+member VoxClip.Core.Services.LLM.AgentChatWorkers :: method private UpdateWorker(int,VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState,System.Nullable`1<System.DateTimeOffset>,System.Guid,System.DateTimeOffset)
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: method public .ctor()
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: method public Begin(System.Collections.Generic.IEnumerable`1<string>,System.Action`1<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatActivity+Worker>>)
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: method public Finish(System.Guid,System.Nullable`1<System.DateTimeOffset>)
+member VoxClip.Core.Services.LLM.AgentChatWorkers :: method public FinishApplying(int,bool,System.Guid,System.Nullable`1<System.DateTimeOffset>)
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: method public Report(VoxClip.Core.Services.LLM.ClipAutopilotProgress,System.Guid,System.Nullable`1<System.DateTimeOffset>)
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: method public get_Snapshot()
 member VoxClip.Core.Services.LLM.AgentOfferCatalog :: method internal Amount(string)
@@ -20180,11 +20190,14 @@ member VoxClip.Core.Services.LLM.CliLlmAdapter+Utf8KeyComparer :: method public 
 member VoxClip.Core.Services.LLM.CliSignIn :: field public ApiKey
 member VoxClip.Core.Services.LLM.CliSignIn :: field public Plan
 member VoxClip.Core.Services.LLM.CliSignIn :: field public value__
+member VoxClip.Core.Services.LLM.CliThoughtStream :: field private KeyPrefix
 member VoxClip.Core.Services.LLM.CliThoughtStream :: field private partial
-member VoxClip.Core.Services.LLM.CliThoughtStream :: field private structured
+member VoxClip.Core.Services.LLM.CliThoughtStream :: field private thinkingIndex
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method internal Consume(System.ReadOnlyMemory`1<byte>)
+member VoxClip.Core.Services.LLM.CliThoughtStream :: method private .cctor()
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method private Property(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method private Text(System.Text.Json.JsonElement,string)
+member VoxClip.Core.Services.LLM.CliThoughtStream :: method private VisibleThought(string)
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method public .ctor(VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.CliWorkspace :: field private onDiagnostic
 member VoxClip.Core.Services.LLM.CliWorkspace :: field private root
