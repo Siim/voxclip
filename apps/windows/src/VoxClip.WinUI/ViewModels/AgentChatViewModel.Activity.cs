@@ -15,6 +15,7 @@ internal sealed partial class AgentChatViewModel
 
     internal AgentWorkingHeader? WorkingHeader(DateTimeOffset time, bool reduceMotion)
     {
+        if (!chatVisible) return null;
         var snapshot = Activity;
         var parallel = snapshot.Workers.Any(worker => worker.EndedAt is null);
         if (!parallel && !IsRunning) return null;

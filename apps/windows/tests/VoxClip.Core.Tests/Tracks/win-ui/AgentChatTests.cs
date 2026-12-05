@@ -1618,6 +1618,10 @@ public sealed class AgentChatTests
             Assert.Null(header.Thought);
             Assert.True(header.Animates);
             Assert.False(chat.WorkingHeader(start.AddSeconds(7), reduceMotion: true)!.Animates);
+            chat.SetLayout(false, false, true);
+            Assert.Null(chat.WorkingHeader(start.AddSeconds(8), reduceMotion: false));
+            chat.SetLayout(true, false, true);
+            Assert.Equal("Working · 0:09", chat.WorkingHeader(start.AddSeconds(9), reduceMotion: false)?.Title);
             Assert.Equal("propose_timeline", Assert.Single(chat.Activity.FinishedSteps).Step.LabelKey);
         }
         finally { release.TrySetResult(); }
