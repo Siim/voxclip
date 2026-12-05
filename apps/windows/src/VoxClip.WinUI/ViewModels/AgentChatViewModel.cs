@@ -15,12 +15,13 @@ internal sealed record AgentChatOfferRow(AgentOffer Offer, string Label, string?
     internal string? TopUpLabel => TopUpUSD is { } amount ? $"Continue · ${amount.ToString("0.00", CultureInfo.InvariantCulture)}" : null;
 }
 internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collapsed, IReadOnlyList<AgentStep> VisibleSteps,
-    IReadOnlyList<AgentStep> FoldedSteps, string? FoldedStepsLabel, IReadOnlyList<AgentChatOfferRow> Offers,
+    IReadOnlyList<AgentStep> FoldedSteps, string? FoldedStepsLabel, string? FoldedStepsSpokenLabel, IReadOnlyList<AgentChatOfferRow> Offers,
     string? EditReason, string? PlaybackReason, bool ShowBulkActions, IReadOnlyList<AgentChatViewModel.ReviewUndo> UndoActions,
     IReadOnlyList<string?> HandUndoReasons, IReadOnlyList<AgentChatClipCard> ClipCards)
 {
     internal bool SameCard(AgentChatTurnRow other) => Turn == other.Turn && Number == other.Number && Collapsed == other.Collapsed &&
-        FoldedStepsLabel == other.FoldedStepsLabel && VisibleSteps.SequenceEqual(other.VisibleSteps) && FoldedSteps.SequenceEqual(other.FoldedSteps) &&
+        FoldedStepsLabel == other.FoldedStepsLabel && FoldedStepsSpokenLabel == other.FoldedStepsSpokenLabel &&
+        VisibleSteps.SequenceEqual(other.VisibleSteps) && FoldedSteps.SequenceEqual(other.FoldedSteps) &&
         Offers.SequenceEqual(other.Offers) && EditReason == other.EditReason && PlaybackReason == other.PlaybackReason &&
         ShowBulkActions == other.ShowBulkActions && HandUndoReasons.SequenceEqual(other.HandUndoReasons) && UndoActions.Count == other.UndoActions.Count &&
         UndoActions.Zip(other.UndoActions).All(pair => pair.First.Matches(pair.Second)) &&
@@ -225,9 +226,12 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private AgentChatTurnRow Present(AgentTurn turn, int index, int count, bool showBulkActions, AgentChatTurnRow? sameProjectRow)
     {
         var displaySteps = Compact && steps == AgentChatSteps.Show ? AgentChatSteps.HideSuccessful : steps;
-        var visible = displaySteps == AgentChatSteps.Show ? turn.Steps : turn.Steps.Where(step => !step.Ok).ToArray();
-        var folded = displaySteps == AgentChatSteps.HideSuccessful ? turn.Steps.Where(step => step.Ok).ToArray() : [];
-        var label = folded.Length == 0 ? null : $"{folded.Length} {(folded.Length == 1 ? "step" : "steps")} · {folded.Sum(step => (long)step.Ms) / 1000d:0.#} s";
+        var finished = turn.Id == Activity.TurnId && Activity.State is Status.Finished;
+        var visible = displaySteps == AgentChatSteps.Show ? turn.Steps : turn.Steps.Where(step => !step.Ok && (displaySteps == AgentChatSteps.Hide || !finished)).ToArray();
+        var folded = displaySteps == AgentChatSteps.HideSuccessful ? turn.Steps.Where(step => finished || step.Ok).ToArray() : [];
+        var elapsed = finished ? Seconds(ElapsedTime()) : folded.Sum(step => (long)step.Ms) / 1000;
+        var label = folded.Length == 0 ? null : StepSummary(folded.Length, elapsed);
+        var spoken = folded.Length == 0 ? null : $"{StepCount(folded.Length)}, {SpokenTime(elapsed)}";
         var clipCards = ClipCardsFor(turn);
         var collapsed = index < count - 1 && !turn.IsPending && clipCards.Length == 0 && turn.Steps.All(step => step.Ok) && turn.Offers.All(offer => offer.State != AgentOfferState.Offered);
         var edit = EditReason;
@@ -235,7 +239,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             [UndoAction(turn.Id), .. turn.Changes.Select(change => change.State == AgentChangeState.Undone ? new ReviewUndo("Redo", edit) : UndoAction(turn.Id, change.Id))];
         var handUndo = sameProjectRow is not null && sameProjectRow.EditReason == edit ? sameProjectRow.HandUndoReasons :
             turn.Events.Select((item, eventIndex) => item.Kind == AgentEventKind.Hand ? HandUndoReason(turn.Id, eventIndex, item) : null).ToArray();
-        return new(turn, index + 1, collapsed, visible, folded, label, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards);
+        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards);
     }
 
     private AgentChatOfferRow PresentOffer(AgentOffer offer)

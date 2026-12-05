@@ -116,7 +116,6 @@ public sealed partial class AgentChatView
         RefreshDraftActions();
         StopButton.Visibility = model.IsRunning ? Visibility.Visible : Visibility.Collapsed;
         SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", "Stop at the next safe point");
-        SetLine(ProgressLine, model.ProgressLine);
         SetLine(CapLine, model.CapLine);
         SetLine(OptionReason, model.OptionReason);
         SetAvailable(ModeButton, model.OptionReason);

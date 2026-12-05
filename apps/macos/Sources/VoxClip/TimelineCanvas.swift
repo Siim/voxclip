@@ -113,6 +113,7 @@ struct TimelineContent: Equatable {
     var items: [TimelineItemDisplay] = []
     var musicGraphics = TimelineMusicGraphics()
     var clips: [TimelineOverviewClip] = []
+    var workingClipIDs: Set<String> = []
     var story: StoryTimelineLayout?
     var partMarkers: [StoryTimelineLayout.Marker] = []
     var recordingRegions: [ProjectClock.Region] = []
@@ -354,6 +355,7 @@ struct TimelineContent: Equatable {
         next.selection = model.timelineSelection(on: axis)
         next.changes = model.timelinePendingChanges(on: axis)
         next.clips = model.timelineOverviewClips
+        next.workingClipIDs = model.agentChat.activeWorkerClipIDs
         next.pieces = model.timelinePieces
         next.story = model.storyTimeline
         next.partMarkers = next.story?.markers(on: axis, pieces: next.pieces) ?? []
@@ -488,7 +490,8 @@ struct TimelineContent: Equatable {
         overview.state = TimelineOverviewLane.State(clips: content.clips, takeLength: content.takeLength,
                                                     sourceRange: overviewRange, window: windowLower...max(windowLower, windowUpper),
                                                     takeLabel: durationLabel(overviewRange.upperBound - overviewRange.lowerBound),
-                                                    recordings: content.recordingRegions, parts: content.story?.parts ?? [], rate: content.recordingRate)
+                                                    recordings: content.recordingRegions, parts: content.story?.parts ?? [], rate: content.recordingRate,
+                                                    workingClipIDs: content.workingClipIDs)
         ruler.state = TimelineRulerLane.State(viewport: viewport, inOut: shownInOut, selection: content.selection, changes: content.changes,
                                              trimHint: interaction.trimHint, partMarkers: content.partMarkers, storySource: content.axis == .source ? content.story : nil,
                                              recordings: content.recordingRegions, recordingGaps: content.recordingGaps, recordingRate: content.recordingRate,
@@ -942,16 +945,21 @@ struct TimelineOverviewLabel: Equatable {
         var recordings: [ProjectClock.Region] = []
         var parts: [StoryTimelineLayout.Part] = []
         var rate = 48_000.0
+        var workingClipIDs: Set<String> = []
     }
     var state = State() {
         didSet {
             guard state != oldValue else { return }
             if state.clips != oldValue.clips { rows = TimelineOverview.rows(for: state.clips.map(\.source)) }
+            if state.workingClipIDs != oldValue.workingClipIDs || !state.workingClipIDs.isEmpty &&
+                (state.clips != oldValue.clips || state.sourceRange != oldValue.sourceRange) { needsLayout = true }
             invalidate()
         }
     }
     /// Each clip's row: overlapping clips and proposals stack.
     private var rows: [Int] = []
+    private let workerShimmer = CAGradientLayer()
+    var reduceWorkerMotion = false { didSet { if reduceWorkerMotion != oldValue { needsLayout = true } } }
     static let labelFont = VCType.mini.nsMono()
 
     private var laneWidth: CGFloat { max(1, bounds.width - headerWidth - TimelineMetrics.trailing) }
@@ -965,7 +973,64 @@ struct TimelineOverviewLabel: Equatable {
     override func setFrameSize(_ newSize: NSSize) {
         let changed = newSize.width != frame.width
         super.setFrameSize(newSize)
-        if changed { invalidate() }
+        if changed { invalidate(); needsLayout = true }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { workerShimmer.removeAllAnimations() }
+        else { needsLayout = true }
+    }
+
+    override func layout() {
+        super.layout()
+        let marks = state.clips.enumerated().compactMap { index, clip -> CGRect? in
+            guard state.workingClipIDs.contains(clip.id) else { return nil }
+            let left = max(headerWidth, x(clip.source.lowerBound))
+            let right = min(headerWidth + laneWidth, x(clip.source.upperBound))
+            guard right > left else { return nil }
+            let band = band(index)
+            return CGRect(x: left, y: band.y, width: right - left, height: band.height)
+        }
+        guard let first = marks.first else {
+            workerShimmer.removeAllAnimations()
+            workerShimmer.removeFromSuperlayer()
+            return
+        }
+        let extent = marks.reduce(first) { $0.union($1) }
+        let path = CGMutablePath()
+        for mark in marks {
+            path.addRoundedRect(in: mark.offsetBy(dx: -extent.minX, dy: -extent.minY), cornerWidth: 1.5, cornerHeight: 1.5)
+        }
+        let mask = CAShapeLayer()
+        mask.path = path
+        let tint = DesignValues.nsColor("clip.label")
+        let faint = tint.withAlphaComponent(0.28).cgColor
+        let bright = tint.withAlphaComponent(0.8).cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        workerShimmer.frame = extent
+        workerShimmer.mask = mask
+        workerShimmer.startPoint = CGPoint(x: 0, y: 0.5)
+        workerShimmer.endPoint = CGPoint(x: 1, y: 0.5)
+        if workerShimmer.superlayer == nil { layer?.addSublayer(workerShimmer) }
+        if reduceWorkerMotion || window == nil {
+            workerShimmer.removeAllAnimations()
+            workerShimmer.colors = [bright, bright]
+            workerShimmer.locations = nil
+        } else {
+            workerShimmer.colors = [faint, bright, faint]
+            workerShimmer.locations = [0, 0, 0.15]
+            if workerShimmer.animation(forKey: "workerShimmer") == nil {
+                let sweep = CABasicAnimation(keyPath: "locations")
+                sweep.fromValue = [0.0, 0.0, 0.15]
+                sweep.toValue = [0.85, 1.0, 1.0]
+                sweep.duration = 1.7
+                sweep.repeatCount = .infinity
+                workerShimmer.add(sweep, forKey: "workerShimmer")
+            }
+        }
+        CATransaction.commit()
     }
 
     /// The bands blocks sit in: one 10 pt band, or two 8 pt bands once clips overlap.

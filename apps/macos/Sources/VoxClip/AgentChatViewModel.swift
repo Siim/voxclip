@@ -71,21 +71,20 @@ import VoxClipCore
     var foldedActivitySummary: String? {
         let steps = activity.finishedSteps
         guard !steps.isEmpty else { return nil }
-        let seconds = Int(steps.reduce(0) { $0 + max(0, $1.endedAt.timeIntervalSince($1.step.startedAt)) })
-        return "\(steps.count) \(steps.count == 1 ? "step" : "steps") · \(seconds / 60):\(String(format: "%02d", seconds % 60))"
-    }
-
-    var progressLine: String? {
-        if let currentStepLabel { return currentStepLabel }
-        if case .running(let progress, _) = status, !progress.isEmpty { return "Working · \(progress)" }
-        return nil
+        return Self.stepSummary(steps.count, seconds: Int(elapsedTime()))
     }
 
     func workerLabel(_ worker: AgentChatActivity.Worker) -> String { "Clip \(worker.clipNumber)" }
 
     func updateWorkerActivity(_ workers: [AgentChatActivity.Worker]) {
+        let previous = workerActivity
         workerActivity = workers
         refreshActivity()
+        for worker in workers {
+            let row = workerRow(worker, at: worker.startedAt)
+            if let old = previous.first(where: { $0.id == worker.id }), workerRow(old, at: old.startedAt).announcement == row.announcement { continue }
+            editor.announce(row.announcement, priority: .low)
+        }
     }
 
     private func refreshActivity() {

@@ -18,6 +18,7 @@ import VoxClipCore
                             }.font(.callout).padding(.leading, 12)
                         }
                     }
+                    AgentWorkingActivity(chat: chat)
                     if case .question(let question) = chat.status { questionView(question) }
                     if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
                 }
@@ -56,6 +57,44 @@ import VoxClipCore
             ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
                 ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.disabledReason) {
                     Task { await chat.send(answer) }
+                }
+            }
+        }
+    }
+}
+
+@MainActor private struct AgentWorkingActivity: View {
+    let chat: AgentChatViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if chat.showsWorkingActivity {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                if let header = chat.workingHeader(at: context.date, reduceMotion: reduceMotion) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label {
+                            Text(header.title).monospacedDigit()
+                        } icon: {
+                            Image(systemName: "sparkle")
+                                .symbolEffect(.pulse, options: .repeating, isActive: header.animates)
+                        }
+                        .font(.callout.weight(.semibold))
+                        .accessibilityLabel(header.spokenLabel)
+                        if let step = header.step { Text(step).font(.callout) }
+                        if let thought = header.thought { Text(thought).font(.caption).foregroundStyle(.secondary) }
+                        if let count = header.agentCount { Text(count).font(.caption).foregroundStyle(.secondary) }
+                        ForEach(header.workers) { worker in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(worker.label).fontWeight(.semibold)
+                                Text(worker.state).foregroundStyle(.secondary)
+                                Spacer(minLength: 4)
+                                Text(worker.elapsed).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(worker.spokenLabel)
+                        }
+                    }
                 }
             }
         }
@@ -115,17 +154,16 @@ import VoxClipCore
     }
 
     private var steps: some View {
-        let successful = turn.steps.filter(\.ok)
+        let presentation = chat.stepPresentation(for: turn, compact: shell.compactChat)
         return VStack(alignment: .leading, spacing: 4) {
-            if chat.steps == .show && !shell.compactChat {
-                ForEach(Array(successful.enumerated()), id: \.offset) { _, step in stepLine(step) }
-            } else if (chat.steps == .hideSuccessful || shell.compactChat), !successful.isEmpty {
-                let seconds = turn.steps.reduce(0) { $0 + $1.ms } / 1000
-                DisclosureGroup("\(successful.count) \(successful.count == 1 ? "step" : "steps") · \(seconds) s") {
-                    ForEach(Array(successful.enumerated()), id: \.offset) { _, step in stepLine(step) }
+            if let label = presentation.foldedLabel {
+                DisclosureGroup {
+                    ForEach(Array(presentation.folded.enumerated()), id: \.offset) { _, step in stepLine(step) }
+                } label: {
+                    Text(label).monospacedDigit().accessibilityLabel(presentation.spokenLabel ?? label)
                 }.font(.caption).foregroundStyle(.secondary).padding(.leading, 12)
             }
-            ForEach(Array(turn.steps.filter { !$0.ok }.enumerated()), id: \.offset) { _, step in stepLine(step) }
+            ForEach(Array(presentation.visible.enumerated()), id: \.offset) { _, step in stepLine(step) }
         }
     }
 

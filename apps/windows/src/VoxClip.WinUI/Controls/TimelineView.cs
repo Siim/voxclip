@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using VoxClip.App.ViewModels;
@@ -112,6 +113,10 @@ public sealed partial class TimelineView : UserControl
     private readonly Rectangle overviewWindow = new() { Height = 20, StrokeThickness = 1 };
     private readonly Rectangle overviewHead = new() { Width = 1.5, Height = 20 };
     private readonly Microsoft.UI.Xaml.Shapes.Path overviewClips = new();
+    private readonly Microsoft.UI.Xaml.Shapes.Path overviewWorking = new() { IsHitTestVisible = false };
+    private IReadOnlySet<string> workingClips = new HashSet<string>();
+    private Storyboard? workerShimmer;
+    private Windows.UI.Color? workerShimmerColor;
     private readonly Microsoft.UI.Xaml.Shapes.Path overviewActive = new();
     private readonly Microsoft.UI.Xaml.Shapes.Path overviewSuggestions = new() { StrokeThickness = 1, StrokeDashArray = [3, 2] };
     private readonly Microsoft.UI.Xaml.Shapes.Path rulerTicks = new() { StrokeThickness = 1 };
@@ -313,6 +318,7 @@ public sealed partial class TimelineView : UserControl
         captions.Children.Insert(0, cueBackgrounds); captions.Children.Add(cueCuts);
         canvas.Children.Insert(0, laneDrawing);
         canvas.Children.Add(captions); canvas.Children.Add(overviewClips); canvas.Children.Add(overviewActive); canvas.Children.Add(overviewSuggestions);
+        canvas.Children.Add(overviewWorking);
         canvas.Children.Add(storyOverview);
         canvas.Children.Add(overviewWindow); canvas.Children.Add(overviewHead);
         canvas.Children.Add(rulerTicks); canvas.Children.Add(rulerLabels); canvas.Children.Add(trimBrackets); canvas.Children.Add(selectionBar); canvas.Children.Add(scrollThumb);
@@ -379,7 +385,7 @@ public sealed partial class TimelineView : UserControl
             if (fraction >= 1) { animation.Stop(); Draw(); }
         };
         Loaded += (_, _) => { if (!disposed) { Ui.EffectsChanged -= EffectsChanged; Ui.EffectsChanged += EffectsChanged; Draw(); } };
-        Unloaded += (_, _) => { animation.Stop(); CancelTrim(); EndTimelineCapture(); ResetItemAudio(); ClearFilmstrip(); Ui.EffectsChanged -= EffectsChanged; };
+        Unloaded += (_, _) => { animation.Stop(); StopWorkerShimmer(); CancelTrim(); EndTimelineCapture(); ResetItemAudio(); ClearFilmstrip(); Ui.EffectsChanged -= EffectsChanged; };
         ApplyBrushes();
     }
 
@@ -513,7 +519,7 @@ public sealed partial class TimelineView : UserControl
         model?.CancelShowCutsSeek();
         model = null; plan = null; envelope = null; captionPages = []; captionCues = []; captionSnapshot = null; storyRendering = null; story = null;
         scene.Tiles.Clear(); geometryCache.Clear(); attachedSource = null;
-        animation.Stop(); Ui.EffectsChanged -= EffectsChanged;
+        animation.Stop(); StopWorkerShimmer(); Ui.EffectsChanged -= EffectsChanged;
     }
     private void Changed(object? sender, EventArgs args)
     {
@@ -989,11 +995,19 @@ public sealed partial class TimelineView : UserControl
         }
     }
 
+    internal void SetWorkingClips(IReadOnlySet<string> clips)
+    {
+        if (workingClips.SetEquals(clips)) return;
+        workingClips = clips;
+        Draw();
+    }
+
     private void DrawOverview(double width)
     {
         if (model is null) return;
         var duration = Math.Max(.001, AxisDuration);
         var all = new List<TimelineMark>(); var active = new List<TimelineMark>(); var suggested = new List<TimelineMark>();
+        var working = new List<TimelineMark>();
         double[] rowEnds = [0, 0];
         var badgeIndex = 0;
         Array.Clear(overviewBadgeVisible);
@@ -1009,6 +1023,7 @@ public sealed partial class TimelineView : UserControl
             rowEnds[row] = Math.Max(rowEnds[row], right);
             var mark = new TimelineMark(left, 3 + row * 9, right - left, 8);
             (clip.IsSuggested ? suggested : clip.Id == model.State?.ActiveClipId ? active : all).Add(mark);
+            if (workingClips.Contains(clip.Id)) working.Add(mark);
             if (right - left < 18 || badgeIndex >= TimelineRetainedPool<object>.Badges) continue;
             var badge = (Grid)retained.Nodes[TimelineRetainedPool<object>.Layers + badgeIndex];
             ((Rectangle)badge.Children[0]).Fill = null;
@@ -1021,9 +1036,47 @@ public sealed partial class TimelineView : UserControl
         overviewClips.Data = Geometry(all, false); overviewActive.Data = Geometry(active, false); overviewSuggestions.Data = Geometry(suggested, false);
         overviewClips.Fill = overviewActive.Fill = overviewSuggestions.Stroke = Brush("VcTimelineClipBracketBrush");
         overviewClips.Opacity = .24; overviewActive.Opacity = .42;
+        overviewWorking.Data = Geometry(working, false);
+        UpdateWorkerShimmer(working.Count > 0);
         overviewWindow.Stroke = Brush("VcTextSecondaryBrush"); Canvas.SetTop(overviewWindow, 2);
         overviewHead.Fill = Brush("VcTintDefaultBrush"); Canvas.SetTop(overviewHead, 2);
         overview.Refresh();
+    }
+
+    private void UpdateWorkerShimmer(bool visible)
+    {
+        if (!visible || !IsLoaded || !Ui.AnimationsEnabled || Brush("VcTimelineClipBracketBrush") is not SolidColorBrush tint)
+        {
+            StopWorkerShimmer();
+            overviewWorking.Fill = visible ? Brush("VcTimelineClipBracketBrush") : null;
+            overviewWorking.Opacity = .72;
+            return;
+        }
+        if (workerShimmer is not null && workerShimmerColor == tint.Color) return;
+        StopWorkerShimmer();
+        workerShimmerColor = tint.Color;
+        var shaded = tint.Color;
+        shaded.A = (byte)(shaded.A * .30);
+        var offset = new TranslateTransform();
+        var sweep = new LinearGradientBrush { StartPoint = new(0, .5), EndPoint = new(1, .5), RelativeTransform = offset };
+        sweep.GradientStops.Add(new Microsoft.UI.Xaml.Media.GradientStop { Color = shaded, Offset = .25 });
+        sweep.GradientStops.Add(new Microsoft.UI.Xaml.Media.GradientStop { Color = tint.Color, Offset = .5 });
+        sweep.GradientStops.Add(new Microsoft.UI.Xaml.Media.GradientStop { Color = shaded, Offset = .75 });
+        overviewWorking.Fill = sweep;
+        overviewWorking.Opacity = .82;
+        var move = new DoubleAnimation { From = -1, To = 1, Duration = new Duration(TimeSpan.FromSeconds(1.7)),
+            EnableDependentAnimation = true, RepeatBehavior = RepeatBehavior.Forever };
+        Storyboard.SetTarget(move, offset);
+        Storyboard.SetTargetProperty(move, "X");
+        workerShimmer = new Storyboard();
+        workerShimmer.Children.Add(move);
+        workerShimmer.Begin();
+    }
+
+    private void StopWorkerShimmer()
+    {
+        workerShimmer?.Stop();
+        workerShimmer = null;
     }
     private void DrawStory(double width)
     {
