@@ -818,7 +818,6 @@ literal "--fallback-model"
 literal "--ignore-rules"
 literal "--ignore-user-config"
 literal "--image"
-literal "--include-partial-messages"
 literal "--input-format"
 literal "--json"
 literal "--json-schema"
@@ -1001,10 +1000,6 @@ literal "character_start_index"
 literal "character_start_times_seconds"
 literal "claude_ai"
 literal "completion_tokens"
-literal "content_block"
-literal "content_block_delta"
-literal "content_block_start"
-literal "content_block_stop"
 literal "content_filter"
 literal "content_type"
 literal "context_length_exceeded"
@@ -1145,7 +1140,6 @@ literal "start_line"
 literal "start_time_seconds"
 literal "stop_details"
 literal "stop_reason"
-literal "stream_event"
 literal "structured_output"
 literal "structured_outputs"
 literal "style_length"
@@ -1154,7 +1148,6 @@ literal "sync_mode"
 literal "tag_audio_events"
 literal "take_reason"
 literal "text_to_speech"
-literal "thinking_delta"
 literal "timestamps_granularity"
 literal "title_band"
 literal "transcription_id"
@@ -20191,8 +20184,6 @@ member VoxClip.Core.Services.LLM.CliSignIn :: field public ApiKey
 member VoxClip.Core.Services.LLM.CliSignIn :: field public Plan
 member VoxClip.Core.Services.LLM.CliSignIn :: field public value__
 member VoxClip.Core.Services.LLM.CliThoughtStream :: field private KeyPrefix
-member VoxClip.Core.Services.LLM.CliThoughtStream :: field private partial
-member VoxClip.Core.Services.LLM.CliThoughtStream :: field private thinkingIndex
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method internal Consume(System.ReadOnlyMemory`1<byte>)
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method private .cctor()
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method private Property(System.Text.Json.JsonElement,string)

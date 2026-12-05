@@ -4144,6 +4144,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private steps
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private stopRequested
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private transcribing
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private workerActivity
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private workerActivityTurnId
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Func`3<VoxClip.Core.Domain.Shared.Project,string,bool>,System.Func`1<string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentOffer,string>,System.Func`3<VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`1<int>,System.Func`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Transcription>,System.Func`1<VoxClip.App.ViewModels.MakeItBudget>,System.Func`1<string>,System.Func`2<System.Decimal,bool>,System.Func`2<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AskAboutClip(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Attach(VoxClip.Core.Domain.Editing.AgentContext)
@@ -5737,7 +5738,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private EffectLabel(Syst
 member VoxClip.App.ViewModels.EditorViewModel :: method private Element(System.Text.Json.Nodes.JsonObject)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ExistingRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Fail(VoxClip.App.ViewModels.MakeItRun,string)
-member VoxClip.App.ViewModels.EditorViewModel :: method private FinalizeRetainedSeries(VoxClip.App.ViewModels.MakeItRun[],System.Collections.Generic.IReadOnlyDictionary`2<int,VoxClip.App.ViewModels.MakeItDeferredLook>,VoxClip.App.ViewModels.MakeItSeriesLookHistory,VoxClip.Core.Domain.Clips.ClipLookLibrary)
+member VoxClip.App.ViewModels.EditorViewModel :: method private FinalizeRetainedSeries(VoxClip.App.ViewModels.MakeItRun[],System.Collections.Generic.IReadOnlyDictionary`2<int,VoxClip.App.ViewModels.MakeItDeferredLook>,VoxClip.App.ViewModels.MakeItSeriesLookHistory,VoxClip.Core.Domain.Clips.ClipLookLibrary,System.Guid)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FindTrimTarget(VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FinishAsync(VoxClip.App.ViewModels.MakeItRun,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItServices,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FinishClaudeModeAsync()
