@@ -7,7 +7,7 @@ import VoxClipTestSupport
     @Test func stepLabelsCoverExactlyTheChatTools() throws {
         let labels = try FixtureLoader.decode([String: String].self, at: "fixtures/agent-activity/step-labels.json")
         let tools = try HarnessTool.agentDefinitions(shared: SharedResources.locate())
-        #expect(Set(labels.keys) == Set(tools.compactMap { $0[ai: "name"].aiString }))
+        #expect(Set(labels.keys) == Set(tools.compactMap { $0[ai: "name"].aiString }).union(["connector"]))
         #expect(labels.values.allSatisfy { !$0.isEmpty })
         #expect(labels["read_transcript"] == "Reading the transcript")
         #expect(labels["find_music"] == "Looking for music")

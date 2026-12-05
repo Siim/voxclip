@@ -313,6 +313,14 @@ public sealed partial class AgentChatSession
 
     private async Task<RawCompletion> CompleteAsync(LlmRequest request, CancellationToken ct)
     {
+        activeStep = new(0, null, "connector", null, now());
+        OnChange?.Invoke();
+        try { return await CompleteWithRetriesAsync(request, ct); }
+        finally { activeStep = null; OnChange?.Invoke(); }
+    }
+
+    private async Task<RawCompletion> CompleteWithRetriesAsync(LlmRequest request, CancellationToken ct)
+    {
         foreach (var seconds in new[] { 2, 8, 30 })
         {
             try { return await SendWithThoughtsAsync(request, ct); }

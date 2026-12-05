@@ -416,6 +416,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         let sending = Task { await chat.send("Check this cut") }
         for await _ in entered { break }
         #expect(chat.workingHeader(at: .now, reduceMotion: true)?.thought == "Checking the opening sentence")
+        #expect(chat.workingHeader(at: .now, reduceMotion: true)?.step == "Waiting for the agent")
         release.yield(())
         await sending.value
         #expect(chat.activity.thoughtSummary.isEmpty)

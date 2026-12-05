@@ -288,6 +288,9 @@ import Foundation
     }
 
     private func complete(_ request: LLMRequest) async throws -> RawCompletion {
+        activeStep = .init(ordinal: 0, kind: nil, labelKey: "connector", targetClipID: nil, startedAt: now())
+        onChange?()
+        defer { activeStep = nil; onChange?() }
         let retries = [2, 8, 30]
         for seconds in retries {
             do { return try await sendWithThoughts(request) }

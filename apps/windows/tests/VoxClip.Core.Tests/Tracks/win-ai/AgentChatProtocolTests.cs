@@ -14,7 +14,7 @@ public sealed class AgentChatProtocolTests
         var path = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-activity", "step-labels.json");
         var labels = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path))!;
         var tools = HarnessToolDefinition.AgentDefinitions(FixtureLoader.SharedRoot);
-        Assert.Equal(tools.Select(tool => tool!["name"]!.GetValue<string>()).Order(), labels.Keys.Order());
+        Assert.Equal(tools.Select(tool => tool!["name"]!.GetValue<string>()).Append("connector").Order(), labels.Keys.Order());
         Assert.All(labels.Values, label => Assert.False(string.IsNullOrEmpty(label)));
         Assert.Equal("Reading the transcript", labels["read_transcript"]);
         Assert.Equal("Looking for music", labels["find_music"]);

@@ -1632,7 +1632,7 @@ public sealed class AgentChatTests
         Assert.Equal("2 steps · 0:00", chat.FoldedActivitySummary);
         Assert.Null(chat.WorkingHeader(start, reduceMotion: false));
         Assert.Equal(chat.FoldedActivitySummary, Assert.Single(chat.Turns).FoldedStepsLabel);
-        Assert.Equal(new[] { "Proposing the edit", "Reading the transcript" }, announced.Select(line => line.Text));
+        Assert.Equal(new[] { "Waiting for the agent", "Proposing the edit", "Waiting for the agent", "Reading the transcript" }, announced.Select(line => line.Text));
         Assert.All(announced, line => Assert.True(line.Queue));
         var firstTurn = Assert.Single(chat.Turns);
         await chat.SendAsync("Look again", ct: ct);
@@ -1684,6 +1684,7 @@ public sealed class AgentChatTests
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.Equal("Checking the opening sentence", chat.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: true)?.Thought);
+            Assert.Equal("Waiting for the agent", chat.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: true)?.Step);
         }
         finally { release.TrySetResult(); }
         await sending;

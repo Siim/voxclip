@@ -1,4 +1,5 @@
 {
+  "connector": "Waiting for the agent",
   "read_transcript": "Reading the transcript",
   "read_clips": "Reading the clips",
   "read_takes": "Reading the takes",

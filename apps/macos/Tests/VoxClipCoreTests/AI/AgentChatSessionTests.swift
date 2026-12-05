@@ -388,7 +388,7 @@ import VoxClipTestSupport
         let session = try session(connector, budget: 2)
         var toolSteps: [Int] = []
         session.onChange = {
-            if let step = session.activity.activeStep, toolSteps.last != step.ordinal {
+            if let step = session.activity.activeStep, step.ordinal > 0, toolSteps.last != step.ordinal {
                 toolSteps.append(step.ordinal)
             }
         }
