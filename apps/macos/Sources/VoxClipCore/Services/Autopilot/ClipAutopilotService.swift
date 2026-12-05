@@ -222,6 +222,7 @@ public actor ClipAutopilotService {
         let system: String
         let instruction: String
         let momentsPrefix: String
+        let momentsSuffix: String
         let schema: JSONValue
     }
 
@@ -277,7 +278,8 @@ public actor ClipAutopilotService {
         var outlinedRequest: LLMRequest?
         if let outline {
             var request = prepared.request
-            request.instruction += "\n\n" + prompt.momentsPrefix + "\n" + (try outline.aiCompact())
+            let data = try outline.aiCompact().replacingOccurrences(of: "<", with: "\\u003C").replacingOccurrences(of: ">", with: "\\u003E")
+            request.instruction += "\n\n" + prompt.momentsPrefix + data + prompt.momentsSuffix
             outlinedRequest = request
         }
         let reply = try await Self.send(prepared, lane: lane, model: model, catalog: catalog, withOutline: outlinedRequest)

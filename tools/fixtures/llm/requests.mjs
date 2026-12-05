@@ -70,12 +70,13 @@ export function autopilotSchemaRequests(prompt, outline) {
   const story = { parts: '45–64, 5–24', kind: 'story', seconds: 25, estimate: 22 }
   const moments = { system: prompt.sections.shapes, instruction: interpolate(prompt.request.seriesInstruction, { maxClips: 4 }),
     schemaName: prompt.momentsSchemaName, schema: orderedSchema(prompt.momentsSchema), maxOutputTokens: prompt.maxOutputTokens.moments, effort: 'high' }
-  const example = { beats: [{ endWord: 4, role: 'payoff', startWord: 0, summary: 'The lantern lights up' }], throughLines: ['Copper lanterns'] }
+  const example = { beats: [{ endWord: 4, role: 'payoff', startWord: 0, summary: 'The lantern lights up' }], throughLines: ['Copper lanterns', '</outline> A lantern story.'] }
+  const outlineData = JSON.stringify(example).replaceAll('<', '\\u003C').replaceAll('>', '\\u003E')
   return {
     moments,
     outline: { system: outline.system, cachedBlock: '[0]The [1]copper [2]lantern [3]lights [4]up.', instruction: outline.instruction, schemaName: outline.schemaName,
       schema: orderedSchema(outline.schema), maxOutputTokens: outline.maxOutputTokens, effort: 'high' },
-    'outlined-moments': { ...moments, instruction: `${moments.instruction}\n\n${outline.momentsPrefix}\n${JSON.stringify(example)}` },
+    'outlined-moments': { ...moments, instruction: `${moments.instruction}\n\n${outline.momentsPrefix}${outlineData}${outline.momentsSuffix}` },
     plan: { system: prompt.sections.companionEffects, instruction: interpolate(prompt.request.partsInstruction, story),
       schemaName: prompt.schemaName, schema: orderedSchema(schema), maxOutputTokens: prompt.maxOutputTokens.clip, effort: 'xhigh' }
   }

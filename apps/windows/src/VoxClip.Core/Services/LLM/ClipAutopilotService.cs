@@ -248,7 +248,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
         var outlinedRequest = outline is null ? null : prepared.Request with
         {
-            Instruction = prepared.Request.Instruction + "\n\n" + prompt["momentsPrefix"]!.GetValue<string>() + "\n" + outline.ToJsonString()
+            Instruction = prepared.Request.Instruction + "\n\n" + prompt["momentsPrefix"]!.GetValue<string>() + outline.ToJsonString() + prompt["momentsSuffix"]!.GetValue<string>()
         };
         var selection = await SendAsync(prepared, connector, model, ct, outlinedRequest).ConfigureAwait(false);
         replies.Add(selection);
