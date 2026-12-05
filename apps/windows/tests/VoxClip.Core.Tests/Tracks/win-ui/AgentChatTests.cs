@@ -531,7 +531,9 @@ public sealed class AgentChatTests
 
         Assert.Equal("Stopped. What Claude proposed is pending.", chat.Notice?.Text);
         Assert.Empty(Assert.Single(chat.Turns).Turn.Summary);
-        Assert.Equal(["Claude is working, step 1.", "Claude stopped."], announcements);
+        // Step labels from the activity header may be announced in between, depending on when the snapshot lands.
+        Assert.Equal("Claude is working, step 1.", announcements[0]);
+        Assert.Equal("Claude stopped.", announcements[^1]);
     }
 
     [Fact]
