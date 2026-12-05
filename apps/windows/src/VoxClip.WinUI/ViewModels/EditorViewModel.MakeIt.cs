@@ -514,12 +514,12 @@ public sealed partial class EditorViewModel
             var (series, error) = await planning;
             if (stopped || linked.IsCancellationRequested)
             {
-                FinalizeRetainedSeries(runs, deferredLooks, lookHistory, services.Looks);
+                FinalizeRetainedSeries(runs, deferredLooks, lookHistory, services.Looks, activityId);
                 return;
             }
             if (error is not null)
             {
-                FinalizeRetainedSeries(runs, deferredLooks, lookHistory, services.Looks);
+                FinalizeRetainedSeries(runs, deferredLooks, lookHistory, services.Looks, activityId);
                 if (Cancelled(error)) return;
                 var message = UiError.Message(error, "Make it postable");
                 foreach (var (run, index) in runs.Select((run, index) => (run, index)).Where(item => !applied.Contains(item.index) && item.run.Running))
@@ -541,6 +541,7 @@ public sealed partial class EditorViewModel
                 {
                     if (plan is not null && deferredLooks.TryGetValue(index, out var look)) ApplySeriesLook(plan, run, look, lookHistory);
                     run.SeriesColourPending = false;
+                    agentWorkers.FinishApplying(index, run.Phase == MakeItPhase.Ready, activityId);
                     continue;
                 }
                 if (!run.Running) continue;
@@ -563,7 +564,7 @@ public sealed partial class EditorViewModel
     }
 
     private void FinalizeRetainedSeries(MakeItRun[] runs, IReadOnlyDictionary<int, MakeItDeferredLook> deferredLooks,
-        MakeItSeriesLookHistory history, ClipLookLibrary? looks)
+        MakeItSeriesLookHistory history, ClipLookLibrary? looks, Guid activityId)
     {
         if (looks is null || isLeaving || IsReadOnly) return;
         var kept = KeptClips.Select(clip => clip.Id).ToHashSet();
@@ -571,8 +572,16 @@ public sealed partial class EditorViewModel
             && deferredLooks.TryGetValue(index, out var look) && look.IsActive(history) ? run.Plan : null).ToArray();
         var series = ClipAutopilotValidator.RetainedSeries(retained, looks);
         for (var index = 0; index < runs.Length; index++)
+        {
+            var run = runs[index];
             if (series.PlanAtInputIndex(index) is { } plan && deferredLooks.TryGetValue(index, out var look))
-                ApplySeriesLook(plan, runs[index], look, history);
+                ApplySeriesLook(plan, run, look, history);
+            if (run.SeriesColourPending && run.Phase == MakeItPhase.Ready && kept.Contains(run.ClipId))
+            {
+                run.SeriesColourPending = false;
+                MakeIt.AgentWorkers.FinishApplying(index, true, activityId);
+            }
+        }
     }
 
     /// <summary>Applies one planned clip of a series as its own undo step, kept first, sharing the planner's AI lease with its own Rewrite
@@ -581,7 +590,11 @@ public sealed partial class EditorViewModel
         MakeItSeriesMusic music, Guid activityId, MakeItDeferredLook? deferredLook = null)
     {
         try { return await ApplyPlannedEditsAsync(run, plan, span, services, clock, clip, music, deferredLook); }
-        finally { MakeIt.AgentWorkers.FinishApplying(clip - 1, run.Phase == MakeItPhase.Ready, activityId); }
+        finally
+        {
+            if (!run.SeriesColourPending || run.Phase != MakeItPhase.Ready)
+                MakeIt.AgentWorkers.FinishApplying(clip - 1, run.Phase == MakeItPhase.Ready, activityId);
+        }
     }
 
     private async Task<bool> ApplyPlannedEditsAsync(MakeItRun run, ClipAutopilotPlan plan, WordSpan span, MakeItServices services, ClaudeModeClock? clock,

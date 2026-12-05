@@ -701,14 +701,14 @@ extension EditorModel {
         } onCancel: { planning.cancel() }
         let outcome = await planning.value
         if stopped || Task.isCancelled {
-            finalizeRetainedSeries(runs, deferredLooks: deferredLooks, history: lookHistory)
+            finalizeRetainedSeries(runs, deferredLooks: deferredLooks, history: lookHistory, activityID: activityID)
             return
         }
         let series: ClipAutopilotSeries
         switch outcome {
         case .success(let value): series = value
         case .failure(let error):
-            finalizeRetainedSeries(runs, deferredLooks: deferredLooks, history: lookHistory)
+            finalizeRetainedSeries(runs, deferredLooks: deferredLooks, history: lookHistory, activityID: activityID)
             if error is CancellationError || (error as? LLMError) == .cancelled { return }
             let message = await app.safeError(error, context: .makeIt, messageContext: "ai:make-it")
             for (index, run) in runs.enumerated() where !applied.contains(index) {
@@ -727,6 +727,8 @@ extension EditorModel {
             let plan = finalPlans[index]
             if applied.contains(index) {
                 if let look = deferredLooks[index], let plan { applySeriesLook(plan, run: run, look: look, history: lookHistory) }
+                run.seriesColourPending = false
+                agentWorkers.finishApplying(clip: index, succeeded: run.phase == .ready, in: activityID)
                 continue
             }
             guard run.running else { continue }
@@ -741,7 +743,7 @@ extension EditorModel {
         }
     }
 
-    private func finalizeRetainedSeries(_ runs: [MakeItRun], deferredLooks: [Int: MakeItDeferredLook], history: MakeItSeriesLookHistory) {
+    private func finalizeRetainedSeries(_ runs: [MakeItRun], deferredLooks: [Int: MakeItDeferredLook], history: MakeItSeriesLookHistory, activityID: UUID) {
         guard let looks = ClipLookLibrary.app else { return }
         let kept = Set(keptClips.map(\.id))
         let retained = runs.enumerated().map { index, run -> ClipAutopilotPlan? in
@@ -753,6 +755,10 @@ extension EditorModel {
             if let plan = series.plan(atInputIndex: index), let look = deferredLooks[index] {
                 applySeriesLook(plan, run: run, look: look, history: history)
             }
+            if run.seriesColourPending, run.phase == .ready, kept.contains(run.clipID) {
+                run.seriesColourPending = false
+                makeIt.agentWorkers.finishApplying(clip: index, succeeded: true, in: activityID)
+            }
         }
     }
 
@@ -760,7 +766,11 @@ extension EditorModel {
     /// Rewrite steps while the other clips are still planned. True when the run was stopped.
     private func applyPlanned(_ run: MakeItRun, plan: ClipAutopilotPlan, span: ClosedRange<Int>, words: [TimedWord], services: MakeItServices,
                               clock: ClaudeModeClock?, clip: Int, music: MakeItSeriesMusic, activityID: UUID, deferredLook: MakeItDeferredLook? = nil) async -> Bool {
-        defer { makeIt.agentWorkers.finishApplying(clip: clip - 1, succeeded: run.phase == .ready, in: activityID) }
+        defer {
+            if !run.seriesColourPending || run.phase != .ready {
+                makeIt.agentWorkers.finishApplying(clip: clip - 1, succeeded: run.phase == .ready, in: activityID)
+            }
+        }
         guard !run.cancelled else { run.phase = .stopped; return true }
         // A plan may tighten its span; it stays inside the span it was asked for.
         guard span.contains(plan.startWord), span.contains(plan.endWord) else {
@@ -786,7 +796,6 @@ extension EditorModel {
     }
 
     private func applySeriesLook(_ plan: ClipAutopilotPlan, run: MakeItRun, look: MakeItDeferredLook, history: MakeItSeriesLookHistory) {
-        defer { run.seriesColourPending = false }
         guard run.phase == .ready, capabilities.edit,
               let index = run.proposalOperations.firstIndex(where: { $0.decision == .look }) else { return }
         let isCurrent = look.isActive(in: history) && look.canReplay(in: project)
