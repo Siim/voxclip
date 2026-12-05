@@ -288,28 +288,28 @@ public actor ClipAutopilotService {
 
     static func send(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog, withOutline: LLMRequest? = nil) async throws -> LLMResult {
         func text(_ request: LLMRequest) -> String { request.system + (request.cachedBlock ?? "") + request.instruction }
-        var request = prepared.request
-        guard text(request).utf8.count <= 400_000 else { throw LLMError.contextTooLong }
-        if let withOutline, text(withOutline).utf8.count <= 400_000 { request = withOutline }
-        if lane.connector.id != .appleFoundation {
-            let policy = AITokenPolicy(catalog.document[ai: "policy"])
-            let context = try await catalog.resolvedContextTokens(connector: lane.connector, model: model)
-            // The frames count too: Anthropic's estimate per image, which only a connector that takes images is sent.
-            let images = await lane.connector.supportsImages() ? request.images.map { FrameSheet.imageTokens(width: $0.width, height: $0.height) }.reduce(0, +) : 0
-            func fits(_ request: LLMRequest) throws -> Bool {
-                let required = VoiceLabLLMChecks.requiredTokens(policy, text: text(request), schema: try request.schema.aiCompact(),
-                    maxOutputTokens: request.maxOutputTokens) + images
-                return VoiceLabLLMChecks.contextFits(context: context, required: required, safetyFactor: policy.safetyFactor)
-            }
-            if try !fits(request) {
-                guard withOutline != nil, try fits(prepared.request) else { throw LLMError.contextTooLong }
-                request = prepared.request
-            }
+        guard text(prepared.request).utf8.count <= 400_000 else { throw LLMError.contextTooLong }
+        let policy = AITokenPolicy(catalog.document[ai: "policy"])
+        let context = try await catalog.resolvedContextTokens(connector: lane.connector, model: model)
+        // The frames count too: Anthropic's estimate per image, which only a connector that takes images is sent.
+        let images = await lane.connector.supportsImages() ? prepared.request.images.map { FrameSheet.imageTokens(width: $0.width, height: $0.height) }.reduce(0, +) : 0
+        func fits(_ request: LLMRequest) throws -> Bool {
+            let required = VoiceLabLLMChecks.requiredTokens(policy, text: text(request), schema: try request.schema.aiCompact(),
+                maxOutputTokens: request.maxOutputTokens) + images
+            return VoiceLabLLMChecks.contextFits(context: context, required: required, safetyFactor: policy.safetyFactor)
         }
-        try Task.checkCancellation()
-        let reply = try await lane.runner.run(request, on: lane.connector, model: model)
-        try Task.checkCancellation()
-        return reply
+        func run(_ request: LLMRequest) async throws -> LLMResult {
+            try Task.checkCancellation()
+            let reply = try await lane.runner.run(request, on: lane.connector, model: model)
+            try Task.checkCancellation()
+            return reply
+        }
+        if let withOutline, text(withOutline).utf8.count <= 400_000, try fits(withOutline) {
+            do { return try await run(withOutline) }
+            catch LLMError.contextTooLong { try Task.checkCancellation() }
+        }
+        guard try fits(prepared.request) else { throw LLMError.contextTooLong }
+        return try await run(prepared.request)
     }
 
     /// The clip plans of `items`, each lane sending one at a time, in item order as lanes free up. A failed plan is nil and

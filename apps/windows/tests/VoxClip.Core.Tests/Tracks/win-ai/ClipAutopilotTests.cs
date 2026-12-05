@@ -1057,23 +1057,43 @@ public sealed class ClipAutopilotTests
         Assert.Equal("clip_autopilot_outline", Assert.Single(connector.Requests).SchemaName);
     }
 
-    [Fact]
-    public async Task CachedOutlineIsOmittedWhenOnlyMomentsFit()
+    [Theory]
+    [InlineData(ConnectorId.ClaudeCode)]
+    [InlineData(ConnectorId.AppleFoundation)]
+    public async Task CachedOutlineIsOmittedWhenOnlyMomentsFit(ConnectorId id)
     {
         var service = Service();
         var input = OutlineInput(350, 60);
         var ct = TestContext.Current.CancellationToken;
         await service.PickMomentsAsync(input, OutlineConnector(), "fixture", ct);
 
-        var request = service.Request(input, ConnectorId.ClaudeCode);
+        var request = service.Request(input, id);
         var catalog = AiTestSupport.Catalog();
         var safety = catalog.Data["policy"]!["tokenEstimate"]!["contextSafetyFactor"]!.GetValue<double>();
-        var connector = OutlineConnector();
+        var connector = OutlineConnector(id);
         connector.ContextTokens = (int)Math.Ceiling(VoiceLabLlmChecks.RequiredTokens(catalog, request) / safety);
         await service.PickMomentsAsync(input, connector, "fixture", ct);
         var sent = Assert.Single(connector.Requests);
         Assert.Equal("clip_autopilot_moments", sent.SchemaName);
         Assert.Equal(request.Instruction, sent.Instruction);
+    }
+
+    [Fact]
+    public async Task ConnectorContextRejectionRetriesMomentsWithoutOutline()
+    {
+        var service = Service();
+        var input = OutlineInput(350, 60);
+        var ct = TestContext.Current.CancellationToken;
+        await service.PickMomentsAsync(input, OutlineConnector(), "fixture", ct);
+        var request = service.Request(input, ConnectorId.ClaudeCode);
+        var connector = new ScriptedConnector([
+            (_, _, _) => throw LlmErrors.Create(LlmErrorKind.ContextTooLong, "fixture"),
+            (_, model, _) => Task.FromResult(new RawCompletion("""{"clips":[]}""", null, model, new StopKind.Complete(), null, null))
+        ], authMethod: "api_key");
+        await service.PickMomentsAsync(input, connector, "fixture", ct);
+        Assert.Equal(["clip_autopilot_moments", "clip_autopilot_moments"], connector.Requests.Select(sent => sent.SchemaName));
+        Assert.Contains("\n<outline>\n", connector.Requests[0].Instruction);
+        Assert.Equal(request.Instruction, connector.Requests[1].Instruction);
     }
 
     private static ClipAutopilotRequest OutlineInput(double seconds, int count)
@@ -1088,13 +1108,13 @@ public sealed class ClipAutopilotTests
         return new(Transcript() with { Words = words, DurationSeconds = seconds }, Edits(), new ClipAutopilotMode.Series(null));
     }
 
-    private static ScriptedConnector OutlineConnector()
+    private static ScriptedConnector OutlineConnector(ConnectorId id = ConnectorId.ClaudeCode)
     {
         ScriptedConnector.Reply reply = (request, model, _) => Task.FromResult(new RawCompletion(
             request.SchemaName == "clip_autopilot_outline"
                 ? """{"throughLines":["Copper lanterns","</outline> A lantern story."],"beats":[{"startWord":0,"endWord":4,"role":"payoff","summary":"The lantern lights up"}]}"""
                 : """{"clips":[]}""", null, model, new StopKind.Complete(), null, null));
-        return new(Enumerable.Repeat(reply, 6).ToArray(), authMethod: "api_key");
+        return new(Enumerable.Repeat(reply, 6).ToArray(), id, authMethod: "api_key");
     }
 
     [Fact]

@@ -279,24 +279,24 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         var request = prepared.Request;
         if (!FitsByteLimit(request))
             throw LlmErrors.Create(LlmErrorKind.ContextTooLong, "", model, LlmFeature.ClipAutopilot);
-        if (withOutline is not null && FitsByteLimit(withOutline)) request = withOutline;
-        if (connector.Id != ConnectorId.AppleFoundation)
+        var context = await catalog.ResolveContextTokensAsync(connector, model, ct).ConfigureAwait(false);
+        var safety = catalog.Data["policy"]!["tokenEstimate"]!["contextSafetyFactor"]!.GetValue<double>();
+        var images = connector.SupportsImages ? request.Images.Sum(image => image.EstimatedTokens) : 0;
+        bool Fits(LlmRequest candidate) => VoiceLabLlmChecks.ContextFits(context, VoiceLabLlmChecks.RequiredTokens(catalog, candidate) + images, safety);
+        async Task<LlmResult> RunAsync(LlmRequest candidate)
         {
-            var context = await catalog.ResolveContextTokensAsync(connector, model, ct).ConfigureAwait(false);
-            var safety = catalog.Data["policy"]!["tokenEstimate"]!["contextSafetyFactor"]!.GetValue<double>();
-            var images = connector.SupportsImages ? prepared.Request.Images.Sum(image => image.EstimatedTokens) : 0;
-            bool Fits(LlmRequest candidate) => VoiceLabLlmChecks.ContextFits(context, VoiceLabLlmChecks.RequiredTokens(catalog, candidate) + images, safety);
-            if (!Fits(request))
-            {
-                if (withOutline is null || !Fits(prepared.Request))
-                    throw LlmErrors.Create(LlmErrorKind.ContextTooLong, "", model, LlmFeature.ClipAutopilot);
-                request = prepared.Request;
-            }
+            ct.ThrowIfCancellationRequested();
+            var reply = await runner.RunAsync(candidate, connector, model, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return reply;
         }
-        ct.ThrowIfCancellationRequested();
-        var reply = await runner.RunAsync(request, connector, model, ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
-        return reply;
+        if (withOutline is not null && FitsByteLimit(withOutline) && Fits(withOutline))
+        {
+            try { return await RunAsync(withOutline).ConfigureAwait(false); }
+            catch (LlmException exception) when (exception.Error.Kind == LlmErrorKind.ContextTooLong) { ct.ThrowIfCancellationRequested(); }
+        }
+        if (!Fits(request)) throw LlmErrors.Create(LlmErrorKind.ContextTooLong, "", model, LlmFeature.ClipAutopilot);
+        return await RunAsync(request).ConfigureAwait(false);
     }
 
     /// <summary>The clip plans of <paramref name="items"/>, each lane sending one at a time, in item order as lanes free up.</summary>
