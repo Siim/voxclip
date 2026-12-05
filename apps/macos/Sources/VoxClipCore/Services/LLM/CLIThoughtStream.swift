@@ -3,7 +3,7 @@ import Foundation
 struct CLIThoughtStream {
     let connector: ConnectorID
     private var partial = ""
-    private var structured = false
+    private var thinkingIndex: Int?
 
     init(connector: ConnectorID) { self.connector = connector }
 
@@ -14,16 +14,38 @@ struct CLIThoughtStream {
                   let item = event["item"] as? [String: Any],
                   item["type"] as? String == "reasoning" || (item["type"] as? String == "agent_message" && item["phase"] as? String == "commentary"),
                   let text = item["text"] as? String else { return nil }
-            return text
+            return Self.visibleThought(text)
         }
         guard event["type"] as? String == "stream_event", event["parent_tool_use_id"] as? String == nil,
               let message = event["event"] as? [String: Any] else { return nil }
-        if message["type"] as? String == "content_block_start" { partial = ""; structured = false }
-        guard let delta = message["delta"] as? [String: Any], delta["type"] as? String == "text_delta",
-              let text = delta["text"] as? String, !structured, partial.count < 600 else { return nil }
-        partial = String((partial + text).prefix(600))
-        let visible = partial.trimmingCharacters(in: .whitespacesAndNewlines)
-        structured = visible.hasPrefix("{") || visible.hasPrefix("[") || visible.hasPrefix("```")
-        return structured || visible.isEmpty ? nil : visible
+        let index = message["index"] as? Int
+        switch message["type"] as? String {
+        case "content_block_start":
+            let block = message["content_block"] as? [String: Any]
+            thinkingIndex = block?["type"] as? String == "thinking" ? index : nil
+            partial = thinkingIndex == nil ? "" : block?["thinking"] as? String ?? ""
+            return thinkingIndex == nil ? nil : Self.visibleThought(partial)
+        case "content_block_stop":
+            if thinkingIndex == index { thinkingIndex = nil }
+            return nil
+        case "content_block_delta":
+            guard let index, index == thinkingIndex, let delta = message["delta"] as? [String: Any],
+                  delta["type"] as? String == "thinking_delta", let text = delta["thinking"] as? String,
+                  partial.utf8.count + text.utf8.count <= 4_096 else { thinkingIndex = nil; return nil }
+            partial += text
+            return Self.visibleThought(partial)
+        default: return nil
+        }
+    }
+
+    private static let keyPrefix = #"(?i)\b(?:sk[-_]|xai-|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]*"#
+
+    private static func visibleThought(_ text: String) -> String? {
+        let visible = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !visible.isEmpty, visible.utf8.count <= 4_096, !visible.hasPrefix("["),
+              !visible.contains("{"), !visible.contains("}"), !visible.contains("```"),
+              (try? JSONSerialization.jsonObject(with: Data(visible.utf8), options: .fragmentsAllowed)) == nil else { return nil }
+        let safe = Redactor().redact(visible).replacingOccurrences(of: keyPrefix, with: "[REDACTED]", options: .regularExpression)
+        return String(safe.prefix(600))
     }
 }

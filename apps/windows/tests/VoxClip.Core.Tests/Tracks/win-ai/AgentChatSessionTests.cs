@@ -13,6 +13,19 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class AgentChatSessionTests
 {
+    [Fact]
+    public void CliThoughtsExcludeOutputAndRedactSecrets()
+    {
+        var codex = new CliThoughtStream(ConnectorId.Codex);
+        Assert.Null(codex.Consume("""{"type":"item.completed","item":{"type":"reasoning","text":"{\"result\":1}"}}"""u8.ToArray()));
+        Assert.Null(codex.Consume("""{"type":"item.updated","item":{"type":"command_execution","text":"private arguments"}}"""u8.ToArray()));
+        Assert.Equal("Checking [REDACTED]", codex.Consume("""{"type":"item.updated","item":{"type":"reasoning","text":"Checking sk-test-0000"}}"""u8.ToArray()));
+        var claude = new CliThoughtStream(ConnectorId.ClaudeCode);
+        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Here is the output"}}}"""u8.ToArray()));
+        _ = claude.Consume("""{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}"""u8.ToArray());
+        Assert.Equal("Checking [REDACTED]", claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking sk-test-0000"}}}"""u8.ToArray()));
+    }
+
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
     [Fact]
