@@ -128,6 +128,25 @@ import VoxClipTestSupport
         #expect(sent.instruction == request.instruction)
     }
 
+    @Test func appleFoundationStillValidatesThePlainRequestItself() async throws {
+        let service = try Self.outlineService()
+        let input = try Self.outlineInput(seconds: 350, count: 60)
+        _ = try await service.pickMoments(input, connector: Self.outlineConnector(), model: "fixture")
+        let request = try await service.request(input, connector: .appleFoundation)
+        let catalog = try LLMCatalog.load(shared: ClipAutopilotTests.shared())
+        let policy = AITokenPolicy(catalog.document[ai: "policy"])
+        let required = VoiceLabLLMChecks.requiredTokens(policy, text: request.system + (request.cachedBlock ?? "") + request.instruction,
+            schema: try request.schema.aiCompact(), maxOutputTokens: request.maxOutputTokens)
+        // The estimate says even the plain request won't fit; Apple's own session decides, as it did before the outline pass.
+        let connector = ScriptedConnector(id: .appleFoundation, authMethod: "api_key", script: [{ _, model in
+            RawCompletion(object: .object(["clips": .array([])]), model: model, stop: .complete)
+        }], contextSize: required / 2)
+        _ = try await service.pickMoments(input, connector: connector, model: "fixture")
+        let requests = await connector.requests
+        #expect(requests.count == 1)
+        #expect(requests.first?.instruction == request.instruction)
+    }
+
     @Test func connectorContextRejectionRetriesMomentsWithoutOutline() async throws {
         let service = try Self.outlineService()
         let input = try Self.outlineInput(seconds: 350, count: 60)

@@ -314,7 +314,8 @@ public actor ClipAutopilotService {
             do { return try await run(withOutline) }
             catch LLMError.contextTooLong { try Task.checkCancellation() }
         }
-        guard try fits(prepared.request) else { throw LLMError.contextTooLong }
+        // The estimate only decides whether the outline rides along; Apple's on-device session checks its own context.
+        if lane.connector.id != .appleFoundation { guard try fits(prepared.request) else { throw LLMError.contextTooLong } }
         return try await run(prepared.request)
     }
 
