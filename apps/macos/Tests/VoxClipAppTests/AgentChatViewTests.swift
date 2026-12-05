@@ -397,6 +397,12 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         let update = try #require(chat.workingHeader(at: start.addingTimeInterval(5), reduceMotion: true))
         #expect(update.workers[0].state.hasSuffix("0:09"))
         #expect(update.workers.map(\.announcement) == header.workers.map(\.announcement))
+        workers.report(.failed(clip: 0, of: 2), in: series, at: start.addingTimeInterval(6))
+        chat.updateWorkerActivity(workers.snapshot)
+        let terminal = try #require(chat.workingHeader(at: start.addingTimeInterval(20), reduceMotion: false))
+        #expect(terminal.title == nil && !terminal.animates)
+        #expect(terminal.workers.map(\.state) == ["Failed", "Failed"])
+        #expect(terminal.workers.map(\.elapsed) == ["0:06", "0:03"])
     }
 
     @Test func streamsThinkingInTheWorkingHeaderAndClearsItOnCompletion() async throws {

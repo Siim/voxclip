@@ -90,11 +90,12 @@ public sealed partial class AgentChatView : UserControl
         var header = model.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: !Ui.AnimationsEnabled);
         WorkingActivity.Visibility = header is null ? Visibility.Collapsed : Visibility.Visible;
         SetWorkingPulse(header?.Animates == true);
-        if (header is null) { workingClock.Stop(); return; }
-        if (!workingClock.IsRunning) workingClock.Start();
+        if (header?.Title is null) workingClock.Stop();
+        else if (!workingClock.IsRunning) workingClock.Start();
+        if (header is null) return;
 
         SetLine(WorkingTitle, header.Title);
-        AutomationProperties.SetName(WorkingTitle, header.SpokenLabel);
+        AutomationProperties.SetName(WorkingTitle, header.SpokenLabel ?? "");
         SetLine(WorkingStep, header.Step);
         SetLine(WorkingThought, header.Thought);
         SetLine(WorkingCount, header.AgentCount);

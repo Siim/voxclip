@@ -70,31 +70,39 @@ import VoxClipCore
     var body: some View {
         if chat.showsWorkingActivity {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                if let header = chat.workingHeader(at: context.date, reduceMotion: reduceMotion) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label {
-                            Text(header.title).monospacedDigit()
-                        } icon: {
-                            Image(systemName: "sparkle")
-                                .symbolEffect(.pulse, options: .repeating, isActive: header.animates)
-                        }
-                        .font(.callout.weight(.semibold))
-                        .accessibilityLabel(header.spokenLabel)
-                        if let step = header.step { Text(step).font(.callout) }
-                        if let thought = header.thought { Text(thought).font(.caption).foregroundStyle(.secondary) }
-                        if let count = header.agentCount { Text(count).font(.caption).foregroundStyle(.secondary) }
-                        ForEach(header.workers) { worker in
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(worker.label).fontWeight(.semibold)
-                                Text(worker.state).foregroundStyle(.secondary)
-                                Spacer(minLength: 4)
-                                Text(worker.elapsed).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(worker.spokenLabel)
-                        }
+                activity(at: context.date)
+            }
+        } else {
+            activity(at: .now)
+        }
+    }
+
+    @ViewBuilder private func activity(at time: Date) -> some View {
+        if let header = chat.workingHeader(at: time, reduceMotion: reduceMotion) {
+            VStack(alignment: .leading, spacing: 5) {
+                if let title = header.title, let spokenLabel = header.spokenLabel {
+                    Label {
+                        Text(title).monospacedDigit()
+                    } icon: {
+                        Image(systemName: "sparkle")
+                            .symbolEffect(.pulse, options: .repeating, isActive: header.animates)
                     }
+                    .font(.callout.weight(.semibold))
+                    .accessibilityLabel(spokenLabel)
+                }
+                if let step = header.step { Text(step).font(.callout) }
+                if let thought = header.thought { Text(thought).font(.caption).foregroundStyle(.secondary) }
+                if let count = header.agentCount { Text(count).font(.caption).foregroundStyle(.secondary) }
+                ForEach(header.workers) { worker in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(worker.label).fontWeight(.semibold)
+                        Text(worker.state).foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        Text(worker.elapsed).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(worker.spokenLabel)
                 }
             }
         }

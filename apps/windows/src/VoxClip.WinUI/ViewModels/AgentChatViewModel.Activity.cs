@@ -3,7 +3,7 @@ using VoxClip.Core.Services.LLM;
 
 namespace VoxClip.App.ViewModels;
 
-internal sealed record AgentWorkingHeader(string Title, string SpokenLabel, string? Step, string? Thought, string? AgentCount,
+internal sealed record AgentWorkingHeader(string? Title, string? SpokenLabel, string? Step, string? Thought, string? AgentCount,
     IReadOnlyList<AgentWorkerRow> Workers, bool Animates);
 
 internal sealed record AgentWorkerRow(string Id, string Label, string State, string Elapsed, string SpokenLabel, string Announcement);
@@ -18,14 +18,15 @@ internal sealed partial class AgentChatViewModel
         if (!chatVisible) return null;
         var snapshot = Activity;
         var parallel = snapshot.Workers.Any(worker => worker.EndedAt is null);
-        if (!parallel && !IsRunning) return null;
-        var workers = parallel ? snapshot.Workers.Select(worker => WorkerRow(worker, time)).ToArray() : [];
+        var running = parallel || IsRunning;
+        if (!running && snapshot.Workers.Count == 0) return null;
+        var workers = snapshot.Workers.Select(worker => WorkerRow(worker, time)).ToArray();
         var elapsed = Seconds(IsRunning && snapshot.StartedAt is not null ? ElapsedTime(time) :
             time - (parallel ? snapshot.Workers.Min(worker => worker.StartedAt) : time));
         var thought = snapshot.ThoughtSummary.Trim();
-        return new($"Working · {TimerLabel(elapsed)}", $"Working, {SpokenTime(elapsed)}", CurrentStepLabel,
+        return new(running ? $"Working · {TimerLabel(elapsed)}" : null, running ? $"Working, {SpokenTime(elapsed)}" : null, CurrentStepLabel,
             thought.Length == 0 ? null : thought, workers.Length == 0 ? null : $"{workers.Length} {(workers.Length == 1 ? "agent" : "agents")} in this turn",
-            workers, !reduceMotion);
+            workers, running && !reduceMotion);
     }
 
     private static AgentWorkerRow WorkerRow(AgentChatActivity.Worker worker, DateTimeOffset time)

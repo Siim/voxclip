@@ -1661,6 +1661,15 @@ public sealed class AgentChatTests
         var update = Assert.IsType<AgentWorkingHeader>(chat.WorkingHeader(start.AddSeconds(5), reduceMotion: true));
         Assert.EndsWith("0:09", update.Workers[0].State);
         Assert.Equal(header.Workers.Select(worker => worker.Announcement), update.Workers.Select(worker => worker.Announcement));
+        chat.UpdateWorkerActivity([
+            new("waiting-clip", 1, AgentChatActivity.WorkerState.Failed, start, EndedAt: start.AddSeconds(6)),
+            new("failed-clip", 2, AgentChatActivity.WorkerState.Failed, start, EndedAt: start.AddSeconds(3)),
+        ]);
+        var terminal = Assert.IsType<AgentWorkingHeader>(chat.WorkingHeader(start.AddSeconds(20), reduceMotion: false));
+        Assert.Null(terminal.Title);
+        Assert.False(terminal.Animates);
+        Assert.Equal(new[] { "Failed", "Failed" }, terminal.Workers.Select(worker => worker.State));
+        Assert.Equal(new[] { "0:06", "0:03" }, terminal.Workers.Select(worker => worker.Elapsed));
     }
 
     [Fact]

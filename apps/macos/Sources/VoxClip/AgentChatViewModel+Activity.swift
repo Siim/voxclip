@@ -3,8 +3,8 @@ import VoxClipCore
 
 extension AgentChatViewModel {
     struct WorkingHeader {
-        let title: String
-        let spokenLabel: String
+        let title: String?
+        let spokenLabel: String?
         let step: String?
         let thought: String?
         let agentCount: String?
@@ -25,15 +25,16 @@ extension AgentChatViewModel {
     var showsWorkingActivity: Bool { isRunning || !activeWorkerClipIDs.isEmpty }
 
     func workingHeader(at time: Date, reduceMotion: Bool) -> WorkingHeader? {
-        guard showsWorkingActivity else { return nil }
-        let workers = activeWorkerClipIDs.isEmpty ? [] : activity.workers.map { workerRow($0, at: time) }
+        let running = showsWorkingActivity
+        guard running || !activity.workers.isEmpty else { return nil }
+        let workers = activity.workers.map { workerRow($0, at: time) }
         let workerStart = activity.workers.map(\.startedAt).min() ?? time
         let elapsed = Self.seconds(isRunning && activity.startedAt != nil ? elapsedTime(at: time) : time.timeIntervalSince(workerStart))
         let thought = activity.thoughtSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-        return WorkingHeader(title: "Working · \(Self.timerLabel(elapsed))", spokenLabel: "Working, \(Self.spokenTime(elapsed))",
+        return WorkingHeader(title: running ? "Working · \(Self.timerLabel(elapsed))" : nil, spokenLabel: running ? "Working, \(Self.spokenTime(elapsed))" : nil,
                              step: currentStepLabel, thought: thought.isEmpty ? nil : thought,
                              agentCount: workers.isEmpty ? nil : "\(workers.count) \(workers.count == 1 ? "agent" : "agents") in this turn",
-                             workers: workers, animates: !reduceMotion)
+                             workers: workers, animates: running && !reduceMotion)
     }
 
     func workerRow(_ worker: AgentChatActivity.Worker, at time: Date) -> WorkerRow {
