@@ -1,0 +1,6 @@
+[
+  { "name": "short take", "seconds": 45, "words": 50, "outline": false },
+  { "name": "at both limits", "seconds": 300, "words": 800, "outline": false },
+  { "name": "over five minutes", "seconds": 301, "words": 50, "outline": true },
+  { "name": "over 800 words", "seconds": 299, "words": 801, "outline": true }
+]

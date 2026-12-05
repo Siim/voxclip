@@ -907,9 +907,11 @@ public sealed class ClipAutopilotTests
     public async Task SeriesPlannerReceivesOnlyWordsFromThreeDistantParts()
     {
         (int Start, int End)[] parts = [(850, 880), (10, 40), (400, 430)];
+        var nonce = Guid.NewGuid().ToString();
         var transcript = Transcript() with
         {
-            Words = Enumerable.Range(0, 900).Select(index => AiTestSupport.Word(index, start: index * 0.6, end: index * 0.6 + 0.5)).ToArray(),
+            Words = Enumerable.Range(0, 900).Select(index => AiTestSupport.Word(index, text: index == 899 ? nonce : null,
+                start: index * 0.6, end: index * 0.6 + 0.5)).ToArray(),
             DurationSeconds = 540
         };
         var input = new ClipAutopilotRequest(transcript, Edits(), new ClipAutopilotMode.Series(null));
@@ -923,13 +925,13 @@ public sealed class ClipAutopilotTests
             ["captionReason"] = "", ["score"] = 9, ["verdict"] = "post", ["scoreReason"] = "" }) };
         var planReply = Sendable(Reply("valid-clip")).AsObject();
         planReply["parts"] = bounds;
-        var stub = Stub(momentsReply.ToJsonString(), planReply.ToJsonString());
+        var stub = Stub("""{"throughLines":[],"beats":[]}""", momentsReply.ToJsonString(), planReply.ToJsonString());
         var ct = TestContext.Current.CancellationToken;
         await Service().PlanAsync(input, stub, "fixture", ct: ct);
         var resumed = new ScriptedConnector(ConnectorId.Ollama, (request, model, _) => Task.FromResult(new RawCompletion(
             (request.SchemaName == "clip_autopilot_moments" ? momentsReply : planReply).ToJsonString(), null, model, new StopKind.Complete(), null, null)));
         await Service().PlanAsync(input with { Moments = [moment] }, resumed, "fixture", ct: ct);
-        Assert.Equal(["clip_autopilot_moments", "clip_autopilot_plan"], stub.Requests.Select(request => request.SchemaName));
+        Assert.Equal(["clip_autopilot_outline", "clip_autopilot_moments", "clip_autopilot_plan"], stub.Requests.Select(request => request.SchemaName));
         Assert.Equal(["clip_autopilot_plan"], resumed.Requests.Select(request => request.SchemaName));
         foreach (var request in new[] { stub.Requests.Last(), resumed.Requests.Last() })
         {
@@ -947,20 +949,80 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
+    public async Task OutlineThresholdMatchesSharedVectors()
+    {
+        var vectors = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "fixtures/autopilot/outline-threshold.json")))!.AsArray();
+        foreach (var vector in vectors)
+        {
+            var input = OutlineInput(vector!["seconds"]!.GetValue<double>(), vector["words"]!.GetValue<int>());
+            var connector = OutlineConnector();
+            await Service().PickMomentsAsync(input, connector, "fixture", TestContext.Current.CancellationToken);
+            string[] expected = vector["outline"]!.GetValue<bool>() ? ["clip_autopilot_outline", "clip_autopilot_moments"] : ["clip_autopilot_moments"];
+            Assert.Equal(expected, connector.Requests.Select(request => request.SchemaName));
+        }
+    }
+
+    [Fact]
+    public async Task MomentsCarryTheOutlineAndReuseItUntilEditsChangeWords()
+    {
+        var input = OutlineInput(350, 60);
+        var connector = OutlineConnector();
+        var ct = TestContext.Current.CancellationToken;
+        await Service().PickMomentsAsync(input, connector, "fixture", ct);
+        var first = connector.Requests;
+        Assert.Equal(["clip_autopilot_outline", "clip_autopilot_moments"], first.Select(request => request.SchemaName));
+        Assert.Contains("Copper lanterns", first[^1].Instruction);
+        Assert.Contains("payoff", first[^1].Instruction);
+
+        await Service().PlanAsync(input, connector, "fixture", ct: ct);
+        var cached = connector.Requests;
+        Assert.Equal(["clip_autopilot_outline", "clip_autopilot_moments", "clip_autopilot_moments"], cached.Select(request => request.SchemaName));
+        Assert.Equal(first[^1].Instruction, cached[^1].Instruction);
+
+        input = input with { Edits = input.Edits with { Corrections = new Dictionary<string, string> { ["w0"] = "Changed lantern" } } };
+        await Service().PickMomentsAsync(input, connector, "fixture", ct);
+        var edited = connector.Requests.TakeLast(2).ToArray();
+        Assert.Equal(["clip_autopilot_outline", "clip_autopilot_moments"], edited.Select(request => request.SchemaName));
+        Assert.Contains("Changed lantern", edited[0].CachedBlock);
+    }
+
+    private static ClipAutopilotRequest OutlineInput(double seconds, int count)
+    {
+        var nonce = Guid.NewGuid().ToString();
+        var words = Enumerable.Range(0, count).Select(index =>
+        {
+            var start = index * seconds / count;
+            return new TimedWord($"w{index}", index == 0 ? nonce : "lantern", WordKind.Word, start, start + 0.1,
+                null, null, null, null, TimingSource.Native);
+        }).ToArray();
+        return new(Transcript() with { Words = words, DurationSeconds = seconds }, Edits(), new ClipAutopilotMode.Series(null));
+    }
+
+    private static ScriptedConnector OutlineConnector()
+    {
+        ScriptedConnector.Reply reply = (request, model, _) => Task.FromResult(new RawCompletion(
+            request.SchemaName == "clip_autopilot_outline"
+                ? """{"throughLines":["Copper lanterns"],"beats":[{"startWord":0,"endWord":4,"role":"payoff","summary":"The lantern lights up"}]}"""
+                : """{"clips":[]}""", null, model, new StopKind.Complete(), null, null));
+        return new(Enumerable.Repeat(reply, 6).ToArray(), authMethod: "api_key");
+    }
+
+    [Fact]
     public async Task StorySelectionLimitCountsListedWordsBeforeSending()
     {
-        var words = Enumerable.Range(0, 8_001).Select(index => new TimedWord($"w{index}", "synthetic", WordKind.Word,
+        var nonce = Guid.NewGuid().ToString();
+        var words = Enumerable.Range(0, 8_001).Select(index => new TimedWord($"w{index}", index == 1 ? nonce : "synthetic", WordKind.Word,
             index * 0.3, index * 0.3 + 0.28, null, null, null, null, TimingSource.Native)).ToArray();
         var transcript = Transcript() with { Words = words, DurationSeconds = words.Length * 0.3 };
         var input = new ClipAutopilotRequest(transcript, Edits(), new ClipAutopilotMode.Series(null));
-        var connector = Stub("""{"clips":[]}""");
+        var connector = OutlineConnector();
         var service = Service();
         var ct = TestContext.Current.CancellationToken;
         await Assert.ThrowsAsync<ClipAutopilotRequestBuilder.StorySelectionTooLongException>(() => service.PickMomentsAsync(input, connector, "fixture", ct));
         Assert.Empty(connector.Requests);
         var cut = input with { Edits = Edits() with { CutWordIds = [words[^1].Id] } };
         await service.PickMomentsAsync(cut, connector, "fixture", ct);
-        Assert.Equal("clip_autopilot_moments", Assert.Single(connector.Requests).SchemaName);
+        Assert.Equal(["clip_autopilot_outline", "clip_autopilot_moments"], connector.Requests.Select(request => request.SchemaName));
     }
 
     [Theory]

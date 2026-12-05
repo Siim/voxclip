@@ -20,6 +20,9 @@ const sourceHashes = Object.fromEntries(inputPaths.map((path, index) => [path, s
 const autopilotPath = 'shared/prompts/clip-autopilot.json'
 const autopilotBytes = (await readFile(join(root, autopilotPath), 'utf8')).replace(/\r\n/g, '\n')
 const clipAutopilot = JSON.parse(autopilotBytes)
+const autopilotOutlinePath = 'shared/prompts/clip-autopilot-outline.json'
+const autopilotOutlineBytes = (await readFile(join(root, autopilotOutlinePath), 'utf8')).replace(/\r\n/g, '\n')
+const clipAutopilotOutline = JSON.parse(autopilotOutlineBytes)
 // The Voice Lab request datasets and the Codex output-schema cases track their prompt inputs.
 const voiceLabPaths = { voiceRewrite: 'shared/prompts/voice-rewrite.json', patchRewrite: 'shared/prompts/patch-rewrite.json', wordingFit: 'shared/prompts/voice-rewrite-fit.json' }
 const voiceLabBytes = Object.fromEntries(await Promise.all(Object.entries(voiceLabPaths).map(async ([name, path]) => [name, await readFile(join(root, path), 'utf8')])))
@@ -617,7 +620,7 @@ for (const [id, input, expected] of [
 ]) add('cli-replies', id, 'cli-reply', { connector: 'codex', model: 'default', ...input }, expected,
   'doc/spec/ai.md §4.5; §6.9', 'LF alone separates envelopes; jsTrim removes a BOM and a Unicode line separator inside a string stays in it.')
 const datasetSources = { 'voice-rewrite-requests': voiceLabSources('voiceRewrite'), 'patch-rewrite-requests': voiceLabSources('patchRewrite'),
-  'connector-requests': { ...sourceHashes, [autopilotPath]: sha256(autopilotBytes), [voiceLabPaths.voiceRewrite]: voiceLabSources('voiceRewrite')[voiceLabPaths.voiceRewrite], ...voiceLabSources('patchRewrite') },
+  'connector-requests': { ...sourceHashes, [autopilotPath]: sha256(autopilotBytes), [autopilotOutlinePath]: sha256(autopilotOutlineBytes), [voiceLabPaths.voiceRewrite]: voiceLabSources('voiceRewrite')[voiceLabPaths.voiceRewrite], ...voiceLabSources('patchRewrite') },
   'cli-replies': { ...voiceLabSources('voiceRewrite'), 'shared/catalog/llm-providers.json': sourceHashes['shared/catalog/llm-providers.json'] } }
 for (const [suffix, stderr, message, classified = 'cliFailed'] of [
   ['leading-blank', '\n  Request failed.  \nignored', 'Request failed.'],
@@ -659,7 +662,7 @@ for (const name of ['voiceRewrite', 'patchRewrite']) {
   checkRequired(JSON.parse(expected.files['<io>/schema.json']))
   add('connector-requests', `codex-strict-${name}`, 'connector-request', { request, connector: 'codex', options: {} }, expected, 'doc/spec/ai.md §2.2; §6.9')
 }
-const autopilot = autopilotSchemaRequests(clipAutopilot)
+const autopilot = autopilotSchemaRequests(clipAutopilot, clipAutopilotOutline)
 const momentFields = autopilot.moments.schema.properties.clips.items.properties
 const planFields = autopilot.plan.schema.properties
 equal(momentFields.kind.enum, ['stretch', 'story', 'showreel'], 'Autopilot moment shapes')
@@ -671,7 +674,8 @@ for (const [stage, excerpt] of Object.entries(autopilot)) {
   reference.validateSchema(excerpt.schema)
   const request = { ...testRequest, ...excerpt }
   add('connector-requests', `codex-strict-autopilot-${stage}`, 'connector-request', { request, connector: 'codex', options: {} },
-    renderConnector(request, connectors.codex, catalog), 'doc/spec/ai.md §6.9; §16', 'Autopilot v12 schema and representative request text; connector replay only.')
+    renderConnector(request, connectors.codex, catalog), 'doc/spec/ai.md §6.9; §16', stage === 'moments' || stage === 'plan'
+      ? 'Autopilot v12 schema and representative request text; connector replay only.' : 'Autopilot outline v1 and representative request text; connector replay only.')
 }
 const variants = [
   ['anthropic-no-fallback-beta', 'anthropic', { serverSideFallback: false }],

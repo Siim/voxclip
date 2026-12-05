@@ -2,11 +2,76 @@ import Foundation
 import Synchronization
 import Testing
 @testable import VoxClipCore
+import VoxClipTestSupport
 
 /// The planner's version 2 contract (ai.md §16): corrections, look, speed, fixed caption choices, the finished length and
 /// its flags, the moments stage, ranking, and the two-stage service with parallel clip plans. Shared vectors:
 /// shared/fixtures/autopilot/plan-v2-cases.json. Every connector is a stub; nothing waits on a clock.
 @Suite struct ClipAutopilotV2Tests {
+    @Test func outlineThresholdMatchesSharedVectors() async throws {
+        let vectors = try JSONDecoder().decode([OutlineCase].self, from: FixtureLoader.data("fixtures/autopilot/outline-threshold.json"))
+        for vector in vectors {
+            let connector = Self.outlineConnector()
+            _ = try await Self.outlineService().pickMoments(Self.outlineInput(seconds: vector.seconds, count: vector.words), connector: connector, model: "fixture")
+            let expected = vector.outline ? ["clip_autopilot_outline", "clip_autopilot_moments"] : ["clip_autopilot_moments"]
+            #expect(await connector.requests.map(\.schemaName) == expected, "\(vector.name)")
+        }
+    }
+
+    @Test func momentsCarryTheOutlineAndReuseItUntilEditsChangeWords() async throws {
+        var input = try Self.outlineInput(seconds: 350, count: 60)
+        let connector = Self.outlineConnector()
+        _ = try await Self.outlineService().pickMoments(input, connector: connector, model: "fixture")
+        let first = await connector.requests
+        #expect(first.map(\.schemaName) == ["clip_autopilot_outline", "clip_autopilot_moments"])
+        #expect(first.last?.instruction.contains("Copper lanterns") == true)
+        #expect(first.last?.instruction.contains("payoff") == true)
+
+        _ = try await Self.outlineService().plan(input, connector: connector, model: "fixture")
+        let cached = await connector.requests
+        #expect(cached.map(\.schemaName) == ["clip_autopilot_outline", "clip_autopilot_moments", "clip_autopilot_moments"])
+        #expect(cached.last?.instruction == first.last?.instruction)
+
+        input.edits.corrections["w0"] = "Changed lantern"
+        _ = try await Self.outlineService().pickMoments(input, connector: connector, model: "fixture")
+        let edited = await connector.requests.suffix(2)
+        #expect(edited.map(\.schemaName) == ["clip_autopilot_outline", "clip_autopilot_moments"])
+        #expect(edited.first?.cachedBlock?.contains("Changed lantern") == true)
+    }
+
+    private struct OutlineCase: Decodable {
+        let name: String
+        let seconds: Double
+        let words: Int
+        let outline: Bool
+    }
+
+    private static func outlineInput(seconds: Double, count: Int) throws -> ClipAutopilotRequest {
+        var transcript = try transcript()
+        transcript.durationSeconds = seconds
+        let nonce = UUID().uuidString
+        transcript.words = (0..<count).map { index in
+            let start = Double(index) * seconds / Double(count)
+            return TimedWord(id: "w\(index)", text: index == 0 ? nonce : "lantern", start: start, end: start + 0.1)
+        }
+        return ClipAutopilotRequest(transcript: transcript, edits: ProjectEdits(pauseThresholdSeconds: 1), mode: .series(nil))
+    }
+
+    private static func outlineService() throws -> ClipAutopilotService {
+        try ClipAutopilotService(runner: ClipAutopilotTests.runner(), shared: ClipAutopilotTests.shared())
+    }
+
+    private static func outlineConnector() -> ScriptedConnector {
+        let reply: ScriptedConnector.Reply = { request, model in
+            let value: JSONValue = request.schemaName == "clip_autopilot_outline"
+                ? .object(["throughLines": .array([.string("Copper lanterns")]),
+                           "beats": .array([.object(["startWord": .number(0), "endWord": .number(4), "role": .string("payoff"), "summary": .string("The lantern lights up")])])])
+                : .object(["clips": .array([])])
+            return RawCompletion(object: value, model: model, stop: .complete)
+        }
+        return ScriptedConnector(authMethod: "api_key", script: Array(repeating: reply, count: 6))
+    }
+
     static let listenThroughSchema = "clip_listen_through"
     static let listenThroughPass = #"{"problems":[]}"#
 

@@ -102,10 +102,10 @@ public actor ClipAutopilotService {
         guard input.isSeries, VoiceLabLLMChecks.isValidModel(model) else { throw VoiceLabError.invalidInput }
         let resources = try Resources(shared: shared)
         let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
-        let reply = try await Self.send(prepared, lane: Lane(runner: runner, connector: connector), model: model, catalog: resources.catalog)
+        let (reply, replies) = try await sendMoments(prepared, lane: Lane(runner: runner, connector: connector), model: model, catalog: resources.catalog)
         let (moments, repairs) = ClipAutopilotValidator.moments(reply.object, context: prepared.context)
         let series = ClipAutopilotSeries(plans: [], moments: moments, repairs: repairs)
-        return (Self.result(series, replies: [reply], model: reply.model, resources: resources), AIHash.sha256(prepared.request.cachedBlock ?? ""))
+        return (Self.result(series, replies: replies, model: reply.model, resources: resources), AIHash.sha256(prepared.request.cachedBlock ?? ""))
     }
 
     /// `frames` gives each clip plan its frames when it is about to be sent (never the series' moments stage).
@@ -149,8 +149,8 @@ public actor ClipAutopilotService {
             if moments.isEmpty {
                 let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
                 progress?(.pickingMoments)
-                let reply = try await Self.send(prepared, lane: all[0], model: model, catalog: resources.catalog)
-                selection = [reply]
+                let (reply, replies) = try await sendMoments(prepared, lane: all[0], model: model, catalog: resources.catalog)
+                selection = replies
                 (moments, repairs) = ClipAutopilotValidator.moments(reply.object, context: prepared.context)
                 progress?(.picked(moments))
             }
@@ -178,7 +178,7 @@ public actor ClipAutopilotService {
     }
 
     struct Prepared: Sendable {
-        let request: LLMRequest
+        var request: LLMRequest
         let context: ClipAutopilotContext
         /// What it was prepared from, so the clip's frames can be added when they arrive.
         let input: ClipAutopilotRequest
@@ -213,8 +213,72 @@ public actor ClipAutopilotService {
     }
 
     /// One send through `lane`, after the model's context check (§12.8).
+    private struct OutlinePrompt: Decodable {
+        struct Threshold: Decodable { let seconds: Double; let words: Int }
+        let promptVersion: Int
+        let schemaName: String
+        let threshold: Threshold
+        let maxOutputTokens: Int
+        let system: String
+        let instruction: String
+        let momentsPrefix: String
+        let schema: JSONValue
+    }
+
+    private func sendMoments(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog) async throws -> (LLMResult, [LLMResult]) {
+        let context = prepared.context
+        let promptURL = shared.root.appendingPathComponent("prompts/clip-autopilot-outline.json")
+        let promptData = try Data(contentsOf: promptURL)
+        let prompt = try JSONDecoder().decode(OutlinePrompt.self, from: promptData)
+        let seconds = switch prepared.input.mode {
+        case .series(nil): prepared.input.transcript.durationSeconds
+        default: context.words[context.scope.upperBound].end - context.words[context.scope.lowerBound].start
+        }
+        let count = context.scope.lazy.filter(context.isListedWord).count
+        guard seconds > prompt.threshold.seconds || count > prompt.threshold.words else {
+            let reply = try await Self.send(prepared, lane: lane, model: model, catalog: catalog)
+            return (reply, [reply])
+        }
+
+        let block = try ClipAutopilotRequestBuilder.transcript(words: context.words, listed: context.scope.filter(context.isListed),
+            corrections: context.corrections, pauses: context.pauses.filter { !context.cutPauseIDs.contains($0.id) }, prompt: context.prompt)
+        let language = prepared.request.language ?? ""
+        let promptHash = AIHash.sha256(String(decoding: promptData, as: UTF8.self))
+        let key = AIHash.sha256("\(prompt.promptVersion)\n\(promptHash)\n\(language)\n\(block)")
+        let cache = (TestProcess.isRunning && ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"]?.isEmpty != false
+            ? TestProcess.logs.deletingLastPathComponent() : DataLocations().cache).appendingPathComponent("AutopilotOutlines", isDirectory: true)
+        let file = cache.appendingPathComponent(key + ".json")
+        let outline: JSONValue
+        var replies: [LLMResult] = []
+        if let data = try? Data(contentsOf: file), let value = try? JSONDecoder().decode(JSONValue.self, from: data),
+           let cached = try? CanonicalResponseParser.validate(RawCompletion(object: value, model: model, stop: .complete), schema: prompt.schema) {
+            outline = cached.object
+        } else {
+            let cap = catalog.connector(lane.connector.id)[ai: "maxOutputTokensCap"].aiInt ?? prompt.maxOutputTokens
+            var first = prepared
+            first.request.system = prompt.system
+            first.request.cachedBlock = block
+            first.request.instruction = prompt.instruction
+            first.request.schemaName = prompt.schemaName
+            first.request.schema = prompt.schema
+            first.request.maxOutputTokens = min(prompt.maxOutputTokens, cap)
+            first.request.tag = "clip-autopilot-outline"
+            let reply = try await Self.send(first, lane: lane, model: model, catalog: catalog)
+            replies.append(reply)
+            outline = reply.object
+            try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            try? JSONEncoder().encode(outline).write(to: file, options: .atomic)
+        }
+
+        var moments = prepared
+        moments.request.instruction += "\n\n" + prompt.momentsPrefix + "\n" + (try outline.aiCompact())
+        let reply = try await Self.send(moments, lane: lane, model: model, catalog: catalog)
+        return (reply, replies + [reply])
+    }
+
     static func send(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog) async throws -> LLMResult {
         let request = prepared.request
+        guard (request.system + (request.cachedBlock ?? "") + request.instruction).utf8.count <= 400_000 else { throw LLMError.contextTooLong }
         if lane.connector.id != .appleFoundation {
             let policy = AITokenPolicy(catalog.document[ai: "policy"])
             let context = try await catalog.resolvedContextTokens(connector: lane.connector, model: model)

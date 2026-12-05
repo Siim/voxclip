@@ -1,10 +1,12 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Services.VoiceLab;
 
@@ -105,10 +107,10 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         if (!input.IsSeries || !VoiceLabLlmChecks.IsValidModel(model)) throw ClipAutopilotRequestBuilder.Invalid();
         var resources = new Resources(sharedRoot);
         var prepared = Prepare(input, resources, connector.Id);
-        var reply = await SendAsync(prepared, connector, model, ct).ConfigureAwait(false);
+        var (reply, replies) = await SendMomentsAsync(prepared, connector, model, ct).ConfigureAwait(false);
         var (moments, repairs) = ClipAutopilotValidator.Moments(reply.Object, prepared.Context);
         var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(prepared.Request.CachedBlock ?? "")));
-        return (Result(new ClipAutopilotSeries([], moments, repairs), [reply], reply.Model, resources), digest);
+        return (Result(new ClipAutopilotSeries([], moments, repairs), replies, reply.Model, resources), digest);
     }
 
     /// <summary>Plans <paramref name="input"/>. <paramref name="lanes"/> are extra connectors of the same kind, one per parallel clip
@@ -155,20 +157,21 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 var moments = input.Moments;
                 IReadOnlyList<ClipAutopilotPlan.Repair> repairs = [];
                 LlmResult? selection = null;
+                IReadOnlyList<LlmResult> selectionReplies = [];
                 if (moments.Count == 0)
                 {
                     var prepared = Prepare(input, resources, connector.Id);
                     progress?.Invoke(new ClipAutopilotProgress.PickingMoments());
-                    selection = await SendAsync(prepared, all[0], model, ct).ConfigureAwait(false);
+                    (selection, selectionReplies) = await SendMomentsAsync(prepared, all[0], model, ct).ConfigureAwait(false);
                     (moments, repairs) = ClipAutopilotValidator.Moments(selection.Object, prepared.Context);
                     progress?.Invoke(new ClipAutopilotProgress.Picked(moments));
-                    if (moments.Count == 0) return Result(new ClipAutopilotSeries([], [], repairs), [selection], selection.Model, resources);
+                    if (moments.Count == 0) return Result(new ClipAutopilotSeries([], [], repairs), selectionReplies, selection.Model, resources);
                 }
                 if (moments.Count > resources.Prompt.Limits.MaxClips) throw ClipAutopilotRequestBuilder.Invalid();
                 var items = Briefs(moments).Select(brief => Prepare(input.ForClip(new(brief.Moment.StartWord, brief.Moment.EndWord)), resources, connector.Id, brief)).ToArray();
                 var outcome = await PlanAllAsync(items, all, model, resources, frames, progress, ct).ConfigureAwait(false);
                 var series = ClipAutopilotValidator.Series(outcome.Plans, moments, outcome.Failures, repairs, resources.Prompt.Library, outcome.DimFaces);
-                return Result(series, selection is null ? outcome.Replies : [selection, .. outcome.Replies],
+                return Result(series, [.. selectionReplies, .. outcome.Replies],
                     outcome.Replies.FirstOrDefault()?.Model ?? selection?.Model ?? model, resources);
             }
         }
@@ -187,8 +190,66 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
     /// <summary>One send, after the model's context check (ai.md §12.8). The frames count too: Anthropic's estimate per image, which
     /// only a connector that takes images is sent.</summary>
+    private sealed record OutlineThreshold(double Seconds, int Words);
+    private async Task<(LlmResult Reply, IReadOnlyList<LlmResult> Replies)> SendMomentsAsync(Prepared prepared, ILlmConnector connector, string model, CancellationToken ct)
+    {
+        var context = prepared.Context;
+        var promptText = await File.ReadAllTextAsync(Path.Combine(sharedRoot, "prompts", "clip-autopilot-outline.json"), ct).ConfigureAwait(false);
+        var prompt = JsonNode.Parse(promptText)!.AsObject();
+        var threshold = new OutlineThreshold(prompt["threshold"]!["seconds"]!.GetValue<double>(), prompt["threshold"]!["words"]!.GetValue<int>());
+        var seconds = prepared.Input.Mode is ClipAutopilotMode.Series { Range: null }
+            ? prepared.Input.Transcript.DurationSeconds : context.Words[context.Scope.End].End - context.Words[context.Scope.Start].Start;
+        var count = context.Scope.Indices.Count(context.IsListedWord);
+        if (seconds <= threshold.Seconds && count <= threshold.Words)
+        {
+            var reply = await SendAsync(prepared, connector, model, ct).ConfigureAwait(false);
+            return (reply, [reply]);
+        }
+
+        var block = ClipAutopilotRequestBuilder.TranscriptBlock(context.Words, context.Scope.Indices.Where(context.IsListed).ToArray(),
+            context.Corrections, context.Pauses.Where(pause => !context.CutPauseIds.Contains(pause.Id)).ToArray(), context.Prompt);
+        static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        var key = Hash($"{prompt["promptVersion"]!.GetValue<int>()}\n{Hash(promptText)}\n{prepared.Request.Language}\n{block}");
+        var schema = prompt["schema"]!.AsObject();
+        var cache = TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR"))
+            ? Path.GetDirectoryName(TestProcess.Logs)! : DataLocations.Resolve().Cache;
+        var file = Path.Combine(cache, "AutopilotOutlines", key + ".json");
+        JsonObject? outline = null;
+        try
+        {
+            var value = JsonNode.Parse(await File.ReadAllTextAsync(file, ct).ConfigureAwait(false));
+            outline = LlmOutput.Validate(new RawCompletion(null, value, model, new StopKind.Complete(), null, null), schema).Object;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { }
+
+        var replies = new List<LlmResult>();
+        if (outline is null)
+        {
+            var first = prepared with { Request = prepared.Request with
+            {
+                System = prompt["system"]!.GetValue<string>(), CachedBlock = block, Instruction = prompt["instruction"]!.GetValue<string>(),
+                SchemaName = prompt["schemaName"]!.GetValue<string>(), Schema = schema, MaxOutputTokens = catalog.Cap(connector.Id, prompt["maxOutputTokens"]!.GetValue<int>()),
+                Tag = "clip-autopilot-outline"
+            } };
+            var reply = await SendAsync(first, connector, model, ct).ConfigureAwait(false);
+            replies.Add(reply);
+            outline = reply.Object;
+            try { await AtomicFile.WriteAsync(file, outline.ToJsonString(), ct).ConfigureAwait(false); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+
+        var instruction = prepared.Request.Instruction + "\n\n" + prompt["momentsPrefix"]!.GetValue<string>() + "\n" + outline.ToJsonString();
+        var moments = prepared with { Request = prepared.Request with { Instruction = instruction } };
+        var selection = await SendAsync(moments, connector, model, ct).ConfigureAwait(false);
+        replies.Add(selection);
+        return (selection, replies);
+    }
+
     private async Task<LlmResult> SendAsync(Prepared prepared, ILlmConnector connector, string model, CancellationToken ct)
     {
+        var request = prepared.Request;
+        if (Encoding.UTF8.GetByteCount(request.System + request.CachedBlock + request.Instruction) > 400_000)
+            throw LlmErrors.Create(LlmErrorKind.ContextTooLong, "", model, LlmFeature.ClipAutopilot);
         if (connector.Id != ConnectorId.AppleFoundation)
         {
             var context = await catalog.ResolveContextTokensAsync(connector, model, ct).ConfigureAwait(false);
