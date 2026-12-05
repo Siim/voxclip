@@ -17,6 +17,7 @@ public struct AgentTurn: Codable, Sendable, Equatable {
     public var id: String
     public var kind: Kind
     public var createdAt: Date
+    public var completedAt: Date?
     public var request: Request
     public var connector: String
     public var model: String

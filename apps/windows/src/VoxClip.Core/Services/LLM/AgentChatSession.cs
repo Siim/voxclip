@@ -390,7 +390,7 @@ public sealed partial class AgentChatSession
             SessionStatus.Failed or SessionStatus.ModelUnavailable => run.Turn.Changes.Count == 0 ? AgentTurnState.Failed : AgentTurnState.Partial,
             _ => AgentTurnState.Stopped
         };
-        run.Turn = run.Turn with { State = state };
+        run.Turn = run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
         Save(run.Turn);
         if (resumable) suspended = run;
         SetStatus(outcome);

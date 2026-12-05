@@ -320,13 +320,15 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         defer { release.finish() }
         let rejected = reply([proposal("Rejected cut", word: 14, font: "Unbundled Test Font")], done: false)
         let retried = reply([proposal("Retried cut", word: 14)])
+        let followUp = reply([])
         let editor = try open(ScriptedConnector(script: [
             { _, model in .init(object: rejected, model: model, stop: .complete) },
             { _, model in
                 start.yield(())
                 for await _ in released { break }
                 return .init(object: retried, model: model, stop: .complete)
-            }
+            },
+            { _, model in .init(object: followUp, model: model, stop: .complete) }
         ]))
         defer { editor.close() }
 
@@ -365,6 +367,12 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(turn.steps.first?.digest.contains("Choose a bundled caption font.") == true)
         #expect(turn.state == .pending)
         #expect(editor.project.edits.clips.contains { $0.title == "Retried cut" })
+        await editor.agentChat.send("Look again")
+        #expect(editor.agentChat.turns.count == 2)
+        let previous = editor.agentChat.stepPresentation(for: turn, compact: false)
+        #expect(previous.visible.isEmpty)
+        #expect(previous.folded.map(\.ok) == [false, true])
+        #expect(previous.foldedLabel == folded)
     }
 
     @Test func presentsParallelWorkerStateWithoutAnnouncingEveryTick() throws {

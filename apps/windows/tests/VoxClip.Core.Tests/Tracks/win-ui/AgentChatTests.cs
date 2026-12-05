@@ -1600,6 +1600,7 @@ public sealed class AgentChatTests
                     { ["tool"] = "read_transcript", ["args"] = new JsonObject() }),
                 } };
             },
+            (_, model, _) => Task.FromResult(Completion(model)),
         });
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture", now: () => start), FixtureLoader.SharedRoot);
@@ -1629,6 +1630,12 @@ public sealed class AgentChatTests
         Assert.Equal(chat.FoldedActivitySummary, Assert.Single(chat.Turns).FoldedStepsLabel);
         Assert.Equal(new[] { "Proposing the edit", "Reading the transcript" }, announced.Select(line => line.Text));
         Assert.All(announced, line => Assert.True(line.Queue));
+        var firstTurn = Assert.Single(chat.Turns);
+        await chat.SendAsync("Look again", ct: ct);
+        Assert.Equal(2, chat.Turns.Count);
+        Assert.Empty(chat.Turns[0].VisibleSteps);
+        Assert.Equal(firstTurn.FoldedSteps, chat.Turns[0].FoldedSteps);
+        Assert.Equal(firstTurn.FoldedStepsLabel, chat.Turns[0].FoldedStepsLabel);
     }
 
     [Fact]

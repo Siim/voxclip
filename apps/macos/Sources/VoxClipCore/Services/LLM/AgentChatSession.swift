@@ -352,6 +352,7 @@ import Foundation
     private func finish(_ run: inout Run, status outcome: Status, resumable: Bool = false) throws {
         switch outcome {
         case .finished:
+            run.turn.completedAt = now()
             run.turn.state = mode == .claude || run.turn.changes.isEmpty && run.turn.offers.isEmpty ? .kept : .pending
         case .question:
             run.turn.state = run.turn.changes.isEmpty ? .running : .pending

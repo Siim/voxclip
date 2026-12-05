@@ -226,10 +226,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private AgentChatTurnRow Present(AgentTurn turn, int index, int count, bool showBulkActions, AgentChatTurnRow? sameProjectRow)
     {
         var displaySteps = Compact && steps == AgentChatSteps.Show ? AgentChatSteps.HideSuccessful : steps;
-        var finished = turn.Id == Activity.TurnId && Activity.State is Status.Finished;
+        var finished = turn.CompletedAt is not null;
         var visible = displaySteps == AgentChatSteps.Show ? turn.Steps : turn.Steps.Where(step => !step.Ok && (displaySteps == AgentChatSteps.Hide || !finished)).ToArray();
         var folded = displaySteps == AgentChatSteps.HideSuccessful ? turn.Steps.Where(step => finished || step.Ok).ToArray() : [];
-        var elapsed = finished ? Seconds(ElapsedTime()) : folded.Sum(step => (long)step.Ms) / 1000;
+        var elapsed = turn.CompletedAt is { } completedAt ? Seconds(completedAt - turn.CreatedAt) : folded.Sum(step => (long)step.Ms) / 1000;
         var label = folded.Length == 0 ? null : StepSummary(folded.Length, elapsed);
         var spoken = folded.Length == 0 ? null : $"{StepCount(folded.Length)}, {SpokenTime(elapsed)}";
         var clipCards = ClipCardsFor(turn);

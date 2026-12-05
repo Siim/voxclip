@@ -59,10 +59,10 @@ extension AgentChatViewModel {
 
     func stepPresentation(for turn: AgentTurn, compact: Bool) -> (visible: [AgentTurn.Step], folded: [AgentTurn.Step], foldedLabel: String?, spokenLabel: String?) {
         let display = compact && steps == .show ? .hideSuccessful : steps
-        let finished = turn.id == activity.turnID && activity.state == .finished
+        let finished = turn.completedAt != nil
         let folded = display == .hideSuccessful ? turn.steps.filter { finished || $0.ok } : []
         let visible = display == .show ? turn.steps : turn.steps.filter { !$0.ok && (display == .hide || !finished) }
-        let elapsed = finished ? Self.seconds(elapsedTime()) : folded.reduce(0) { $0 + $1.ms } / 1000
+        let elapsed = turn.completedAt.map { Self.seconds($0.timeIntervalSince(turn.createdAt)) } ?? folded.reduce(0) { $0 + $1.ms } / 1000
         guard !folded.isEmpty else { return (visible, folded, nil, nil) }
         return (visible, folded, Self.stepSummary(folded.count, seconds: elapsed), "\(Self.stepCount(folded.count)), \(Self.spokenTime(elapsed))")
     }
