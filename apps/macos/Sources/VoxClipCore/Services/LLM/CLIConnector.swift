@@ -194,8 +194,7 @@ public actor CLIConnector: LLMConnector {
             let arguments: [String]
             let text = (request.cachedBlock.map { $0 + "\n\n" } ?? "") + request.instruction
             var stdin = Data(text.utf8)
-            let streamsThought = request.thoughtObserver != nil && (id == .codex ||
-                ["--include-partial-messages", "--verbose"].allSatisfy(detected.flags.contains))
+            let streamsThought = request.thoughtObserver != nil && (id == .codex || detected.flags.contains("--verbose"))
             if id == .claudeCode {
                 arguments = claudeArguments(request, model: model, schema: schema, detected: detected,
                                             configuration: configuration, streamsImages: !images.isEmpty, streamsThought: streamsThought)
@@ -507,7 +506,7 @@ public actor CLIConnector: LLMConnector {
                 let connector = id
                 process.stdoutObserver = ProcessOutputObserver(lines: continuation)
                 drain = Task {
-                    var stream = CLIThoughtStream(connector: connector)
+                    let stream = CLIThoughtStream(connector: connector)
                     for await line in lines {
                         if let text = stream.consume(line) { await observer.publish(text) }
                     }
@@ -590,7 +589,6 @@ public actor CLIConnector: LLMConnector {
         // --verbose; its last `result` event is the json output's object.
         var output = streamsImages ? ["--input-format", "stream-json"] : []
         output += streamsImages || streamsThought ? ["--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]
-        if streamsThought { output.append("--include-partial-messages") }
         var arguments = ["-p"] + output + ["--json-schema", schema, "--system-prompt", request.system,
                          "--tools", "", "--no-session-persistence"]
         if model != "default" { arguments += ["--model", model] }

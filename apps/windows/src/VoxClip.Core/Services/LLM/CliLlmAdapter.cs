@@ -218,8 +218,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
             var images = SendableImages(request, detection);
             var text = LlmConnector.UserContent(request);
             var stdin = text;
-            var streamsThought = request.OnThought is not null && (id == ConnectorId.Codex ||
-                Supports(detection.Help, "--include-partial-messages") && Supports(detection.Help, "--verbose"));
+            var streamsThought = request.OnThought is not null && (id == ConnectorId.Codex || Supports(detection.Help, "--verbose"));
             if (id == ConnectorId.ClaudeCode)
             {
                 // ai.md §19.3: images go as one stream-json user message, which the CLI takes only with stream-json output and
@@ -227,7 +226,6 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 args.Add("-p");
                 if (images.Count > 0) args.AddRange(["--input-format", "stream-json"]);
                 args.AddRange(images.Count > 0 || streamsThought ? ["--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]);
-                if (streamsThought) args.Add("--include-partial-messages");
                 if (images.Count > 0) stdin = ClaudeImageMessage(text, images);
                 args.AddRange(new[] { "--json-schema", request.Schema.ToJsonString(LlmRuntime.CompactJson), "--system-prompt", request.System, "--tools", "", "--no-session-persistence" });
                 if (model != "default") args.AddRange(new[] { "--model", model });

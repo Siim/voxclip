@@ -5,14 +5,20 @@ import Testing
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
     @Test func cliThoughtsExcludeOutputAndRedactSecrets() {
-        var codex = CLIThoughtStream(connector: .codex)
+        let codex = CLIThoughtStream(connector: .codex)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"reasoning","text":"{\"result\":1}"}}"#.utf8)) == nil)
-        #expect(codex.consume(Data(#"{"type":"item.updated","item":{"type":"command_execution","text":"private arguments"}}"#.utf8)) == nil)
-        #expect(codex.consume(Data(#"{"type":"item.updated","item":{"type":"reasoning","text":"Checking sk-test-0000"}}"#.utf8)) == "Checking [REDACTED]")
-        var claude = CLIThoughtStream(connector: .claudeCode)
-        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Here is the output"}}}"#.utf8)) == nil)
-        _ = claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}"#.utf8))
-        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking sk-test-0000"}}}"#.utf8)) == "Checking [REDACTED]")
+        #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"command_execution","text":"private arguments"}}"#.utf8)) == nil)
+        #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"unknown","text":"private text"}}"#.utf8)) == nil)
+        #expect(codex.consume(Data(#"{"type":"item.updated","item":{"type":"reasoning","text":"Checking s"}}"#.utf8)) == nil)
+        #expect(codex.consume(Data(#"{"type":"item.updated","item":{"type":"reasoning","text":"k-test-0000"}}"#.utf8)) == nil)
+        #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"reasoning","text":"Checking sk-test-0000"}}"#.utf8)) == "Checking [REDACTED]")
+        let claude = CLIThoughtStream(connector: .claudeCode)
+        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}"#.utf8)) == nil)
+        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"#.utf8)) == nil)
+        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"#.utf8)) == nil)
+        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_stop","index":1}}"#.utf8)) == nil)
+        #expect(claude.consume(Data(#"{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"arg":"private arguments"}},{"type":"unknown","thinking":"private text"}]}}"#.utf8)) == nil)
+        #expect(claude.consume(Data(#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Checking sk-test-0000"}]}}"#.utf8)) == "Checking [REDACTED]")
     }
 
     @Test(arguments: ["later/codex", ".codex/packages/app-server-daemon/releases/0.171.0-arm64/bin/codex"])

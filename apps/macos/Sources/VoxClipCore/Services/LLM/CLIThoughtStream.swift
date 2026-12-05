@@ -2,40 +2,26 @@ import Foundation
 
 struct CLIThoughtStream {
     let connector: ConnectorID
-    private var partial = ""
-    private var thinkingIndex: Int?
 
     init(connector: ConnectorID) { self.connector = connector }
 
-    mutating func consume(_ line: Data) -> String? {
+    func consume(_ line: Data) -> String? {
         guard let event = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return nil }
         if connector == .codex {
-            guard ["item.updated", "item.completed"].contains(event["type"] as? String),
+            guard event["type"] as? String == "item.completed",
                   let item = event["item"] as? [String: Any],
-                  item["type"] as? String == "reasoning" || (item["type"] as? String == "agent_message" && item["phase"] as? String == "commentary"),
+                  item["type"] as? String == "reasoning",
                   let text = item["text"] as? String else { return nil }
             return Self.visibleThought(text)
         }
-        guard event["type"] as? String == "stream_event", event["parent_tool_use_id"] as? String == nil,
-              let message = event["event"] as? [String: Any] else { return nil }
-        let index = message["index"] as? Int
-        switch message["type"] as? String {
-        case "content_block_start":
-            let block = message["content_block"] as? [String: Any]
-            thinkingIndex = block?["type"] as? String == "thinking" ? index : nil
-            partial = thinkingIndex == nil ? "" : block?["thinking"] as? String ?? ""
-            return thinkingIndex == nil ? nil : Self.visibleThought(partial)
-        case "content_block_stop":
-            if thinkingIndex == index { thinkingIndex = nil }
-            return nil
-        case "content_block_delta":
-            guard let index, index == thinkingIndex, let delta = message["delta"] as? [String: Any],
-                  delta["type"] as? String == "thinking_delta", let text = delta["thinking"] as? String,
-                  partial.utf8.count + text.utf8.count <= 4_096 else { thinkingIndex = nil; return nil }
-            partial += text
-            return Self.visibleThought(partial)
-        default: return nil
+        guard event["type"] as? String == "assistant",
+              event["parent_tool_use_id"] == nil || event["parent_tool_use_id"] is NSNull,
+              let message = event["message"] as? [String: Any],
+              let blocks = message["content"] as? [[String: Any]] else { return nil }
+        for block in blocks.reversed() where block["type"] as? String == "thinking" {
+            if let text = block["thinking"] as? String, let thought = Self.visibleThought(text) { return thought }
         }
+        return nil
     }
 
     private static let keyPrefix = #"(?i)\b(?:sk[-_]|xai-|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]*"#

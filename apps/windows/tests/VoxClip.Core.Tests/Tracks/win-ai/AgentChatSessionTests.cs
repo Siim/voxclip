@@ -34,12 +34,18 @@ public sealed class AgentChatSessionTests
     {
         var codex = new CliThoughtStream(ConnectorId.Codex);
         Assert.Null(codex.Consume("""{"type":"item.completed","item":{"type":"reasoning","text":"{\"result\":1}"}}"""u8.ToArray()));
-        Assert.Null(codex.Consume("""{"type":"item.updated","item":{"type":"command_execution","text":"private arguments"}}"""u8.ToArray()));
-        Assert.Equal("Checking [REDACTED]", codex.Consume("""{"type":"item.updated","item":{"type":"reasoning","text":"Checking sk-test-0000"}}"""u8.ToArray()));
+        Assert.Null(codex.Consume("""{"type":"item.completed","item":{"type":"command_execution","text":"private arguments"}}"""u8.ToArray()));
+        Assert.Null(codex.Consume("""{"type":"item.completed","item":{"type":"unknown","text":"private text"}}"""u8.ToArray()));
+        Assert.Null(codex.Consume("""{"type":"item.updated","item":{"type":"reasoning","text":"Checking s"}}"""u8.ToArray()));
+        Assert.Null(codex.Consume("""{"type":"item.updated","item":{"type":"reasoning","text":"k-test-0000"}}"""u8.ToArray()));
+        Assert.Equal("Checking [REDACTED]", codex.Consume("""{"type":"item.completed","item":{"type":"reasoning","text":"Checking sk-test-0000"}}"""u8.ToArray()));
         var claude = new CliThoughtStream(ConnectorId.ClaudeCode);
-        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Here is the output"}}}"""u8.ToArray()));
-        _ = claude.Consume("""{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}"""u8.ToArray());
-        Assert.Equal("Checking [REDACTED]", claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking sk-test-0000"}}}"""u8.ToArray()));
+        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}"""u8.ToArray()));
+        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"""u8.ToArray()));
+        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"""u8.ToArray()));
+        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_stop","index":1}}"""u8.ToArray()));
+        Assert.Null(claude.Consume("""{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"arg":"private arguments"}},{"type":"unknown","thinking":"private text"}]}}"""u8.ToArray()));
+        Assert.Equal("Checking [REDACTED]", claude.Consume("""{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Checking sk-test-0000"}]}}"""u8.ToArray()));
     }
 
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
