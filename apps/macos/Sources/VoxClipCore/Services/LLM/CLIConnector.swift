@@ -194,9 +194,11 @@ public actor CLIConnector: LLMConnector {
             let arguments: [String]
             let text = (request.cachedBlock.map { $0 + "\n\n" } ?? "") + request.instruction
             var stdin = Data(text.utf8)
+            let streamsThought = request.thoughtObserver != nil && (id == .codex ||
+                ["--include-partial-messages", "--verbose"].allSatisfy(detected.flags.contains))
             if id == .claudeCode {
                 arguments = claudeArguments(request, model: model, schema: schema, detected: detected,
-                                            configuration: configuration, streamsImages: !images.isEmpty)
+                                            configuration: configuration, streamsImages: !images.isEmpty, streamsThought: streamsThought)
                 if !images.isEmpty { stdin = try claudeImageMessage(text: text, images: images) }
             } else {
                 do { try Data(schema.utf8).write(to: directories.io.appendingPathComponent("schema.json"), options: .atomic) }
@@ -215,8 +217,8 @@ public actor CLIConnector: LLMConnector {
                 stdin: stdin,
                 timeout: request.timeout)
                 processRequest.cliCapturesTimeoutOutput = true
-                var result = try await execute(processRequest)
-                if id == .claudeCode, !images.isEmpty { result = claudeStreamResult(result) }
+                var result = try await execute(processRequest, observing: streamsThought ? request.thoughtObserver : nil)
+                if id == .claudeCode, !images.isEmpty || streamsThought { result = claudeStreamResult(result) }
                 exitCode = result.exitCode
                 let raw: RawCompletion
                 if id == .claudeCode { raw = try await parseClaude(result, requestedModel: model, configuration: configuration) }
@@ -495,10 +497,26 @@ public actor CLIConnector: LLMConnector {
         }
     }
 
-    private func execute(_ request: ProcessRequest) async throws -> ProcessResult {
+    private func execute(_ request: ProcessRequest, observing observer: LLMThoughtObserver? = nil) async throws -> ProcessResult {
         do {
             try Task.checkCancellation()
-            let result = try await runner.run(request)
+            var process = request
+            var drain: Task<Void, Never>?
+            if let observer {
+                let (lines, continuation) = AsyncStream<Data>.makeStream()
+                let connector = id
+                process.stdoutObserver = ProcessOutputObserver(lines: continuation)
+                drain = Task {
+                    var stream = CLIThoughtStream(connector: connector)
+                    for await line in lines {
+                        if let text = stream.consume(line) { await observer.publish(text) }
+                    }
+                }
+            }
+            defer { process.stdoutObserver?.lines.finish(); drain?.cancel() }
+            let result = try await runner.run(process)
+            process.stdoutObserver?.lines.finish()
+            await drain?.value
             try Task.checkCancellation()
             let text = String(decoding: result.stdout + result.stderr, as: UTF8.self).lowercased()
             if text.contains("unknown option") || text.contains("unrecognized option") {
@@ -567,10 +585,12 @@ public actor CLIConnector: LLMConnector {
     }
 
     private func claudeArguments(_ request: LLMRequest, model: String, schema: String, detected: CLICapabilities,
-                                 configuration: [String: JSONValue], streamsImages: Bool) -> [String] {
+                                 configuration: [String: JSONValue], streamsImages: Bool, streamsThought: Bool) -> [String] {
         // ai.md §19.3: images go as one stream-json user message, which the CLI takes only with stream-json output and
         // --verbose; its last `result` event is the json output's object.
-        let output = streamsImages ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]
+        var output = streamsImages ? ["--input-format", "stream-json"] : []
+        output += streamsImages || streamsThought ? ["--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]
+        if streamsThought { output.append("--include-partial-messages") }
         var arguments = ["-p"] + output + ["--json-schema", schema, "--system-prompt", request.system,
                          "--tools", "", "--no-session-persistence"]
         if model != "default" { arguments += ["--model", model] }

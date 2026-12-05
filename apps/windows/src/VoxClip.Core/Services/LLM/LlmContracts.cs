@@ -96,6 +96,7 @@ public sealed record LlmRequest(LlmFeature Feature, string System, string? Cache
     string SchemaName, JsonObject Schema, int MaxOutputTokens, Effort? Effort, TimeSpan Timeout, string? Language, string Tag)
 {
     internal bool AgentChatKeyApproved { get; init; }
+    internal Func<string, ValueTask>? OnThought { get; init; }
     /// <summary>Small frames for a connector that takes images (ai.md §19.3). A connector whose catalogue entry has no
     /// <c>images.supported</c> sends none; the instruction then carries the frames' text summary alone. Empty by default, and a
     /// request without images is sent exactly as before.</summary>

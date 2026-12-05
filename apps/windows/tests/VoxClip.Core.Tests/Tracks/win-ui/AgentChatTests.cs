@@ -1652,6 +1652,33 @@ public sealed class AgentChatTests
         Assert.Equal(header.Workers.Select(worker => worker.Announcement), update.Workers.Select(worker => worker.Announcement));
     }
 
+    [Fact]
+    public async Task StreamsThinkingInTheWorkingHeaderAndClearsItOnCompletion()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = Basis();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            if (request.OnThought is { } publish) await publish("  Checking the opening sentence  ");
+            entered.SetResult();
+            await release.Task.WaitAsync(cancellation);
+            return Completion(model);
+        });
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"), FixtureLoader.SharedRoot);
+        var sending = chat.SendAsync("Check this cut", ct: ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal("Checking the opening sentence", chat.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: true)?.Thought);
+        }
+        finally { release.TrySetResult(); }
+        await sending;
+        Assert.Empty(chat.Activity.ThoughtSummary);
+    }
+
     private static Project Basis() => ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
 
     private static RawCompletion Completion(string model, bool done = true) => new(null,

@@ -391,6 +391,28 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(update.workers.map(\.announcement) == header.workers.map(\.announcement))
     }
 
+    @Test func streamsThinkingInTheWorkingHeaderAndClearsItOnCompletion() async throws {
+        let (entered, enter) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let response = reply([])
+        let script: [ScriptedConnector.Reply] = [{ request, model in
+            await request.thoughtObserver?.publish("  Checking the opening sentence  ")
+            enter.yield(())
+            for await _ in released { break }
+            return .init(object: response, model: model, stop: .complete)
+        }]
+        let editor = try open(ScriptedConnector(script: script))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let sending = Task { await chat.send("Check this cut") }
+        for await _ in entered { break }
+        #expect(chat.workingHeader(at: .now, reduceMotion: true)?.thought == "Checking the opening sentence")
+        release.yield(())
+        await sending.value
+        #expect(chat.activity.thoughtSummary.isEmpty)
+    }
+
     @Test func aChipMakesARealTurnThatCanBeKeptAndUndone() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14), proposal("Follow-up", word: 9)])]))
         defer { editor.close() }

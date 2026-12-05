@@ -8,7 +8,7 @@ public sealed record AgentChatActivity(
     AgentChatActivity.Step? ActiveStep, IReadOnlyList<AgentChatActivity.FinishedStep> FinishedSteps,
     IReadOnlyList<AgentChatActivity.Worker> Workers)
 {
-    public string ThoughtSummary => string.Empty;
+    public string ThoughtSummary { get; init; } = string.Empty;
 
     public sealed record Step(int Ordinal, HarnessTool? Kind, string LabelKey, string? TargetClipId, DateTimeOffset StartedAt);
     public sealed record FinishedStep(Step Step, DateTimeOffset EndedAt);

@@ -13,6 +13,7 @@ public struct ProcessRequest: Sendable, Equatable {
     var cliCapturesTimeoutOutput = false
     var cliCompletionResponseID: Int?
     var cliInitializationResponseID: Int?
+    var stdoutObserver: ProcessOutputObserver?
     public init(executable: URL, arguments: [String], workingDirectory: URL, environment: [String: String], stdin: Data = Data(), timeout: Duration, maxOutputBytes: Int = 16 * 1024 * 1024) {
         self.executable = executable
         self.arguments = arguments
@@ -22,6 +23,13 @@ public struct ProcessRequest: Sendable, Equatable {
         self.timeout = timeout
         self.maxOutputBytes = maxOutputBytes
     }
+}
+
+struct ProcessOutputObserver: Sendable, Equatable {
+    let id = UUID()
+    let lines: AsyncStream<Data>.Continuation
+
+    static func == (left: Self, right: Self) -> Bool { left.id == right.id }
 }
 
 /// Capped concurrent process output; AI §6.10. Never log raw output.
@@ -163,6 +171,7 @@ private enum CLIProcessExecution {
         let deadline = now().advanced(by: request.timeout)
         let outputLimit = min(request.maxOutputBytes, 16 * 1024 * 1024)
         var stdout = Data()
+        var stdoutLineStart = 0
         var stderr = Data()
         var responseIDs: Set<Int> = []
         var inputOffset = 0
@@ -242,7 +251,16 @@ private enum CLIProcessExecution {
                 if count > 0 {
                     let currentCount = index == 0 ? stdout.count : stderr.count
                     let remaining = max(0, outputLimit - currentCount)
-                    if index == 0 { stdout.append(contentsOf: buffer.prefix(min(count, remaining))) }
+                    if index == 0 {
+                        let scanStart = stdout.count
+                        stdout.append(contentsOf: buffer.prefix(min(count, remaining)))
+                        if let observer = request.stdoutObserver {
+                            for newline in scanStart..<stdout.count where stdout[newline] == 10 {
+                                observer.lines.yield(stdout.subdata(in: stdoutLineStart..<newline))
+                                stdoutLineStart = newline + 1
+                            }
+                        }
+                    }
                     else { stderr.append(contentsOf: buffer.prefix(min(count, remaining))) }
                     if count > remaining { terminate(.cliFailed("CLI output exceeded its byte limit.")) }
                 } else if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) {

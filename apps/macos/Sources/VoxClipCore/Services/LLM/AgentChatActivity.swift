@@ -34,7 +34,19 @@ public struct AgentChatActivity: Equatable, Sendable {
     public let activeStep: Step?
     public let finishedSteps: [FinishedStep]
     public let workers: [Worker]
-    public let thoughtSummary = ""
+    public private(set) var thoughtSummary = ""
+
+    init(state: AgentChatSession.Status, turnID: String?, startedAt: Date?, endedAt: Date?, activeStep: Step?,
+         finishedSteps: [FinishedStep], workers: [Worker], thoughtSummary: String = "") {
+        self.state = state
+        self.turnID = turnID
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.activeStep = activeStep
+        self.finishedSteps = finishedSteps
+        self.workers = workers
+        self.thoughtSummary = thoughtSummary
+    }
 
     public static func idle(workers: [Worker] = []) -> Self {
         .init(state: .idle, turnID: nil, startedAt: nil, endedAt: nil, activeStep: nil, finishedSteps: [], workers: workers)

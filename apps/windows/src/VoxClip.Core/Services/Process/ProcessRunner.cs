@@ -27,7 +27,7 @@ public sealed partial class ProcessRunner
         {
             Interlocked.Exchange(ref stdoutBytes, bytes);
             progress?.Report(new("Running", bytes, Interlocked.Read(ref stderrBytes)));
-        }, drain.Token);
+        }, drain.Token, request.OnOutputLine);
         var error = ReadAsync(child.Error, request.OutputLimitBytes, bytes =>
         {
             Interlocked.Exchange(ref stderrBytes, bytes);
@@ -85,11 +85,13 @@ public sealed partial class ProcessRunner
         finally { stream.Dispose(); }
     }
 
-    private static async Task<(string Text, bool Truncated)> ReadAsync(Stream stream, int limit, Action<long> progress, CancellationToken ct = default)
+    private static async Task<(string Text, bool Truncated)> ReadAsync(Stream stream, int limit, Action<long> progress, CancellationToken ct = default,
+        Func<ReadOnlyMemory<byte>, ValueTask>? onLine = null)
     {
         using var saved = new MemoryStream();
         var buffer = new byte[8192];
         long count = 0;
+        var lineStart = 0;
         while (true)
         {
             int received;
@@ -97,7 +99,22 @@ public sealed partial class ProcessRunner
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             if (received == 0) break;
             var remaining = (int)Math.Max(0, limit - saved.Length);
-            if (remaining > 0) saved.Write(buffer, 0, Math.Min(remaining, received));
+            if (remaining > 0)
+            {
+                var accepted = Math.Min(remaining, received);
+                var oldLength = (int)saved.Length;
+                saved.Write(buffer, 0, accepted);
+                if (onLine is not null)
+                {
+                    for (var index = 0; index < accepted; index++)
+                    {
+                        if (buffer[index] != (byte)'\n') continue;
+                        var newline = oldLength + index;
+                        await onLine(saved.GetBuffer().AsMemory(lineStart, newline - lineStart)).ConfigureAwait(false);
+                        lineStart = newline + 1;
+                    }
+                }
+            }
             count += received;
             progress(count);
         }
