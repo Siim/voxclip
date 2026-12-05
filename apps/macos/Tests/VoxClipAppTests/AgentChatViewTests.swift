@@ -460,6 +460,34 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.project.edits.clips == before)
     }
 
+    @Test func shapeIdeasSendChatNotesAndStayVisibleWhenDisabled() async throws {
+        let connector = ScriptedConnector(replies: [reply([proposal("Result", word: 14)])])
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let path = try SharedResources.locate().root.appendingPathComponent("data/agent-shape-chips.json")
+        let catalog = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: path))
+        let ideas = catalog[ai: "ideas"].aiArray
+        let chips = chat.chips.filter { $0.id.hasPrefix("shape-") }
+        #expect(chips.map(\.id) == ideas.compactMap { $0[ai: "id"].aiString })
+        #expect(chips.map(\.label) == ideas.compactMap { $0[ai: "label"].aiString })
+        #expect(chips.allSatisfy { !$0.enabled && $0.reason?.hasPrefix("Choose an AI") == true })
+
+        editor.app.connectorOverride = { _ in connector }
+        editor.app.set("llm.connector", .string(connector.id.rawValue))
+        let story = try #require(chat.chips.first { $0.id == "shape-story" })
+        #expect(story.enabled)
+        await chat.useChip(story)
+        #expect(chat.turns.last?.request.text == story.label)
+
+        var empty = editor.project
+        empty.transcript?.words = []
+        _ = editor.replace(empty, name: "Remove fixture words")
+        let disabled = chat.chips.filter { $0.id.hasPrefix("shape-") }
+        #expect(disabled.map(\.id) == chips.map(\.id))
+        #expect(disabled.allSatisfy { !$0.enabled && $0.reason == catalog[ai: "noWordsReason"].aiString })
+    }
+
     @Test func workspaceActionsStayFindableWithoutAnAgent() throws {
         let editor = try open()
         defer { editor.close() }

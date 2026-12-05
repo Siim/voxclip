@@ -1,8 +1,10 @@
 using System.Globalization;
+using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
 using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
 
 namespace VoxClip.App.ViewModels;
@@ -101,9 +103,31 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return WorkspaceJobReason is { } reason ? reason(action) : "This action isn't available here.";
     }
 
-    internal string? ChipReason(AgentSuggestions.Chip chip) =>
-        AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is { } workspace
-            ? WorkspaceActionReason(workspace) : chip.Reason ?? SendReason;
+    private sealed record ShapeIdea(string Id, string Label);
+    private sealed record ShapeIdeas(string NoWordsReason, IReadOnlyList<ShapeIdea> Ideas);
+    private static readonly Lazy<ShapeIdeas?> ShapeCatalog = new(LoadShapeIdeas);
+
+    private static ShapeIdeas? LoadShapeIdeas()
+    {
+        try
+        {
+            var path = Path.Combine(SharedResources.ResolveRoot(), "data", "agent-shape-chips.json");
+            return JsonSerializer.Deserialize<ShapeIdeas>(File.ReadAllText(path), JsonSerializerOptions.Web);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or VoxClipException) { return null; }
+    }
+
+    private string? ShapeReason(ShapeIdeas catalog, Project current) => ProjectClock.Build(current).Words.Any(word => word.Kind == WordKind.Word)
+        ? SendReason : catalog.NoWordsReason;
+
+    internal string? ChipReason(AgentSuggestions.Chip chip)
+    {
+        if (AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is { } workspace)
+            return WorkspaceActionReason(workspace);
+        if (ShapeCatalog.Value is { } catalog && catalog.Ideas.Any(idea => idea.Id == chip.Id))
+            return ShapeReason(catalog, project());
+        return chip.Reason ?? SendReason;
+    }
 
     internal string ChipTitle(AgentSuggestions.Chip chip) => chip.Id == AgentSuggestions.MakeItPostable.Id &&
         WorkspaceEditor is { } editor && editor.State?.ActiveClipId is { } clip && ChipReason(chip) is null
@@ -202,6 +226,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             return previous is not null && next.SameCard(previous) ? previous : next;
         }).ToArray();
         var chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next)).ToList();
+        if (ShapeCatalog.Value is { } catalog)
+        {
+            var reason = ShapeReason(catalog, current);
+            chips.AddRange(catalog.Ideas.Select(idea => new AgentSuggestions.Chip(idea.Id, idea.Label, idea.Label, reason is null, reason)));
+        }
         foreach (var action in AgentSuggestions.WorkspaceActions)
         {
             var chip = action.Chip(WorkspaceActionReason(action));

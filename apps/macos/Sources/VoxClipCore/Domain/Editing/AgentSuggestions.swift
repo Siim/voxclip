@@ -175,7 +175,7 @@ public enum AgentSuggestions {
         return timing.rendered(timeline.duration)
     }
 
-    private static func chip(_ id: String, _ label: String, prompt: String? = nil, reason: String? = nil) -> Chip {
+    package static func chip(_ id: String, _ label: String, prompt: String? = nil, reason: String? = nil) -> Chip {
         Chip(id: id, label: label, prompt: prompt ?? label, enabled: reason == nil, reason: reason)
     }
 

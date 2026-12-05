@@ -1,0 +1,9 @@
+{
+  "noWordsReason": "Transcribe some words before asking for a clip shape.",
+  "ideas": [
+    { "id": "shape-story", "label": "Make a story from the whole take" },
+    { "id": "shape-showreel", "label": "Make a 25 s showreel" },
+    { "id": "shape-hooks", "label": "Hooks only" },
+    { "id": "shape-topics", "label": "One per topic" }
+  ]
+}

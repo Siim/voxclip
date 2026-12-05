@@ -89,6 +89,36 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task ShapeIdeasSendChatNotesAndStayVisibleWhenDisabled()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var project = editor.Project;
+        string? sendReason = "Choose an AI in Settings to chat.";
+        var chat = new AgentChatViewModel(() => project, (_, _) => false, sendReason: () => sendReason);
+        var catalog = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "data/agent-shape-chips.json")))!;
+        var ideas = catalog["ideas"]!.AsArray();
+        chat.Refresh();
+        var chips = chat.Chips.Where(chip => chip.Id.StartsWith("shape-", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(ideas.Select(idea => idea!["id"]!.GetValue<string>()), chips.Select(chip => chip.Id));
+        Assert.Equal(ideas.Select(idea => idea!["label"]!.GetValue<string>()), chips.Select(chip => chip.Label));
+        Assert.All(chips, chip => { Assert.False(chip.Enabled); Assert.Equal(sendReason, chip.Reason); });
+
+        sendReason = null;
+        chat.Refresh();
+        var story = Assert.Single(chat.Chips, chip => chip.Id == "shape-story");
+        Assert.True(story.Enabled);
+        string? sent = null;
+        await chat.UseChipAsync(story, (request, _) => { sent = request.Text; return Task.CompletedTask; });
+        Assert.Equal(story.Label, sent);
+
+        project = project with { Transcript = project.Transcript! with { Words = [] } };
+        chat.Refresh();
+        var disabled = chat.Chips.Where(chip => chip.Id.StartsWith("shape-", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(chips.Select(chip => chip.Id), disabled.Select(chip => chip.Id));
+        Assert.All(disabled, chip => { Assert.False(chip.Enabled); Assert.Equal(catalog["noWordsReason"]!.GetValue<string>(), chip.Reason); });
+    }
+
+    [Fact]
     public void WorkspaceActionsStayFindableWithoutAnAgent()
     {
         var (editor, _) = AskClaudeAppTests.Open();

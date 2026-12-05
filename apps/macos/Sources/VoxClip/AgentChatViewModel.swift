@@ -200,9 +200,30 @@ import VoxClipCore
         return .init(label: label, percent: percent)
     }
 
+    private struct ShapeIdeas: Decodable {
+        struct Idea: Decodable { let id: String; let label: String }
+        let noWordsReason: String
+        let ideas: [Idea]
+    }
+
+    @ObservationIgnored private lazy var shapeIdeas: ShapeIdeas? = {
+        guard let root = editor.app.shared?.root,
+              let data = try? Data(contentsOf: root.appendingPathComponent("data/agent-shape-chips.json")) else { return nil }
+        return try? JSONDecoder().decode(ShapeIdeas.self, from: data)
+    }()
+
+    private func shapeReason(_ catalog: ShapeIdeas) -> String? {
+        guard ProjectClock.build(editor.project).words.contains(where: { $0.kind == .word }) else { return catalog.noWordsReason }
+        return disabledReason
+    }
+
     var chips: [AgentSuggestions.Chip] {
         var chips = AgentSuggestions.chips(state: .init(project: editor.project, lengthSeconds: Int(editor.sourceDuration.rounded()),
                                                        transcribing: transcription, next: next))
+        if let shapeIdeas {
+            let reason = shapeReason(shapeIdeas)
+            chips += shapeIdeas.ideas.map { AgentSuggestions.chip($0.id, $0.label, reason: reason) }
+        }
         for action in AgentSuggestions.WorkspaceAction.allCases {
             let chip = action.chip(reason: workspaceActionReason(action))
             if let index = chips.firstIndex(where: { $0.id == chip.id }) { chips[index] = chip }
@@ -213,6 +234,7 @@ import VoxClipCore
 
     func chipReason(_ chip: AgentSuggestions.Chip) -> String? {
         if let action = AgentSuggestions.WorkspaceAction(rawValue: chip.id) { return workspaceActionReason(action) }
+        if let shapeIdeas, shapeIdeas.ideas.contains(where: { $0.id == chip.id }) { return shapeReason(shapeIdeas) }
         return chip.reason ?? disabledReason
     }
 

@@ -1206,6 +1206,7 @@ The sidebar list is the clip range layer (editing §2.5 and §10.6), presented a
 
 **Find Clips.**
 
+- **Shape ideas:** the Chat composer offers **Make a story from the whole take**, **Make a 25 s showreel**, **Hooks only**, and **One per topic**. Each sends its label as a creator note, not a mode change. The chips stay visible but unavailable with a reason when the transcript has no words or Chat cannot send. Both apps use `shared/data/agent-shape-chips.json`.
 - **Ways in:** the **Find Clips** Chat chip, the sidebar action, ⇧⌘K or Ctrl+Shift+K, and Clip > Find Clips…. They open the same inline form in the Stage on macOS and the existing inline job on Windows. A thin transcript shows a note and offers **Continue anyway** before sending. On macOS, Close returns to an open Rewrite or Voice task without dismissing it. On Windows, if the current job cannot close, the editor explains why Find Clips did not open. The form holds:
   - the title "Find clips in this take";
   - **Connector**: a read-only line, for example "Claude Code · Ready", from the selected `llm.connector` and its status ("● Ready", "● Key missing", "● Not running", "● Not found", "● Not signed in", "● Too old"), with **Change…**, which opens Settings → AI. The status refreshes after a key or server setting changes. It is advisory: Find Clips runs the connector's preflight when pressed;
