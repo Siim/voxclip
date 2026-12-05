@@ -963,6 +963,37 @@ public sealed class ClipAutopilotTests
         }
     }
 
+    [Theory]
+    [InlineData(null, 120)]
+    [InlineData(null, 350)]
+    [InlineData("{", 120)]
+    [InlineData("{", 350)]
+    [InlineData("{}", 120)]
+    [InlineData("{}", 350)]
+    public async Task UnavailableOutlinePromptFallsBackToMoments(string? prompt, double seconds)
+    {
+        var temporary = Directory.CreateTempSubdirectory("voxclip-outline-prompt-");
+        try
+        {
+            foreach (var directory in new[] { "prompts", "caption-styles", "fonts", "looks" })
+                foreach (var source in Directory.EnumerateFiles(Path.Combine(Root, directory), "*.json", SearchOption.AllDirectories))
+                {
+                    var destination = Path.Combine(temporary.FullName, Path.GetRelativePath(Root, source));
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    File.Copy(source, destination);
+                }
+            var outline = Path.Combine(temporary.FullName, "prompts", "clip-autopilot-outline.json");
+            if (prompt is null) File.Delete(outline);
+            else File.WriteAllText(outline, prompt);
+            var catalog = AiTestSupport.Catalog();
+            var service = new ClipAutopilotService(new LlmRunner(new MemoryKeys(null), catalog, new Redactor()), catalog, temporary.FullName);
+            var connector = OutlineConnector();
+            await service.PickMomentsAsync(OutlineInput(seconds, 60), connector, "fixture", TestContext.Current.CancellationToken);
+            Assert.Equal(["clip_autopilot_moments"], connector.Requests.Select(request => request.SchemaName));
+        }
+        finally { temporary.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task MomentsCarryTheOutlineAndReuseItUntilEditsChangeWords()
     {

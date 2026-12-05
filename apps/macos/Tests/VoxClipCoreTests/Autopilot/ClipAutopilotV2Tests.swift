@@ -8,6 +8,25 @@ import VoxClipTestSupport
 /// its flags, the moments stage, ranking, and the two-stage service with parallel clip plans. Shared vectors:
 /// shared/fixtures/autopilot/plan-v2-cases.json. Every connector is a stub; nothing waits on a clock.
 @Suite struct ClipAutopilotV2Tests {
+    @Test(arguments: [nil, "{", "{}"] as [String?], [120.0, 350.0])
+    func unavailableOutlinePromptFallsBackToMoments(prompt: String?, seconds: Double) async throws {
+        let files = FileManager.default
+        let source = try ClipAutopilotTests.shared().root
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        for directory in ["prompts", "caption-styles", "fonts", "catalog", "looks"] {
+            try files.copyItem(at: source.appendingPathComponent(directory), to: root.appendingPathComponent(directory))
+        }
+        let outline = root.appendingPathComponent("prompts/clip-autopilot-outline.json")
+        if let prompt { try Data(prompt.utf8).write(to: outline) }
+        else { try files.removeItem(at: outline) }
+        let service = try ClipAutopilotService(runner: ClipAutopilotTests.runner(), shared: SharedResources(root: root))
+        let connector = Self.outlineConnector()
+        _ = try await service.pickMoments(Self.outlineInput(seconds: seconds, count: 60), connector: connector, model: "fixture")
+        #expect(await connector.requests.map(\.schemaName) == ["clip_autopilot_moments"])
+    }
+
     @Test func outlineThresholdMatchesSharedVectors() async throws {
         let vectors = try JSONDecoder().decode([OutlineCase].self, from: FixtureLoader.data("fixtures/autopilot/outline-threshold.json"))
         for vector in vectors {

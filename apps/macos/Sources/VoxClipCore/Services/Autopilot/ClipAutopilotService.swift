@@ -214,10 +214,8 @@ public actor ClipAutopilotService {
 
     /// One send through `lane`, after the model's context check (§12.8).
     private struct OutlinePrompt: Decodable {
-        struct Threshold: Decodable { let seconds: Double; let words: Int }
         let promptVersion: Int
         let schemaName: String
-        let threshold: Threshold
         let maxOutputTokens: Int
         let system: String
         let instruction: String
@@ -229,14 +227,16 @@ public actor ClipAutopilotService {
     private func sendMoments(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog) async throws -> (LLMResult, [LLMResult]) {
         let context = prepared.context
         let promptURL = shared.root.appendingPathComponent("prompts/clip-autopilot-outline.json")
-        let promptData = try Data(contentsOf: promptURL)
-        let prompt = try JSONDecoder().decode(OutlinePrompt.self, from: promptData)
         let seconds = switch prepared.input.mode {
         case .series(nil): prepared.input.transcript.durationSeconds
         default: context.words[context.scope.upperBound].end - context.words[context.scope.lowerBound].start
         }
         let count = context.scope.lazy.filter(context.isListedWord).count
-        guard seconds > prompt.threshold.seconds || count > prompt.threshold.words else {
+        guard seconds > context.prompt.outlineSeconds || count > context.prompt.outlineWords,
+              let promptData = try? Data(contentsOf: promptURL),
+              let prompt = try? JSONDecoder().decode(OutlinePrompt.self, from: promptData),
+              prompt.promptVersion > 0, prompt.maxOutputTokens > 0,
+              CanonicalResponseParser.validateSchemaSubset(prompt.schema) else {
             let reply = try await Self.send(prepared, lane: lane, model: model, catalog: catalog)
             return (reply, [reply])
         }

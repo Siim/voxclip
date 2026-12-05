@@ -190,27 +190,45 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
     /// <summary>One send, after the model's context check (ai.md §12.8). The frames count too: Anthropic's estimate per image, which
     /// only a connector that takes images is sent.</summary>
-    private sealed record OutlineThreshold(double Seconds, int Words);
+    private sealed record OutlinePrompt(int PromptVersion, string SchemaName, int MaxOutputTokens,
+        string System, string Instruction, string MomentsPrefix, string MomentsSuffix, JsonObject Schema);
+
+    private async Task<(OutlinePrompt Prompt, string Text)?> LoadOutlinePromptAsync(CancellationToken ct)
+    {
+        try
+        {
+            var text = await File.ReadAllTextAsync(Path.Combine(sharedRoot, "prompts", "clip-autopilot-outline.json"), ct).ConfigureAwait(false);
+            if (JsonNode.Parse(text) is not JsonObject prompt ||
+                prompt["promptVersion"] is not JsonValue version || !version.TryGetValue<int>(out var promptVersion) || promptVersion <= 0 ||
+                prompt["maxOutputTokens"] is not JsonValue tokens || !tokens.TryGetValue<int>(out var maxOutputTokens) || maxOutputTokens <= 0 ||
+                AiJson.String(prompt["schemaName"]) is not { } schemaName || AiJson.String(prompt["system"]) is not { } system ||
+                AiJson.String(prompt["instruction"]) is not { } instruction || AiJson.String(prompt["momentsPrefix"]) is not { } momentsPrefix ||
+                AiJson.String(prompt["momentsSuffix"]) is not { } momentsSuffix ||
+                prompt["schema"] is not JsonObject schema || !ClipAutopilotPrompt.IsSchema(schema)) return null;
+            return (new(promptVersion, schemaName, maxOutputTokens, system, instruction, momentsPrefix, momentsSuffix, schema), text);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
     private async Task<(LlmResult Reply, IReadOnlyList<LlmResult> Replies)> SendMomentsAsync(Prepared prepared, ILlmConnector connector, string model, CancellationToken ct)
     {
         var context = prepared.Context;
-        var promptText = await File.ReadAllTextAsync(Path.Combine(sharedRoot, "prompts", "clip-autopilot-outline.json"), ct).ConfigureAwait(false);
-        var prompt = JsonNode.Parse(promptText)!.AsObject();
-        var threshold = new OutlineThreshold(prompt["threshold"]!["seconds"]!.GetValue<double>(), prompt["threshold"]!["words"]!.GetValue<int>());
         var seconds = prepared.Input.Mode is ClipAutopilotMode.Series { Range: null }
             ? prepared.Input.Transcript.DurationSeconds : context.Words[context.Scope.End].End - context.Words[context.Scope.Start].Start;
         var count = context.Scope.Indices.Count(context.IsListedWord);
-        if (seconds <= threshold.Seconds && count <= threshold.Words)
+        if ((seconds <= context.Prompt.OutlineSeconds && count <= context.Prompt.OutlineWords) ||
+            await LoadOutlinePromptAsync(ct).ConfigureAwait(false) is not { } loaded)
         {
             var reply = await SendAsync(prepared, connector, model, ct).ConfigureAwait(false);
             return (reply, [reply]);
         }
 
+        var (prompt, promptText) = loaded;
         var block = ClipAutopilotRequestBuilder.TranscriptBlock(context.Words, context.Scope.Indices.Where(context.IsListed).ToArray(),
             context.Corrections, context.Pauses.Where(pause => !context.CutPauseIds.Contains(pause.Id)).ToArray(), context.Prompt);
         static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-        var key = Hash($"{prompt["promptVersion"]!.GetValue<int>()}\n{Hash(promptText)}\n{prepared.Request.Language}\n{block}");
-        var schema = prompt["schema"]!.AsObject();
+        var key = Hash($"{prompt.PromptVersion}\n{Hash(promptText)}\n{prepared.Request.Language}\n{block}");
+        var schema = prompt.Schema;
         var cache = TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR"))
             ? Path.GetDirectoryName(TestProcess.Logs)! : DataLocations.Resolve().Cache;
         var file = Path.Combine(cache, "AutopilotOutlines", key + ".json");
@@ -227,8 +245,8 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         {
             var first = prepared with { Request = prepared.Request with
             {
-                System = prompt["system"]!.GetValue<string>(), CachedBlock = block, Instruction = prompt["instruction"]!.GetValue<string>(),
-                SchemaName = prompt["schemaName"]!.GetValue<string>(), Schema = schema, MaxOutputTokens = catalog.Cap(connector.Id, prompt["maxOutputTokens"]!.GetValue<int>()),
+                System = prompt.System, CachedBlock = block, Instruction = prompt.Instruction,
+                SchemaName = prompt.SchemaName, Schema = schema, MaxOutputTokens = catalog.Cap(connector.Id, prompt.MaxOutputTokens),
                 Tag = "clip-autopilot-outline"
             } };
             try
@@ -248,7 +266,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
         var outlinedRequest = outline is null ? null : prepared.Request with
         {
-            Instruction = prepared.Request.Instruction + "\n\n" + prompt["momentsPrefix"]!.GetValue<string>() + outline.ToJsonString() + prompt["momentsSuffix"]!.GetValue<string>()
+            Instruction = prepared.Request.Instruction + "\n\n" + prompt.MomentsPrefix + outline.ToJsonString() + prompt.MomentsSuffix
         };
         var selection = await SendAsync(prepared, connector, model, ct, outlinedRequest).ConfigureAwait(false);
         replies.Add(selection);
