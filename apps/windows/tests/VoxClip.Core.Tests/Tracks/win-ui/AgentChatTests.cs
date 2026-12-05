@@ -531,7 +531,9 @@ public sealed class AgentChatTests
 
         Assert.Equal("Stopped. What Claude proposed is pending.", chat.Notice?.Text);
         Assert.Empty(Assert.Single(chat.Turns).Turn.Summary);
-        Assert.Equal(["Claude is working, step 1.", "Claude stopped."], announcements);
+        // Step labels from the activity header may be announced in between, depending on when the snapshot lands.
+        Assert.Equal("Claude is working, step 1.", announcements[0]);
+        Assert.Equal("Claude stopped.", announcements[^1]);
     }
 
     [Fact]
@@ -777,7 +779,7 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => project, (_, _) => false);
 
         var folded = Assert.Single(chat.Turns);
-        Assert.Equal("1 step · 2 s", folded.FoldedStepsLabel);
+        Assert.Equal("1 step · 0:02", folded.FoldedStepsLabel);
         Assert.Single(folded.FoldedSteps);
         Assert.False(Assert.Single(folded.VisibleSteps).Ok);
         chat.Steps = AgentChatSteps.Show;
@@ -1600,6 +1602,7 @@ public sealed class AgentChatTests
                     { ["tool"] = "read_transcript", ["args"] = new JsonObject() }),
                 } };
             },
+            (_, model, _) => Task.FromResult(Completion(model)),
         });
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture", now: () => start), FixtureLoader.SharedRoot);
@@ -1611,6 +1614,16 @@ public sealed class AgentChatTests
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.True(chat.StopAvailable);
             Assert.Equal(TimeSpan.FromSeconds(7), chat.ElapsedTime(start.AddSeconds(7)));
+            var header = Assert.IsType<AgentWorkingHeader>(chat.WorkingHeader(start.AddSeconds(7), reduceMotion: false));
+            Assert.Equal("Working · 0:07", header.Title);
+            Assert.Equal("Working, 7 seconds", header.SpokenLabel);
+            Assert.Null(header.Thought);
+            Assert.True(header.Animates);
+            Assert.False(chat.WorkingHeader(start.AddSeconds(7), reduceMotion: true)!.Animates);
+            chat.SetLayout(false, false, true);
+            Assert.Null(chat.WorkingHeader(start.AddSeconds(8), reduceMotion: false));
+            chat.SetLayout(true, false, true);
+            Assert.Equal("Working · 0:09", chat.WorkingHeader(start.AddSeconds(9), reduceMotion: false)?.Title);
             Assert.Equal("propose_timeline", Assert.Single(chat.Activity.FinishedSteps).Step.LabelKey);
         }
         finally { release.TrySetResult(); }
@@ -1619,8 +1632,87 @@ public sealed class AgentChatTests
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(chat.Activity.State);
         Assert.Equal(new[] { "propose_timeline", "read_transcript" }, chat.Activity.FinishedSteps.Select(step => step.Step.LabelKey));
         Assert.Equal("2 steps · 0:00", chat.FoldedActivitySummary);
-        Assert.Equal(new[] { "Proposing the edit", "Reading the transcript" }, announced.Select(line => line.Text));
+        Assert.Null(chat.WorkingHeader(start, reduceMotion: false));
+        Assert.Equal(chat.FoldedActivitySummary, Assert.Single(chat.Turns).FoldedStepsLabel);
+        Assert.Equal(new[] { "Waiting for the agent", "Proposing the edit", "Waiting for the agent", "Reading the transcript" }, announced.Select(line => line.Text));
         Assert.All(announced, line => Assert.True(line.Queue));
+        var firstTurn = Assert.Single(chat.Turns);
+        await chat.SendAsync("Look again", ct: ct);
+        Assert.Equal(2, chat.Turns.Count);
+        Assert.Empty(chat.Turns[0].VisibleSteps);
+        Assert.Equal(firstTurn.FoldedSteps, chat.Turns[0].FoldedSteps);
+        Assert.Equal(firstTurn.FoldedStepsLabel, chat.Turns[0].FoldedStepsLabel);
+    }
+
+    [Fact]
+    public void PresentsParallelWorkerStateWithoutAnnouncingEveryTick()
+    {
+        var chat = new AgentChatViewModel(Basis, (_, _) => true);
+        var start = DateTimeOffset.UnixEpoch;
+        chat.UpdateWorkerActivity([
+            new("waiting-clip", 1, AgentChatActivity.WorkerState.WaitingForRateLimit, start, RetryAt: start.AddSeconds(14)),
+            new("failed-clip", 2, AgentChatActivity.WorkerState.Failed, start, EndedAt: start.AddSeconds(3)),
+        ]);
+
+        var header = Assert.IsType<AgentWorkingHeader>(chat.WorkingHeader(start.AddSeconds(4), reduceMotion: true));
+        Assert.Equal("2 agents in this turn", header.AgentCount);
+        Assert.Equal(new[] { "Waiting for Claude (rate limited) · retry in 0:10", "Failed" }, header.Workers.Select(worker => worker.State));
+        Assert.Equal(new[] { "0:04", "0:03" }, header.Workers.Select(worker => worker.Elapsed));
+        Assert.Equal("Clip 2, Failed, 3 seconds", header.Workers[1].SpokenLabel);
+        Assert.Equal("waiting-clip", Assert.Single(chat.ActiveWorkerClipIds));
+        var update = Assert.IsType<AgentWorkingHeader>(chat.WorkingHeader(start.AddSeconds(5), reduceMotion: true));
+        Assert.EndsWith("0:09", update.Workers[0].State);
+        Assert.Equal(header.Workers.Select(worker => worker.Announcement), update.Workers.Select(worker => worker.Announcement));
+        chat.UpdateWorkerActivity([
+            new("waiting-clip", 1, AgentChatActivity.WorkerState.Failed, start, EndedAt: start.AddSeconds(6)),
+            new("failed-clip", 2, AgentChatActivity.WorkerState.Failed, start, EndedAt: start.AddSeconds(3)),
+        ]);
+        var terminal = Assert.IsType<AgentWorkingHeader>(chat.WorkingHeader(start.AddSeconds(20), reduceMotion: false));
+        Assert.Null(terminal.Title);
+        Assert.False(terminal.Animates);
+        Assert.Equal(new[] { "Failed", "Failed" }, terminal.Workers.Select(worker => worker.State));
+        Assert.Equal(new[] { "0:06", "0:03" }, terminal.Workers.Select(worker => worker.Elapsed));
+    }
+
+    [Fact]
+    public async Task StreamsThinkingInTheWorkingHeaderAndClearsItOnCompletion()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = Basis();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            if (request.OnThought is { } publish) await publish("  Checking the opening sentence  ");
+            entered.SetResult();
+            await release.Task.WaitAsync(cancellation);
+            return Completion(model);
+        });
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"), FixtureLoader.SharedRoot);
+        var start = DateTimeOffset.UtcNow.AddSeconds(-5);
+        AgentChatActivity.Worker[] batch =
+        [
+            new("done-clip", 1, AgentChatActivity.WorkerState.Done, start, EndedAt: start.AddSeconds(1)),
+            new("failed-clip", 2, AgentChatActivity.WorkerState.Failed, start, EndedAt: start.AddSeconds(2)),
+        ];
+        chat.UpdateWorkerActivity(batch);
+        Assert.Equal(["Done", "Failed"], chat.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: true)?.Workers.Select(worker => worker.State));
+        var sending = chat.SendAsync("Check this cut", ct: ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal("Checking the opening sentence", chat.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: true)?.Thought);
+            Assert.Equal("Waiting for the agent", chat.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: true)?.Step);
+            Assert.Empty(Assert.IsType<AgentWorkingHeader>(chat.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: true)).Workers);
+        }
+        finally { release.TrySetResult(); }
+        await sending;
+        Assert.Empty(chat.Activity.ThoughtSummary);
+        Assert.Null(chat.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: true));
+        chat.UpdateWorkerActivity([]);
+        chat.UpdateWorkerActivity(batch);
+        Assert.Equal(2, chat.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: true)?.Workers.Count);
     }
 
     private static Project Basis() => ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));

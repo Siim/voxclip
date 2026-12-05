@@ -28,10 +28,13 @@ internal sealed partial class AgentChatViewModel
         if (pending.Count == 0) { ComparingBefore = false; cursor = null; }
     }
 
+    private bool chatVisible = true;
+
     internal bool SetLayout(bool visible, bool compact, bool viewerVisible)
     {
         var restorePreview = !viewerVisible && ComparingBefore;
-        if (Compact == (visible && compact) && !restorePreview) return false;
+        if (chatVisible == visible && Compact == (visible && compact) && !restorePreview) return false;
+        chatVisible = visible;
         Compact = visible && compact;
         if (restorePreview) SetBefore(false); else Refresh();
         return restorePreview;

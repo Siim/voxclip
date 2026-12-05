@@ -71,6 +71,7 @@ public enum Effort: String, Codable, Sendable, Hashable, CaseIterable {
 /// Canonical request; AI §3.1. Credentials never enter this value.
 public struct LLMRequest: Sendable, Equatable {
     var agentChatKeyApproved = false
+    var thoughtObserver: LLMThoughtObserver?
     public var feature: LLMFeature
     public var system: String
     public var cachedBlock: String?
@@ -101,6 +102,13 @@ public struct LLMRequest: Sendable, Equatable {
         self.language = language
         self.tag = tag
     }
+}
+
+struct LLMThoughtObserver: Sendable, Equatable {
+    let id = UUID()
+    let publish: @MainActor @Sendable (String) -> Void
+
+    static func == (left: Self, right: Self) -> Bool { left.id == right.id }
 }
 
 /// One image a request shows the AI: a JPEG frame with its label, which goes as text just before it (ai.md §19.3).

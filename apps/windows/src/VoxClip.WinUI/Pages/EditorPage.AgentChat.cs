@@ -51,7 +51,11 @@ public sealed partial class EditorPage
         chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
         ChatHost.Content = chatView;
-        chat.Changed += (_, _) => RefreshProposalBar();
+        chat.Changed += (_, _) =>
+        {
+            Timeline.SetWorkingClips(chat.ActiveWorkerClipIds);
+            RefreshProposalBar();
+        };
         chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
         chat.ClipPlayRequested += id => _ = RunAsync(() => PlayChatClipAsync(id), "Preview");
         chat.ComposerFocusRequested += () => RevealChat();

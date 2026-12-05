@@ -27,7 +27,8 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
     IReadOnlyList<AgentChange> Changes, IReadOnlyList<AgentOffer> Offers, IReadOnlyList<AgentEvent> Events,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RevisionOf = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentCheck? Check = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? WasKept = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? WasKept = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? CompletedAt = null)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<AgentLink>? Links { get; init => field = value is { Count: > 0 } ? value : null; }

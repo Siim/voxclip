@@ -218,12 +218,14 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
             var images = SendableImages(request, detection);
             var text = LlmConnector.UserContent(request);
             var stdin = text;
+            var streamsThought = request.OnThought is not null && (id == ConnectorId.Codex || Supports(detection.Help, "--verbose"));
             if (id == ConnectorId.ClaudeCode)
             {
                 // ai.md §19.3: images go as one stream-json user message, which the CLI takes only with stream-json output and
                 // --verbose; its last `result` event is the json output's object.
                 args.Add("-p");
-                args.AddRange(images.Count > 0 ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]);
+                if (images.Count > 0) args.AddRange(["--input-format", "stream-json"]);
+                args.AddRange(images.Count > 0 || streamsThought ? ["--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]);
                 if (images.Count > 0) stdin = ClaudeImageMessage(text, images);
                 args.AddRange(new[] { "--json-schema", request.Schema.ToJsonString(LlmRuntime.CompactJson), "--system-prompt", request.System, "--tools", "", "--no-session-persistence" });
                 if (model != "default") args.AddRange(new[] { "--model", model });
@@ -256,9 +258,14 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
             }
             attempted = true;
             stopwatch.Restart();
+            var thoughtStream = streamsThought ? new CliThoughtStream(id) : null;
             var result = await processes.RunAsync(new(detection.Executable, detection.Prefix.Concat(args).ToArray(), workspace.Cwd,
-                stdin, request.Timeout, await EnvironmentAsync(ct).ConfigureAwait(false)) { CaptureTimeoutOutput = true }, null, ct).ConfigureAwait(false);
-            if (id == ConnectorId.ClaudeCode && images.Count > 0) result = ClaudeStreamResult(result);
+                stdin, request.Timeout, await EnvironmentAsync(ct).ConfigureAwait(false))
+            {
+                CaptureTimeoutOutput = true,
+                OnOutputLine = thoughtStream is null ? null : line => thoughtStream.Consume(line) is { } summary ? request.OnThought!(summary) : ValueTask.CompletedTask,
+            }, null, ct).ConfigureAwait(false);
+            if (id == ConnectorId.ClaudeCode && (images.Count > 0 || streamsThought)) result = ClaudeStreamResult(result);
             outcome = result.ExitCode.ToString(CultureInfo.InvariantCulture);
             if (result.OutputTruncated) throw Failure(LlmErrorKind.CliFailed, model, request.Feature, "CLI output exceeded the 16 MB limit.");
             if ((result.StandardOutput + result.StandardError).Contains("unknown option", StringComparison.OrdinalIgnoreCase)) detected = null;

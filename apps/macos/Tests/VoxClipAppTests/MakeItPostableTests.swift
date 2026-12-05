@@ -40,13 +40,15 @@ private struct RefusingAssetHTTP: MusicHTTP {
         }
         workers.report(.checking(clip: 0), in: run)
         workers.report(.planned(clip: 0, of: 1), in: run)
+        #expect(workers.snapshot.first?.state == .applying)
+        workers.finishApplying(clip: 0, succeeded: true, in: run)
 
         #expect(workers.snapshot.first?.state == .done)
         let delivered = queued.withLock { $0 }.compactMap { snapshot in
             fixture.editor.agentChat.updateWorkerActivity(snapshot)
             return fixture.editor.agentChat.activity.workers.first?.state
         }
-        #expect(delivered == [.checking, .done])
+        #expect(delivered == [.checking, .applying, .done])
     }
     private struct Fixture {
         let root: URL

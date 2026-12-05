@@ -5597,6 +5597,9 @@
         "createdAt": {
           "$ref": "#/$defs/timestamp"
         },
+        "completedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
         "request": {
           "type": "object",
           "additionalProperties": false,

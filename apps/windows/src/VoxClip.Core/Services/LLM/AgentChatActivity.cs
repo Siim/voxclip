@@ -8,12 +8,12 @@ public sealed record AgentChatActivity(
     AgentChatActivity.Step? ActiveStep, IReadOnlyList<AgentChatActivity.FinishedStep> FinishedSteps,
     IReadOnlyList<AgentChatActivity.Worker> Workers)
 {
-    public string ThoughtSummary => string.Empty;
+    public string ThoughtSummary { get; init; } = string.Empty;
 
     public sealed record Step(int Ordinal, HarnessTool? Kind, string LabelKey, string? TargetClipId, DateTimeOffset StartedAt);
     public sealed record FinishedStep(Step Step, DateTimeOffset EndedAt);
 
-    public enum WorkerState { Planning, WaitingForRateLimit, Checking, Done, Failed }
+    public enum WorkerState { Planning, WaitingForRateLimit, Checking, Applying, Done, Failed }
     public sealed record Worker(string Id, int ClipNumber, WorkerState State, DateTimeOffset StartedAt,
         DateTimeOffset? EndedAt = null, DateTimeOffset? RetryAt = null);
 }
@@ -55,14 +55,22 @@ public sealed class AgentChatWorkers
             ClipAutopilotProgress.Planning item => (item.Clip, AgentChatActivity.WorkerState.Planning, null),
             ClipAutopilotProgress.WaitingForRateLimit item => (item.Clip, AgentChatActivity.WorkerState.WaitingForRateLimit, time.AddSeconds(item.RetryInSeconds)),
             ClipAutopilotProgress.Checking item => (item.Clip, AgentChatActivity.WorkerState.Checking, null),
-            ClipAutopilotProgress.Ready item => (item.Clip, AgentChatActivity.WorkerState.Done, null),
-            ClipAutopilotProgress.Planned item => (item.Clip, AgentChatActivity.WorkerState.Done, null),
+            ClipAutopilotProgress.Ready item => (item.Clip, AgentChatActivity.WorkerState.Applying, null),
+            ClipAutopilotProgress.Planned item => (item.Clip, AgentChatActivity.WorkerState.Applying, null),
             ClipAutopilotProgress.Failed item => (item.Clip, AgentChatActivity.WorkerState.Failed, null),
             _ => (-1, AgentChatActivity.WorkerState.Planning, null),
         };
+        var (clip, state, retryAt) = update;
+        UpdateWorker(clip, state, retryAt, id, time);
+    }
+
+    public void FinishApplying(int clip, bool succeeded, Guid id, DateTimeOffset? at = null) =>
+        UpdateWorker(clip, succeeded ? AgentChatActivity.WorkerState.Done : AgentChatActivity.WorkerState.Failed, null, id, at ?? DateTimeOffset.UtcNow);
+
+    private void UpdateWorker(int clip, AgentChatActivity.WorkerState state, DateTimeOffset? retryAt, Guid id, DateTimeOffset time)
+    {
         lock (gate)
         {
-            var (clip, state, retryAt) = update;
             if (seriesId != id || clip < 0 || clip >= clipIds.Length) return;
             var previous = workers.GetValueOrDefault(clip);
             if (previous?.EndedAt is not null) return;

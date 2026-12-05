@@ -27,7 +27,7 @@ import Foundation
     public var activity: AgentChatActivity { activity(withWorkers: agentWorkers.snapshot) }
     public func activity(withWorkers workers: [AgentChatActivity.Worker]) -> AgentChatActivity {
         .init(state: status, turnID: activityTurnID, startedAt: activityStartedAt, endedAt: activityEndedAt,
-              activeStep: activeStep, finishedSteps: finishedSteps, workers: workers)
+              activeStep: activeStep, finishedSteps: finishedSteps, workers: workers, thoughtSummary: thoughtSummary)
     }
     private let agentWorkers: AgentChatWorkers
     private var activityTurnID: String?
@@ -35,6 +35,8 @@ import Foundation
     private var activityEndedAt: Date?
     private var activeStep: AgentChatActivity.Step?
     private var finishedSteps: [AgentChatActivity.FinishedStep] = []
+    private var thoughtSummary = ""
+    private var thoughtAttempt: UUID?
     public private(set) var next: [String] = []
     public var context: Context
     public var onChange: (() -> Void)?
@@ -286,14 +288,35 @@ import Foundation
     }
 
     private func complete(_ request: LLMRequest) async throws -> RawCompletion {
+        activeStep = .init(ordinal: 0, kind: nil, labelKey: "connector", targetClipID: nil, startedAt: now())
+        onChange?()
+        defer { activeStep = nil; onChange?() }
         let retries = [2, 8, 30]
         for seconds in retries {
-            do { return try await connector.send(request, model: model) }
+            do { return try await sendWithThoughts(request) }
             catch let error as LLMError where error == .network || error == .timeout {
                 guard !stopping, !Task.isCancelled else { throw CancellationError() }
                 try await delay(.seconds(seconds))
                 guard !stopping, !Task.isCancelled else { throw CancellationError() }
             }
+        }
+        return try await sendWithThoughts(request)
+    }
+
+    private func sendWithThoughts(_ original: LLMRequest) async throws -> RawCompletion {
+        let attempt = UUID()
+        thoughtAttempt = attempt
+        defer {
+            thoughtAttempt = nil
+            if !thoughtSummary.isEmpty { thoughtSummary = ""; onChange?() }
+        }
+        var request = original
+        request.thoughtObserver = LLMThoughtObserver { [weak self] text in
+            guard let self, self.thoughtAttempt == attempt, !self.stopping else { return }
+            let summary = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+            guard !summary.isEmpty, summary != self.thoughtSummary else { return }
+            self.thoughtSummary = summary
+            self.onChange?()
         }
         return try await connector.send(request, model: model)
     }
@@ -332,6 +355,7 @@ import Foundation
     private func finish(_ run: inout Run, status outcome: Status, resumable: Bool = false) throws {
         switch outcome {
         case .finished:
+            run.turn.completedAt = now()
             run.turn.state = mode == .claude || run.turn.changes.isEmpty && run.turn.offers.isEmpty ? .kept : .pending
         case .question:
             run.turn.state = run.turn.changes.isEmpty ? .running : .pending

@@ -21,6 +21,7 @@ internal sealed partial class AgentChatViewModel
     private (string Turn, int Step)? announcedProgress;
     private (string Turn, int Step)? announcedActivityStep;
     private IReadOnlyList<AgentChatActivity.Worker> workerActivity = [];
+    private string? workerActivityTurnId;
     private Dictionary<string, string> stepLabels = [];
     private string? lastObservedTurn;
     private AgentMode? chosenMode;
@@ -39,8 +40,6 @@ internal sealed partial class AgentChatViewModel
     internal string? DraftReason => SendReason ?? (string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
         dispatching ? "Stop the running turn to change this setting." : editReason();
-    internal string? ProgressLine => CurrentStepLabel ??
-        (session?.Status is Status.Running { Progress.Length: > 0 } running ? $"Working · {running.Progress}" : null);
     internal bool CanStop => IsRunning && !stopRequested;
     internal bool StopAvailable => IsRunning;
     internal AgentChatActivity Activity => session?.GetActivity(workerActivity) ??
@@ -73,16 +72,23 @@ internal sealed partial class AgentChatViewModel
         {
             var steps = Activity.FinishedSteps;
             if (steps.Count == 0) return null;
-            var seconds = (long)steps.Sum(step => Math.Max(0, (step.EndedAt - step.Step.StartedAt).TotalSeconds));
-            return $"{steps.Count} {(steps.Count == 1 ? "step" : "steps")} · {seconds / 60}:{seconds % 60:00}";
+            return StepSummary(steps.Count, Seconds(ElapsedTime()));
         }
     }
 
     internal static string WorkerLabel(AgentChatActivity.Worker worker) => $"Clip {worker.ClipNumber}";
     internal void UpdateWorkerActivity(IReadOnlyList<AgentChatActivity.Worker> workers)
     {
+        var previous = workerActivity;
+        if (previous.Count == 0 && workers.Count != 0) workerActivityTurnId = Activity.TurnId;
         workerActivity = workers;
         Changed?.Invoke(this, EventArgs.Empty);
+        foreach (var worker in workers)
+        {
+            var old = previous.FirstOrDefault(item => item.Id == worker.Id);
+            if (old?.State == worker.State) continue;
+            Announced?.Invoke(this, new(WorkerRow(worker, worker.StartedAt).Announcement, $"chat.worker.{worker.Id}", Queue: true));
+        }
     }
 
     private static Dictionary<string, string> LoadStepLabels(string? sharedRoot)

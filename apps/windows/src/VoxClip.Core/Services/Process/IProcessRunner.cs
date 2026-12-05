@@ -5,6 +5,7 @@ public sealed record ProcessRequest(string Executable, IReadOnlyList<string> Arg
     string? StandardInput, TimeSpan Timeout, IReadOnlyDictionary<string, string?>? Environment = null, int OutputLimitBytes = 16 * 1024 * 1024)
 {
     internal bool CaptureTimeoutOutput { get; init; }
+    internal Func<ReadOnlyMemory<byte>, ValueTask>? OnOutputLine { get; init; }
 }
 
 // Only CLI generations opt in; other process consumers keep their existing timeout contract.

@@ -29,9 +29,7 @@ import VoxClipCore
             }
             if let reason = chat.disabledReason { unavailable(reason) }
             if case .approvalRequired(let approval) = chat.status { keyApproval(approval) }
-            if let progress = chat.progressLine {
-                Text(progress).font(.caption).foregroundStyle(.secondary)
-            } else if case .failed(let reason) = chat.status {
+            if case .failed(let reason) = chat.status {
                 Text(reason).font(.caption).foregroundStyle(.orange)
             } else if case .modelUnavailable(let reason) = chat.status {
                 Text(reason).font(.caption).foregroundStyle(.orange)

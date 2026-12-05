@@ -343,12 +343,16 @@ import VoxClipCore
     let model: EditorModel
     var shell: WorkspaceShell? = nil
     var zoom: TimelineZoom? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceWorkerMotion
     func makeNSView(context: Context) -> TimelineCanvasView {
         let view = TimelineCanvasView(model: model, shell: shell)
         zoom?.attach(view)
         return view
     }
-    func updateNSView(_ view: TimelineCanvasView, context: Context) { view.compactChat = shell?.compactChat == true }
+    func updateNSView(_ view: TimelineCanvasView, context: Context) {
+        view.compactChat = shell?.compactChat == true
+        view.overview.reduceWorkerMotion = reduceWorkerMotion
+    }
     static func dismantleNSView(_ view: TimelineCanvasView, coordinator: ()) { view.tearDown() }
 }
 

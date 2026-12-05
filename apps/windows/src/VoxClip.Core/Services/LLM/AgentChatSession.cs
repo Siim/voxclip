@@ -32,12 +32,14 @@ public sealed partial class AgentChatSession
     public SessionStatus Status { get; private set; } = new SessionStatus.Idle();
     public AgentChatActivity Activity => GetActivity(agentWorkers.Snapshot);
     public AgentChatActivity GetActivity(IReadOnlyList<AgentChatActivity.Worker> workers) => new(Status,
-        activityTurnId, activityStartedAt, activityEndedAt, activeStep, finishedSteps, workers);
+        activityTurnId, activityStartedAt, activityEndedAt, activeStep, finishedSteps, workers) { ThoughtSummary = thoughtSummary };
     private readonly AgentChatWorkers agentWorkers;
     private string? activityTurnId;
     private DateTimeOffset? activityStartedAt;
     private DateTimeOffset? activityEndedAt;
     private AgentChatActivity.Step? activeStep;
+    private string thoughtSummary = "";
+    private object? thoughtAttempt;
     private ImmutableArray<AgentChatActivity.FinishedStep> finishedSteps = [];
     public IReadOnlyList<string> Next { get; private set; } = [];
     public Context LiveContext { get; set; }
@@ -311,9 +313,17 @@ public sealed partial class AgentChatSession
 
     private async Task<RawCompletion> CompleteAsync(LlmRequest request, CancellationToken ct)
     {
+        activeStep = new(0, null, "connector", null, now());
+        OnChange?.Invoke();
+        try { return await CompleteWithRetriesAsync(request, ct); }
+        finally { activeStep = null; OnChange?.Invoke(); }
+    }
+
+    private async Task<RawCompletion> CompleteWithRetriesAsync(LlmRequest request, CancellationToken ct)
+    {
         foreach (var seconds in new[] { 2, 8, 30 })
         {
-            try { return await connector.SendAsync(request, model, ct); }
+            try { return await SendWithThoughtsAsync(request, ct); }
             catch (LlmException error) when (error.Error.Kind is LlmErrorKind.Network or LlmErrorKind.Timeout)
             {
                 if (stopping) throw new OperationCanceledException();
@@ -321,7 +331,42 @@ public sealed partial class AgentChatSession
                 if (stopping) throw new OperationCanceledException();
             }
         }
-        return await connector.SendAsync(request, model, ct);
+        return await SendWithThoughtsAsync(request, ct);
+    }
+
+    private async Task<RawCompletion> SendWithThoughtsAsync(LlmRequest request, CancellationToken ct)
+    {
+        var attempt = new object();
+        thoughtAttempt = attempt;
+        var context = SynchronizationContext.Current;
+        try { return await connector.SendAsync(request with { OnThought = PublishAsync }, model, ct); }
+        finally
+        {
+            thoughtAttempt = null;
+            if (thoughtSummary.Length > 0) { thoughtSummary = ""; OnChange?.Invoke(); }
+        }
+
+        void Publish(string text)
+        {
+            if (thoughtAttempt != attempt || stopping || ct.IsCancellationRequested) return;
+            var summary = text.Trim();
+            if (summary.Length > 600) summary = summary[..600];
+            if (summary.Length == 0 || summary == thoughtSummary) return;
+            thoughtSummary = summary;
+            OnChange?.Invoke();
+        }
+
+        ValueTask PublishAsync(string text)
+        {
+            if (context is null || context == SynchronizationContext.Current) { Publish(text); return ValueTask.CompletedTask; }
+            var posted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            context.Post(_ =>
+            {
+                try { Publish(text); posted.SetResult(); }
+                catch (Exception error) { posted.SetException(error); }
+            }, null);
+            return new ValueTask(posted.Task);
+        }
     }
 
     private SessionStatus Failure(Exception error) => (error as LlmException)?.Error.Kind switch
@@ -353,7 +398,7 @@ public sealed partial class AgentChatSession
             SessionStatus.Failed or SessionStatus.ModelUnavailable => run.Turn.Changes.Count == 0 ? AgentTurnState.Failed : AgentTurnState.Partial,
             _ => AgentTurnState.Stopped
         };
-        run.Turn = run.Turn with { State = state };
+        run.Turn = run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
         Save(run.Turn);
         if (resumable) suspended = run;
         SetStatus(outcome);

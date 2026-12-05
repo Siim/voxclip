@@ -1842,11 +1842,15 @@ extension ClaudeModeTests {
         await until { editor.makeIt.run(for: id)?.phase == .ready }
         let run = try #require(editor.makeIt.run(for: id))
         try #require(run.seriesColourPending)
+        let pending = editor.makeIt.agentWorkers.snapshot.first { $0.id == id }
+        #expect(pending?.state == .applying)
+        #expect(pending?.endedAt == nil)
         fixture.undo.beginUndoGrouping()
         let choice = editor.chooseLook("warmPrint", clipID: id)
         fixture.undo.endUndoGrouping()
         await gate.open()
         await editor.makeIt.waitForQueue()
+        #expect(editor.makeIt.agentWorkers.snapshot.first { $0.id == id }?.state == .done)
 
         #expect(choice == .changed)
         #expect(ClipControlsProject.controls(for: id, in: editor.project)?.colorState.grade?.preset == "warmPrint")

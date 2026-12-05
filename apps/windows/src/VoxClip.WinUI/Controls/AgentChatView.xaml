@@ -19,6 +19,7 @@
         </DropDownButton>
         <ScrollViewer Grid.Row="1" x:Name="ThreadScroll" Padding="12,4,12,16"
                       HorizontalScrollMode="Disabled" AutomationProperties.Name="Chat thread">
+            <StackPanel Spacing="12">
             <ItemsRepeater x:Name="ThreadRows" ItemsSource="{x:Bind ThreadItems}">
                 <ItemsRepeater.Layout>
                     <StackLayout Spacing="12" />
@@ -29,6 +30,17 @@
                     </DataTemplate>
                 </ItemsRepeater.ItemTemplate>
             </ItemsRepeater>
+            <StackPanel x:Name="WorkingActivity" Spacing="5" Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                    <TextBlock x:Name="WorkingIcon" Text="✦" AutomationProperties.AccessibilityView="Raw" />
+                    <TextBlock x:Name="WorkingTitle" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                </StackPanel>
+                <TextBlock x:Name="WorkingStep" TextWrapping="Wrap" />
+                <TextBlock x:Name="WorkingThought" TextWrapping="Wrap" FontSize="12" />
+                <TextBlock x:Name="WorkingCount" FontSize="12" />
+                <StackPanel x:Name="WorkingWorkers" Spacing="4" />
+            </StackPanel>
+            </StackPanel>
         </ScrollViewer>
         <StackPanel Grid.Row="2" Margin="12,4,12,8" Spacing="5">
             <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
@@ -66,7 +78,6 @@
                     <Button x:Name="DeclineKey" Content="Not Now" AutomationProperties.AutomationId="Chat.DeclineKey" />
                 </StackPanel>
             </StackPanel>
-            <TextBlock x:Name="ProgressLine" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" />
             <Grid ColumnSpacing="5">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />

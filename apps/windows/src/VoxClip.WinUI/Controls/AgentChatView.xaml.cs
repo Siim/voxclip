@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.LLM;
@@ -24,6 +25,8 @@ public sealed partial class AgentChatView : UserControl
     private readonly HashSet<string> expanded = [];
     private readonly HashSet<string> expandedSteps = [];
     private readonly HashSet<string> expandedClipOutlines = [];
+    private readonly DispatcherQueueTimer workingClock;
+    private Storyboard? workingPulse;
     internal ObservableCollection<object> ThreadItems { get; } = [];
 
     internal AgentChatView(AgentChatViewModel model, CancellationToken lifetime, Action<AgentLink> follow,
@@ -38,13 +41,17 @@ public sealed partial class AgentChatView : UserControl
         this.respond = respond;
         InitializeComponent();
         InitializeComposer(fixes, chooseMode, chooseAgent);
-        Loaded += (_, _) => { model.Changed += ModelChanged; ModelChanged(this, EventArgs.Empty); };
-        Unloaded += (_, _) => model.Changed -= ModelChanged;
+        workingClock = DispatcherQueue.CreateTimer();
+        workingClock.Interval = TimeSpan.FromSeconds(1);
+        workingClock.Tick += (_, _) => RefreshWorkingActivity();
+        Loaded += (_, _) => { model.Changed += ModelChanged; Ui.EffectsChanged += WorkingEffectsChanged; ModelChanged(this, EventArgs.Empty); };
+        Unloaded += (_, _) => { model.Changed -= ModelChanged; Ui.EffectsChanged -= WorkingEffectsChanged; workingClock.Stop(); SetWorkingPulse(false); };
     }
 
     private void ModelChanged(object? sender, EventArgs args)
     {
         RefreshComposer();
+        RefreshWorkingActivity();
         RefreshSuggestions();
         var stickToBottom = ThreadScroll.ScrollableHeight - ThreadScroll.VerticalOffset < 24;
         ShowStepsItem.IsChecked = model.Steps == AgentChatSteps.Show;
@@ -74,6 +81,45 @@ public sealed partial class AgentChatView : UserControl
         }
         if (stickToBottom && Visibility == Visibility.Visible)
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true));
+    }
+
+    private void WorkingEffectsChanged(object? sender, EventArgs args) => RefreshWorkingActivity();
+
+    private void RefreshWorkingActivity()
+    {
+        var header = model.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: !Ui.AnimationsEnabled);
+        WorkingActivity.Visibility = header is null ? Visibility.Collapsed : Visibility.Visible;
+        SetWorkingPulse(header?.Animates == true);
+        if (header?.Title is null) workingClock.Stop();
+        else if (!workingClock.IsRunning) workingClock.Start();
+        if (header is null) return;
+
+        SetLine(WorkingTitle, header.Title);
+        AutomationProperties.SetName(WorkingTitle, header.SpokenLabel ?? "");
+        SetLine(WorkingStep, header.Step);
+        SetLine(WorkingThought, header.Thought);
+        SetLine(WorkingCount, header.AgentCount);
+        while (WorkingWorkers.Children.Count > header.Workers.Count) WorkingWorkers.Children.RemoveAt(WorkingWorkers.Children.Count - 1);
+        foreach (var (index, worker) in header.Workers.Index())
+        {
+            if (index >= WorkingWorkers.Children.Count) WorkingWorkers.Children.Add(Line("", small: true));
+            var line = (TextBlock)WorkingWorkers.Children[index];
+            SetLine(line, $"{worker.Label} · {worker.State} · {worker.Elapsed}");
+            AutomationProperties.SetName(line, worker.SpokenLabel);
+        }
+    }
+
+    private void SetWorkingPulse(bool animate)
+    {
+        if (animate == (workingPulse is not null)) return;
+        if (!animate) { workingPulse?.Stop(); workingPulse = null; return; }
+        workingPulse = new Storyboard();
+        var pulse = new DoubleAnimation { From = 1, To = .45, Duration = new Duration(TimeSpan.FromSeconds(.8)),
+            AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
+        Storyboard.SetTarget(pulse, WorkingIcon);
+        Storyboard.SetTargetProperty(pulse, "Opacity");
+        workingPulse.Children.Add(pulse);
+        workingPulse.Begin();
     }
 
     private IReadOnlyList<AgentSuggestions.Chip> shownChips = [];
@@ -224,7 +270,12 @@ public sealed partial class AgentChatView : UserControl
             button.Click += (_, _) => follow(link);
             body.Children.Add(button);
         }
-        if (row.FoldedStepsLabel is { } stepsLabel) body.Children.Add(Fold(stepsLabel, turn.Id, expandedSteps, () => StepLines(row.FoldedSteps)));
+        if (row.FoldedStepsLabel is { } stepsLabel)
+        {
+            var disclosure = Fold(stepsLabel, turn.Id, expandedSteps, () => StepLines(row.FoldedSteps));
+            AutomationProperties.SetName(disclosure, row.FoldedStepsSpokenLabel ?? stepsLabel);
+            body.Children.Add(disclosure);
+        }
         if (row.VisibleSteps.Count > 0) body.Children.Add(StepLines(row.VisibleSteps));
         foreach (var clip in row.ClipCards) body.Children.Add(ClipCard(clip, turn.Id));
         if (turn.Changes.Count > 0 || turn.IsPending || turn.Check is not null || row.Offers.Count > 0) body.Children.Add(TurnCard(row));

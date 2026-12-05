@@ -34,12 +34,14 @@ public sealed class MakeItPostableTests
         var run = workers.Begin(["clip-paper"], queued.Add);
         workers.Report(new ClipAutopilotProgress.Checking(0), run);
         workers.Report(new ClipAutopilotProgress.Planned(0, 1), run);
+        Assert.Equal(AgentChatActivity.WorkerState.Applying, Assert.Single(workers.Snapshot).State);
+        workers.FinishApplying(0, true, run);
 
         Assert.Equal(AgentChatActivity.WorkerState.Done, Assert.Single(workers.Snapshot).State);
         var delivered = new List<AgentChatActivity.WorkerState>();
         chat.Changed += (_, _) => delivered.AddRange(chat.Activity.Workers.Select(worker => worker.State));
         foreach (var snapshot in queued) chat.UpdateWorkerActivity(snapshot);
-        Assert.Equal(new[] { AgentChatActivity.WorkerState.Checking, AgentChatActivity.WorkerState.Done }, delivered);
+        Assert.Equal(new[] { AgentChatActivity.WorkerState.Checking, AgentChatActivity.WorkerState.Applying, AgentChatActivity.WorkerState.Done }, delivered);
     }
     internal static string Root => SharedResources.ResolveRoot();
 
@@ -844,14 +846,30 @@ public sealed class MakeItPostableTests
         var connector = new SeriesLookConnector(winner, choice == "originalWithUnknown" ? "not-a-look" : "warmPrint");
         var planner = new ClipAutopilotService(new LlmRunner(new NoSeriesKeys(), catalog, new Redactor()), catalog, Root);
         var services = new Stub().Services();
+        var finishPlanning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         editor.MakeIt.Services = services with
         {
             Plan = async (request, progress, _, ct) =>
-                (await planner.PlanAsync(request, connector, "fixture", progress: progress.Report, ct: ct)).Series,
+            {
+                var result = await planner.PlanAsync(request, connector, "fixture", progress: progress.Report, ct: ct);
+                await finishPlanning.Task.WaitAsync(ct);
+                return result.Series;
+            },
         };
         Assert.True(editor.MakeTopPostable(3));
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (editor.MakeIt.Run(ids[0])?.Phase != MakeItPhase.Ready) await Task.Delay(10, timeout.Token);
+            Assert.True(editor.MakeIt.Run(ids[0])!.SeriesColourPending);
+            var pending = Assert.Single(editor.MakeIt.AgentWorkers.Snapshot, worker => worker.Id == ids[0]);
+            Assert.Equal(AgentChatActivity.WorkerState.Applying, pending.State);
+            Assert.Null(pending.EndedAt);
+        }
+        finally { finishPlanning.TrySetResult(); }
         await editor.MakeIt.WaitForSeriesAsync();
         Assert.All(ids, id => Assert.Equal(MakeItPhase.Ready, editor.MakeIt.Run(id)?.Phase));
+        Assert.All(editor.MakeIt.AgentWorkers.Snapshot, worker => Assert.Equal(AgentChatActivity.WorkerState.Done, worker.State));
 
         ClipColorState Colour(string id) => ClipColorState.Of(ClipControlsProject.Controls(id, editor.Project)!);
         var expected = ids.Select(id => ClipColorState.Of(ClipControlsProject.Controls(id, project)!.WithLook(services.Looks!.Look(winner)!, 80))).ToArray();

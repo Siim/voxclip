@@ -1,0 +1,84 @@
+import Foundation
+import VoxClipCore
+
+extension AgentChatViewModel {
+    struct WorkingHeader {
+        let title: String?
+        let spokenLabel: String?
+        let step: String?
+        let thought: String?
+        let agentCount: String?
+        let workers: [WorkerRow]
+        let animates: Bool
+    }
+
+    struct WorkerRow: Identifiable {
+        let id: String
+        let label: String
+        let state: String
+        let elapsed: String
+        let spokenLabel: String
+        let announcement: String
+    }
+
+    var activeWorkerClipIDs: Set<String> { Set(activity.workers.lazy.filter { $0.endedAt == nil }.map(\.id)) }
+    var showsWorkingActivity: Bool { isRunning || !activeWorkerClipIDs.isEmpty }
+
+    func workingHeader(at time: Date, reduceMotion: Bool) -> WorkingHeader? {
+        let running = showsWorkingActivity
+        let visibleWorkers = activity.workers.filter { $0.endedAt == nil || workerActivityTurnID == activity.turnID }
+        guard running || !visibleWorkers.isEmpty else { return nil }
+        let workers = visibleWorkers.map { workerRow($0, at: time) }
+        let workerStart = activity.workers.map(\.startedAt).min() ?? time
+        let elapsed = Self.seconds(isRunning && activity.startedAt != nil ? elapsedTime(at: time) : time.timeIntervalSince(workerStart))
+        let thought = activity.thoughtSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        return WorkingHeader(title: running ? "Working · \(Self.timerLabel(elapsed))" : nil, spokenLabel: running ? "Working, \(Self.spokenTime(elapsed))" : nil,
+                             step: currentStepLabel, thought: thought.isEmpty ? nil : thought,
+                             agentCount: workers.isEmpty ? nil : "\(workers.count) \(workers.count == 1 ? "agent" : "agents") in this turn",
+                             workers: workers, animates: running && !reduceMotion)
+    }
+
+    func workerRow(_ worker: AgentChatActivity.Worker, at time: Date) -> WorkerRow {
+        let elapsed = Self.seconds((worker.endedAt ?? time).timeIntervalSince(worker.startedAt))
+        let label = workerLabel(worker)
+        let status: String
+        var retry: Int?
+        switch worker.state {
+        case .planning: status = "Planning"
+        case .checking: status = "Checking"
+        case .applying: status = "Applying"
+        case .done: status = "Done"
+        case .failed: status = "Failed"
+        case .waitingForRateLimit(let retryAt):
+            status = "Waiting for Claude (rate limited)"
+            retry = Self.seconds(retryAt.timeIntervalSince(time).rounded(.up))
+        }
+        let state = status + (retry.map { " · retry in \(Self.timerLabel($0))" } ?? "")
+        let announcement = "\(label), \(status)"
+        let spokenRetry = retry.map { ", retry in \(Self.spokenTime($0))" } ?? ""
+        return WorkerRow(id: worker.id, label: label, state: state, elapsed: Self.timerLabel(elapsed),
+                         spokenLabel: "\(announcement)\(spokenRetry), \(Self.spokenTime(elapsed))", announcement: announcement)
+    }
+
+    func stepPresentation(for turn: AgentTurn, compact: Bool) -> (visible: [AgentTurn.Step], folded: [AgentTurn.Step], foldedLabel: String?, spokenLabel: String?) {
+        let display = compact && steps == .show ? .hideSuccessful : steps
+        let finished = turn.completedAt != nil
+        let folded = display == .hideSuccessful ? turn.steps.filter { finished || $0.ok } : []
+        let visible = display == .show ? turn.steps : turn.steps.filter { !$0.ok && (display == .hide || !finished) }
+        let elapsed = turn.completedAt.map { Self.seconds($0.timeIntervalSince(turn.createdAt)) } ?? folded.reduce(0) { $0 + $1.ms } / 1000
+        guard !folded.isEmpty else { return (visible, folded, nil, nil) }
+        return (visible, folded, Self.stepSummary(folded.count, seconds: elapsed), "\(Self.stepCount(folded.count)), \(Self.spokenTime(elapsed))")
+    }
+
+    static func stepSummary(_ count: Int, seconds: Int) -> String { "\(stepCount(count)) · \(timerLabel(seconds))" }
+    private static func stepCount(_ count: Int) -> String { "\(count) \(count == 1 ? "step" : "steps")" }
+    private static func seconds(_ duration: TimeInterval) -> Int { Int(max(0, duration)) }
+    private static func timerLabel(_ seconds: Int) -> String { "\(seconds / 60):\(String(format: "%02d", seconds % 60))" }
+    private static func spokenTime(_ seconds: Int) -> String {
+        let minutes = seconds / 60, remainder = seconds % 60
+        let secondsLabel = "\(remainder) \(remainder == 1 ? "second" : "seconds")"
+        guard minutes > 0 else { return secondsLabel }
+        let minutesLabel = "\(minutes) \(minutes == 1 ? "minute" : "minutes")"
+        return remainder == 0 ? minutesLabel : "\(minutesLabel), \(secondsLabel)"
+    }
+}

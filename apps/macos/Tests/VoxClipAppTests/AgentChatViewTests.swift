@@ -320,13 +320,15 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         defer { release.finish() }
         let rejected = reply([proposal("Rejected cut", word: 14, font: "Unbundled Test Font")], done: false)
         let retried = reply([proposal("Retried cut", word: 14)])
+        let followUp = reply([])
         let editor = try open(ScriptedConnector(script: [
             { _, model in .init(object: rejected, model: model, stop: .complete) },
             { _, model in
                 start.yield(())
                 for await _ in released { break }
                 return .init(object: retried, model: model, stop: .complete)
-            }
+            },
+            { _, model in .init(object: followUp, model: model, stop: .complete) }
         ]))
         defer { editor.close() }
 
@@ -335,6 +337,12 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.agentChat.stopAvailable)
         let startedAt = try #require(editor.agentChat.activity.startedAt)
         #expect(editor.agentChat.elapsedTime(at: startedAt.addingTimeInterval(7)) == 7)
+        let header = try #require(editor.agentChat.workingHeader(at: startedAt.addingTimeInterval(7), reduceMotion: false))
+        #expect(header.title == "Working · 0:07")
+        #expect(header.spokenLabel == "Working, 7 seconds")
+        #expect(header.thought == nil)
+        #expect(header.animates)
+        #expect(editor.agentChat.workingHeader(at: startedAt.addingTimeInterval(7), reduceMotion: true)?.animates == false)
         #expect(editor.agentChat.activity.finishedSteps.map(\.step.labelKey) == ["propose_timeline"])
         var saved = editor.project
         saved.modifiedAt = saved.modifiedAt.addingTimeInterval(60)
@@ -350,12 +358,86 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.agentChat.foldedActivitySummary?.range(of: #"^2 steps · [0-9]+:[0-5][0-9]$"#, options: .regularExpression) != nil)
         #expect(editor.agentChat.stepAnnouncement?.text == "Proposing the edit")
         #expect(editor.agentChat.stepAnnouncement?.priority == .low)
+        #expect(editor.agentChat.workingHeader(at: Date(), reduceMotion: false) == nil)
+        let folded = try #require(editor.agentChat.stepPresentation(for: turn, compact: false).foldedLabel)
+        #expect(folded == editor.agentChat.foldedActivitySummary)
         #if DEBUG
         #expect(editor.announcements.filter { $0 == "Proposing the edit" }.count == 2)
         #endif
         #expect(turn.steps.first?.digest.contains("Choose a bundled caption font.") == true)
         #expect(turn.state == .pending)
         #expect(editor.project.edits.clips.contains { $0.title == "Retried cut" })
+        await editor.agentChat.send("Look again")
+        #expect(editor.agentChat.turns.count == 2)
+        let previous = editor.agentChat.stepPresentation(for: turn, compact: false)
+        #expect(previous.visible.isEmpty)
+        #expect(previous.folded.map(\.ok) == [false, true])
+        #expect(previous.foldedLabel == folded)
+    }
+
+    @Test func presentsParallelWorkerStateWithoutAnnouncingEveryTick() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let start = Date(timeIntervalSince1970: 0)
+        let workers = AgentChatWorkers()
+        let series = workers.begin(clipIDs: ["waiting-clip", "failed-clip"])
+        workers.report(.planning(clip: 0, of: 2), in: series, at: start)
+        workers.report(.planning(clip: 1, of: 2), in: series, at: start)
+        workers.report(.waitingForRateLimit(clip: 0, retryInSeconds: 12), in: series, at: start.addingTimeInterval(2))
+        workers.report(.failed(clip: 1, of: 2), in: series, at: start.addingTimeInterval(3))
+        chat.updateWorkerActivity(workers.snapshot)
+
+        let header = try #require(chat.workingHeader(at: start.addingTimeInterval(4), reduceMotion: true))
+        #expect(header.agentCount == "2 agents in this turn")
+        #expect(header.workers.map(\.state) == ["Waiting for Claude (rate limited) · retry in 0:10", "Failed"])
+        #expect(header.workers.map(\.elapsed) == ["0:04", "0:03"])
+        #expect(header.workers[1].spokenLabel == "Clip 2, Failed, 3 seconds")
+        #expect(chat.activeWorkerClipIDs == ["waiting-clip"])
+        let update = try #require(chat.workingHeader(at: start.addingTimeInterval(5), reduceMotion: true))
+        #expect(update.workers[0].state.hasSuffix("0:09"))
+        #expect(update.workers.map(\.announcement) == header.workers.map(\.announcement))
+        workers.report(.failed(clip: 0, of: 2), in: series, at: start.addingTimeInterval(6))
+        chat.updateWorkerActivity(workers.snapshot)
+        let terminal = try #require(chat.workingHeader(at: start.addingTimeInterval(20), reduceMotion: false))
+        #expect(terminal.title == nil && !terminal.animates)
+        #expect(terminal.workers.map(\.state) == ["Failed", "Failed"])
+        #expect(terminal.workers.map(\.elapsed) == ["0:06", "0:03"])
+    }
+
+    @Test func streamsThinkingInTheWorkingHeaderAndClearsItOnCompletion() async throws {
+        let (entered, enter) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let response = reply([])
+        let script: [ScriptedConnector.Reply] = [{ request, model in
+            await request.thoughtObserver?.publish("  Checking the opening sentence  ")
+            enter.yield(())
+            for await _ in released { break }
+            return .init(object: response, model: model, stop: .complete)
+        }]
+        let editor = try open(ScriptedConnector(script: script))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let start = Date.now.addingTimeInterval(-5)
+        let batch = [
+            AgentChatActivity.Worker(id: "done-clip", clipNumber: 1, state: .done, startedAt: start, endedAt: start.addingTimeInterval(1)),
+            AgentChatActivity.Worker(id: "failed-clip", clipNumber: 2, state: .failed, startedAt: start, endedAt: start.addingTimeInterval(2))
+        ]
+        chat.updateWorkerActivity(batch)
+        #expect(chat.workingHeader(at: .now, reduceMotion: true)?.workers.map(\.state) == ["Done", "Failed"])
+        let sending = Task { await chat.send("Check this cut") }
+        for await _ in entered { break }
+        #expect(chat.workingHeader(at: .now, reduceMotion: true)?.thought == "Checking the opening sentence")
+        #expect(chat.workingHeader(at: .now, reduceMotion: true)?.step == "Waiting for the agent")
+        #expect(chat.workingHeader(at: .now, reduceMotion: true)?.workers.isEmpty == true)
+        release.yield(())
+        await sending.value
+        #expect(chat.workingHeader(at: .now, reduceMotion: true) == nil)
+        chat.updateWorkerActivity([])
+        chat.updateWorkerActivity(batch)
+        #expect(chat.workingHeader(at: .now, reduceMotion: true)?.workers.count == 2)
+        #expect(chat.activity.thoughtSummary.isEmpty)
     }
 
     @Test func aChipMakesARealTurnThatCanBeKeptAndUndone() async throws {

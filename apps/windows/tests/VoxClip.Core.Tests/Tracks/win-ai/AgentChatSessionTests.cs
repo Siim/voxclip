@@ -13,6 +13,41 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class AgentChatSessionTests
 {
+    [Fact]
+    public void WorkerStaysActiveAfterPlanning()
+    {
+        var workers = new AgentChatWorkers();
+        var series = workers.Begin(["synthetic-clip"]);
+        var start = DateTimeOffset.UnixEpoch;
+        workers.Report(new ClipAutopilotProgress.Planning(0, 1), series, start);
+        workers.Report(new ClipAutopilotProgress.Planned(0, 1), series, start.AddSeconds(2));
+        Assert.Null(Assert.Single(workers.Snapshot).EndedAt);
+        workers.FinishApplying(0, true, series, start.AddSeconds(5));
+        workers.Report(new ClipAutopilotProgress.Planned(0, 1), series, start.AddSeconds(6));
+        var terminal = Assert.Single(workers.Snapshot);
+        Assert.Equal(AgentChatActivity.WorkerState.Done, terminal.State);
+        Assert.Equal(start.AddSeconds(5), terminal.EndedAt);
+    }
+
+    [Fact]
+    public void CliThoughtsExcludeOutputAndRedactSecrets()
+    {
+        var codex = new CliThoughtStream(ConnectorId.Codex);
+        Assert.Null(codex.Consume("""{"type":"item.completed","item":{"type":"reasoning","text":"{\"result\":1}"}}"""u8.ToArray()));
+        Assert.Null(codex.Consume("""{"type":"item.completed","item":{"type":"command_execution","text":"private arguments"}}"""u8.ToArray()));
+        Assert.Null(codex.Consume("""{"type":"item.completed","item":{"type":"unknown","text":"private text"}}"""u8.ToArray()));
+        Assert.Null(codex.Consume("""{"type":"item.updated","item":{"type":"reasoning","text":"Checking s"}}"""u8.ToArray()));
+        Assert.Null(codex.Consume("""{"type":"item.updated","item":{"type":"reasoning","text":"k-test-0000"}}"""u8.ToArray()));
+        Assert.Equal("Checking [REDACTED]", codex.Consume("""{"type":"item.completed","item":{"type":"reasoning","text":"Checking sk-test-0000"}}"""u8.ToArray()));
+        var claude = new CliThoughtStream(ConnectorId.ClaudeCode);
+        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}"""u8.ToArray()));
+        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"""u8.ToArray()));
+        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"""u8.ToArray()));
+        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_stop","index":1}}"""u8.ToArray()));
+        Assert.Null(claude.Consume("""{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"arg":"private arguments"}},{"type":"unknown","thinking":"private text"}]}}"""u8.ToArray()));
+        Assert.Equal("Checking [REDACTED]", claude.Consume("""{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Checking sk-test-0000"}]}}"""u8.ToArray()));
+    }
+
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -494,7 +529,7 @@ public sealed class AgentChatSessionTests
         var toolSteps = new List<int>();
         session.OnChange = () =>
         {
-            if (session.Activity.ActiveStep is { } step && (toolSteps.Count == 0 || toolSteps[^1] != step.Ordinal))
+            if (session.Activity.ActiveStep is { Ordinal: > 0 } step && (toolSteps.Count == 0 || toolSteps[^1] != step.Ordinal))
                 toolSteps.Add(step.Ordinal);
         };
         await session.SendAsync(new("Export this", []), Cancellation);
