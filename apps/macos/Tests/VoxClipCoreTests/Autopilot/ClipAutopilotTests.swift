@@ -518,7 +518,7 @@ import Testing
         let legacyTemplateRule = "With any other effect use empty name and text and zero from/to."
         let hookLimit = "hook: the on-screen text for the first 2 seconds, at most "
         let version12 = current.components(separatedBy: "\n").filter { line in
-            !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":")
+            !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":") && !line.hasPrefix("  \"outlineThreshold\":")
                 && !line.hasPrefix("    \"graphics\":") && line != "      \"graphics\","
         }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 20", with: "\"promptVersion\": 12")
             .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")

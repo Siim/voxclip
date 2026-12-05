@@ -1248,6 +1248,7 @@ public sealed class ClipAutopilotTests
             const string hookLimit = "hook: the on-screen text for the first 2 seconds, at most ";
             var version12 = string.Join('\n', sourcePrompt.Split('\n').Where(line =>
                 !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)
+                && !line.StartsWith("  \"outlineThreshold\":", StringComparison.Ordinal)
                 && !line.StartsWith("    \"graphics\":", StringComparison.Ordinal) && line != "      \"graphics\","))
                 .Replace("\"promptVersion\": 20", "\"promptVersion\": 12", StringComparison.Ordinal)
                 .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
