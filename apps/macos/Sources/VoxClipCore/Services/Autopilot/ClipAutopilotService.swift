@@ -274,26 +274,34 @@ public actor ClipAutopilotService {
             }
         }
 
-        var moments = prepared
+        var outlinedRequest: LLMRequest?
         if let outline {
-            moments.request.instruction += "\n\n" + prompt.momentsPrefix + "\n" + (try outline.aiCompact())
+            var request = prepared.request
+            request.instruction += "\n\n" + prompt.momentsPrefix + "\n" + (try outline.aiCompact())
+            outlinedRequest = request
         }
-        let reply = try await Self.send(moments, lane: lane, model: model, catalog: catalog)
+        let reply = try await Self.send(prepared, lane: lane, model: model, catalog: catalog, withOutline: outlinedRequest)
         return (reply, replies + [reply])
     }
 
-    static func send(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog) async throws -> LLMResult {
-        let request = prepared.request
-        guard (request.system + (request.cachedBlock ?? "") + request.instruction).utf8.count <= 400_000 else { throw LLMError.contextTooLong }
+    static func send(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog, withOutline: LLMRequest? = nil) async throws -> LLMResult {
+        func text(_ request: LLMRequest) -> String { request.system + (request.cachedBlock ?? "") + request.instruction }
+        var request = prepared.request
+        guard text(request).utf8.count <= 400_000 else { throw LLMError.contextTooLong }
+        if let withOutline, text(withOutline).utf8.count <= 400_000 { request = withOutline }
         if lane.connector.id != .appleFoundation {
             let policy = AITokenPolicy(catalog.document[ai: "policy"])
             let context = try await catalog.resolvedContextTokens(connector: lane.connector, model: model)
             // The frames count too: Anthropic's estimate per image, which only a connector that takes images is sent.
             let images = await lane.connector.supportsImages() ? request.images.map { FrameSheet.imageTokens(width: $0.width, height: $0.height) }.reduce(0, +) : 0
-            let required = VoiceLabLLMChecks.requiredTokens(policy, text: request.system + (request.cachedBlock ?? "") + request.instruction,
-                schema: try request.schema.aiCompact(), maxOutputTokens: request.maxOutputTokens) + images
-            guard VoiceLabLLMChecks.contextFits(context: context, required: required, safetyFactor: policy.safetyFactor) else {
-                throw LLMError.contextTooLong
+            func fits(_ request: LLMRequest) throws -> Bool {
+                let required = VoiceLabLLMChecks.requiredTokens(policy, text: text(request), schema: try request.schema.aiCompact(),
+                    maxOutputTokens: request.maxOutputTokens) + images
+                return VoiceLabLLMChecks.contextFits(context: context, required: required, safetyFactor: policy.safetyFactor)
+            }
+            if try !fits(request) {
+                guard withOutline != nil, try fits(prepared.request) else { throw LLMError.contextTooLong }
+                request = prepared.request
             }
         }
         try Task.checkCancellation()

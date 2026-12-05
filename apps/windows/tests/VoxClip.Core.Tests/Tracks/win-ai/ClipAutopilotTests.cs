@@ -11,6 +11,7 @@ using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Settings;
+using VoxClip.Core.Services.VoiceLab;
 using VoxClip.Tests.Support;
 using Xunit;
 
@@ -1017,6 +1018,25 @@ public sealed class ClipAutopilotTests
         var failure = await Assert.ThrowsAsync<LlmException>(() => Service().PickMomentsAsync(OutlineInput(350, 60), connector, "fixture", TestContext.Current.CancellationToken));
         Assert.Equal(error, failure.Error.Kind);
         Assert.Equal("clip_autopilot_outline", Assert.Single(connector.Requests).SchemaName);
+    }
+
+    [Fact]
+    public async Task CachedOutlineIsOmittedWhenOnlyMomentsFit()
+    {
+        var service = Service();
+        var input = OutlineInput(350, 60);
+        var ct = TestContext.Current.CancellationToken;
+        await service.PickMomentsAsync(input, OutlineConnector(), "fixture", ct);
+
+        var request = service.Request(input, ConnectorId.ClaudeCode);
+        var catalog = AiTestSupport.Catalog();
+        var safety = catalog.Data["policy"]!["tokenEstimate"]!["contextSafetyFactor"]!.GetValue<double>();
+        var connector = OutlineConnector();
+        connector.ContextTokens = (int)Math.Ceiling(VoiceLabLlmChecks.RequiredTokens(catalog, request) / safety);
+        await service.PickMomentsAsync(input, connector, "fixture", ct);
+        var sent = Assert.Single(connector.Requests);
+        Assert.Equal("clip_autopilot_moments", sent.SchemaName);
+        Assert.Equal(request.Instruction, sent.Instruction);
     }
 
     private static ClipAutopilotRequest OutlineInput(double seconds, int count)

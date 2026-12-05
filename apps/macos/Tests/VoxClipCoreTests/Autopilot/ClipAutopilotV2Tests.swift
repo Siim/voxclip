@@ -64,6 +64,27 @@ import VoxClipTestSupport
         #expect(await connector.requests.map(\.schemaName) == ["clip_autopilot_outline"])
     }
 
+    @Test func cachedOutlineIsOmittedWhenOnlyMomentsFit() async throws {
+        let service = try Self.outlineService()
+        let input = try Self.outlineInput(seconds: 350, count: 60)
+        _ = try await service.pickMoments(input, connector: Self.outlineConnector(), model: "fixture")
+
+        let request = try await service.request(input, connector: .claudeCode)
+        let catalog = try LLMCatalog.load(shared: ClipAutopilotTests.shared())
+        let policy = AITokenPolicy(catalog.document[ai: "policy"])
+        let required = VoiceLabLLMChecks.requiredTokens(policy, text: request.system + (request.cachedBlock ?? "") + request.instruction,
+            schema: try request.schema.aiCompact(), maxOutputTokens: request.maxOutputTokens)
+        let connector = ScriptedConnector(authMethod: "api_key", script: [{ _, model in
+            RawCompletion(object: .object(["clips": .array([])]), model: model, stop: .complete)
+        }], contextSize: Int(ceil(Double(required) / policy.safetyFactor)))
+        _ = try await service.pickMoments(input, connector: connector, model: "fixture")
+        let requests = await connector.requests
+        #expect(requests.count == 1)
+        let sent = try #require(requests.first)
+        #expect(sent.schemaName == "clip_autopilot_moments")
+        #expect(sent.instruction == request.instruction)
+    }
+
     private struct OutlineCase: Decodable {
         let name: String
         let seconds: Double

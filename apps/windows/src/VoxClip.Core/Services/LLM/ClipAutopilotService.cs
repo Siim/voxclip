@@ -246,30 +246,37 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             }
         }
 
-        var moments = outline is null ? prepared : prepared with { Request = prepared.Request with
+        var outlinedRequest = outline is null ? null : prepared.Request with
         {
             Instruction = prepared.Request.Instruction + "\n\n" + prompt["momentsPrefix"]!.GetValue<string>() + "\n" + outline.ToJsonString()
-        } };
-        var selection = await SendAsync(moments, connector, model, ct).ConfigureAwait(false);
+        };
+        var selection = await SendAsync(prepared, connector, model, ct, outlinedRequest).ConfigureAwait(false);
         replies.Add(selection);
         return (selection, replies);
     }
 
-    private async Task<LlmResult> SendAsync(Prepared prepared, ILlmConnector connector, string model, CancellationToken ct)
+    private async Task<LlmResult> SendAsync(Prepared prepared, ILlmConnector connector, string model, CancellationToken ct, LlmRequest? withOutline = null)
     {
+        static bool FitsByteLimit(LlmRequest request) => Encoding.UTF8.GetByteCount(request.System + request.CachedBlock + request.Instruction) <= 400_000;
         var request = prepared.Request;
-        if (Encoding.UTF8.GetByteCount(request.System + request.CachedBlock + request.Instruction) > 400_000)
+        if (!FitsByteLimit(request))
             throw LlmErrors.Create(LlmErrorKind.ContextTooLong, "", model, LlmFeature.ClipAutopilot);
+        if (withOutline is not null && FitsByteLimit(withOutline)) request = withOutline;
         if (connector.Id != ConnectorId.AppleFoundation)
         {
             var context = await catalog.ResolveContextTokensAsync(connector, model, ct).ConfigureAwait(false);
             var safety = catalog.Data["policy"]!["tokenEstimate"]!["contextSafetyFactor"]!.GetValue<double>();
             var images = connector.SupportsImages ? prepared.Request.Images.Sum(image => image.EstimatedTokens) : 0;
-            if (!VoiceLabLlmChecks.ContextFits(context, VoiceLabLlmChecks.RequiredTokens(catalog, prepared.Request) + images, safety))
-                throw LlmErrors.Create(LlmErrorKind.ContextTooLong, "", model, LlmFeature.ClipAutopilot);
+            bool Fits(LlmRequest candidate) => VoiceLabLlmChecks.ContextFits(context, VoiceLabLlmChecks.RequiredTokens(catalog, candidate) + images, safety);
+            if (!Fits(request))
+            {
+                if (withOutline is null || !Fits(prepared.Request))
+                    throw LlmErrors.Create(LlmErrorKind.ContextTooLong, "", model, LlmFeature.ClipAutopilot);
+                request = prepared.Request;
+            }
         }
         ct.ThrowIfCancellationRequested();
-        var reply = await runner.RunAsync(prepared.Request, connector, model, ct).ConfigureAwait(false);
+        var reply = await runner.RunAsync(request, connector, model, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         return reply;
     }
