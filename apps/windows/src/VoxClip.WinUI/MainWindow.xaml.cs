@@ -92,6 +92,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "VoxClip.ico"));
         App.Services.ApplyTheme(Root);
         App.Services.SettingsChanged += SettingsChanged;
+        App.Services.WorkspaceLayoutChanged += WorkspaceLayoutChanged;
+        InitializeWorkspaceLayoutMenu();
         App.Services.BusyChanged += BusyChanged;
         Root.KeyboardAccelerators.Add(Accelerator(VirtualKey.O, VirtualKeyModifiers.Control, async () => await ChooseAsync(false)));
         Root.KeyboardAccelerators.Add(Accelerator(VirtualKey.N, VirtualKeyModifiers.Control, () => App.NewWindow()));
@@ -1248,6 +1250,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private async void WindowClosed(object sender, WindowEventArgs args)
     {
         App.Services.SettingsChanged -= SettingsChanged;
+        App.Services.WorkspaceLayoutChanged -= WorkspaceLayoutChanged;
         StopWatchingProjectGroups();
         effects.Dispose();
         await lifetime.CancelAsync();

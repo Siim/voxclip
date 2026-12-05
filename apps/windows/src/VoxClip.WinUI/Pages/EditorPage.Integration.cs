@@ -13,6 +13,7 @@ public sealed partial class EditorPage
     private readonly MediaRelinkBanner relinkBanner = new();
     private PreviewTransportCoordinator? transportCoordinator;
     private bool timelineMaximized;
+    private bool canvasTimelineMaximized;
     private readonly List<Task> retiredRewriteWork = [];
 
     private void InitializeIntegratedEditor()
@@ -48,11 +49,7 @@ public sealed partial class EditorPage
         Timeline.PreferredPanelHeightChanged += (_, _) => SizeStageLayout();
         Timeline.TrackSize = Math.Clamp(App.Services.Get("ui.timelineTrackSize", 1), 0, 2);
         Timeline.TrackSizeChanged += (_, size) => _ = RunAsync(() => App.Services.SetAsync("ui.timelineTrackSize", size, lifetime.Token), "Timeline");
-        Timeline.SetPanelCommands(ToggleShellTimeline, () =>
-        {
-            timelineMaximized = !timelineMaximized;
-            SizeStageLayout();
-        });
+        Timeline.SetPanelCommands(ToggleShellTimeline, ToggleTimelineMaximized);
         SizeStageLayout();
         ConfigureShellJobs(new(IntegratedJobAvailable, OpenIntegratedJobAsync, IntegratedStatus));
         TranscriptionSpendState.Shared.Changed += WorkflowStatusChanged;
@@ -97,6 +94,13 @@ public sealed partial class EditorPage
         if (!disposed) owner.RefreshShellChrome();
     });
 
+    private void ToggleTimelineMaximized()
+    {
+        if (workspaceVariant.TimelineInCanvas()) canvasTimelineMaximized = !canvasTimelineMaximized;
+        else timelineMaximized = !timelineMaximized;
+        SizeStageLayout();
+    }
+
     private void SizeStageLayout()
     {
         if (rightContent is null || viewerHost is null) return;
@@ -107,11 +111,15 @@ public sealed partial class EditorPage
         if (showViewer)
             chromeHeight += padding.Top + padding.Bottom + PreviewPane.RowSpacing + FrameRow.ActualHeight + FrameRow.Margin.Top + FrameRow.Margin.Bottom;
         var timelineHeight = Timeline.PreferredPanelHeight + TimelineHost.BorderThickness.Top;
-        if (timelineMaximized) timelineHeight = Math.Max(timelineHeight, EditorRoot.ActualHeight * 0.6);
-        var layout = EditorLayout.WorkspaceStageHeights(innerWidth, WorkArea.ActualHeight - ClipStripHost.ActualHeight,
-            chromeHeight, timelineVisible ? timelineHeight : 0, Timeline.MinimumPanelHeight + TimelineHost.BorderThickness.Top, timelineMaximized);
+        var timelineInCanvas = workspaceVariant.TimelineInCanvas();
+        var maximized = timelineInCanvas ? canvasTimelineMaximized : timelineMaximized;
+        if (maximized) timelineHeight = Math.Max(timelineHeight, EditorRoot.ActualHeight * 0.6);
+        var layout = EditorLayout.WorkspaceStageHeights(innerWidth, WorkArea.ActualHeight - ClipStripHost.ActualHeight - CanvasTabs.ActualHeight,
+            chromeHeight, TimelineShown ? timelineHeight : 0,
+            Timeline.MinimumPanelHeight + TimelineHost.BorderThickness.Top, maximized);
 
-        TimelineRow.Height = new(layout.TimelineHeight);
+        TimelineRow.Height = new(timelineInCanvas ? 0 : layout.TimelineHeight);
+        CanvasTimelineRow.Height = new(timelineInCanvas ? layout.TimelineHeight : 0);
         viewerHost.Width = innerWidth;
         viewerHost.Height = layout.ViewerHeight;
         viewerHost.Visibility = layout.ViewerHeight > 0 ? Visibility.Visible : Visibility.Collapsed;

@@ -10,6 +10,103 @@ namespace VoxClip.Ui.Tests;
 public sealed class WindowsShellV2Tests
 {
     [Fact]
+    public void CanvasOffersViewerAndTimelineTogether()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var page = System.Xml.Linq.XDocument.Load(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml"));
+        var tabs = page.Descendants().Where(element => (string?)element.Attribute("GroupName") == "Canvas");
+        Assert.Equal(new[] { "Viewer + Timeline", "Transcript" }, tabs.Select(tab => (string?)tab.Attribute("Content")));
+    }
+
+    [Fact]
+    public void LayoutSwitchLeavesTranscriptVisibilityToSelectedStagePanel()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Shell.cs"));
+        Assert.DoesNotContain("TranscriptPane.Visibility =", shell);
+    }
+
+    [Fact]
+    public void LayoutSwitchRoutesFocusFromTheCanvasTabs()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Shell.cs"));
+        Assert.Contains("InputState.DescendsFrom(focused, CanvasTabs)", shell);
+    }
+
+    [Fact]
+    public void CanvasTimelineUsesMaximizedSizing()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var integration = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Integration.cs"));
+        Assert.DoesNotContain("timelineMaximized && !timelineInCanvas", integration);
+    }
+
+    [Fact]
+    public void CanvasDefaultsToTheCurrentStagePanel()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Shell.cs"));
+        Assert.Contains("rightContent?.IsTranscript == true", shell);
+    }
+
+    [Fact]
+    public void EnteringTheCanvasRevealsTheFocusedTimeline()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Shell.cs"));
+        Assert.Contains("var timelineHasFocus = InputState.DescendsFrom(focused, TimelineHost);", shell);
+        Assert.Contains("if (timelineHasFocus) canvasTimelineVisible = true;", shell);
+    }
+
+    [Fact]
+    public void EnteringTheCanvasRevealsTheFocusedViewer()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Shell.cs"));
+        Assert.Contains("var viewerHasFocus = InputState.DescendsFrom(focused, PreviewPane)", shell);
+        Assert.Contains("if (viewerHasFocus) canvasViewerVisible = true;", shell);
+    }
+
+    [Fact]
+    public void HidingTheCanvasViewerDoesNotSelectTheTranscript()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var editor = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml.cs"));
+        Assert.DoesNotContain("SelectCanvasTab(visible ? WorkspaceCanvasTab.Viewer : WorkspaceCanvasTab.Transcript)", editor);
+    }
+
+    [Fact]
+    public void HidingTheCanvasTimelineDoesNotSwitchToTranscript()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Shell.cs"));
+        Assert.DoesNotContain("SelectCanvasTab(TimelineShown ? WorkspaceCanvasTab.Transcript", shell);
+    }
+
+    [Fact]
+    public void WorkspaceVariantsFitSharedWidthsAndFollowReadingOrder()
+    {
+        using var fixture = FixtureLoader.ReadJson("fixtures/workspace/layouts.json");
+        foreach (var vector in fixture.RootElement.EnumerateArray())
+        {
+            var variant = WorkspaceLayouts.Parse(vector.GetProperty("layout").GetString());
+            var windowWidth = vector.GetProperty("width").GetDouble();
+            var layout = EditorLayout.WorkspaceLayout(windowWidth, variant);
+            Assert.Equal(vector.GetProperty("projectsRail").GetBoolean(), layout.ProjectsRail);
+            Assert.Equal(vector.GetProperty("panelMenu").GetBoolean(), layout.PanelMenu);
+            Assert.Equal(vector.GetProperty("stageBeforeChat").GetBoolean(), variant.StageBeforeChat());
+            Assert.Equal(vector.GetProperty("timelineInCanvas").GetBoolean(), variant.TimelineInCanvas());
+            var editorWidth = windowWidth - layout.ProjectsWidth;
+            var stage = EditorLayout.WorkspaceStageWidth(editorWidth, 420, 12, 300, 380, variant, windowWidth);
+            Assert.True(stage >= 300);
+            Assert.True(editorWidth - stage - 12 >= 420);
+            var regions = FocusCycle.Regions(true, variant).ToList();
+            Assert.Equal(variant.StageBeforeChat(), regions.IndexOf(EditorFocusRegion.Stage) < regions.IndexOf(EditorFocusRegion.Chat));
+        }
+    }
+
+    [Fact]
     public void RowRewriteClearsThePreviousSelectionWithoutEditingTheClip()
     {
         var model = Model();

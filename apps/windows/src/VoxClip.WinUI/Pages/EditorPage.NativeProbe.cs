@@ -21,6 +21,8 @@ public sealed partial class EditorPage
         var root = (FrameworkElement)window.Content;
         var initial = window.AppWindow.Size;
         var theme = root.RequestedTheme;
+        var savedDraft = agentChat?.Draft;
+        var savedPlayhead = ViewModel.SourceTime;
         var observations = new List<object>();
         var failures = new List<Exception>();
         async Task Inspect(Func<Task> inspect)
@@ -51,7 +53,8 @@ public sealed partial class EditorPage
                 if (expectedRight > 0)
                     NativeRequire(RightPane.Visibility == Visibility.Visible && Math.Abs(RightColumn.ActualWidth - expectedRight) <= 4,
                         "Native right column differs from the mockup by more than 4 epx.");
-                else NativeRequire(RightPane.Visibility == Visibility.Collapsed, "Compact mockup did not collapse the viewer first.");
+                else NativeRequire(RightPane.Visibility == Visibility.Visible && PreviewPane.Visibility == Visibility.Collapsed
+                    && FrameRow.Visibility == Visibility.Collapsed, "Compact mockup did not hide the viewer while keeping Stage visible.");
                 observations.Add(new { Width = item.Item1, Theme = item.Item4.ToString(), Command = ClipBarHost.ActualHeight,
                     Timeline = Timeline.ActualHeight, Right = RightColumn.ActualWidth, expectedRight, RightVisible = RightPane.Visibility.ToString() });
                 var label = $"layout-{item.Item1}-{item.Item3}-{item.Item4}";
@@ -80,10 +83,128 @@ public sealed partial class EditorPage
                 }
             }
             await File.WriteAllTextAsync(Path.Combine(output, "layout-geometry.json"), JsonSerializer.Serialize(observations, new JsonSerializerOptions { WriteIndented = true }));
+            rightContent?.Select(RightColumnTabs.Transcript);
+            var chatFocus = chatView?.WorkspaceFocusTarget;
+            NativeRequire(chatFocus?.Focus(FocusState.Programmatic) == true, "Chat must take focus before the layout change.");
+            ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
+            NativeRequire(canvasTab == WorkspaceCanvasTab.Transcript && TranscriptPane.Visibility == Visibility.Visible
+                && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), chatFocus), "Entering the canvas must retain Transcript and Chat focus.");
+            SelectCanvasTab(WorkspaceCanvasTab.Viewer);
+            UpdateLayout();
+            var splitMaximized = timelineMaximized;
+            var normalCanvasHeight = CanvasTimelineRow.Height.Value;
+            ToggleTimelineMaximized();
+            NativeRequire(CanvasTimelineRow.Height.Value > normalCanvasHeight && timelineMaximized == splitMaximized,
+                "Maximizing must grow the canvas timeline without overwriting split-view sizing.");
+            ToggleTimelineMaximized();
+            foreach (var split in new[] { WorkspaceVariant.ChatCentre, WorkspaceVariant.StageCentre })
+            {
+                ToggleShellTimeline();
+                NativeRequire(!TimelineShown, "The canvas timeline must be hidden before switching layouts.");
+                ApplyWorkspaceLayout(split);
+                UpdateLayout();
+                NativeRequire(TimelineShown && Timeline.FocusTarget.Focus(FocusState.Keyboard), "The split timeline must take keyboard focus.");
+                ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
+                NativeRequire(canvasTab == WorkspaceCanvasTab.Viewer && TimelineHost.Visibility == Visibility.Visible,
+                    "Entering Two-Pane Focus must reveal the focused timeline.");
+                ShowViewer(false);
+                NativeRequire(PreviewPane.Visibility == Visibility.Collapsed, "The canvas viewer must be hidden before switching layouts.");
+                ApplyWorkspaceLayout(split);
+                ShowViewer(true);
+                UpdateLayout();
+                NativeRequire(PreviewPane.Visibility == Visibility.Visible && PreviewBack.Focus(FocusState.Keyboard),
+                    "The split viewer must take keyboard focus.");
+                ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
+                NativeRequire(canvasTab == WorkspaceCanvasTab.Viewer && PreviewPane.Visibility == Visibility.Visible,
+                    "Entering Two-Pane Focus must reveal the focused viewer.");
+            }
+            SelectCanvasTab(WorkspaceCanvasTab.Transcript);
+            NativeRequire(CanvasTranscript.Focus(FocusState.Programmatic), "The Transcript canvas tab must take focus.");
+            ApplyWorkspaceLayout(WorkspaceVariant.StageCentre);
+            NativeRequire(ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), Transcript), "Leaving the Transcript canvas tab must focus the transcript.");
+            NativeRequire(rightContent?.Select(RightColumnTabs.Captions) == true, "The Captions panel must be selectable.");
+            var chat = agentChat ?? throw new InvalidOperationException("Chat must be mounted for the layout matrix.");
+            const string draft = "Trim the invented pause.";
+            chat.Draft = draft;
+            ViewModel.SourceTime = 1.25;
+            var project = ViewModel.Project;
+            var turns = chat.Turns.Select(row => row.Turn.Id).ToArray();
+            var actions = ShellCommands().Select(command => command.Id).ToArray();
+            foreach (var variant in Enum.GetValues<WorkspaceVariant>())
+            {
+                ApplyWorkspaceLayout(variant);
+                foreach (var width in new[] { 960, 1280, 1440 })
+                {
+                    var scale = XamlRoot.RasterizationScale;
+                    window.AppWindow.Resize(new((int)(width * scale), (int)(800 * scale)));
+                    await Task.Delay(200);
+                    UpdateLayout();
+                    NativeRequire(ChatRegion.ActualWidth >= 419 && StageRegion.ActualWidth >= 299, $"{variant.Title()} did not fit at {width}.");
+                    NativeRequire((Grid.GetColumn(StageRegion) < Grid.GetColumn(ChatRegion)) == variant.StageBeforeChat(), "Stage and Chat are out of reading order.");
+                    NativeRequire(ReferenceEquals(TimelineHost.Parent, StageRegion) == variant.TimelineInCanvas(), "Timeline is not in the expected region.");
+                    NativeRequire(ReferenceEquals(ViewModel.Project, project) && ReferenceEquals(agentChat, chat) && chat.Draft == draft
+                        && ViewModel.SourceTime == 1.25 && chat.Turns.Select(row => row.Turn.Id).SequenceEqual(turns), "Switching layout must preserve the open project, playhead and Chat.");
+                    NativeRequire(captions?.Visibility == Visibility.Visible && TranscriptPane.Visibility == Visibility.Collapsed,
+                        "The selected Captions panel must not be covered by Transcript.");
+                    var focusTargets = FocusRegions().Select(region => region.Target()).ToArray();
+                    NativeRequire(focusTargets.Contains(chatFocus) && focusTargets.Contains(PreviewPlay)
+                        && focusTargets.Contains(captions?.FocusTarget) && focusTargets.Contains(Timeline.FocusTarget)
+                        && (!variant.TimelineInCanvas() || focusTargets.Contains(SelectedCanvasButton)), "F6 must reach the live actions in the rearranged regions.");
+                    var commands = ShellCommands();
+                    NativeRequire(commands.Select(command => command.Id).SequenceEqual(actions)
+                        && commands.All(command => command.IsEnabled || !string.IsNullOrWhiteSpace(command.UnavailableReason)), "Every editor action must be reachable or explain why it is unavailable.");
+                    if (variant.TimelineInCanvas())
+                    {
+                        ShowViewer(false);
+                        NativeRequire(canvasTab == WorkspaceCanvasTab.Viewer && PreviewPane.Visibility == Visibility.Collapsed
+                            && TimelineHost.Visibility == Visibility.Visible && captions?.Visibility == Visibility.Visible,
+                            "Hide Viewer must leave Timeline and the selected panel in place.");
+                        ShowViewer(true);
+                        NativeRequire(PreviewPane.Visibility == Visibility.Visible, "Show Viewer must restore the live canvas viewer.");
+                        ToggleShellTimeline();
+                        NativeRequire(canvasTab == WorkspaceCanvasTab.Viewer && PreviewPane.Visibility == Visibility.Visible
+                            && TimelineHost.Visibility == Visibility.Collapsed && captions?.Visibility == Visibility.Visible,
+                            "Hide Timeline must leave Viewer and the selected panel in place.");
+                        ToggleShellTimeline();
+                        NativeRequire(TimelineHost.Visibility == Visibility.Visible, "Show Timeline must restore the live canvas timeline.");
+
+                        CanvasTabClicked(CanvasTranscript, new());
+                        UpdateLayout();
+                        var transcriptTargets = FocusRegions().Select(region => region.Target()).ToArray();
+                        NativeRequire(canvasTab == WorkspaceCanvasTab.Transcript && TranscriptPane.Visibility == Visibility.Visible
+                            && transcriptTargets.Contains(CanvasTranscript) && transcriptTargets.Contains(Transcript)
+                            && Transcript.Focus(FocusState.Keyboard) && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), Transcript),
+                            "F6 must reach the live Transcript from its canvas tab.");
+                        var transcriptCommands = ShellCommands();
+                        NativeRequire(transcriptCommands.Select(command => command.Id).SequenceEqual(actions)
+                            && transcriptCommands.All(command => command.IsEnabled || !string.IsNullOrWhiteSpace(command.UnavailableReason)),
+                            "The Transcript canvas must keep all editor commands reachable or explain why they are unavailable.");
+                        var cutsShown = ShowCuts.IsChecked;
+                        var cuts = transcriptCommands.Single(command => command.Id == "view.cuts");
+                        NativeRequire(cuts.TryExecute() && ShowCuts.IsChecked != cutsShown && canvasTab == WorkspaceCanvasTab.Transcript,
+                            "Show or hide cuts must work without leaving the Transcript canvas.");
+                        cuts.TryExecute();
+                        NativeRequire(transcriptCommands.Single(command => command.Id == "view.timeline").TryExecute()
+                            && canvasTab == WorkspaceCanvasTab.Viewer && TimelineHost.Visibility == Visibility.Visible,
+                            "Show Timeline must be reachable from the Transcript canvas.");
+                        rightContent?.Select(RightColumnTabs.Captions);
+                    }
+                    checks.Add($"{variant.Title()} retains live actions, editor state and region minimums at {width}");
+                }
+            }
             if (failures.Count > 0) throw new AggregateException("Right-column matrix bounds failed.", failures);
             checks.Add("light/dark/1280/compact native geometry: command row, timeline and right column within 4 epx of mockup; compact viewer collapses first");
         }
-        finally { root.RequestedTheme = theme; window.AppWindow.Resize(initial); await Task.Delay(100); ShowViewer(true); }
+        finally
+        {
+            if (agentChat is { } chat && savedDraft is not null) chat.Draft = savedDraft;
+            ViewModel.SourceTime = savedPlayhead;
+            ApplyWorkspaceLayout(window.Shell.WorkspaceVariant);
+            root.RequestedTheme = theme;
+            window.AppWindow.Resize(initial);
+            await Task.Delay(100);
+            ShowViewer(true);
+        }
     }
     private async Task DebugClampedTimelineAsync()
     {

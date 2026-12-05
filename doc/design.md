@@ -263,7 +263,7 @@ Main window (macOS: exactly one. Windows: one per process window; Ctrl+N opens a
 
 ### 3.1 Regions and sizes
 
-L1 **Chat centre** is the default project workspace on Mac and the Windows layout target (ADR-R56). Projects, Chat and Stage are independent regions. The clip strip and timeline always span Chat and Stage, not Projects. L2 **Stage centre** and L4 **Two-pane focus** are reserved for a later View ▸ Layout menu.
+L1 **Chat centre** is the default project workspace on Mac and Windows (ADR-R56). Projects, Chat and Stage are independent regions. In L1, the clip strip and timeline span Chat and Stage, not Projects. See [View layouts and narrow widths](#37-view-layouts-and-narrow-widths) for L2 and L4.
 
 On Mac, opening another project uses the same leave check as Close Project. A running Chat turn, pending key approval or paid job keeps the current project open. An inline notice explains what to finish or stop. Once a switch starts, edits and new jobs stay locked until it completes or fails.
 
@@ -512,14 +512,22 @@ On Windows, a tab strip below the viewer opens on **Chat**, with **Captions** an
 
 The column background is the page (`bg.surface` on Windows). On macOS it is the window background behind the split, with no card and no inset. Pane padding is 16.
 
-**Fit.** The column lays its content out at exactly its own width, anywhere from 300 to 560. Nothing in it may run past the column or the window edge, and nothing is clipped to make it fit. A row that doesn't fit switches to its stacked form: the viewer bar and the Frame row (§5.1), the Captions header and the Fine Tune rows (§6.1), and the Rewrite panel's rows (§6.3.4). The switch is chosen from the content's measured width, not from a fixed breakpoint.
+**Fit.** Stage lays its content out at exactly its own width: 300 to 560 in Chat Centre, and at least 300 with more room at wider sizes in the other layouts. Nothing in it may run past the column or the window edge, and nothing is clipped to make it fit. A row that doesn't fit switches to its stacked form: the viewer bar and the Frame row (§5.1), the Captions header and the Fine Tune rows (§6.1), and the Rewrite panel's rows (§6.3.4). The switch is chosen from the content's measured width, not from a fixed breakpoint.
 
-### 3.7 Narrow widths
+### 3.7 View layouts and narrow widths
 
-| Window width | Mac L1 |
+**View → Layout** checks the active choice. It is an app setting, not a project setting; existing settings open in **Chat Centre**. On Windows the same three choices are also in the command palette.
+
+- **Chat Centre (default):** Projects, Chat, then Stage. The clip strip and timeline span Chat and Stage.
+- **Stage Centre:** Projects, Stage, then Chat. The right Chat column targets 484 at regular widths and 435 in compact mode. The same clip strip and timeline still span Chat and Stage.
+- **Two-Pane Focus:** Chat sits beside a larger canvas, with **Viewer + Timeline** and **Transcript** tabs. The existing job tabs remain in the canvas. Projects remains collapsible and keeps its shortcuts in a rail when closed. The clip strip stays reachable below both columns.
+
+Layout switching keeps the open project, the chat and its draft, playback position and selected job. Focus stays on the control where possible, or moves to its region or the canvas tabs. F6 and assistive technology follow the displayed region order. Use the same shortcuts and command buttons in all three layouts.
+
+| Window width | Workspace fit |
 |---|---|
 | 1440 and 1280 pt | Projects is docked and Stage tabs are available in the Stage header. Chat and the viewer stay visible. |
-| Below 1200 pt, including 960 pt | Projects becomes a 56 pt rail with recent shortcuts and a button to open the full sidebar. Stage tabs fold under Panels. The viewer stays visible at 960 pt and Chat still has at least 420 pt. |
+| Below 1200, including 960 | Projects becomes a rail (56 pt on Mac, 48 epx on Windows) with recent shortcuts and a button to open the full sidebar. Stage tabs fold under Panels as space tightens. The viewer stays available at 960 and Chat still has at least 420. |
 | Below 904 pt in Split View | The viewer can collapse; Show Viewer opens it as an overlay. |
 
 If the Stage is resized too narrow for inline tabs, the header uses the same Panels menu. The active tab and the other available jobs stay reachable without pushing the viewer or panel body out of the column.

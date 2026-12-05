@@ -135,6 +135,13 @@ extension NSView {
         view.isHidden = height == 0
         needsLayout = true
     }
+
+    func setBottom(_ view: NSView, height: CGFloat) {
+        guard bottom.first?.view !== view || bottom.first?.height != height else { return }
+        bottom = height > 0 ? [(view, height)] : []
+        if height > 0 { reclaim(view) }
+        needsLayout = true
+    }
     override func layout() {
         super.layout()
         if let overlay = commandOverlay {
@@ -510,16 +517,20 @@ struct EditorShellState: Equatable {
     var rightVisible: Bool
     var rightOverlay: Bool
     var timelineVisible: Bool
+    var variant: WorkspaceVariant
+    var canvasTab: WorkspaceCanvasTab
     var homeQuery: String
     @MainActor init(shell: WorkspaceShell) {
+        variant = shell.layout.variant
+        canvasTab = shell.layout.canvasTab
         editor = shell.editor.map(ObjectIdentifier.init)
         showsHome = shell.showsHome
         explorerVisible = shell.layout.explorerVisible
         projectsRailThickness = shell.layout.projectsRailThickness
         sidebarOverlay = shell.sidebarOverlay
-        rightVisible = shell.layout.rightVisible
-        rightOverlay = shell.rightOverlay
-        timelineVisible = shell.layout.timelineVisible
+        rightVisible = shell.stageColumnShown
+        rightOverlay = shell.stageOverlayShown
+        timelineVisible = shell.timelineShown
         homeQuery = shell.homeQuery
     }
 }
@@ -666,7 +677,8 @@ struct EditorShellState: Equatable {
         if let explorerItem { ShellSplitController.setCollapsed(explorerItem, !state.explorerVisible) }
         projectsRail?.isHidden = state.projectsRailThickness == 0
         projectsRailWidth?.constant = state.projectsRailThickness
-        editorWork?.apply(rightVisible: state.rightVisible, timelineVisible: state.timelineVisible, rightOverlay: state.rightOverlay)
+        editorWork?.apply(rightVisible: state.rightVisible, timelineVisible: state.timelineVisible, rightOverlay: state.rightOverlay,
+                          variant: state.variant, canvasTab: state.canvasTab)
         if homeSearch.stringValue != state.homeQuery { homeSearch.stringValue = state.homeQuery }
         placeChrome()
     }
@@ -808,6 +820,7 @@ struct EditorShellState: Equatable {
         if let statusBar, responder.isDescendant(of: statusBar) { return .status }
         if let projectsRail, responder.isDescendant(of: projectsRail) { return .sidebar }
         if let clipStrip = editorWork?.clipStrip, responder.isDescendant(of: clipStrip) { return .clipStrip }
+        if let work = editorWork, responder.isDescendant(of: work.canvasSwitcher) { return .canvas }
         if let work = editorWork, responder.isDescendant(of: work.tabRow) || responder.isDescendant(of: work.clipBar) { return .tabs }
         return nil
     }
@@ -816,6 +829,9 @@ struct EditorShellState: Equatable {
     @discardableResult func focus(_ pane: EditorPane) -> Bool {
         guard let window = view.window else { return false }
         switch pane {
+        case .canvas:
+            guard let switcher = editorWork?.canvasSwitcher, !switcher.isHidden else { return false }
+            return window.makeFirstResponder(switcher)
         case .tabs: return editorWork?.tabBar.focusActiveTab() ?? false
         case .transcript: return focusTranscript(in: window)
         case .status: return statusBar?.takeFocus() ?? false
@@ -866,6 +882,14 @@ struct EditorShellState: Equatable {
     /// row, or in the overlay over the editor while that shows.
     private(set) var rightColumnHost: NSViewController!
     private var rightStack: ShellStackView!
+    private let stageStack = ShellStackView(fill: nil)
+    private var timelineStack: ShellStackView!
+    private var timelineContent: NSView!
+    let canvasSwitcher = NSSegmentedControl(labels: WorkspaceCanvasTab.allCases.map(\.rawValue),
+                                            trackingMode: .selectOne, target: nil, action: nil)
+    private var variant: WorkspaceVariant = .chatCentre
+    private var timelineInStage = false
+    private var rearranging = false
     private var editorItem: NSSplitViewItem!
     private(set) var rightItem: NSSplitViewItem!
     private(set) var timelineItem: NSSplitViewItem!
@@ -922,11 +946,18 @@ struct EditorShellState: Equatable {
         self.rightStack = rightStack
         rightStack.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.right")
         rightStack.shellGroup("Stage")
-        rightStack.set(top: [(rightTitle, ShellMetrics.titleRow)], fill: right.view)
+        canvasSwitcher.target = self
+        canvasSwitcher.action = #selector(changeCanvasTab)
+        canvasSwitcher.setAccessibilityLabel("Canvas view")
+        stageStack.set(top: [(canvasSwitcher, 0)], fill: right.view)
+        rightStack.set(top: [(rightTitle, ShellMetrics.titleRow)], fill: stageStack)
+        canvasSwitcher.isHidden = true
         let rightColumn = ShellViewController(rightStack, children: [right])
 
         let timeline = ShellHost.controller(TimelinePanel(model: model, shell: shell), app: app)
         let timelineStack = ShellStackView(fill: "bg.window")
+        self.timelineStack = timelineStack
+        timelineContent = timeline.view
         timelineStack.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.timeline")
         timelineStack.shellGroup("Timeline")
         timelineStack.set(top: [], fill: timeline.view)
@@ -1012,22 +1043,63 @@ struct EditorShellState: Equatable {
     /// the timecode, and the viewer's hover transport does while the panel is hidden; with
     /// the right column collapsed only the panel can, so neither its toggle nor a drag of its
     /// edge can hide it then (notes.md §1).
-    func apply(rightVisible: Bool, timelineVisible: Bool, rightOverlay: Bool = false) {
+    func apply(rightVisible: Bool, timelineVisible: Bool, rightOverlay: Bool = false,
+               variant: WorkspaceVariant = .chatCentre, canvasTab: WorkspaceCanvasTab = .viewer) {
+        applyArrangement(variant, canvasTab: canvasTab, timelineVisible: timelineVisible)
         rightShown = rightVisible
         Self.setCollapsed(rightItem, !rightVisible)
-        timelineShown = timelineVisible
-        Self.setCollapsed(timelineItem, !timelineVisible)
+        timelineShown = timelineVisible && !variant.timelineInCanvas
+        Self.setCollapsed(timelineItem, !timelineShown)
         showRightOverlay(rightOverlay && !rightVisible)
+        stageStack.setBottom(timelineContent, height: timelineInStage ? CGFloat(shell.layout.timelineHeight) : 0)
         timelineToggle.describe((timelineVisible ? EditorIconAction.hideTimeline : .showTimeline).name)
         placeTabRow(explorerToggle: explorerToggle)
         renderChatToolbar()
         renderViewerControls()
     }
 
+    private func applyArrangement(_ next: WorkspaceVariant, canvasTab: WorkspaceCanvasTab, timelineVisible: Bool) {
+        let nextTimelineInStage = next.timelineInCanvas && timelineVisible
+        canvasSwitcher.selectedSegment = WorkspaceCanvasTab.allCases.firstIndex(of: canvasTab) ?? 0
+        guard variant != next || timelineInStage != nextTimelineInStage else { return }
+        let window = view.window
+        let responder = window?.firstResponder as? NSView
+        let leavingCanvasFocus = !next.timelineInCanvas && responder?.isDescendant(of: canvasSwitcher) == true
+        let previousPane = model.focusedPane
+        rearranging = true
+        defer { rearranging = false }
+        if variant.stageBeforeChat != next.stageBeforeChat {
+            columns.removeSplitViewItem(rightItem)
+            columns.insertSplitViewItem(rightItem, at: next.stageBeforeChat ? 0 : 1)
+        }
+        variant = next
+        timelineInStage = nextTimelineInStage
+        stageStack.setTopHeight(next.timelineInCanvas ? 30 : 0, for: canvasSwitcher)
+        if !timelineInStage {
+            stageStack.setBottom(timelineContent, height: 0)
+            timelineStack.reclaim(timelineContent)
+        }
+        schedulePlacement()
+        if leavingCanvasFocus {
+            window?.makeFirstResponder(nil)
+            if previousPane == .transcript { _ = focusTranscript(in: window) }
+            return
+        }
+        if let window, let responder, responder.window === window, window.makeFirstResponder(responder) { return }
+        if previousPane == .chat { shell.focusChat(for: model, includeSelection: false) }
+        else if let window, next.timelineInCanvas { window.makeFirstResponder(canvasSwitcher) }
+    }
+
+    @objc private func changeCanvasTab() {
+        let tabs = WorkspaceCanvasTab.allCases
+        guard tabs.indices.contains(canvasSwitcher.selectedSegment) else { return }
+        shell.selectCanvasTab(tabs[canvasSwitcher.selectedSegment])
+    }
+
     private func renderViewerControls() {
         let showsViewer = shell.showsViewerPane(for: shell.panelJob(for: model))
         timelineItem.canCollapse = rightShown && showsViewer
-        timelineToggle.isEnabled = timelineItem.canCollapse || !timelineShown
+        timelineToggle.isEnabled = variant.timelineInCanvas || timelineItem.canCollapse || !timelineShown
         let action: EditorIconAction = showsViewer && (rightShown || rightOverlay != nil) ? .hideViewer : .showViewer
         rightToggle.describe(action.name, shortcut: "⌥⌘I")
     }
@@ -1043,12 +1115,12 @@ struct EditorShellState: Equatable {
             let panel = ShellRightOverlay()
             top.overlayWidth = CGFloat(shell.layout.rightWidth)
             top.overlay = panel
-            panel.adopt(rightColumnHost.view)
+            panel.adopt(stageStack)
             rightOverlay = panel
         } else if !show, let panel = rightOverlay {
             let window = view.window
             let heldFocus = (window?.firstResponder as? NSView)?.isDescendant(of: panel) == true
-            rightStack.reclaim(rightColumnHost.view)
+            rightStack.reclaim(stageStack)
             top.overlay = nil
             rightOverlay = nil
             if refocus, heldFocus, rightItem.isCollapsed { focusTranscript(in: window) }
@@ -1118,19 +1190,20 @@ struct EditorShellState: Equatable {
     /// to make room comes back, and showing it where the transcript would be too narrow hides
     /// the Explorer.
     private func syncCollapsed() {
+        guard !rearranging else { return }
         guard let rightItem, let timelineItem else { return }
         let right = !rightItem.isCollapsed, timeline = !timelineItem.isCollapsed
         if right != rightShown {
             rightShown = right
-            if shell.layout.rightVisible != right { shell.toggleViewer() }
+            if !variant.timelineInCanvas && shell.layout.rightVisible != right { shell.toggleViewer() }
         }
         if timeline != timelineShown {
             timelineShown = timeline
-            if shell.layout.timelineVisible != timeline { shell.layout.timelineVisible = timeline }
+            if !variant.timelineInCanvas && shell.layout.timelineVisible != timeline { shell.layout.timelineVisible = timeline }
         }
     }
     private func rightDragged() {
-        guard !rightItem.isCollapsed else { return }
+        guard !rightItem.isCollapsed, variant == .chatCentre else { return }
         shell.layout.rememberRightWidth(Double(rightItem.viewController.view.frame.width))
     }
     private func timelineDragged() {
@@ -1153,6 +1226,7 @@ struct EditorShellState: Equatable {
         let layout = shell.layout
         _ = (layout.rightWidth, layout.timelineHeight)
         rightItem.minimumThickness = CGFloat(layout.rightMinimumWidth)
+        rightItem.maximumThickness = variant == .chatCentre ? CGFloat(WorkspaceLayout.rightRange.upperBound) : .greatestFiniteMagnitude
         top?.overlayWidth = CGFloat(layout.rightWidth)
         schedulePlacement()
     }
@@ -1173,7 +1247,9 @@ struct EditorShellState: Equatable {
         guard !divider.isDragging, !columns.divider.isDragging else { return }
         let layout = shell.layout
         if !rightItem.isCollapsed, abs(rightItem.viewController.view.frame.width - CGFloat(layout.rightWidth)) > 0.5 {
-            columns.divider.setPosition(columns.divider.bounds.width - CGFloat(layout.rightWidth) - columns.divider.dividerThickness, ofDividerAt: 0)
+            let stage = CGFloat(layout.rightWidth)
+            let position = variant.stageBeforeChat ? stage : columns.divider.bounds.width - stage - columns.divider.dividerThickness
+            columns.divider.setPosition(position, ofDividerAt: 0)
         }
         if !timelineItem.isCollapsed, abs(timelineItem.viewController.view.frame.height - CGFloat(layout.timelineHeight)) > 0.5 {
             divider.setPosition(divider.bounds.height - CGFloat(layout.timelineHeight) - divider.dividerThickness, ofDividerAt: 0)

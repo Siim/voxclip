@@ -85,7 +85,7 @@ public sealed class EditorLayoutTests
         var names = System.Xml.Linq.XNamespace.Get("http://schemas.microsoft.com/winfx/2006/xaml");
         System.Xml.Linq.XElement Find(string name) => Assert.Single(page.Descendants(), element => (string?)element.Attribute(names + "Name") == name);
         var chat = Find("ChatHost");
-        var stage = Find("RightPane");
+        var stage = Find("StageRegion");
         var timeline = Find("TimelineHost");
         Assert.Equal(Find("WorkArea"), chat.Parent!.Parent);
         Assert.Equal(chat.Parent.Parent, stage.Parent);

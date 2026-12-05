@@ -21,6 +21,104 @@ public sealed partial class EditorPage
     private Action<bool>? timelineShowCuts;
     private bool askCompositionJustEnded;
     private bool timelineVisible = true;
+    private WorkspaceVariant workspaceVariant;
+    private WorkspaceCanvasTab canvasTab;
+    private bool canvasViewerVisible = true;
+    private bool canvasTimelineVisible = true;
+    private bool viewerBeforeCanvas;
+
+    private RadioButton SelectedCanvasButton => canvasTab switch
+    {
+        WorkspaceCanvasTab.Transcript => CanvasTranscript,
+        _ => CanvasViewer
+    };
+
+    private bool TimelineShown => workspaceVariant.TimelineInCanvas() ? canvasTab == WorkspaceCanvasTab.Viewer && canvasTimelineVisible : timelineVisible;
+
+    internal void ApplyWorkspaceLayout(WorkspaceVariant variant)
+    {
+        if (!ready || workspaceVariant == variant) return;
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot) as Control;
+        var previous = workspaceVariant;
+        var leavingCanvasFocus = previous.TimelineInCanvas() && !variant.TimelineInCanvas() && InputState.DescendsFrom(focused, CanvasTabs);
+        workspaceVariant = variant;
+        if (previous.StageBeforeChat() != variant.StageBeforeChat())
+        {
+            WorkArea.ColumnDefinitions.Remove(ChatColumn);
+            WorkArea.ColumnDefinitions.Remove(RightColumn);
+            WorkArea.ColumnDefinitions.Insert(0, variant.StageBeforeChat() ? RightColumn : ChatColumn);
+            WorkArea.ColumnDefinitions.Add(variant.StageBeforeChat() ? ChatColumn : RightColumn);
+            WorkArea.Children.Remove(StageRegion);
+            WorkArea.Children.Insert(variant.StageBeforeChat() ? 0 : 2, StageRegion);
+            Grid.SetColumn(StageRegion, variant.StageBeforeChat() ? 0 : 2);
+            Grid.SetColumn(ChatRegion, variant.StageBeforeChat() ? 2 : 0);
+        }
+        if (previous.TimelineInCanvas() != variant.TimelineInCanvas())
+        {
+            if (variant.TimelineInCanvas())
+            {
+                viewerBeforeCanvas = Viewer.IsChecked == true;
+                var timelineHasFocus = InputState.DescendsFrom(focused, TimelineHost);
+                var viewerHasFocus = InputState.DescendsFrom(focused, PreviewPane) || InputState.DescendsFrom(focused, FrameRow);
+                if (timelineHasFocus) canvasTimelineVisible = true;
+                if (viewerHasFocus) canvasViewerVisible = true;
+                var focusIsMedia = timelineHasFocus || viewerHasFocus;
+                canvasTab = !focusIsMedia && rightContent?.IsTranscript == true ? WorkspaceCanvasTab.Transcript
+                    : WorkspaceCanvasTab.Viewer;
+                WorkArea.Children.Remove(TimelineHost);
+                Grid.SetRow(TimelineHost, 2);
+                Grid.SetColumnSpan(TimelineHost, 1);
+                StageRegion.Children.Add(TimelineHost);
+            }
+            else
+            {
+                Viewer.IsChecked = viewerBeforeCanvas;
+                StageRegion.Children.Remove(TimelineHost);
+                Grid.SetRow(TimelineHost, 2);
+                Grid.SetColumnSpan(TimelineHost, 3);
+                WorkArea.Children.Add(TimelineHost);
+            }
+        }
+        RightColumn.MaxWidth = variant == WorkspaceVariant.ChatCentre ? Token("VcSizeRightColumnMax") : double.PositiveInfinity;
+        UpdateCanvasPresentation();
+        if (leavingCanvasFocus)
+        {
+            if (canvasTab == WorkspaceCanvasTab.Transcript) FocusTranscript();
+            else if (!PreviewPlay.Focus(FocusState.Programmatic) && !Timeline.FocusTarget.Focus(FocusState.Programmatic))
+                rightContent?.FocusTarget.Focus(FocusState.Programmatic);
+        }
+        else if (focused is not null && !focused.Focus(FocusState.Programmatic) && variant.TimelineInCanvas())
+            SelectedCanvasButton.Focus(FocusState.Programmatic);
+    }
+
+    private void CanvasTabClicked(object sender, RoutedEventArgs args) => SelectCanvasTab(
+        ReferenceEquals(sender, CanvasTranscript) ? WorkspaceCanvasTab.Transcript : WorkspaceCanvasTab.Viewer);
+
+    private void SelectCanvasTab(WorkspaceCanvasTab tab)
+    {
+        canvasTab = tab;
+        if (tab == WorkspaceCanvasTab.Transcript && rightContent?.IsTranscript == false)
+            rightContent.Select(RightColumnTabs.Transcript);
+        UpdateCanvasPresentation();
+    }
+
+    private void UpdateCanvasPresentation()
+    {
+        var canvas = workspaceVariant.TimelineInCanvas();
+        CanvasTabs.Visibility = canvas ? Visibility.Visible : Visibility.Collapsed;
+        if (canvas)
+        {
+            SelectedCanvasButton.IsChecked = true;
+            Viewer.IsChecked = canvasTab == WorkspaceCanvasTab.Viewer && canvasViewerVisible;
+        }
+        TimelineHost.Visibility = TimelineShown ? Visibility.Visible : Visibility.Collapsed;
+        rightContent?.AllowTranscriptBody(!canvas || canvasTab == WorkspaceCanvasTab.Transcript);
+        PreviewPane.Visibility = FrameRow.Visibility = Viewer.IsChecked == true
+            ? Visibility.Visible : Visibility.Collapsed;
+        FitViewer(ActualWidth);
+        SizeStageLayout();
+        viewerHost?.SetPlayback(ViewModel.SourceTime, preview?.Position.IsPlaying == true, TimelineShown);
+    }
     private string? askScope;
     private bool shellInitialized;
     private bool ShellReady => ready && !disposed && !ViewModel.IsLeaving;
@@ -229,7 +327,7 @@ public sealed partial class EditorPage
             Command("job.export", ExportEntryLabel(ViewModel.State?.ActiveClipId), "Ctrl+E", () => ShellJobAvailable(ShellJob.Export),
                 () => _ = OpenExportTargetAsync(ViewModel.State?.ActiveClipId, startPending: true), ViewModel.ExportBlocked(demo, MediaPath is null || media is null, ViewModel.State?.ActiveClipId)),
             Command("view.cuts", ShowCuts.IsChecked == true ? "Hide cuts" : "Show cuts", "Ctrl+Alt+C", () => ViewModel.HasTranscript, ToggleShellCuts),
-            Command("view.timeline", timelineVisible ? "Hide timeline" : "Show timeline", "Ctrl+J", () => true, ToggleShellTimeline),
+            Command("view.timeline", TimelineShown ? "Hide timeline" : "Show timeline", "Ctrl+J", () => true, ToggleShellTimeline),
             Command("view.viewer", Viewer.IsChecked == true ? "Hide viewer" : "Show viewer", "Ctrl+Shift+I", () => true, () => SetViewerVisible(Viewer.IsChecked != true)),
             Command("view.find", "Find transcript words", "Ctrl+F", () => ViewModel.HasTranscript, () => FindClicked(this, new())),
             // Picture (looks spec §3.9): the tab, and Compare as a toggle (the backslash key holds it).
@@ -262,6 +360,22 @@ public sealed partial class EditorPage
     internal void ToggleShellTimeline()
     {
         var inside = InputState.DescendsFrom(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, TimelineHost);
+        if (workspaceVariant.TimelineInCanvas())
+        {
+            if (canvasTab == WorkspaceCanvasTab.Viewer)
+            {
+                canvasTimelineVisible = !canvasTimelineVisible;
+                UpdateCanvasPresentation();
+            }
+            else
+            {
+                canvasTimelineVisible = true;
+                SelectCanvasTab(WorkspaceCanvasTab.Viewer);
+            }
+            if (inside) SelectedCanvasButton.Focus(FocusState.Programmatic);
+            owner.RefreshShellChrome();
+            return;
+        }
         timelineVisible = !timelineVisible;
         TimelineHost.Visibility = timelineVisible ? Visibility.Visible : Visibility.Collapsed;
         SizeStageLayout();

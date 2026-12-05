@@ -6,12 +6,39 @@ import Testing
 @testable import VoxClipCore
 @testable import VoxClip
 
+@MainActor @Test func canvasTabsShareViewerAndTimeline() async throws {
+    #expect(WorkspaceCanvasTab.allCases.map(\.rawValue) == ["Viewer + Timeline", "Transcript"])
+}
+
 /// The right column under its title row (impl-plan V4): the viewer as a fixed 16:9 box of
 /// the column's width with the frame fitted in it, the panel header and its job switcher,
 /// and the hover transport only with the timeline hidden. Nothing is shown and settings
 /// are never loaded, so nothing is written.
 @Suite("Right column: viewer and panel host", .serialized, .offlineFixtures)
 @MainActor struct PanelHostTests {
+    @Test func switchingLayoutsKeepsTheEditorAndSelectedJob() async throws {
+        let (shell, editor) = try await openShell()
+        shell.choosePanelJob(.music, for: editor)
+        editor.agentChat.draft = "Keep the last answer."
+        editor.playhead = 1.25
+        editor.focusedPane = .chat
+        for variant in [WorkspaceVariant.stageCentre, .twoPaneFocus, .chatCentre] {
+            shell.selectWorkspaceVariant(variant)
+            #expect(shell.editor === editor)
+            #expect(shell.panelJob(for: editor) == .music)
+            #expect(editor.agentChat.draft == "Keep the last answer.")
+            #expect(editor.playhead == 1.25)
+            #expect(editor.focusedPane == .chat)
+            #expect(shell.paneOrder.contains(.chat))
+        }
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+        shell.selectCanvasTab(.viewer)
+        #expect(shell.paneOrder.contains(.viewer))
+        #expect(shell.paneOrder.contains(.timeline))
+        shell.selectCanvasTab(.transcript)
+        #expect(shell.paneOrder.contains(.transcript))
+        #expect(!shell.paneOrder.contains(.timeline))
+    }
     /// The "Five questions" fixture: four kept clips (five-1…five-4) and one suggestion (five-5), 16:9.
     private func project() throws -> Project {
         let shared = try SharedResources.locate()
@@ -22,6 +49,165 @@ import Testing
         project.export.aspect = .landscape
         return project
     }
+    @Test func leavingCanvasRestoresTheSelectedRegion() async throws {
+        let (shell, editor) = try await openShell()
+        for (tab, pane) in [(WorkspaceCanvasTab.viewer, EditorPane.viewer), (.transcript, .transcript)] {
+            shell.selectWorkspaceVariant(.twoPaneFocus)
+            shell.selectCanvasTab(tab)
+            editor.focusedPane = .canvas
+            shell.selectWorkspaceVariant(.stageCentre)
+            #expect(editor.focusedPane == pane)
+        }
+    }
+
+    @Test func enteringCanvasKeepsTranscriptAndChatFocus() async throws {
+        let (shell, editor) = try await openShell()
+        shell.choosePanelJob(.transcript, for: editor)
+        editor.focusedPane = .chat
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+        #expect(shell.layout.canvasTab == .transcript)
+        #expect(shell.paneOrder.contains(.transcript))
+        #expect(editor.focusedPane == .chat)
+    }
+
+    @Test(arguments: [WorkspaceVariant.chatCentre, .stageCentre])
+    func enteringCanvasRevealsTheFocusedTimeline(variant: WorkspaceVariant) async throws {
+        let (shell, editor) = try await openShell()
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+        shell.selectCanvasTab(.viewer)
+        shell.toggleTimeline()
+        #expect(!shell.timelineShown)
+        shell.selectWorkspaceVariant(variant)
+        #expect(shell.timelineShown)
+        editor.focusedPane = .timeline
+
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+
+        #expect(shell.layout.canvasTab == .viewer && shell.timelineShown)
+    }
+
+    @Test(arguments: [WorkspaceVariant.chatCentre, .stageCentre])
+    func enteringCanvasRevealsTheFocusedViewer(variant: WorkspaceVariant) async throws {
+        let (shell, editor) = try await openShell()
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+        shell.selectCanvasTab(.viewer)
+        shell.toggleViewerPane()
+        try #require(!shell.viewerPaneShown)
+        shell.selectWorkspaceVariant(variant)
+        try #require(shell.viewerPaneShown)
+        editor.focusedPane = .viewer
+
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+
+        #expect(shell.layout.canvasTab == .viewer && shell.viewerPaneShown)
+    }
+
+    @Test func canvasTimelineStaysReachableWithTheSplitStageHidden() async throws {
+        let (shell, editor) = try await openShell()
+        let work = EditorWorkController(model: editor, shell: shell)
+        _ = work.view
+        for width in [1440, shell.rightColumnCollapseWidth - 1] {
+            shell.selectWorkspaceVariant(.chatCentre)
+            shell.windowWidth = width
+            shell.layout.rightVisible = false
+            editor.focusedPane = .timeline
+            shell.selectWorkspaceVariant(.twoPaneFocus)
+            let state = EditorShellState(shell: shell)
+            work.apply(rightVisible: state.rightVisible, timelineVisible: state.timelineVisible,
+                       rightOverlay: state.rightOverlay, variant: state.variant, canvasTab: state.canvasTab)
+            #expect(shell.paneOrder.contains(.timeline))
+            if width < shell.rightColumnCollapseWidth {
+                #expect(work.rightOverlay.map { work.canvasSwitcher.isDescendant(of: $0) } == true)
+            } else {
+                #expect(state.rightVisible)
+            }
+        }
+    }
+
+    @Test func hidingTheCanvasViewerKeepsTheTimelineEditorOpen() async throws {
+        let (shell, editor) = try await openShell()
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+        shell.selectCanvasTab(.viewer)
+        shell.selection = .clip("five-1")
+        editor.openTimelineEditor(.trim)
+        #expect(editor.timelineEditor?.mode == .trim && shell.panelJob(for: editor) == .timelineEdit)
+
+        shell.toggleViewerPane()
+
+        #expect(!shell.viewerPaneShown && shell.timelineShown && shell.layout.canvasTab == .viewer)
+        #expect(editor.timelineEditor?.mode == .trim && shell.panelJob(for: editor) == .timelineEdit)
+        shell.toggleViewerPane()
+        #expect(shell.viewerPaneShown && shell.panelJob(for: editor) == .timelineEdit)
+    }
+
+    @Test func liveLayoutActionsAndStateSurviveSwitches() async throws {
+        let (shell, editor) = try await openShell()
+        let controller = EditorShellController(shell: shell)
+        defer { controller.tearDown() }
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1440, height: 800),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = controller.view
+        controller.apply(EditorShellState(shell: shell))
+        let work = try #require(controller.editorWork)
+        let panel = work.rightColumnHost.view
+        shell.choosePanelJob(.music, for: editor)
+        editor.agentChat.draft = "Trim the invented pause."
+        editor.playhead = 1.25
+        let turns = editor.agentChat.turns.map(\.id)
+        for width in [960.0, 1280, 1440] {
+            shell.windowWidth = width
+            for variant in [WorkspaceVariant.stageCentre, .twoPaneFocus, .chatCentre] {
+                shell.selectWorkspaceVariant(variant)
+                let state = EditorShellState(shell: shell)
+                work.apply(rightVisible: state.rightVisible, timelineVisible: state.timelineVisible,
+                           rightOverlay: state.rightOverlay, variant: state.variant, canvasTab: state.canvasTab)
+                #expect(shell.editor === editor && work.rightColumnHost.view === panel)
+                #expect(shell.panelJob(for: editor) == .music)
+                #expect(editor.playhead == 1.25 && editor.agentChat.draft == "Trim the invented pause.")
+                #expect(editor.agentChat.turns.map(\.id) == turns)
+                #expect(shell.paneOrder.contains(.timeline) && shell.paneOrder.contains(.panel))
+                #expect(work.timelineToggle.isEnabled && work.timelineToggle.action != nil)
+                #expect(work.canvasSwitcher.isHidden != variant.timelineInCanvas)
+                if variant.timelineInCanvas {
+                    #expect(work.canvasSwitcher.accessibilityLabel() == "Canvas view")
+                    #expect(work.canvasSwitcher.action != nil)
+                    shell.toggleTimeline()
+                    work.apply(rightVisible: state.rightVisible, timelineVisible: shell.timelineShown,
+                               rightOverlay: state.rightOverlay, variant: variant, canvasTab: shell.layout.canvasTab)
+                    #expect(shell.layout.canvasTab == .viewer && shell.paneOrder.contains(.viewer))
+                    #expect(!shell.paneOrder.contains(.timeline))
+                    #expect(work.timelineToggle.accessibilityLabel() == "Show Timeline")
+                    #expect(shell.panelJob(for: editor) == .music)
+                    shell.toggleTimeline()
+                    work.apply(rightVisible: state.rightVisible, timelineVisible: shell.timelineShown,
+                               rightOverlay: state.rightOverlay, variant: variant, canvasTab: shell.layout.canvasTab)
+                    #expect(shell.paneOrder.contains(.timeline))
+                    #expect(work.timelineToggle.accessibilityLabel() == "Hide Timeline")
+
+                    #expect(controller.focus(.canvas) && window.firstResponder === work.canvasSwitcher)
+                    work.canvasSwitcher.selectedSegment = 1
+                    let selectTab = try #require(work.canvasSwitcher.action)
+                    #expect(NSApp.sendAction(selectTab, to: work.canvasSwitcher.target, from: work.canvasSwitcher))
+                    controller.apply(EditorShellState(shell: shell))
+                    #expect(shell.layout.canvasTab == .transcript && shell.panelJob(for: editor) == .transcript)
+                    #expect(shell.paneOrder.contains(.transcript) && !shell.paneOrder.contains(.viewer))
+                    for _ in 0..<100 {
+                        controller.view.layoutSubtreeIfNeeded()
+                        if focusTranscript(in: window) { break }
+                        await Task.yield()
+                    }
+                    let transcript = try #require(window.firstResponder as? TranscriptNSTextView)
+                    #expect(work.timelineToggle.isEnabled && work.timelineToggle.accessibilityLabel() == "Show Timeline")
+                    shell.selectWorkspaceVariant(.chatCentre)
+                    controller.apply(EditorShellState(shell: shell))
+                    #expect(window.firstResponder === transcript)
+                    shell.choosePanelJob(.music, for: editor)
+                }
+            }
+        }
+    }
+
     private func openShell() async throws -> (WorkspaceShell, EditorModel) {
         _ = NSApplication.shared
         let shell = WorkspaceShell(app: AppModel())

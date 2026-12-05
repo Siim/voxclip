@@ -205,6 +205,10 @@ public sealed partial class EditorPage : Page
         CaptionsHost.Children.Remove(TranscriptPane);
         rightContent = new(captions, timelineMusicSection, TranscriptPane, () => OpenRewriteAsync(insertion: false));
         rightContent.ChromeSizeChanged += (_, _) => SizeStageLayout();
+        rightContent.TabRequested += (_, _) =>
+        {
+            if (workspaceVariant.TimelineInCanvas()) SelectCanvasTab(rightContent.IsTranscript ? WorkspaceCanvasTab.Transcript : WorkspaceCanvasTab.Viewer);
+        };
         EditorNotice.SizeChanged += (_, _) => SizeStageLayout();
         InitializeAgentChat();
         Grid.SetRow(rightContent, 1);
@@ -231,6 +235,7 @@ public sealed partial class EditorPage : Page
         }
         if (mediaPath is null || demo) ViewModel.Notice = EditorMediaPresentation.Notice(mediaState, EditorMediaPresentation.FileName(project.Media.Source.AbsolutePath));
         ready = true;
+        ApplyWorkspaceLayout(owner.Shell.WorkspaceVariant);
         StartHarnessReview();
         InitializeShell();
         projectWrites.Mark(ViewModel.Project);
@@ -1077,13 +1082,14 @@ public sealed partial class EditorPage : Page
     /// <summary>The F6 regions after Projects: command bar, Chat, viewer, active Stage panel, clip strip and timeline.</summary>
     internal IEnumerable<(FrameworkElement[] Areas, Func<Control?> Target)> FocusRegions()
     {
-        foreach (var region in FocusCycle.Regions(RightPane.Visibility == Visibility.Visible).Skip(1))
+        foreach (var region in FocusCycle.Regions(PreviewPane.Visibility == Visibility.Visible, workspaceVariant).Skip(1))
         {
             switch (region)
             {
                 case EditorFocusRegion.Tabs: yield return ([Tabs], () => Tabs.SelectedItem as Control); break;
                 case EditorFocusRegion.CommandBar: yield return ([ClipBarHost], () => FocusManager.FindFirstFocusableElement(Commands) as Control ?? ExportButton); break;
                 case EditorFocusRegion.Chat: yield return ([ChatHost], () => chatView?.WorkspaceFocusTarget); break;
+                case EditorFocusRegion.Canvas: yield return ([CanvasTabs], () => SelectedCanvasButton); break;
                 case EditorFocusRegion.Viewer: yield return ([ViewerSplitter, PreviewPane, FrameRow], () => PreviewPlay); break;
                 case EditorFocusRegion.Stage: yield return ([TranscriptPane, CaptionsHost], () => TranscriptPane.Visibility == Visibility.Visible ? Transcript : rightContent?.FocusTarget); break;
                 case EditorFocusRegion.ClipStrip: yield return ([ClipStripHost], () => owner?.ClipStripFocusTarget); break;
@@ -1091,7 +1097,11 @@ public sealed partial class EditorPage : Page
             }
         }
     }
-    private void RevealTranscript() => rightContent?.Select(RightColumnTabs.Transcript);
+    private void RevealTranscript()
+    {
+        if (workspaceVariant.TimelineInCanvas()) SelectCanvasTab(WorkspaceCanvasTab.Transcript);
+        else rightContent?.Select(RightColumnTabs.Transcript);
+    }
     internal void FocusTranscript() { RevealTranscript(); Transcript.Focus(FocusState.Programmatic); }
     /// <summary>Say the editor's notice again, for a refused leave seen from Home.</summary>
     internal void AnnounceNotice() { if (ViewModel.Notice.Length > 0) Transcript.Announce(ViewModel.Notice); }
@@ -1390,6 +1400,13 @@ public sealed partial class EditorPage : Page
     /// <summary>The right column and its splitter, or the compact transport in the timeline while it is collapsed.</summary>
     private void ShowViewer(bool visible)
     {
+        if (workspaceVariant.TimelineInCanvas())
+        {
+            canvasViewerVisible = visible;
+            if (visible) SelectCanvasTab(WorkspaceCanvasTab.Viewer);
+            else UpdateCanvasPresentation();
+            return;
+        }
         Viewer.IsChecked = visible;
         PreviewPane.Visibility = FrameRow.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         SizeStageLayout();
@@ -1412,11 +1429,11 @@ public sealed partial class EditorPage : Page
         if (owner is null) return;
         var windowWidth = XamlRoot?.Size.Width ?? 1280;
         SyncChatLayout(EditorLayout.ChatLayout(windowWidth).Compact);
-        rightContent?.SetCompactTabs(EditorLayout.WorkspaceLayout(windowWidth).PanelMenu);
+        rightContent?.SetCompactTabs(EditorLayout.WorkspaceLayout(windowWidth, workspaceVariant).PanelMenu);
         if (pageWidth <= 0) return;
         RightColumn.MinWidth = Math.Min(Token("VcSizeRightColumnMin"), Math.Max(0, pageWidth - ChatColumn.MinWidth - ViewerSplitter.Width));
         RightColumn.Width = new(EditorLayout.WorkspaceStageWidth(pageWidth, ChatColumn.MinWidth,
-            ViewerSplitter.Width, RightColumn.MinWidth, StoredRightWidth() ?? DefaultRightWidth()));
+            ViewerSplitter.Width, RightColumn.MinWidth, StoredRightWidth() ?? DefaultRightWidth(), workspaceVariant, windowWidth));
     }
     /// <summary>Enter collapses the viewer; the splitter's arrow keys step 16 (delta §3.3).</summary>
     private void SplitterKeyDown(object sender, KeyRoutedEventArgs args)
@@ -1429,7 +1446,11 @@ public sealed partial class EditorPage : Page
     private void SplitterKeyUp(object sender, KeyRoutedEventArgs args) { if (args.Key is VirtualKey.Left or VirtualKey.Right) RememberRightWidth(); }
     private void SplitterDragged(object sender, ManipulationCompletedRoutedEventArgs args) => RememberRightWidth();
     /// <summary>Only moving the splitter, by drag or arrow keys, stores a width (ui.rightColumnWidth).</summary>
-    private void RememberRightWidth() => owner.RememberRightColumnWidth(RightColumn.ActualWidth, Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
+    private void RememberRightWidth()
+    {
+        if (workspaceVariant == WorkspaceVariant.ChatCentre)
+            owner.RememberRightColumnWidth(RightColumn.ActualWidth, Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
+    }
     private void RightPaneSizeChanged(object sender, SizeChangedEventArgs args)
     {
         AutomationProperties.SetItemStatus(ViewerSplitter, $"{Math.Round(args.NewSize.Width)} px");
