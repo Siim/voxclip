@@ -91,6 +91,21 @@ import VoxClipTestSupport
         #expect(await connector.requests.map(\.schemaName) == ["clip_autopilot_outline"])
     }
 
+    @Test func rejectedOutlineUsageIsIncludedInFallback() async throws {
+        let invalid: ScriptedConnector.Reply = { _, model in
+            RawCompletion(object: .object([:]), model: model, stop: .complete,
+                          usage: LLMUsage(input: 10, output: 2, cacheWrite: 5))
+        }
+        let connector = ScriptedConnector(authMethod: "api_key", script: [invalid, invalid, { _, model in
+            RawCompletion(object: .object(["clips": .array([])]), model: model, stop: .complete,
+                          usage: LLMUsage(input: 7, output: 3, cacheRead: 4))
+        }])
+        let (result, _) = try await Self.outlineService().pickMoments(
+            Self.outlineInput(seconds: 350, count: 60), connector: connector, model: "fixture")
+        #expect(await connector.requests.map(\.schemaName) == ["clip_autopilot_outline", "clip_autopilot_outline", "clip_autopilot_moments"])
+        #expect(result.usage == LLMUsage(input: 27, output: 7, cacheRead: 4, cacheWrite: 10))
+    }
+
     @Test(arguments: [ConnectorID.claudeCode, .appleFoundation])
     func cachedOutlineIsOmittedWhenOnlyMomentsFit(_ id: ConnectorID) async throws {
         let service = try Self.outlineService()

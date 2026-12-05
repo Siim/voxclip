@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A checked plan and where it came from (ai.md §16).
 public struct ClipAutopilotResult: Sendable, Equatable {
@@ -251,6 +252,7 @@ public actor ClipAutopilotService {
         let file = cache.appendingPathComponent(key + ".json")
         var outline: JSONValue?
         var replies: [LLMResult] = []
+        let rejected = Mutex<[LLMUsage]>([])
         if let data = try? Data(contentsOf: file), let value = try? JSONDecoder().decode(JSONValue.self, from: data),
            let cached = try? CanonicalResponseParser.validate(RawCompletion(object: value, model: model, stop: .complete), schema: prompt.schema) {
             outline = cached.object
@@ -265,7 +267,9 @@ public actor ClipAutopilotService {
             first.request.maxOutputTokens = min(prompt.maxOutputTokens, cap)
             first.request.tag = "clip-autopilot-outline"
             do {
-                let reply = try await Self.send(first, lane: lane, model: model, catalog: catalog)
+                let reply = try await Self.send(first, lane: lane, model: model, catalog: catalog, rejectedUsage: { usage in
+                    rejected.withLock { $0.append(usage) }
+                })
                 replies.append(reply)
                 outline = reply.object
                 try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
@@ -282,11 +286,13 @@ public actor ClipAutopilotService {
             request.instruction += "\n\n" + prompt.momentsPrefix + data + prompt.momentsSuffix
             outlinedRequest = request
         }
-        let reply = try await Self.send(prepared, lane: lane, model: model, catalog: catalog, withOutline: outlinedRequest)
+        var reply = try await Self.send(prepared, lane: lane, model: model, catalog: catalog, withOutline: outlinedRequest)
+        reply.usage = Self.sumUsage(rejected.withLock { $0 } + [reply.usage].compactMap { $0 })
         return (reply, replies + [reply])
     }
 
-    static func send(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog, withOutline: LLMRequest? = nil) async throws -> LLMResult {
+    static func send(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog, withOutline: LLMRequest? = nil,
+                     rejectedUsage: (@Sendable (LLMUsage) -> Void)? = nil) async throws -> LLMResult {
         func text(_ request: LLMRequest) -> String { request.system + (request.cachedBlock ?? "") + request.instruction }
         guard text(prepared.request).utf8.count <= 400_000 else { throw LLMError.contextTooLong }
         let policy = AITokenPolicy(catalog.document[ai: "policy"])
@@ -300,7 +306,7 @@ public actor ClipAutopilotService {
         }
         func run(_ request: LLMRequest) async throws -> LLMResult {
             try Task.checkCancellation()
-            let reply = try await lane.runner.run(request, on: lane.connector, model: model)
+            let reply = try await lane.runner.run(request, on: lane.connector, model: model, rejectedUsage: rejectedUsage)
             try Task.checkCancellation()
             return reply
         }
@@ -430,13 +436,17 @@ public actor ClipAutopilotService {
         return try await send(prepared, lane: lane, model: model, catalog: catalog)
     }
 
-    static func result(_ series: ClipAutopilotSeries, replies: [LLMResult], model: String, resources: Resources) -> ClipAutopilotResult {
+    private static func sumUsage(_ usages: [LLMUsage]) -> LLMUsage? {
+        guard !usages.isEmpty else { return nil }
         func sum(_ part: (LLMUsage) -> Int?) -> Int? {
-            let values = replies.compactMap { $0.usage.flatMap(part) }
+            let values = usages.compactMap(part)
             return values.isEmpty ? nil : values.reduce(0, +)
         }
-        let reported = replies.contains { $0.usage != nil }
-        let usage = reported ? LLMUsage(input: sum(\.input), output: sum(\.output), cacheRead: sum(\.cacheRead), cacheWrite: sum(\.cacheWrite)) : nil
+        return LLMUsage(input: sum(\.input), output: sum(\.output), cacheRead: sum(\.cacheRead), cacheWrite: sum(\.cacheWrite))
+    }
+
+    static func result(_ series: ClipAutopilotSeries, replies: [LLMResult], model: String, resources: Resources) -> ClipAutopilotResult {
+        let usage = sumUsage(replies.compactMap(\.usage))
         return ClipAutopilotResult(series: series, model: model, usedFallback: replies.contains(where: \.usedFallback),
                                    droppedItems: replies.reduce(0) { $0 + $1.droppedItems }, usage: usage,
                                    promptVersion: resources.prompt.promptVersion, promptSHA256: resources.prompt.sha256)

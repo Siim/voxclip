@@ -1057,6 +1057,18 @@ public sealed class ClipAutopilotTests
         Assert.Equal("clip_autopilot_outline", Assert.Single(connector.Requests).SchemaName);
     }
 
+    [Fact]
+    public async Task RejectedOutlineUsageIsIncludedInFallback()
+    {
+        ScriptedConnector.Reply invalid = (_, model, _) => Task.FromResult(new RawCompletion("{}", null, model,
+            new StopKind.Complete(), new LlmUsage(10, 2, null, 5), null));
+        var connector = new ScriptedConnector([invalid, invalid, (_, model, _) => Task.FromResult(new RawCompletion(
+            """{"clips":[]}""", null, model, new StopKind.Complete(), new LlmUsage(7, 3, 4, null), null))], authMethod: "api_key");
+        var (result, _) = await Service().PickMomentsAsync(OutlineInput(350, 60), connector, "fixture", TestContext.Current.CancellationToken);
+        Assert.Equal(["clip_autopilot_outline", "clip_autopilot_outline", "clip_autopilot_moments"], connector.Requests.Select(request => request.SchemaName));
+        Assert.Equal(new LlmUsage(27, 7, 4, 10), result.Usage);
+    }
+
     [Theory]
     [InlineData(ConnectorId.ClaudeCode)]
     [InlineData(ConnectorId.AppleFoundation)]

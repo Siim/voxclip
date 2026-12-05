@@ -241,6 +241,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { }
 
         var replies = new List<LlmResult>();
+        var rejected = new List<LlmUsage>();
         if (outline is null)
         {
             var first = prepared with { Request = prepared.Request with
@@ -251,7 +252,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             } };
             try
             {
-                var reply = await SendAsync(first, connector, model, ct).ConfigureAwait(false);
+                var reply = await SendAsync(first, connector, model, ct, rejectedUsage: rejected.Add).ConfigureAwait(false);
                 replies.Add(reply);
                 outline = reply.Object;
                 try { await AtomicFile.WriteAsync(file, outline.ToJsonString(), ct).ConfigureAwait(false); }
@@ -269,11 +270,14 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             Instruction = prepared.Request.Instruction + "\n\n" + prompt.MomentsPrefix + outline.ToJsonString() + prompt.MomentsSuffix
         };
         var selection = await SendAsync(prepared, connector, model, ct, outlinedRequest).ConfigureAwait(false);
+        if (selection.Usage is { } usage) rejected.Add(usage);
+        selection = selection with { Usage = SumUsage(rejected) };
         replies.Add(selection);
         return (selection, replies);
     }
 
-    private async Task<LlmResult> SendAsync(Prepared prepared, ILlmConnector connector, string model, CancellationToken ct, LlmRequest? withOutline = null)
+    private async Task<LlmResult> SendAsync(Prepared prepared, ILlmConnector connector, string model, CancellationToken ct,
+        LlmRequest? withOutline = null, Action<LlmUsage>? rejectedUsage = null)
     {
         static bool FitsByteLimit(LlmRequest request) => Encoding.UTF8.GetByteCount(request.System + request.CachedBlock + request.Instruction) <= 400_000;
         var request = prepared.Request;
@@ -286,7 +290,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         async Task<LlmResult> RunAsync(LlmRequest candidate)
         {
             ct.ThrowIfCancellationRequested();
-            var reply = await runner.RunAsync(candidate, connector, model, ct).ConfigureAwait(false);
+            var reply = await runner.RunCoreAsync(candidate, connector, model, ct, rejectedUsage: rejectedUsage).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             return reply;
         }
@@ -431,14 +435,20 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         return await SendAsync(prepared, connector, model, ct).ConfigureAwait(false);
     }
 
-    private static ClipAutopilotResult Result(ClipAutopilotSeries series, IReadOnlyList<LlmResult> replies, string model, Resources resources)
+    private static LlmUsage? SumUsage(IReadOnlyList<LlmUsage> usages)
     {
+        if (usages.Count == 0) return null;
         long? Sum(Func<LlmUsage, long?> part)
         {
-            var values = replies.Select(reply => reply.Usage is null ? null : part(reply.Usage)).OfType<long>().ToArray();
+            var values = usages.Select(part).OfType<long>().ToArray();
             return values.Length == 0 ? null : values.Sum();
         }
-        var usage = replies.Any(reply => reply.Usage is not null) ? new LlmUsage(Sum(item => item.Input), Sum(item => item.Output), Sum(item => item.CacheRead), Sum(item => item.CacheWrite)) : null;
+        return new LlmUsage(Sum(item => item.Input), Sum(item => item.Output), Sum(item => item.CacheRead), Sum(item => item.CacheWrite));
+    }
+
+    private static ClipAutopilotResult Result(ClipAutopilotSeries series, IReadOnlyList<LlmResult> replies, string model, Resources resources)
+    {
+        var usage = SumUsage(replies.Select(reply => reply.Usage).OfType<LlmUsage>().ToArray());
         return new(series, model, replies.Any(reply => reply.UsedFallback), replies.Sum(reply => reply.DroppedItems), usage,
             resources.Prompt.PromptVersion, resources.Prompt.Sha256);
     }
