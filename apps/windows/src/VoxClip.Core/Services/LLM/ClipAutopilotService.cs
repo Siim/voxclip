@@ -231,15 +231,25 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 SchemaName = prompt["schemaName"]!.GetValue<string>(), Schema = schema, MaxOutputTokens = catalog.Cap(connector.Id, prompt["maxOutputTokens"]!.GetValue<int>()),
                 Tag = "clip-autopilot-outline"
             } };
-            var reply = await SendAsync(first, connector, model, ct).ConfigureAwait(false);
-            replies.Add(reply);
-            outline = reply.Object;
-            try { await AtomicFile.WriteAsync(file, outline.ToJsonString(), ct).ConfigureAwait(false); }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            try
+            {
+                var reply = await SendAsync(first, connector, model, ct).ConfigureAwait(false);
+                replies.Add(reply);
+                outline = reply.Object;
+                try { await AtomicFile.WriteAsync(file, outline.ToJsonString(), ct).ConfigureAwait(false); }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            }
+            catch (LlmException exception) when (exception.Error.Kind is LlmErrorKind.InvalidOutput or LlmErrorKind.Truncated
+                or LlmErrorKind.Refused or LlmErrorKind.Timeout or LlmErrorKind.RateLimited or LlmErrorKind.ContextTooLong)
+            {
+                ct.ThrowIfCancellationRequested();
+            }
         }
 
-        var instruction = prepared.Request.Instruction + "\n\n" + prompt["momentsPrefix"]!.GetValue<string>() + "\n" + outline.ToJsonString();
-        var moments = prepared with { Request = prepared.Request with { Instruction = instruction } };
+        var moments = outline is null ? prepared : prepared with { Request = prepared.Request with
+        {
+            Instruction = prepared.Request.Instruction + "\n\n" + prompt["momentsPrefix"]!.GetValue<string>() + "\n" + outline.ToJsonString()
+        } };
         var selection = await SendAsync(moments, connector, model, ct).ConfigureAwait(false);
         replies.Add(selection);
         return (selection, replies);

@@ -39,6 +39,31 @@ import VoxClipTestSupport
         #expect(edited.first?.cachedBlock?.contains("Changed lantern") == true)
     }
 
+    @Test(arguments: [LLMError.invalidOutput(reason: "Malformed outline"), .refused(category: nil), .timeout, .rateLimited(retryAfter: nil)])
+    func recoverableOutlineFailureFallsBackToMoments(_ error: LLMError) async throws {
+        let respond: ScriptedConnector.Reply = { request, model in
+            if request.schemaName == "clip_autopilot_outline" {
+                if case .invalidOutput = error { return RawCompletion(object: .object([:]), model: model, stop: .complete) }
+                throw error
+            }
+            return RawCompletion(object: .object(["clips": .array([])]), model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(authMethod: "api_key", script: Array(repeating: respond, count: 4))
+        _ = try await Self.outlineService().pickMoments(Self.outlineInput(seconds: 350, count: 60), connector: connector, model: "fixture")
+        let requests = await connector.requests
+        let expectedOutlines = if case .invalidOutput = error { 2 } else { 1 }
+        #expect(requests.map(\.schemaName) == Array(repeating: "clip_autopilot_outline", count: expectedOutlines) + ["clip_autopilot_moments"])
+    }
+
+    @Test(arguments: [LLMError.cancelled, .quotaExceeded, .planLimit(message: nil)])
+    func terminalOutlineFailureStopsTheRun(_ error: LLMError) async throws {
+        let connector = ScriptedConnector(authMethod: "api_key", script: [{ _, _ in throw error }])
+        let service = try Self.outlineService()
+        let input = try Self.outlineInput(seconds: 350, count: 60)
+        await #expect(throws: error) { try await service.pickMoments(input, connector: connector, model: "fixture") }
+        #expect(await connector.requests.map(\.schemaName) == ["clip_autopilot_outline"])
+    }
+
     private struct OutlineCase: Decodable {
         let name: String
         let seconds: Double

@@ -986,6 +986,39 @@ public sealed class ClipAutopilotTests
         Assert.Contains("Changed lantern", edited[0].CachedBlock);
     }
 
+    [Theory]
+    [InlineData(LlmErrorKind.InvalidOutput, 2)]
+    [InlineData(LlmErrorKind.Refused, 1)]
+    [InlineData(LlmErrorKind.Timeout, 1)]
+    [InlineData(LlmErrorKind.RateLimited, 1)]
+    public async Task RecoverableOutlineFailureFallsBackToMoments(LlmErrorKind error, int expectedOutlines)
+    {
+        ScriptedConnector.Reply respond = (request, model, _) =>
+        {
+            if (request.SchemaName != "clip_autopilot_outline")
+                return Task.FromResult(new RawCompletion("""{"clips":[]}""", null, model, new StopKind.Complete(), null, null));
+            if (error == LlmErrorKind.InvalidOutput)
+                return Task.FromResult(new RawCompletion("{}", null, model, new StopKind.Complete(), null, null));
+            throw LlmErrors.Create(error, "fixture");
+        };
+        var connector = new ScriptedConnector(Enumerable.Repeat(respond, 4).ToArray(), authMethod: "api_key");
+        await Service().PickMomentsAsync(OutlineInput(350, 60), connector, "fixture", TestContext.Current.CancellationToken);
+        Assert.Equal(Enumerable.Repeat("clip_autopilot_outline", expectedOutlines).Append("clip_autopilot_moments"), connector.Requests.Select(request => request.SchemaName));
+    }
+
+    [Theory]
+    [InlineData(LlmErrorKind.Cancelled)]
+    [InlineData(LlmErrorKind.QuotaExceeded)]
+    [InlineData(LlmErrorKind.PlanLimit)]
+    public async Task TerminalOutlineFailureStopsTheRun(LlmErrorKind error)
+    {
+        ScriptedConnector.Reply respond = (_, _, _) => throw LlmErrors.Create(error, "fixture");
+        var connector = new ScriptedConnector([respond], authMethod: "api_key");
+        var failure = await Assert.ThrowsAsync<LlmException>(() => Service().PickMomentsAsync(OutlineInput(350, 60), connector, "fixture", TestContext.Current.CancellationToken));
+        Assert.Equal(error, failure.Error.Kind);
+        Assert.Equal("clip_autopilot_outline", Assert.Single(connector.Requests).SchemaName);
+    }
+
     private static ClipAutopilotRequest OutlineInput(double seconds, int count)
     {
         var nonce = Guid.NewGuid().ToString();

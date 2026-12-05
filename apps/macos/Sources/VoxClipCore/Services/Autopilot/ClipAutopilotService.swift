@@ -248,7 +248,7 @@ public actor ClipAutopilotService {
         let cache = (TestProcess.isRunning && ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"]?.isEmpty != false
             ? TestProcess.logs.deletingLastPathComponent() : DataLocations().cache).appendingPathComponent("AutopilotOutlines", isDirectory: true)
         let file = cache.appendingPathComponent(key + ".json")
-        let outline: JSONValue
+        var outline: JSONValue?
         var replies: [LLMResult] = []
         if let data = try? Data(contentsOf: file), let value = try? JSONDecoder().decode(JSONValue.self, from: data),
            let cached = try? CanonicalResponseParser.validate(RawCompletion(object: value, model: model, stop: .complete), schema: prompt.schema) {
@@ -263,15 +263,21 @@ public actor ClipAutopilotService {
             first.request.schema = prompt.schema
             first.request.maxOutputTokens = min(prompt.maxOutputTokens, cap)
             first.request.tag = "clip-autopilot-outline"
-            let reply = try await Self.send(first, lane: lane, model: model, catalog: catalog)
-            replies.append(reply)
-            outline = reply.object
-            try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
-            try? JSONEncoder().encode(outline).write(to: file, options: .atomic)
+            do {
+                let reply = try await Self.send(first, lane: lane, model: model, catalog: catalog)
+                replies.append(reply)
+                outline = reply.object
+                try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+                try? JSONEncoder().encode(reply.object).write(to: file, options: .atomic)
+            } catch LLMError.invalidOutput, LLMError.truncated, LLMError.refused, LLMError.timeout, LLMError.rateLimited, LLMError.contextTooLong {
+                try Task.checkCancellation()
+            }
         }
 
         var moments = prepared
-        moments.request.instruction += "\n\n" + prompt.momentsPrefix + "\n" + (try outline.aiCompact())
+        if let outline {
+            moments.request.instruction += "\n\n" + prompt.momentsPrefix + "\n" + (try outline.aiCompact())
+        }
         let reply = try await Self.send(moments, lane: lane, model: model, catalog: catalog)
         return (reply, replies + [reply])
     }
