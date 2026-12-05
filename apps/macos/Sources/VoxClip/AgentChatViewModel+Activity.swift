@@ -26,8 +26,9 @@ extension AgentChatViewModel {
 
     func workingHeader(at time: Date, reduceMotion: Bool) -> WorkingHeader? {
         let running = showsWorkingActivity
-        guard running || !activity.workers.isEmpty else { return nil }
-        let workers = activity.workers.map { workerRow($0, at: time) }
+        let visibleWorkers = activity.workers.filter { $0.endedAt == nil || workerActivityTurnID == activity.turnID }
+        guard running || !visibleWorkers.isEmpty else { return nil }
+        let workers = visibleWorkers.map { workerRow($0, at: time) }
         let workerStart = activity.workers.map(\.startedAt).min() ?? time
         let elapsed = Self.seconds(isRunning && activity.startedAt != nil ? elapsedTime(at: time) : time.timeIntervalSince(workerStart))
         let thought = activity.thoughtSummary.trimmingCharacters(in: .whitespacesAndNewlines)

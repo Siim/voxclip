@@ -419,12 +419,24 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         let editor = try open(ScriptedConnector(script: script))
         defer { editor.close() }
         let chat = editor.agentChat
+        let start = Date.now.addingTimeInterval(-5)
+        let batch = [
+            AgentChatActivity.Worker(id: "done-clip", clipNumber: 1, state: .done, startedAt: start, endedAt: start.addingTimeInterval(1)),
+            AgentChatActivity.Worker(id: "failed-clip", clipNumber: 2, state: .failed, startedAt: start, endedAt: start.addingTimeInterval(2))
+        ]
+        chat.updateWorkerActivity(batch)
+        #expect(chat.workingHeader(at: .now, reduceMotion: true)?.workers.map(\.state) == ["Done", "Failed"])
         let sending = Task { await chat.send("Check this cut") }
         for await _ in entered { break }
         #expect(chat.workingHeader(at: .now, reduceMotion: true)?.thought == "Checking the opening sentence")
         #expect(chat.workingHeader(at: .now, reduceMotion: true)?.step == "Waiting for the agent")
+        #expect(chat.workingHeader(at: .now, reduceMotion: true)?.workers.isEmpty == true)
         release.yield(())
         await sending.value
+        #expect(chat.workingHeader(at: .now, reduceMotion: true) == nil)
+        chat.updateWorkerActivity([])
+        chat.updateWorkerActivity(batch)
+        #expect(chat.workingHeader(at: .now, reduceMotion: true)?.workers.count == 2)
         #expect(chat.activity.thoughtSummary.isEmpty)
     }
 

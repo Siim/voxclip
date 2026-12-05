@@ -19,8 +19,9 @@ internal sealed partial class AgentChatViewModel
         var snapshot = Activity;
         var parallel = snapshot.Workers.Any(worker => worker.EndedAt is null);
         var running = parallel || IsRunning;
-        if (!running && snapshot.Workers.Count == 0) return null;
-        var workers = snapshot.Workers.Select(worker => WorkerRow(worker, time)).ToArray();
+        var workers = snapshot.Workers.Where(worker => worker.EndedAt is null || workerActivityTurnId == snapshot.TurnId)
+            .Select(worker => WorkerRow(worker, time)).ToArray();
+        if (!running && workers.Length == 0) return null;
         var elapsed = Seconds(IsRunning && snapshot.StartedAt is not null ? ElapsedTime(time) :
             time - (parallel ? snapshot.Workers.Min(worker => worker.StartedAt) : time));
         var thought = snapshot.ThoughtSummary.Trim();

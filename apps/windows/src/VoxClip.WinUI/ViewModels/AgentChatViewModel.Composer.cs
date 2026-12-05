@@ -21,6 +21,7 @@ internal sealed partial class AgentChatViewModel
     private (string Turn, int Step)? announcedProgress;
     private (string Turn, int Step)? announcedActivityStep;
     private IReadOnlyList<AgentChatActivity.Worker> workerActivity = [];
+    private string? workerActivityTurnId;
     private Dictionary<string, string> stepLabels = [];
     private string? lastObservedTurn;
     private AgentMode? chosenMode;
@@ -79,6 +80,7 @@ internal sealed partial class AgentChatViewModel
     internal void UpdateWorkerActivity(IReadOnlyList<AgentChatActivity.Worker> workers)
     {
         var previous = workerActivity;
+        if (previous.Count == 0 && workers.Count != 0) workerActivityTurnId = Activity.TurnId;
         workerActivity = workers;
         Changed?.Invoke(this, EventArgs.Empty);
         foreach (var worker in workers)

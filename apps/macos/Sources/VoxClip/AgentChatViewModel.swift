@@ -20,6 +20,7 @@ import VoxClipCore
     private(set) var activity = AgentChatActivity.idle()
     private(set) var stepAnnouncement: (text: String, priority: NSAccessibilityPriorityLevel)?
     @ObservationIgnored private var workerActivity: [AgentChatActivity.Worker] = []
+    @ObservationIgnored private(set) var workerActivityTurnID: String?
     @ObservationIgnored private var announcedActivityStep: String?
     @ObservationIgnored private lazy var stepLabels: [String: String] = {
         guard let shared = editor.app.shared,
@@ -78,6 +79,7 @@ import VoxClipCore
 
     func updateWorkerActivity(_ workers: [AgentChatActivity.Worker]) {
         let previous = workerActivity
+        if previous.isEmpty, !workers.isEmpty { workerActivityTurnID = activity.turnID }
         workerActivity = workers
         refreshActivity()
         for worker in workers {
