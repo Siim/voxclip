@@ -682,6 +682,57 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
             })])
     }
 
+    @Test func effectCardActionsKeepAndUndoOnlyTheirOwnEffect() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Overlay a title and zoom in")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        let title = try #require(cards.first { $0.effect != nil })
+        let zoom = try #require(cards.first { $0.motion != nil })
+        chat.playEffect(title, in: WorkspaceShell(app: editor.app))
+        try #require(await TestDeadline.until { editor.previewStop != nil })
+        let timeline = try #require(editor.renderTimeline)
+        let stop = try #require(editor.previewStop)
+        #expect(stop > timeline.mapTime(title.end) && stop < timeline.duration)
+        chat.keepEffect(title)
+        #expect(chat.effectCards(for: turn).first { $0.id == title.id }?.state == .kept)
+        #expect(chat.effectCards(for: turn).first { $0.id == zoom.id }?.state == .preview)
+        chat.undoEffect(title)
+        #expect(chat.effectCards(for: turn).first { $0.id == title.id }?.state == .undone)
+        #expect(chat.effectCards(for: turn).first { $0.id == zoom.id }?.state == .preview)
+        #expect(editor.project.clipEffects.isEmpty && editor.project.motionCues.count == 1)
+    }
+
+    @Test func undoAllEffectCardsSupportsImmediateEditRedo() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Overlay a title and zoom in")
+        let turn = try #require(chat.turns.last)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        chat.undoAllEffects(in: turn)
+        undo.endUndoGrouping()
+        #expect(chat.effectCards(for: turn).allSatisfy { $0.state == .undone })
+        #expect(editor.project.clipEffects.isEmpty && editor.project.motionCues.isEmpty)
+        #expect(chat.canRedoEffectUndo)
+        undo.beginUndoGrouping()
+        chat.redoEffectUndo()
+        undo.endUndoGrouping()
+        #expect(editor.project.clipEffects.count == 1 && editor.project.motionCues.count == 1)
+        #expect(!chat.canRedoEffectUndo)
+        undo.undo()
+        #expect(editor.project.clipEffects.isEmpty && editor.project.motionCues.isEmpty)
+    }
+
     @Test func clipCardsFollowProposedClipsInThreadOrder() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]), syntheticWords: true)
         defer { editor.close() }

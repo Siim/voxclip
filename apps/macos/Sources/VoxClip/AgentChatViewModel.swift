@@ -22,6 +22,7 @@ import VoxClipCore
     @ObservationIgnored private var workerActivity: [AgentChatActivity.Worker] = []
     @ObservationIgnored private(set) var workerActivityTurnID: String?
     @ObservationIgnored private var announcedActivityStep: String?
+    @ObservationIgnored private var effectEditRedo: (from: Project, to: Project)?
     @ObservationIgnored private lazy var stepLabels: [String: String] = {
         guard let shared = editor.app.shared,
               let data = try? Data(contentsOf: shared.root.appendingPathComponent("fixtures/agent-activity/step-labels.json")) else { return [:] }
@@ -664,6 +665,55 @@ import VoxClipCore
         let affected = change.flatMap { affectedTime(for: $0, on: timeline) } ?? 0
         let start = max(0, affected - 1.25)
         editor.seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: timeline.duration, play: true)
+    }
+
+    func playEffect(_ card: AgentEffectCard, in shell: WorkspaceShell) {
+        guard card.state != .undone else { return }
+        editor.setAgentPreviewMode(.proposed)
+        shell.choose(card.clipID.map(SidebarItem.clip) ?? .fullTake, byClick: false)
+        guard let timeline = editor.renderTimeline else { return }
+        let start = max(0, timeline.mapTime(card.start) - 0.75)
+        let end = min(timeline.duration, timeline.mapTime(card.end) + 0.75)
+        guard end > start else { return }
+        editor.seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
+    }
+
+    func keepEffect(_ card: AgentEffectCard) {
+        change("Keep \(card.title)") { try AgentTurns.keepEffect(card, in: $0) }
+    }
+
+    func undoEffect(_ card: AgentEffectCard) {
+        undoEffects([card], name: "Undo \(card.title)")
+    }
+
+    func undoAllEffects(in turn: AgentTurn) {
+        undoEffects(effectCards(for: turn).filter { $0.state != .undone }, name: "Undo all effects")
+    }
+
+    func effectUndoReason(_ cards: [AgentEffectCard]) -> String? {
+        if isRunning { return Self.runningEditReason }
+        if !editor.capabilities.edit { return "This project can't be edited." }
+        if cards.isEmpty || cards.contains(where: { $0.state == .undone }) { return "These effects are already undone." }
+        do { _ = try AgentTurns.undoEffects(cards, in: editor.project); return nil }
+        catch { return reason(for: error) }
+    }
+
+    private func undoEffects(_ cards: [AgentEffectCard], name: String) {
+        guard !cards.isEmpty else { return }
+        let before = editor.project
+        if change(name, { try AgentTurns.undoEffects(cards, in: $0) }) {
+            effectEditRedo = (from: editor.project, to: before)
+        }
+    }
+
+    var canRedoEffectUndo: Bool {
+        !isRunning && editor.capabilities.edit && effectEditRedo?.from == editor.project
+    }
+
+    func redoEffectUndo() {
+        guard canRedoEffectUndo, let snapshot = effectEditRedo else { return }
+        effectEditRedo = nil
+        change("Redo effects") { _ in snapshot.to }
     }
 
     private func previewClip(for change: AgentChange) -> ClipRange? {

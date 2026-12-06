@@ -131,7 +131,17 @@ import VoxClipCore
             }
             steps
             ForEach(chat.clipCards(for: turn)) { card in AgentChatClipCardView(card: card, chat: chat, shell: shell) }
-            ForEach(chat.effectCards(for: turn)) { card in AgentChatEffectCardView(card: card) }
+            let effects = chat.effectCards(for: turn)
+            ForEach(effects) { card in AgentChatEffectCardView(card: card, chat: chat, shell: shell) }
+            if effects.count > 1 {
+                let active = effects.filter { $0.state != .undone }
+                HStack(alignment: .top) {
+                    Text(active.isEmpty ? "All effects in this turn undone" : "\(active.filter { $0.state == .kept }.count) kept · \(active.filter { $0.state == .preview }.count) in preview")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    ChatAction(title: "Undo all", reason: chat.effectUndoReason(active)) { chat.undoAllEffects(in: turn) }
+                }
+            }
             if !turn.changes.isEmpty || !turn.offers.isEmpty || turn.check != nil { proposal }
             ForEach(Array(turn.events.enumerated()), id: \.offset) { index, event in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -189,7 +199,10 @@ import VoxClipCore
                 Text(state(turn)).font(.caption).padding(.horizontal, 6).padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
             }
-            ForEach(turn.changes, id: \.id) { change in changeRow(change) }
+            let effectPaths = Set(chat.effectCards(for: turn).map(\.path))
+            ForEach(turn.changes, id: \.id) { change in
+                if change.patch.isEmpty || change.patch.contains(where: { !effectPaths.contains($0.path) }) { changeRow(change) }
+            }
             if let check = turn.check {
                 ForEach(Array(check.lines.enumerated()), id: \.offset) { _, line in
                     Text(line).font(.caption).foregroundStyle(check.ok ? Color.secondary : Color.orange)

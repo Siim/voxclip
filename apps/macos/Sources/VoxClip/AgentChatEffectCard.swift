@@ -4,12 +4,14 @@ import VoxClipCore
 extension AgentChatViewModel {
     func effectCards(for turn: AgentTurn) -> [AgentEffectCard] {
         _ = editor.projectRevision
-        return AgentEffectCard.cards(for: turn, in: editor.project)
+        return AgentEffectCard.cards(for: turns.first { $0.id == turn.id } ?? turn, in: editor.project)
     }
 }
 
 @MainActor struct AgentChatEffectCardView: View {
     let card: AgentEffectCard
+    let chat: AgentChatViewModel
+    let shell: WorkspaceShell
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -20,6 +22,10 @@ extension AgentChatViewModel {
             }
             Text(range).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Text(detail).font(.caption)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 8) { actions }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 6) { actions }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
@@ -28,6 +34,19 @@ extension AgentChatViewModel {
     }
 
     private var range: String { "\(timeLabel(card.start))–\(timeLabel(card.end))" }
+
+    @ViewBuilder private var actions: some View {
+        let removed = card.state == .undone ? "This effect was undone." : nil
+        let unavailable = chat.isRunning ? "Stop the running turn to edit effects."
+            : !chat.editor.capabilities.edit ? "This project can't be edited." : nil
+        ChatAction(title: "▶ Play", reason: removed ?? (chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil)) {
+            chat.playEffect(card, in: shell)
+        }.accessibilityLabel("Play \(card.title)")
+        ChatAction(title: "Keep", reason: removed ?? unavailable ?? (card.state == .kept ? "This effect is kept." : nil)) {
+            chat.keepEffect(card)
+        }
+        ChatAction(title: "Undo", reason: removed ?? unavailable ?? chat.effectUndoReason([card])) { chat.undoEffect(card) }
+    }
 
     private func timeLabel(_ seconds: Double) -> String {
         String(format: "%d:%04.1f", Int(seconds) / 60, seconds.truncatingRemainder(dividingBy: 60))

@@ -252,6 +252,20 @@ import VoxClipCore
         guard let shell = keyShell, !shell.showsHome else { return nil }
         return shell.editor
     }
+
+    private var normalRedoManager: UndoManager? {
+        NSApp.keyWindow?.firstResponder?.undoManager ?? NSApp.keyWindow?.undoManager
+    }
+
+    private var canRedoChatEffect: Bool {
+        guard let editor = keyEditor, editor.agentChat.canRedoEffectUndo else { return false }
+        return !(NSApp.keyWindow?.firstResponder is NSTextView) || normalRedoManager === editor.undoManager
+    }
+
+    @objc private func redoEdit(_ sender: Any?) {
+        if canRedoChatEffect { keyEditor?.agentChat.redoEffectUndo() }
+        else { NSApp.sendAction(Selector(("redo:")), to: nil, from: sender) }
+    }
     @objc private func newProject(_ sender: Any?) { chooseFile(app: model, moviesOnly: true) }
     @objc private func openProject(_ sender: Any?) { chooseFile(app: model) }
     /// ⌘W closes a clip or suggestion tab (impl-plan item 5). On Full Take it closes the
@@ -528,6 +542,9 @@ import VoxClipCore
         return pane == .sidebar && !(responder is NSText)
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(redoEdit(_:)) {
+            return canRedoChatEffect || normalRedoManager?.canRedo == true
+        }
         if item.action == #selector(checkUpdates(_:)) {
             item.title = model.update.map { "VoxClip \($0.version) Available…" } ?? "Check for Updates…"
         }
@@ -755,7 +772,7 @@ import VoxClipCore
         add(file, "Reveal Media in Finder", #selector(revealMedia(_:)), target: self)
         let edit = menu("Edit")
         add(edit, "Undo", Selector(("undo:")), "z")
-        add(edit, "Redo", Selector(("redo:")), "z", [.command, .shift])
+        add(edit, "Redo", #selector(redoEdit(_:)), "z", [.command, .shift], target: self)
         edit.addItem(.separator())
         add(edit, "Cut", #selector(NSText.cut(_:)), "x")
         add(edit, "Copy", #selector(NSText.copy(_:)), "c")
