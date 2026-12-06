@@ -761,6 +761,28 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(shell.panelJob(for: editor) == .motion)
     }
 
+    @Test func emojiAndSoundCardsApplyTheirInlineChoices() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("emojiPop", "text", .string("⭐")), ("soundEffect", "query", .string("pop"))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Add a star and play a pop")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        let emoji = try #require(cards.first { $0.title == "Emoji" })
+        let sound = try #require(cards.first { $0.title == "Sound effect" })
+        let shell = WorkspaceShell(app: editor.app)
+        chat.beginEffectAdjustment(emoji, in: shell)
+        chat.setEffectEmojiSize(1.25)
+        #expect(chat.adjustingEffectCard?.effect?.scale == 1.25)
+        chat.beginEffectAdjustment(sound, in: shell)
+        chat.chooseBundledEffectSound("ding")
+        let updated = try #require(chat.adjustingEffectCard?.effect)
+        #expect(updated.sound?.id == "ding")
+        #expect(abs(updated.end - updated.start - 0.8) < 0.0001)
+    }
+
     @Test func effectCardActionsKeepAndUndoOnlyTheirOwnEffect() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
             ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))

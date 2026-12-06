@@ -19,6 +19,7 @@ extension AgentChatViewModel {
         effectFaces = []
         if card.effect?.kind.usesRect == true {
             shell.choose(card.clipID.map(SidebarItem.clip) ?? .fullTake, byClick: false)
+            if !shell.viewerShown { shell.toggleViewer() }
             if let timeline = editor.renderTimeline {
                 editor.seekPreview(edited: timeline.mapTime(card.start), source: card.start, on: timeline)
             }
@@ -60,9 +61,13 @@ extension AgentChatViewModel {
     }
 
     func moveEffectBox(horizontal: Double, vertical: Double) {
+        let transform = AskClaudeRectOverlay.controls(editor.project)
         editAdjustedEffect { effect in
-            effect.rect?.x += horizontal
-            effect.rect?.y += vertical
+            guard let rect = effect.rect(at: editor.sourceTime) ?? effect.rect else { return }
+            var shown = transform?.mapRect(rect) ?? rect
+            shown.x += horizontal
+            shown.y += vertical
+            effect.rect = transform?.unmapRect(shown.clamped) ?? shown.clamped
         }
     }
 
@@ -82,6 +87,17 @@ extension AgentChatViewModel {
 
     func setEffectPlacement(_ position: ClipEffect.Position) {
         editAdjustedEffect { $0.position = position }
+    }
+
+    func setEffectEmojiSize(_ size: Double) {
+        editAdjustedEffect {
+            if $0.kind == .sticker { $0.scale = min(ClipEffect.scaleRange.upperBound, max(ClipEffect.scaleRange.lowerBound, size)) }
+        }
+    }
+
+    func chooseBundledEffectSound(_ id: String) {
+        guard let sound = AskClaudeValidator.bundledSound(id) else { return }
+        editAdjustedEffect { if $0.kind == .sound { $0.sound = sound } }
     }
 
     private func editAdjustedEffect(_ edit: (inout ClipEffect) -> Void) {
@@ -114,7 +130,7 @@ extension AgentChatViewModel {
             Text(detail).font(.caption)
             if card.effect?.kind.isTracked == true {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("Claude chose \(chosenTarget) ·").font(.caption).foregroundStyle(.secondary)
+                    Text(targetAnnotation).font(.caption).foregroundStyle(.secondary)
                     Button("Change Claude’s choice") { chat.beginEffectAdjustment(card, in: shell) }
                         .buttonStyle(.link).font(.caption).disabled(chat.effectAdjustmentReason(card) != nil)
                         .help(chat.effectAdjustmentReason(card) ?? "Choose a detected face or a free box.")
@@ -125,6 +141,7 @@ extension AgentChatViewModel {
                 VStack(alignment: .leading, spacing: 6) { actions }
             }
             if isAdjusting { inlineControls }
+            else if card.motion != nil { motionLink }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
@@ -170,8 +187,13 @@ extension AgentChatViewModel {
         }
         if card.motion != nil {
             Text("Zoom framing and movement are edited in Motion.").font(.caption)
-            Button("Edit the zoom in Motion ↗") { chat.editEffectZoom(card, in: shell) }.buttonStyle(.link)
+            motionLink
         }
+    }
+
+    private var motionLink: some View {
+        Button("Edit the zoom in Motion ↗") { chat.editEffectZoom(card, in: shell) }.buttonStyle(.link)
+            .disabled(chat.effectAdjustmentReason(card) != nil).help(chat.effectAdjustmentReason(card) ?? "Open the existing Motion panel.")
     }
 
     private var chosenFace: AskClaudeDetection? {
@@ -179,9 +201,11 @@ extension AgentChatViewModel {
         return chat.effectFaces.first { $0.rect == effect.rect }
     }
 
-    private var chosenTarget: String {
-        if isAdjusting, let chosenFace, let index = chat.effectFaces.firstIndex(of: chosenFace) { return "the \(faceName(index).lowercased())" }
-        return card.effect?.tracking == .face ? "a face" : "a box"
+    private var targetAnnotation: String {
+        let choice: String
+        if isAdjusting, let chosenFace, let index = chat.effectFaces.firstIndex(of: chosenFace) { choice = "the \(faceName(index).lowercased())" }
+        else { choice = card.effect?.tracking == .face ? "a face" : "a box" }
+        return card.effect?.track == nil ? "Claude chose \(choice) ·" : "Target: \(choice) ·"
     }
 
     private func faceName(_ index: Int) -> String {

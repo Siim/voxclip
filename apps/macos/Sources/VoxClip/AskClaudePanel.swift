@@ -280,7 +280,8 @@ import VoxClipCore
             }
             if effect.kind == .sticker {
                 Stepper("Size \(Int(((effect.scale ?? 1) * 100).rounded()))%", value: Binding(get: { effect.scale ?? 1 }, set: { value in
-                    apply { $0.scale = min(ClipEffect.scaleRange.upperBound, max(ClipEffect.scaleRange.lowerBound, value)) }
+                    if agentCard != nil { model.agentChat.setEffectEmojiSize(value) }
+                    else { apply { $0.scale = value } }
                 }), in: ClipEffect.scaleRange, step: 0.25)
             }
             if effect.kind.usesRect {
@@ -299,11 +300,13 @@ import VoxClipCore
                 }
                 .frame(height: 24).accessibilityIdentifier("voxclip.askClaude.tracking")
             }
-            if effect.kind == .sound, let id = effect.sound?.id {
+            if effect.kind == .sound, let sound = effect.sound, sound.id != nil || agentCard != nil {
+                let id = sound.id ?? ""
                 Picker("Sound", selection: Binding(get: { id }, set: { value in
-                    guard let sound = AskClaudeValidator.bundledSound(value) else { return }
-                    apply { $0.sound = sound }
+                    if agentCard != nil { model.agentChat.chooseBundledEffectSound(value) }
+                    else if let bundled = AskClaudeValidator.bundledSound(value) { apply { $0.sound = bundled } }
                 })) {
+                    if id.isEmpty { Text(sound.title).tag("") }
                     ForEach(ClipEffect.bundledSoundIDs, id: \.self) { Text($0.capitalized).tag($0) }
                 }
                 .frame(height: 24)
