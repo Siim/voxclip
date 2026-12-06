@@ -3,7 +3,7 @@ import Foundation
 public struct ClipPlanEffect: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable, CaseIterable {
         case zoom, punchIn, motionTitle, lowerThird, emojiPop, motionTemplate, soundEffect, illustration, colourLook, speedForPart
-        case bRoll, screenshot, videoStack
+        case bRoll, screenshot, videoStack, blur
 
         var payloadKey: String {
             switch self {
@@ -15,12 +15,13 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
             case .colourLook: "look"
             case .speedForPart: "rate"
             case .bRoll, .screenshot, .videoStack: "footage"
+            case .blur: "rect"
             }
         }
 
         var shapeKeys: Set<String> {
             switch self {
-            case .zoom, .punchIn, .speedForPart: []
+            case .zoom, .punchIn, .speedForPart, .blur: []
             case .soundEffect: ["fadeIn", "fadeOut", "gainDb", "soundFrom", "volume"]
             default: ["fadeIn", "fadeOut"]
             }
@@ -45,6 +46,7 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
     public let gainDb: Double?
     public let soundFrom: Double?
     public let volume: [VolumePoint]?
+    public let rect: ClipEffect.Rect?
 
     public struct VolumePoint: Codable, Sendable, Equatable {
         public let word: Int
@@ -61,6 +63,7 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         fadeIn = value[ai: "fadeIn"].aiDouble; fadeOut = value[ai: "fadeOut"].aiDouble
         gainDb = value[ai: "gainDb"].aiDouble; soundFrom = value[ai: "soundFrom"].aiDouble
         volume = value.aiObject?["volume"].map { $0.aiArray.compactMap(Self.volumePoint) }
+        rect = Self.readRect(value[ai: "rect"])
     }
 
     public init(from decoder: any Decoder) throws {
@@ -102,6 +105,7 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         case .colourLook: payload.aiString.flatMap(ClipLook.init(rawValue:)) != nil
         case .speedForPart: payload.aiDouble.map { (0.5...2).contains($0) } == true
         case .bRoll, .screenshot, .videoStack: ClipFootage.Selection.read(payload) != nil
+        case .blur: readRect(payload) != nil
         }
         return valid ? Self(kind: kind, startWord: start, endWord: end, reason: reason, value: value, template: template) : nil
     }
@@ -110,6 +114,14 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         guard let fields = value.aiObject, Set(fields.keys) == ["word", "db"],
               let word = fields["word"]?.aiInt, let db = fields["db"]?.aiDouble, (-60...12).contains(db) else { return nil }
         return .init(word: word, db: db)
+    }
+
+    private static func readRect(_ value: JSONValue) -> ClipEffect.Rect? {
+        guard let fields = value.aiObject, Set(fields.keys) == ["x", "y", "width", "height"],
+              let x = fields["x"]?.aiDouble, let y = fields["y"]?.aiDouble,
+              let width = fields["width"]?.aiDouble, let height = fields["height"]?.aiDouble else { return nil }
+        let rect = ClipEffect.Rect(x: x, y: y, width: width, height: height)
+        return rect.isValid ? rect : nil
     }
 
     static func providerEntry(_ value: JSONValue) -> Self? {
@@ -141,6 +153,11 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         guard first.lowerBound.isFinite, last.upperBound.isFinite, first.lowerBound >= 0,
               (0.1...(footage == nil ? 5 : 60)).contains(duration) else { return nil }
         switch kind {
+        case .blur:
+            guard let rect else { return nil }
+            let effect = ClipEffect(id: id, clipId: clipID, kind: .blur, start: first.lowerBound, end: last.upperBound,
+                                    rect: rect, tracking: ClipEffect.Tracking.none)
+            return .init(id: id, decision: .blur, action: .effect(effect), reason: reason)
         case .zoom, .punchIn:
             guard let scale else { return nil }
             let frames: [MotionKeyframe] = kind == .zoom
@@ -172,6 +189,12 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
                                     start: first.lowerBound, end: last.upperBound, look: look, rate: rate, fadeInSeconds: fadeIn, fadeOutSeconds: fadeOut)
             return .init(id: id, decision: kind == .colourLook ? .look : .stretch, action: .effect(effect), reason: reason)
         case .soundEffect, .illustration:
+            if kind == .soundEffect, let query, let sound = AskClaudeValidator.bundledSound(query.lowercased()),
+               fadeIn == nil, fadeOut == nil, soundFrom == nil, volume == nil {
+                let effect = ClipEffect(id: id, clipId: clipID, kind: .sound, start: first.lowerBound,
+                                        end: first.lowerBound + sound.durationSeconds, sound: sound, gainDb: gainDb ?? AskClaudeValidator.defaultSoundGainDb)
+                return .init(id: id, decision: .sound, action: .effect(effect), reason: reason)
+            }
             guard let text = query ?? prompt else { return nil }
             let points = volume?.compactMap { point in anchor(point.word).map { GainPoint(t: $0.lowerBound - first.lowerBound, db: point.db) } }
             guard points?.count == volume?.count, points.map(ItemShape.validGainPoints) != false else { return nil }

@@ -682,6 +682,22 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
             })])
     }
 
+    @Test func chatCanProposeBlurEmojiAndBundledSound() async throws {
+        let rect: JSONValue = .object(["x": .number(0.1), "y": .number(0.2), "width": .number(0.25), "height": .number(0.3)])
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("blur", "rect", rect), ("emojiPop", "text", .string("⭐")), ("soundEffect", "query", .string("pop"))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Blur the left side, add a star and play a pop")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        #expect(cards.first { $0.title == "Blur" }?.effect?.rect == .init(x: 0.1, y: 0.2, width: 0.25, height: 0.3))
+        #expect(cards.first { $0.title == "Emoji" }?.effect?.text == "⭐")
+        let sound = try #require(cards.first { $0.title == "Sound effect" }?.effect?.sound)
+        #expect(sound.source == .bundled && sound.id == "pop")
+    }
+
     @Test func effectCardActionsKeepAndUndoOnlyTheirOwnEffect() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
             ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
