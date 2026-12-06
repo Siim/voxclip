@@ -1,10 +1,100 @@
 import SwiftUI
 import VoxClipCore
+import VoxClipMedia
 
 extension AgentChatViewModel {
     func effectCards(for turn: AgentTurn) -> [AgentEffectCard] {
         _ = editor.projectRevision
         return AgentEffectCard.cards(for: turns.first { $0.id == turn.id } ?? turn, in: editor.project)
+    }
+
+    var adjustingEffectCard: AgentEffectCard? {
+        guard let key = effectAdjustment, let turn = turns.first(where: { $0.id == key.turnID }) else { return nil }
+        return effectCards(for: turn).first { $0.id == key.id && $0.state != .undone }
+    }
+
+    func beginEffectAdjustment(_ card: AgentEffectCard, in shell: WorkspaceShell, detectedFaces: [AskClaudeDetection]? = nil) {
+        guard effectAdjustmentReason(card) == nil else { return }
+        effectAdjustment = card
+        effectFaces = []
+        if card.effect?.kind.usesRect == true {
+            shell.choose(card.clipID.map(SidebarItem.clip) ?? .fullTake, byClick: false)
+            if let timeline = editor.renderTimeline {
+                editor.seekPreview(edited: timeline.mapTime(card.start), source: card.start, on: timeline)
+            }
+        }
+        if let detectedFaces { useEffectFaces(detectedFaces); return }
+        guard card.effect?.kind.isTracked == true, editor.mediaResolved,
+              editor.project.media.source.video != nil, FileManager.default.fileExists(atPath: editor.sourceURL.path) else { return }
+        let url = editor.sourceURL
+        Task { [weak self] in
+            let detections = (try? await ClipEffectVision.detect(source: url, start: card.start, end: card.end)) ?? []
+            guard let self, self.effectAdjustment == card else { return }
+            self.useEffectFaces(detections)
+        }
+    }
+
+    private func useEffectFaces(_ detections: [AskClaudeDetection]) {
+        effectFaces = detections.filter { $0.kind == .face }.sorted { $0.rect.midX < $1.rect.midX }
+    }
+
+    func endEffectAdjustment() {
+        effectAdjustment = nil
+        effectFaces = []
+    }
+
+    func effectAdjustmentReason(_ card: AgentEffectCard) -> String? {
+        if card.state == .undone { return "This effect was undone." }
+        if isRunning { return Self.runningEditReason }
+        return editor.capabilities.edit ? nil : "This project can't be edited."
+    }
+
+    func chooseEffectTarget(_ label: String?) {
+        guard let card = adjustingEffectCard, effectAdjustmentReason(card) == nil, let effect = card.effect else { return }
+        if let label {
+            guard let face = effectFaces.first(where: { $0.label == label }) else { return }
+            editor.retrackProjectEffect(effect, tracking: .face, rect: face.rect, agentCard: card)
+        } else {
+            editor.retrackProjectEffect(effect, tracking: .none, rect: effect.rect(at: editor.sourceTime) ?? effect.rect, agentCard: card)
+        }
+    }
+
+    func moveEffectBox(horizontal: Double, vertical: Double) {
+        editAdjustedEffect { effect in
+            effect.rect?.x += horizontal
+            effect.rect?.y += vertical
+        }
+    }
+
+    func nudgeEffectBoundary(start: Bool, steps: Int) {
+        editAdjustedEffect { effect in
+            let delta = Double(steps) * 0.1
+            if start { effect.start += delta }
+            else if effect.kind != .sound { effect.end += delta }
+        }
+    }
+
+    func applyEffectText(_ text: String) {
+        editAdjustedEffect { effect in
+            if effect.kind.usesText, effect.kind != .sticker { effect.text = text }
+        }
+    }
+
+    func setEffectPlacement(_ position: ClipEffect.Position) {
+        editAdjustedEffect { $0.position = position }
+    }
+
+    private func editAdjustedEffect(_ edit: (inout ClipEffect) -> Void) {
+        guard let card = adjustingEffectCard, let effect = card.effect else { return }
+        editor.adjustProjectEffect(effect, agentCard: card, edit)
+    }
+
+    func editEffectZoom(_ card: AgentEffectCard, in shell: WorkspaceShell) {
+        guard effectAdjustmentReason(card) == nil, let motion = card.motion,
+              editor.project.motionCues.contains(where: { $0.id == motion.id }) else { return }
+        shell.choose(.clip(motion.clipID), byClick: false)
+        guard editor.setScope(motion.clipID), editor.openMotionCueJob(id: motion.id, in: shell) else { return }
+        endEffectAdjustment()
     }
 }
 
@@ -22,10 +112,19 @@ extension AgentChatViewModel {
             }
             Text(range).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Text(detail).font(.caption)
+            if card.effect?.kind.isTracked == true {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text("Claude chose \(chosenTarget) ·").font(.caption).foregroundStyle(.secondary)
+                    Button("Change Claude’s choice") { chat.beginEffectAdjustment(card, in: shell) }
+                        .buttonStyle(.link).font(.caption).disabled(chat.effectAdjustmentReason(card) != nil)
+                        .help(chat.effectAdjustmentReason(card) ?? "Choose a detected face or a free box.")
+                }
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 8) { actions }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 6) { actions }
             }
+            if isAdjusting { inlineControls }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
@@ -46,6 +145,51 @@ extension AgentChatViewModel {
             chat.keepEffect(card)
         }
         ChatAction(title: "Undo", reason: removed ?? unavailable ?? chat.effectUndoReason([card])) { chat.undoEffect(card) }
+        ChatAction(title: isAdjusting ? "Done" : "Adjust", reason: chat.effectAdjustmentReason(card)) {
+            if isAdjusting { chat.endEffectAdjustment() }
+            else { chat.beginEffectAdjustment(card, in: shell) }
+        }
+    }
+
+    private var isAdjusting: Bool {
+        chat.adjustingEffectCard?.turnID == card.turnID && chat.adjustingEffectCard?.id == card.id
+    }
+
+    @ViewBuilder private var inlineControls: some View {
+        if let effect = card.effect {
+            if effect.kind.isTracked {
+                Picker("Target", selection: Binding(get: { chosenFace?.label }, set: chat.chooseEffectTarget)) {
+                    Text("Free box").tag(String?.none)
+                    ForEach(Array(chat.effectFaces.enumerated()), id: \.element.label) { index, face in
+                        Text(faceName(index)).tag(Optional(face.label))
+                    }
+                }.controlSize(.small)
+            }
+            ProjectEffectControls(model: chat.editor, effect: effect, title: card.title,
+                                  viewerHandles: effect.kind.usesRect, agentCard: card).id(card.id)
+        }
+        if card.motion != nil {
+            Text("Zoom framing and movement are edited in Motion.").font(.caption)
+            Button("Edit the zoom in Motion ↗") { chat.editEffectZoom(card, in: shell) }.buttonStyle(.link)
+        }
+    }
+
+    private var chosenFace: AskClaudeDetection? {
+        guard let effect = card.effect, effect.tracking == .face || effect.track == nil else { return nil }
+        return chat.effectFaces.first { $0.rect == effect.rect }
+    }
+
+    private var chosenTarget: String {
+        if isAdjusting, let chosenFace, let index = chat.effectFaces.firstIndex(of: chosenFace) { return "the \(faceName(index).lowercased())" }
+        return card.effect?.tracking == .face ? "a face" : "a box"
+    }
+
+    private func faceName(_ index: Int) -> String {
+        switch chat.effectFaces.count {
+        case 1: "Face"
+        case 2: index == 0 ? "Left face" : "Right face"
+        default: "Face \(index + 1)"
+        }
     }
 
     private func timeLabel(_ seconds: Double) -> String {

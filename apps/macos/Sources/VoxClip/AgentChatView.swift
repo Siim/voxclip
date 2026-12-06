@@ -39,6 +39,7 @@ import VoxClipCore
             AgentChatComposer(chat: chat)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onDisappear { chat.endEffectAdjustment() }
         .task(id: chat.turns.flatMap(\.offers).map(\.id)) { await chat.refreshOfferPrerequisites() }
     }
 

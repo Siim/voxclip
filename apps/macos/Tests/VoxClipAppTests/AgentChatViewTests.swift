@@ -698,6 +698,69 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(sound.source == .bundled && sound.id == "pop")
     }
 
+    @Test func blurCardAdjustsFaceFreeBoxAndTimingOneStepAtATime() async throws {
+        let rect: JSONValue = .object(["x": .number(0.1), "y": .number(0.2), "width": .number(0.25), "height": .number(0.3)])
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([("blur", "rect", rect)])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Blur the left side")
+        let turn = try #require(chat.turns.last)
+        let card = try #require(chat.effectCards(for: turn).first)
+        let right = ClipEffect.Rect(x: 0.6, y: 0.15, width: 0.2, height: 0.3)
+        let left = try #require(card.effect?.rect)
+        chat.beginEffectAdjustment(card, in: WorkspaceShell(app: editor.app), detectedFaces: [
+            .init(label: "D2", kind: .face, start: card.start, end: card.end, rect: right),
+            .init(label: "D1", kind: .face, start: card.start, end: card.end, rect: left)
+        ])
+        #expect(chat.effectFaces.map(\.label) == ["D1", "D2"])
+        #expect(chat.adjustingEffectCard?.id == card.id)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        func check(_ edit: () -> Void, result: (ClipEffect) -> Bool) throws {
+            let before = try #require(editor.project.clipEffects.first)
+            undo.removeAllActions()
+            undo.beginUndoGrouping()
+            edit()
+            undo.endUndoGrouping()
+            #expect(result(try #require(editor.project.clipEffects.first)))
+            undo.undo()
+            #expect(editor.project.clipEffects.first == before && !undo.canUndo)
+            undo.redo()
+        }
+        try check({ chat.chooseEffectTarget("D2") }) { $0.rect == right && $0.tracking == .face }
+        try check({ chat.chooseEffectTarget(nil) }) { $0.rect == right && $0.tracking == ClipEffect.Tracking.none }
+        try check({ chat.moveEffectBox(horizontal: -0.02, vertical: 0) }) { abs(($0.rect?.x ?? 0) - 0.58) < 0.0001 }
+        try check({ chat.nudgeEffectBoundary(start: true, steps: -1) }) { abs($0.start - (card.start - 0.1)) < 0.0001 }
+        try check({ chat.nudgeEffectBoundary(start: false, steps: 1) }) { abs($0.end - (card.end + 0.1)) < 0.0001 }
+        undo.beginUndoGrouping()
+        chat.undoEffect(try #require(chat.adjustingEffectCard))
+        undo.endUndoGrouping()
+        #expect(editor.project.clipEffects.isEmpty)
+    }
+
+    @Test func overlayCardAppliesTextAndPlacementAndZoomCardOpensMotion() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Overlay a title and zoom in")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        let overlay = try #require(cards.first { $0.effect != nil })
+        let zoom = try #require(cards.first { $0.motion != nil })
+        let shell = WorkspaceShell(app: editor.app)
+        chat.beginEffectAdjustment(overlay, in: shell)
+        chat.applyEffectText("Glass lantern")
+        chat.setEffectPlacement(.bottom)
+        let adjusted = try #require(chat.effectCards(for: turn).first { $0.id == overlay.id })
+        #expect(adjusted.effect?.text == "Glass lantern" && adjusted.effect?.position == .bottom)
+        chat.editEffectZoom(zoom, in: shell)
+        #expect(editor.motionCueEditing?.draft.original == zoom.motion)
+        #expect(shell.panelJob(for: editor) == .motion)
+    }
+
     @Test func effectCardActionsKeepAndUndoOnlyTheirOwnEffect() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
             ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))

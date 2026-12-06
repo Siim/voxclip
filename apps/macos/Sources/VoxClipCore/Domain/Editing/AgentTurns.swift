@@ -73,6 +73,19 @@ public enum AgentTurns {
         return try finish(project, thread)
     }
 
+    public static func updatingEffect(_ effect: ClipEffect, for card: AgentEffectCard, in project: Project) throws -> Project {
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: card.turnID, in: thread)
+        guard effect.id == card.effect?.id,
+              let changeIndex = thread.turns[turnIndex].changes.firstIndex(where: { $0.id == card.changeID && $0.state == .applied }),
+              let patchIndex = thread.turns[turnIndex].changes[changeIndex].patch.firstIndex(where: { $0.path == card.path && $0.beforeMissing == true }) else {
+            throw Refusal.unknownChange
+        }
+        let data = try ProjectJSON.encoder().encode(effect)
+        thread.turns[turnIndex].changes[changeIndex].patch[patchIndex].after = try ProjectJSON.decoder().decode(JSONValue.self, from: data)
+        return try finish(project, thread)
+    }
+
     public static func undoEffects(_ cards: [AgentEffectCard], in project: Project) throws -> Project {
         var next = project
         for card in cards.reversed() {

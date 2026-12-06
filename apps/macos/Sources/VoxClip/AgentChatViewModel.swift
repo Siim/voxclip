@@ -23,6 +23,8 @@ import VoxClipCore
     @ObservationIgnored private(set) var workerActivityTurnID: String?
     @ObservationIgnored private var announcedActivityStep: String?
     @ObservationIgnored private var effectEditRedo: (from: Project, to: Project)?
+    var effectAdjustment: AgentEffectCard?
+    var effectFaces: [AskClaudeDetection] = []
     @ObservationIgnored private lazy var stepLabels: [String: String] = {
         guard let shared = editor.app.shared,
               let data = try? Data(contentsOf: shared.root.appendingPathComponent("fixtures/agent-activity/step-labels.json")) else { return [:] }

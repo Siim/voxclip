@@ -256,32 +256,43 @@ import VoxClipCore
     let effect: ClipEffect
     let title: String
     var viewerHandles = false
+    var agentCard: AgentEffectCard? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
-            nudgeRow("Start", effect.start) { value in model.adjustProjectEffect(effect) { $0.start = value } }
+            nudgeRow("Start", effect.start, start: true)
             if effect.kind != .sound {
-                nudgeRow("End", effect.end) { value in model.adjustProjectEffect(effect) { $0.end = value } }
+                nudgeRow("End", effect.end, start: false)
             }
             if effect.kind.usesText, effect.kind != .sticker {
-                AskClaudeTextEditor(text: effect.text ?? "") { text in model.adjustProjectEffect(effect) { $0.text = text } }
+                AskClaudeTextEditor(text: effect.text ?? "") { text in
+                    if agentCard != nil { model.agentChat.applyEffectText(text) }
+                    else { apply { $0.text = text } }
+                }
             }
             if effect.kind.usesPosition {
-                Picker("Position", selection: Binding(get: { effect.position ?? .top }, set: { value in model.adjustProjectEffect(effect) { $0.position = value } })) {
+                Picker("Position", selection: Binding(get: { effect.position ?? .top }, set: { value in
+                    if agentCard != nil { model.agentChat.setEffectPlacement(value) }
+                    else { apply { $0.position = value } }
+                })) {
                     ForEach(Self.positions(effect.kind), id: \.self) { Text(Self.positionName($0)).tag($0) }
                 }
                 .frame(height: 24).accessibilityIdentifier("voxclip.askClaude.position")
             }
             if effect.kind == .sticker {
                 Stepper("Size \(Int(((effect.scale ?? 1) * 100).rounded()))%", value: Binding(get: { effect.scale ?? 1 }, set: { value in
-                    model.adjustProjectEffect(effect) { $0.scale = min(ClipEffect.scaleRange.upperBound, max(ClipEffect.scaleRange.lowerBound, value)) }
+                    apply { $0.scale = min(ClipEffect.scaleRange.upperBound, max(ClipEffect.scaleRange.lowerBound, value)) }
                 }), in: ClipEffect.scaleRange, step: 0.25)
             }
             if effect.kind.usesRect {
                 rectNudges
-                if viewerHandles { Text("Drag the box on the viewer to move it.").font(.caption) }
+                if viewerHandles {
+                    Text(agentCard == nil ? "Drag the box on the viewer to move it." : "Drag the box to move it, or drag a corner to resize.").font(.caption)
+                }
             }
             if effect.kind.isTracked {
-                Picker("Follow", selection: Binding(get: { effect.tracking ?? ClipEffect.Tracking.none }, set: { value in model.retrackProjectEffect(effect, tracking: value) })) {
+                Picker("Follow", selection: Binding(get: { effect.tracking ?? ClipEffect.Tracking.none }, set: { value in
+                    model.retrackProjectEffect(effect, tracking: value, agentCard: agentCard)
+                })) {
                     Text("Hold still").tag(ClipEffect.Tracking.none)
                     Text("A face").tag(ClipEffect.Tracking.face)
                     Text("The moving subject").tag(ClipEffect.Tracking.saliency)
@@ -289,14 +300,14 @@ import VoxClipCore
                 .frame(height: 24).accessibilityIdentifier("voxclip.askClaude.tracking")
             }
             if effect.kind == .sound, let id = effect.sound?.id {
-                Picker("Sound", selection: Binding(get: { id }, set: { value in model.adjustProjectEffect(effect) { effect in
-                    let seconds = AskClaudeValidator.soundSeconds[value] ?? 0.45
-                    effect.sound = .init(source: .bundled, id: value, durationSeconds: seconds, title: value.capitalized, license: "cc0")
-                    effect.end = effect.start + seconds
-                } })) {
+                Picker("Sound", selection: Binding(get: { id }, set: { value in
+                    guard let sound = AskClaudeValidator.bundledSound(value) else { return }
+                    apply { $0.sound = sound }
+                })) {
                     ForEach(ClipEffect.bundledSoundIDs, id: \.self) { Text($0.capitalized).tag($0) }
                 }
                 .frame(height: 24)
+                if agentCard != nil { Text("The end follows the sound’s duration.").font(.caption) }
             }
         }
         .padding(VCTokens.spacingCardPadding)
@@ -306,30 +317,44 @@ import VoxClipCore
         .accessibilityIdentifier("voxclip.askClaude.adjuster")
     }
 
-    private func nudgeRow(_ title: String, _ value: Double, set: @escaping (Double) -> Void) -> some View {
+    private func apply(_ change: (inout ClipEffect) -> Void) {
+        model.adjustProjectEffect(effect, agentCard: agentCard, change)
+    }
+
+    private func nudgeRow(_ title: String, _ value: Double, start: Bool) -> some View {
         HStack(spacing: VCTokens.spacingRowGap) {
             Text(title).foregroundStyle(DesignValues.color("text.secondary")).frame(width: 44, alignment: .leading)
             Text(String(format: "%.2f s", value)).font(DesignValues.mono(11)).frame(width: 64, alignment: .leading)
-            Button { set(value - 0.1) } label: { Image(systemName: "minus") }.buttonStyle(.borderless)
+            Button { nudgeTime(start: start, steps: -1) } label: { Image(systemName: "minus") }.buttonStyle(.borderless)
                 .accessibilityLabel("\(title) earlier by a tenth of a second")
-            Button { set(value + 0.1) } label: { Image(systemName: "plus") }.buttonStyle(.borderless)
+            Button { nudgeTime(start: start, steps: 1) } label: { Image(systemName: "plus") }.buttonStyle(.borderless)
                 .accessibilityLabel("\(title) later by a tenth of a second")
         }
         .frame(height: 24)
+    }
+
+    private func nudgeTime(start: Bool, steps: Int) {
+        if agentCard != nil { model.agentChat.nudgeEffectBoundary(start: start, steps: steps) }
+        else {
+            apply {
+                if start { $0.start += Double(steps) * 0.1 }
+                else { $0.end += Double(steps) * 0.1 }
+            }
+        }
     }
 
     private var rectNudges: some View {
         HStack(spacing: VCTokens.spacingLabelGap) {
             Text("Box").foregroundStyle(DesignValues.color("text.secondary")).frame(width: 44, alignment: .leading)
             ForEach([("arrow.left", "left", -0.02, 0.0), ("arrow.right", "right", 0.02, 0.0), ("arrow.up", "up", 0.0, -0.02), ("arrow.down", "down", 0.0, 0.02)], id: \.1) { item in
-                Button { model.adjustProjectEffect(effect) { effect in
-                    guard var rect = effect.rect else { return }
-                    rect.x += item.2; rect.y += item.3; effect.rect = rect
-                } } label: { Image(systemName: item.0) }.buttonStyle(.borderless).accessibilityLabel("Move the box \(item.1)")
+                Button {
+                    if agentCard != nil { model.agentChat.moveEffectBox(horizontal: item.2, vertical: item.3) }
+                    else { apply { $0.rect?.x += item.2; $0.rect?.y += item.3 } }
+                } label: { Image(systemName: item.0) }.buttonStyle(.borderless).accessibilityLabel("Move the box \(item.1)")
             }
-            Button { model.adjustProjectEffect(effect) { effect in effect.rect = effect.rect.map { Self.scaled($0, 0.9) } } } label: { Image(systemName: "minus.magnifyingglass") }
+            Button { apply { $0.rect = $0.rect.map { Self.scaled($0, 0.9) } } } label: { Image(systemName: "minus.magnifyingglass") }
                 .buttonStyle(.borderless).accessibilityLabel("Make the box smaller")
-            Button { model.adjustProjectEffect(effect) { effect in effect.rect = effect.rect.map { Self.scaled($0, 1.1) } } } label: { Image(systemName: "plus.magnifyingglass") }
+            Button { apply { $0.rect = $0.rect.map { Self.scaled($0, 1.1) } } } label: { Image(systemName: "plus.magnifyingglass") }
                 .buttonStyle(.borderless).accessibilityLabel("Make the box bigger")
         }
         .frame(height: 24)
@@ -386,28 +411,89 @@ import VoxClipCore
     let model: EditorModel
     let stage: CGSize
     @State private var offset: CGSize = .zero
+    @State private var resizing: (Corner, CGSize)?
+    @FocusState private var boxFocused: Bool
+
+    private enum Corner: CaseIterable {
+        case topLeft, topRight, bottomLeft, bottomRight
+
+        var left: Bool { self == .topLeft || self == .bottomLeft }
+        var top: Bool { self == .topLeft || self == .topRight }
+        var label: String { "\(top ? "top" : "bottom") \(left ? "left" : "right")" }
+    }
+
+    private var chatCard: AgentEffectCard? {
+        guard let card = model.agentChat.adjustingEffectCard, card.effect?.kind.usesRect == true,
+              card.clipID == model.renderedActiveClipID, model.agentChat.effectAdjustmentReason(card) == nil else { return nil }
+        return card
+    }
 
     var body: some View {
-        if let (id, effect) = model.askClaudeAdjustingRect, let rect = effect.rect(at: model.sourceTime) ?? effect.rect,
-           let frame = Self.frame(rect, project: model.project, stage: stage) {
+        if let effect = chatCard?.effect ?? model.askClaudeAdjustingRect?.effect,
+           let rect = effect.rect(at: model.sourceTime) ?? effect.rect,
+           let frame = Self.frame(resizing.map { resized(rect, corner: $0.0, by: $0.1) } ?? rect, project: model.project, stage: stage) {
             Rectangle()
                 .strokeBorder(DesignValues.color("accent.text"), style: StrokeStyle(lineWidth: 2, dash: [6, 3]))
                 .background(Color.white.opacity(0.001))
                 .frame(width: frame.width, height: frame.height)
+                .focusable(chatCard != nil)
+                .focused($boxFocused)
+                .onTapGesture { if chatCard != nil { boxFocused = true } }
+                .onMoveCommand(perform: nudge)
                 .position(x: frame.midX + offset.width, y: frame.midY + offset.height)
                 .gesture(DragGesture()
-                    .onChanged { offset = $0.translation }
+                    .onChanged { offset = $0.translation; if chatCard != nil { boxFocused = true } }
                     .onEnded { value in
                         offset = .zero
-                        let project = model.project, stage = stage
-                        model.adjustAskClaudeEffect(id, name: "Move \(EditorModel.rowTitle(ClipAutopilotOperation(id: id, decision: .blur, action: .effect(effect), reason: "")))") { effect in
-                            guard let filmed = effect.rect else { return }
-                            effect.rect = Self.dragged(filmed, by: value.translation, project: project, stage: stage)
-                        }
+                        let moved = Self.dragged(rect, by: value.translation, project: model.project, stage: stage)
+                        model.adjustProjectEffect(effect, name: "Move effect box", agentCard: chatCard) { $0.rect = moved }
                     })
                 .accessibilityLabel("Effect box; drag to move it")
-                .accessibilityIdentifier("voxclip.askClaude.viewerBox")
+                .accessibilityIdentifier(chatCard == nil ? "voxclip.askClaude.viewerBox" : "voxclip.agentChat.effectBox")
+            if let card = chatCard {
+                ForEach(Corner.allCases, id: \.self) { corner in
+                    Circle().fill(DesignValues.color("accent.text")).frame(width: 8, height: 8)
+                        .frame(width: 22, height: 22).contentShape(Rectangle())
+                        .position(x: corner.left ? frame.minX : frame.maxX, y: corner.top ? frame.minY : frame.maxY)
+                        .gesture(DragGesture(coordinateSpace: .global)
+                            .onChanged { resizing = (corner, $0.translation); boxFocused = true }
+                            .onEnded { value in
+                                let result = resized(rect, corner: corner, by: value.translation)
+                                resizing = nil
+                                model.adjustProjectEffect(effect, name: "Resize effect box", agentCard: card) { $0.rect = result }
+                            })
+                        .accessibilityLabel("Resize effect box from the \(corner.label)")
+                }
+            }
         }
+    }
+
+    private func nudge(_ direction: MoveCommandDirection) {
+        guard chatCard != nil else { return }
+        let step = 0.02
+        switch direction {
+        case .left: model.agentChat.moveEffectBox(horizontal: -step, vertical: 0)
+        case .right: model.agentChat.moveEffectBox(horizontal: step, vertical: 0)
+        case .up: model.agentChat.moveEffectBox(horizontal: 0, vertical: -step)
+        case .down: model.agentChat.moveEffectBox(horizontal: 0, vertical: step)
+        @unknown default: break
+        }
+    }
+
+    private func resized(_ rect: ClipEffect.Rect, corner: Corner, by translation: CGSize) -> ClipEffect.Rect {
+        let transform = Self.controls(model.project)
+        let scale = Self.pictureScale(project: model.project, stage: stage)
+        guard scale.width > 0, scale.height > 0 else { return rect }
+        let shown = transform?.mapRect(rect) ?? rect
+        let minimum = ClipEffect.minimumRectSide
+        let dx = translation.width / scale.width, dy = translation.height / scale.height
+        let right = shown.x + shown.width, bottom = shown.y + shown.height
+        let x = corner.left ? min(right - minimum, max(0, shown.x + dx)) : shown.x
+        let y = corner.top ? min(bottom - minimum, max(0, shown.y + dy)) : shown.y
+        let endX = corner.left ? right : max(x + minimum, min(1, right + dx))
+        let endY = corner.top ? bottom : max(y + minimum, min(1, bottom + dy))
+        let resized = ClipEffect.Rect(x: x, y: y, width: endX - x, height: endY - y)
+        return (transform?.unmapRect(resized) ?? resized).clamped
     }
 
     /// The open clip's controls, which flip and turn the picture the viewer shows; nil on Full Take.
