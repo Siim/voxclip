@@ -18,6 +18,14 @@ The bar above the timeline appears for a pending turn. It names the newest turn 
 
 Keep accepts the pending turn; Keep All accepts every pending turn. Undo targets the newest pending turn. If undo would also revert other changes, the bar asks inline before applying it, just as the turn card does.
 
+## Effect cards (macOS, issue #71 phase A)
+
+Chat shows separate cards for blur, overlay text, zoom, emoji and sound. Play uses the clip's edited clock and adds up to 0.75 seconds on either side. Keep and Undo affect only that card. Undo all removes the turn's remaining effects in one edit, without removing its clips or other changes. Edit › Redo restores that effect batch if the project has not changed since.
+
+Adjust opens inside the card. Blur can use a detected face or a free box; face alternatives are detected on the Mac and image frames are not sent for that step. Drag the box or a corner, or use the arrow keys while the box has focus. Start and End step by 0.1 seconds. Text uses Apply and a placement picker, emoji has a size control, and the sound picker uses the bundled sounds, whose durations set End. Zoom opens the existing Motion panel at its cue. Each applied adjustment is one editor undo step. The separate Ask Claude panel remains available in this phase.
+
+The timeline tool accepts a blur with a known normalized source box. It uses bundled sounds for exact `whoosh`, `pop` and `ding` queries without searching for an asset. Other sound queries keep the existing asset flow.
+
 ## Timeline marks
 
 Proposed edits remain on their normal lanes with a dashed AI-tint outline. Undoing just one change leaves its dashed box labelled “undone” until the turn is kept or undone. VoiceOver announces the change, state, and agent.
