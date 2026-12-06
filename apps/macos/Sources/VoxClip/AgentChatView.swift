@@ -131,6 +131,7 @@ import VoxClipCore
             }
             steps
             ForEach(chat.clipCards(for: turn)) { card in AgentChatClipCardView(card: card, chat: chat, shell: shell) }
+            ForEach(chat.effectCards(for: turn)) { card in AgentChatEffectCardView(card: card) }
             if !turn.changes.isEmpty || !turn.offers.isEmpty || turn.check != nil { proposal }
             ForEach(Array(turn.events.enumerated()), id: \.offset) { index, event in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

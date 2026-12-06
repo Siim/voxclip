@@ -660,6 +660,28 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
     }
     #endif
 
+    @Test func effectCardsFollowScriptedTimelineProposals() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Overlay a title and zoom in")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        #expect(Set(cards.map(\.title)) == ["Overlay text", "Zoom"])
+        #expect(cards.allSatisfy { $0.state == .preview && $0.start < $0.end })
+        #expect(cards.first { $0.title == "Overlay text" }?.effect?.text == "Copper lantern")
+    }
+
+    private func effectProposal(_ effects: [(String, String, JSONValue)]) -> JSONValue {
+        call("propose_timeline", ["clipId": .string("clip-2f1c"), "reason": .string("Highlight the lantern."),
+            "effects": .array(effects.map { kind, payload, value in
+                .object(["kind": .string(kind), "startWord": .number(10), "endWord": .number(11),
+                         "reason": .string("Highlight the lantern."), payload: value])
+            })])
+    }
+
     @Test func clipCardsFollowProposedClipsInThreadOrder() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]), syntheticWords: true)
         defer { editor.close() }
