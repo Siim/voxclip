@@ -2676,7 +2676,7 @@ private actor TimelineTestSettings: SettingsStore {
         defer { model.close() }
         let title = try #require(model.timelineEditableEffects.first), undo = UndoManager()
         undo.groupsByEvent = false; model.undoManager = undo
-        #expect(title.start == 18.5 && title.end == 20.5 && model.askClaude.run == nil)
+        #expect(title.start == 18.5 && title.end == 20.5)
         model.adjustAskClaudeEffect(fromTimeline: title.id)
         #expect(model.timelineEffectID == title.id && model.timelineEffectsOpen)
         undo.beginUndoGrouping(); model.adjustProjectEffect(title) { $0.text = "Edited title"; $0.position = .bottom }; undo.endUndoGrouping()

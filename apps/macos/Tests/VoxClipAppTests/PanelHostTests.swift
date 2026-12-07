@@ -761,7 +761,7 @@ import Testing
     @Test func theHeaderNamesTheJobAndTheOpenTab() async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }
-        #expect(PanelJob.allCases.map(\.title) == ["Transcript", "Captions", "Music", "Look", "Rewrite", "Voice", "Takes", "Director", "Context demo", "Motion", "Export", "Make it postable", "Ask Claude", "Timeline edit"])
+        #expect(PanelJob.allCases.map(\.title) == ["Transcript", "Captions", "Music", "Look", "Rewrite", "Voice", "Takes", "Director", "Context demo", "Motion", "Export", "Make it postable", "Timeline edit"])
         // Music and Picture are already labelled in the switcher. Keep Full Take readable
         // at the narrow inspector size, with both entry points still fully inside the header.
         for job in [PanelJob.music, .picture] {

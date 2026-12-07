@@ -559,14 +559,13 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     static let busyCopy = "Finish the current task first."
 
     private enum ProjectLeaveBlocker {
-        case chat, approval, makeIt, illustration, music, voice, voiceSave, matchingVoice, rewrite, export
+        case chat, approval, makeIt, music, voice, voiceSave, matchingVoice, rewrite, export
 
         var message: String {
             switch self {
             case .chat: "Wait for Chat to finish or stop it before leaving this project."
             case .approval: "Answer or decline the key approval in Chat before leaving this project."
             case .makeIt: "Wait for Make It to finish saving its results, or stop it after the current step."
-            case .illustration: "Wait for the illustration to finish saving its result."
             case .matchingVoice: "Wait for the matching voice to finish saving before leaving this project."
             case .rewrite: "Wait for Rewrite to finish saving its results, or stop it in Rewrite."
             case .export: "Wait for the export to finish saving, or cancel it before leaving this project."
@@ -582,7 +581,6 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         if editor.agentChat.isRunning { return .chat }
         if case .approvalRequired = editor.agentChat.status { return .approval }
         if editor.claudeMode.running || editor.makeIt.active != nil || !editor.makeIt.queue.isEmpty { return .makeIt }
-        if editor.askClaude.assetWorking != nil { return .illustration }
         if editor.pendingVideoVoiceMatches > 0 { return .matchingVoice }
         if editor.openRewrite?.workInProgress == true { return .rewrite }
         if editor.exporting { return .export }
@@ -607,7 +605,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         case .approval: return "Decline Approval"
         case .makeIt: return "Stop Make It"
         case .voice: return "Stop Voice Request"
-        case .illustration, .music, .voiceSave, .matchingVoice, .rewrite, .export: return nil
+        case .music, .voiceSave, .matchingVoice, .rewrite, .export: return nil
         }
     }
 
@@ -621,7 +619,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
             }
         case .makeIt: editor.stopMakeIt()
         case .voice: editor.voiceChange?.cancel()
-        case .illustration, .music, .voiceSave, .matchingVoice, .rewrite, .export: break
+        case .music, .voiceSave, .matchingVoice, .rewrite, .export: break
         }
     }
 

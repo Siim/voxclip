@@ -172,7 +172,7 @@ import VoxClipCore
     var connectorDisabledReason: String? {
         guard let provider else { return nil }
         guard Self.supports(provider) else {
-            return "The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Ask Claude and Find Clips still use \(editor.app.harnessModelName(provider))."
+            return "The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Find Clips still uses \(editor.app.harnessModelName(provider))."
         }
         if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
         if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
@@ -350,7 +350,7 @@ import VoxClipCore
                 return .init(kind: .laneItem, clipId: clipId, itemId: item.value, itemKind: kind)
             }
         }
-        if let range = editor.askClaude.timeRange ?? editor.timelineAskClaudeTimeRange {
+        if let range = editor.askClaudeTimeRange ?? editor.timelineAskClaudeTimeRange {
             return [timeContext(range, clipId: clipId, clock: clock)]
         }
         let words = editor.selectedIDs
@@ -670,7 +670,8 @@ import VoxClipCore
     }
 
     func playEffect(_ card: AgentEffectCard, in shell: WorkspaceShell) {
-        guard let live = AgentEffectCard.actionable(card, in: editor.project) else { return }
+        guard editor.playbackRecordingHold == nil,
+              let live = AgentEffectCard.actionable(card, in: editor.project) else { return }
         editor.setAgentPreviewMode(.proposed)
         shell.choose(live.clipID.map(SidebarItem.clip) ?? .fullTake, byClick: false)
         guard let timeline = editor.renderTimeline else { return }

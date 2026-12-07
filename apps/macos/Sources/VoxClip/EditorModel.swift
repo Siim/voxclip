@@ -108,7 +108,7 @@ struct EditorRenderSnapshot {
         didSet {
             guard timelineRange != oldValue else { return }
             // ✦ Ask Claude asks about a range of at least 0.1 s (design.md §6.8).
-            askClaude.timeRange = timelineRangeSource.flatMap { $0.upperBound - $0.lowerBound >= 0.1 ? $0 : nil }
+            askClaudeTimeRange = timelineRangeSource.flatMap { $0.upperBound - $0.lowerBound >= 0.1 ? $0 : nil }
         }
     }
     @ObservationIgnored var settingTimelineRange = false
@@ -140,8 +140,10 @@ struct EditorRenderSnapshot {
     let sendConfirmation = ConnectorConfirmation()
     /// The clip style card and Claude's caption pick (design.md §6.6; EditorModel+ClipStyle.swift).
     let clipStyleState = ClipStyleState()
-    /// ✦ Ask Claude's field, run and Adjust state (design.md §6.8).
-    let askClaude = AskClaudeState()
+    /// The last range dragged on the timeline, in source seconds; ✦ Ask Claude in the timeline toolbar asks about it.
+    var askClaudeTimeRange: ClosedRange<Double>?
+    /// In-flight face/subject tracking notice while retracking a blur or pixelate effect.
+    var effectTrackingProgress: String?
     @ObservationIgnored lazy var agentChat = AgentChatViewModel(editor: self)
     @ObservationIgnored private var videoSpendProjectID: String
     @ObservationIgnored private var videoSpendBudgets: [String: MakeItBudget] = [:]

@@ -12,10 +12,6 @@ private struct ChatTestKeys: ProviderKeyStore {
     func save(_ value: String, for provider: String) async throws { throw SecretError.disabled }
 }
 
-private struct OfflineIllustrationHTTP: MusicHTTP {
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { throw URLError(.notConnectedToInternet) }
-}
-
 @MainActor final class AgentChatViewTests {
     @Test func projectGroupSuggestionIsPrivateUnmeteredAndOptIn() async throws {
         struct NoKeys: KeyProvider {
@@ -143,7 +139,8 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         defer { editor.close() }
         let clip = try #require(editor.project.edits.clips.first)
         editor.openAskClaude(clip: clip.id)
-        #expect(editor.app.shell.panelJob(for: editor) == .transcript && !editor.askClaude.inView)
+        #expect(editor.app.shell.panelJob(for: editor) == .transcript)
+        #expect(!PanelJob.allCases.map(\.rawValue).contains("askClaude"))
         #expect(editor.agentChat.attachments == [.init(kind: .clip, clipId: clip.id)])
         #expect(editor.agentChat.focusRevision == 1)
         let first = try #require(editor.project.transcript?.words.first)
@@ -154,25 +151,25 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.agentChat.focusRevision == 3)
     }
 
-    @Test func localConnectorKeepsAskClaudeInItsLegacyPanel() throws {
+    @Test func localConnectorAskClaudeFocusesChatWithWordsClipAndRange() throws {
         let editor = try open(ScriptedConnector(id: .ollama, replies: []))
         defer { editor.close() }
         #expect(editor.canAskClaude)
         let word = try #require(editor.words.first)
         editor.selectedWordIDs = [word.id]
         editor.openAskClaudeOnSelection()
-        #expect(editor.askClaude.selection?.scope == .words(0...0))
+        #expect(editor.agentChat.attachments.last?.startWordId == word.id)
 
         let clip = try #require(editor.project.edits.clips.first)
         editor.openAskClaude(clip: clip.id)
-        #expect(editor.askClaude.selection?.scope == .clip(clip.id))
+        #expect(editor.agentChat.attachments.last == .init(kind: .clip, clipId: clip.id))
 
         #expect(editor.setTimelineRange(source: 0.1...0.28, anchor: 0.1))
-        let range = try #require(editor.timelineAskClaudeTimeRange)
         editor.askClaudeOnTimelineRange()
-        #expect(editor.askClaude.selection?.scope == .time(range))
-        #expect(editor.app.shell.panelJob(for: editor) == .askClaude && editor.askClaude.inView)
-        #expect(editor.agentChat.attachments.isEmpty && editor.agentChat.focusRevision == 0)
+        #expect(editor.agentChat.attachments.last?.kind == .timeRange)
+        #expect(editor.app.shell.panelJob(for: editor) == .transcript)
+        #expect(!PanelJob.allCases.map(\.rawValue).contains("askClaude"))
+        #expect(editor.agentChat.focusRevision == 3)
     }
 
     @Test func plainAskReplacesSelectionContextButKeepsManualAttachments() throws {
@@ -229,7 +226,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(chat.attachments.last == .init(kind: .laneItem, clipId: clip.id, itemId: "test-music", itemKind: "music"))
 
         editor.selectTimelineItems([])
-        editor.askClaude.timeRange = 0.1...0.2
+        editor.askClaudeTimeRange = 0.1...0.2
         editor.app.shell.focusChat(for: editor)
         #expect(chat.attachments.last?.kind == .timeRange && chat.focusRevision == 3)
     }
@@ -285,33 +282,6 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.agentChat.isRunning)
         release.yield(())
         await sending.value
-    }
-
-    @Test func standaloneIllustrationAndProjectSwitchCannotOverlap() async throws {
-        let seed = try open()
-        let shell = WorkspaceShell(app: seed.app)
-        await shell.attachForTesting(seed.document, selection: .fullTake, preview: DemoPreviewEngine())
-        let editor = try #require(shell.editor)
-        defer { editor.close(); seed.close() }
-        let clip = try #require(editor.project.edits.clips.first)
-        let asset = ClipPlanAsset(id: "switch-illustration", kind: .illustration, clipID: clip.id, start: 1, end: 2, text: "a paper boat")
-        let run = AskClaudeRun(instruction: "Draw a paper boat", selection: .init(scope: .clip(clip.id), clipID: clip.id), label: "Fixture clip")
-        run.rows = [.init(operation: .init(id: asset.id, decision: .overlay, action: .asset(asset), reason: "Illustrate the clip"),
-                          status: .asset(title: "Generate illustration", disabled: nil), title: "Paper boat", detail: "", choice: nil)]
-        editor.askClaude.run = run
-        editor.askClaude.illustrationKeyAvailable = true
-        let client = ClipPlanAssets(http: OfflineIllustrationHTTP())
-
-        editor.projectSwitchLocked = true
-        editor.runAskAsset(asset.id, client: client)
-        #expect(editor.askClaude.assetWorking == nil)
-        editor.projectSwitchLocked = false
-
-        editor.runAskAsset(asset.id, client: client)
-        try #require(editor.askClaude.assetWorking == asset.id)
-        #expect(await shell.openProject(at: dataRoot.appendingPathComponent("Other.voxclip")) == false)
-        #expect(shell.notice == "Wait for the illustration to finish saving its result.")
-        #expect(shell.editor === editor)
     }
     #endif
 

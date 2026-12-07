@@ -215,7 +215,7 @@ enum ViewerTag: Equatable {
             if model.canMoveCaptions, let style = model.app.styles.first(where: { $0.id == model.activeCaptions.styleId }), style.position.userDraggable {
                 CaptionPositionOverlay(model: model, style: style, dragging: $captionDragging)
             }
-            if model.askClaude.adjusting != nil || model.agentChat.adjustingEffectCard?.effect?.kind.usesRect == true {
+            if model.agentChat.adjustingEffectCard?.effect?.kind.usesRect == true {
                 GeometryReader { geometry in AskClaudeRectOverlay(model: model, stage: geometry.size) }
             }
             if let message = model.stagePreviewError {

@@ -156,7 +156,7 @@ extension AgentChatViewModel {
         let blocked = card.actionReason
         let unavailable = chat.isRunning ? "Stop the running turn to edit effects."
             : !chat.editor.capabilities.edit ? "This project can't be edited." : nil
-        ChatAction(title: "▶ Play", reason: blocked ?? (chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil)) {
+        ChatAction(title: "▶ Play", reason: blocked ?? chat.editor.playbackRecordingHold ?? (chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil)) {
             chat.playEffect(card, in: shell)
         }.accessibilityLabel("Play \(card.title)")
         ChatAction(title: "Keep", reason: blocked ?? unavailable ?? (card.state == .kept ? "This effect is kept." : nil)) {

@@ -65,40 +65,4 @@ extension EditorModel {
         return MakeItRow(id: operation.id, text: effect.sound.map { "Sound: \($0.title)" } ?? title, detail: detail,
                          play: max(0, effect.start - 0.5), undoable: true)
     }
-
-    func askAssetStatus(_ asset: ClipPlanAsset) -> AskClaudeRow.Status {
-        if asset.kind == .sound { return .asset(title: "Find sound · free", disabled: nil) }
-        if savedPlanIllustration(asset, client: Self.clipPlanAssets) != nil {
-            return .asset(title: "Place saved illustration", disabled: nil)
-        }
-        guard let quote = clipIllustrationQuote else { return .asset(title: "Generate illustration", disabled: "Illustration pricing isn't available.") }
-        return .asset(title: "Generate illustration · up to \(Self.makeItDollars(quote.usdPerImage))",
-                      disabled: askClaude.illustrationKeyAvailable == true ? nil : askClaude.illustrationKeyAvailable == nil
-                         ? "Checking for a fal.ai key…" : "Add a fal.ai key in Settings to generate an illustration.")
-    }
-
-    func runAskAsset(_ rowID: String, client: ClipPlanAssets = EditorModel.clipPlanAssets) {
-        guard !isLeaving, !projectSwitchLocked, let run = askClaude.run, askClaude.assetWorking == nil,
-              let row = run.rows.first(where: { $0.id == rowID }), case .asset = row.status, case .asset(let asset) = row.operation.action,
-              case .asset(_, nil) = askAssetStatus(asset) else { return }
-        let snapshot = project
-        askClaude.assetWorking = rowID
-        Task { [weak self] in
-            guard let self else { return }
-            defer { askClaude.assetWorking = nil }
-            let result = try? await collectPlanAsset(asset, client: client) { _ in !isLeaving && project == snapshot && askClaude.run === run }
-            guard askClaude.run === run, let index = run.rows.firstIndex(where: { $0.id == rowID }) else { return }
-            guard let effect = result else {
-                run.rows[index].detail = asset.kind == .sound ? "No licensed sound fit this beat." : "No illustration was returned."
-                return
-            }
-            guard !isLeaving, project == snapshot, let next = try? ClipEffects.adding([effect], to: project) else {
-                run.rows[index].detail = "Saved, but the clip changed. Ask again to place it."
-                return
-            }
-            replace(next, name: "Ask Claude")
-            run.rows[index].status = .applied
-            announce("Placed the \(asset.kind == .sound ? "sound effect" : "illustration")")
-        }
-    }
 }
