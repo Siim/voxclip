@@ -72,14 +72,13 @@ public sealed class AskClaudeBoxOverlay : UserControl
         return (corner, handle, dot);
     }
 
-    /// <summary>Follows <paramref name="value"/> and optional chat Adjust row, project and playhead.</summary>
+    /// <summary>Follows <paramref name="value"/> and the active chat Adjust card, project and playhead.</summary>
     internal void Attach(EditorViewModel value, AgentChatViewModel? agentChat = null)
     {
-        if (model is not null) { model.AskClaudeChanged -= ModelChanged; model.Changed -= ModelChanged; model.PropertyChanged -= Moved; }
+        if (model is not null) { model.Changed -= ModelChanged; model.PropertyChanged -= Moved; }
         if (chat is not null) chat.Changed -= ModelChanged;
         model = value;
         chat = agentChat;
-        model.AskClaudeChanged += ModelChanged;
         model.Changed += ModelChanged;
         model.PropertyChanged += Moved;
         if (chat is not null) chat.Changed += ModelChanged;
@@ -103,12 +102,8 @@ public sealed class AskClaudeBoxOverlay : UserControl
         }
     }
 
-    private (ClipEffect Effect, AgentEffectCard? Card, string? AskRowId)? ActiveTarget()
-    {
-        if (ActiveChatCard is { Effect: { } chatEffect } card) return (chatEffect, card, null);
-        if (model?.AskClaudeAdjustingRect is { } legacy) return (legacy.Effect, null, legacy.Id);
-        return null;
-    }
+    private (ClipEffect Effect, AgentEffectCard Card)? ActiveTarget() =>
+        ActiveChatCard is { Effect: { } chatEffect } card ? (chatEffect, card) : null;
 
     /// <summary>The picture's area on this overlay: the clip's frame fitted and centred, as the preview image is.</summary>
     private (double X, double Y, double Width, double Height) Stage()
@@ -146,8 +141,8 @@ public sealed class AskClaudeBoxOverlay : UserControl
         }
         var accent = Ui.ThemeBrush(this, "VcAccentTextBrush");
         box.Stroke = accent;
-        boxHost.IsTabStop = target.Card is not null;
-        AutomationProperties.SetAutomationId(boxHost, target.Card is null ? "AskClaude.ViewerBox" : "AgentChat.EffectBox");
+        boxHost.IsTabStop = true;
+        AutomationProperties.SetAutomationId(boxHost, "AgentChat.EffectBox");
         var moveX = dragging ? offsetX : 0;
         var moveY = dragging ? offsetY : 0;
         box.Width = Math.Max(4, frame.Width);
@@ -160,7 +155,6 @@ public sealed class AskClaudeBoxOverlay : UserControl
 
         foreach (var (handleCorner, handle, dot) in handles)
         {
-            if (target.Card is null) { handle.Visibility = Visibility.Collapsed; continue; }
             dot.Fill = accent;
             var isLeft = handleCorner is AskClaudeRectGeometry.RectCorner.TopLeft or AskClaudeRectGeometry.RectCorner.BottomLeft;
             var isTop = handleCorner is AskClaudeRectGeometry.RectCorner.TopLeft or AskClaudeRectGeometry.RectCorner.TopRight;
@@ -172,8 +166,8 @@ public sealed class AskClaudeBoxOverlay : UserControl
 
     private void Pressed(object sender, PointerRoutedEventArgs args)
     {
-        if (ActiveTarget() is not { } target || !args.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-        if (target.Card is not null) boxHost.Focus(FocusState.Pointer);
+        if (ActiveTarget() is null || !args.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        boxHost.Focus(FocusState.Pointer);
         dragging = true; origin = args.GetCurrentPoint(this).Position; offsetX = offsetY = 0;
         boxHost.CapturePointer(args.Pointer); args.Handled = true;
     }
@@ -196,8 +190,7 @@ public sealed class AskClaudeBoxOverlay : UserControl
         {
             var stage = Stage();
             var moved = AskClaudeRectGeometry.Dragged(filmed, dx, dy, model.Project, stage.Width, stage.Height);
-            if (target.Card is not null) chat?.SetEffectBox(moved, "Move effect box");
-            else if (target.AskRowId is { } rowId) model.SetAskClaudeBox(rowId, moved);
+            chat?.SetEffectBox(moved, "Move effect box");
         }
         Refresh();
     }

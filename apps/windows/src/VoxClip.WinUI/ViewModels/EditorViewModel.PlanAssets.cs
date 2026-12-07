@@ -84,7 +84,7 @@ public sealed partial class EditorViewModel
         var snapshot = project;
         bool Current() => !ct.IsCancellationRequested && ReferenceEquals(snapshot, project) && HarnessKeepBlocked is null;
         if (!Current() || offer.Kind != AgentOfferKind.Illustration || request.Kind != "illustration" ||
-            request.Id != offer.Id || request.ClipId != offer.Target || AskClaudeServices?.Assets is not { Price: { } amount } assets) return false;
+            request.Id != offer.Id || request.ClipId != offer.Target || EffectAssets is not { Price: { } amount } assets) return false;
         using var hold = TryHoldProjectWork();
         if (hold is null) return false;
 
@@ -140,59 +140,4 @@ public sealed partial class EditorViewModel
 
     private static string IllustrationAssetId(JsonElement saved, string fallback) =>
         saved.TryGetProperty("imageFile", out var file) && file.ValueKind == JsonValueKind.String ? file.GetString() ?? fallback : fallback;
-
-    private async Task CheckAskIllustrationAsync(AskClaudeRun run)
-    {
-        var ready = false;
-        try { ready = AskClaudeServices?.Assets is { Price: not null } assets && await assets.Key(CancellationToken.None) is { Length: > 0 }; }
-        catch (Exception) { }
-        if (!ReferenceEquals(AskClaude.Run, run)) return;
-        AskClaude.IllustrationReady = ready;
-        AskClaudeNotify();
-    }
-
-    internal (string Title, string? Blocked) AskAssetAction(ClipAutopilotAction.Asset asset)
-    {
-        var assets = AskClaudeServices?.Assets;
-        var title = asset.Kind == "soundEffect" ? "Find sound · free" : "Generate illustration";
-        if (assets is null) return (title, "This asset source isn't available.");
-        string? disabled = AskClaude.AssetWorking is not null ? "An asset is being prepared…" : null;
-        if (asset.Kind == "soundEffect") return (title, disabled);
-        if (assets.Saved(asset, project.Id) is not null) return ("Place saved illustration", disabled);
-        if (assets.Price is not { } price) return (title, "Illustration pricing isn't available.");
-        return (title + " · up to " + AssetPrice(price), disabled ?? (AskClaude.IllustrationReady switch
-        {
-            true => null, false => "Add a fal.ai key in Settings to generate an illustration.", null => "Checking for a fal.ai key…"
-        }));
-    }
-
-    internal async Task ApplyAskAssetAsync(string id)
-    {
-        if (AskClaude.Run is not { } run || AskClaudeServices?.Assets is not { } assets ||
-            run.Rows.FirstOrDefault(row => row.Id == id) is not { Status: AskClaudeRowStatus.Asset, Operation.Action: ClipAutopilotAction.Asset asset } row ||
-            AskAssetAction(asset).Blocked is not null || isLeaving || IsReadOnly) return;
-        using var hold = TryHoldProjectWork();
-        if (hold is null) return;
-        var snapshot = project;
-        AskClaude.AssetWorking = id;
-        using var cancellation = new CancellationTokenSource();
-        AskClaude.AssetCancellation = cancellation;
-        AskClaudeNotify();
-        bool Current() => !isLeaving && ReferenceEquals(snapshot, project) && ReferenceEquals(run, AskClaude.Run);
-        try
-        {
-            var effect = await assets.CollectAsync(asset, snapshot.Id, _ => Current(), cancellation.Token);
-            if (effect is { } value && Current() && ReplaceProject(ClipEffects.Adding([value], project), "Ask Claude"))
-            {
-                row.Status = AskClaudeRowStatus.Applied;
-                await SaveProjectWorkAsync();
-                Announcement?.Invoke(this, "Placed the " + row.Title.ToLowerInvariant());
-            }
-            else row.Detail = effect is not null ? "Saved, but the clip changed. Ask again to place it." :
-                asset.Kind == "soundEffect" ? "No licensed sound fit this beat." : "No illustration was returned.";
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception) { row.Detail = "Couldn't prepare the asset. Nothing was placed."; }
-        finally { AskClaude.AssetCancellation = null; AskClaude.AssetWorking = null; AskClaudeNotify(); }
-    }
 }

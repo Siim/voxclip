@@ -568,7 +568,7 @@ public sealed partial class TimelineView
         var ids = selection.Distinct().ToArray();
         if (selectedItems.SequenceEqual(ids)) return;
         ClearItemSelection(); selectedItems.AddRange(ids);
-        if (ids.Length > 0) { model?.ClearSelection(); if (model?.AskClaude.TimeRange is not null) model.SetAskClaudeTimeRange(null); }
+        if (ids.Length > 0) { model?.ClearSelection(); if (model?.AskClaudeTimeRange is not null) model.SetAskClaudeTimeRange(null); }
         Draw();
     }
     private void SelectItem(TimelineItemId id, bool selected, bool extend) => SetItemSelection(extend
@@ -588,7 +588,7 @@ public sealed partial class TimelineView
         switch (TimelineItemEditing.OpenTarget(item.Id.Type))
         {
             case TimelineItemEditor.Music: OpenMusicRequested?.Invoke(this, EventArgs.Empty); break;
-            case TimelineItemEditor.Effect: model?.AdjustAskClaudeFromTimeline(item.Id.Value); break;
+            case TimelineItemEditor.Effect: model?.RequestTimelineEffectOpen(item.Id.Value); break;
             case TimelineItemEditor.FootagePlacement or TimelineItemEditor.ZoomTiming:
                 SelectItem(item.Id, true, false);
                 itemStartField?.Focus(FocusState.Programmatic);

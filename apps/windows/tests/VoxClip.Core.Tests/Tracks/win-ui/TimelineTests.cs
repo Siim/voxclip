@@ -583,7 +583,7 @@ public sealed class TimelineTests
         Assert.Equal(1.125, model.SourceTime);
         Assert.Equal(seek.Edited, model.TimelineEditedTime);
         Assert.Equal(seek.ShowCutsPosition, model.ShowCutsPlayhead);
-        Assert.Equal((.25, .75), model.AskClaude.TimeRange);
+        Assert.Equal((.25, .75), model.AskClaudeTimeRange);
         Assert.False(model.CanUndo);
         model.Select(1, true);
         Assert.Equal((1, 2), (model.SelectionStart, model.SelectionEnd));

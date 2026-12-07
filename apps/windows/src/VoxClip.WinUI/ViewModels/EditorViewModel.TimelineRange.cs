@@ -278,7 +278,7 @@ public sealed partial class EditorViewModel
         PendingShowCutsSeek ?? new(SourceTime, story?.PreviewClock is not null ? TimelineEditedTime : null);
 
     internal TimelineDragOrigin CaptureTimelineDrag(TimelineStory? story) =>
-        new(Project, selectionAnchor, selectionEnd, CaptureScrubRange(), AskClaude.TimeRange, DragPlayhead(story), story?.PreviewClock);
+        new(Project, selectionAnchor, selectionEnd, CaptureScrubRange(), AskClaudeTimeRange, DragPlayhead(story), story?.PreviewClock);
 
     internal void RestoreTimelineDrag(TimelineDragOrigin saved, TimelineStory? story, Action<TimelineSeek> seek)
     {
@@ -290,7 +290,7 @@ public sealed partial class EditorViewModel
         }
         if (selectionAnchor != saved.Anchor || selectionEnd != saved.End)
             SetSelectionIndices(saved.Anchor, saved.End);
-        if (AskClaude.TimeRange != saved.AskRange) SetAskClaudeTimeRange(saved.AskRange);
+        if (AskClaudeTimeRange != saved.AskRange) SetAskClaudeTimeRange(saved.AskRange);
         var target = saved.Playhead;
         if (target.ShowCutsPosition is null && !ReferenceEquals(saved.Clock, story?.PreviewClock))
             target = target with { Edited = null };
@@ -310,7 +310,7 @@ public sealed partial class EditorViewModel
     {
         if (exactRange is null) return false;
         exactRange = null;
-        if (AskClaude.TimeRange is not null) SetAskClaudeTimeRange(null);
+        if (AskClaudeTimeRange is not null) SetAskClaudeTimeRange(null);
         return true;
     }
 
@@ -528,7 +528,7 @@ public sealed partial class EditorViewModel
         {
             if (!CanEditTimeline) return TimelineNotReady;
             if (!CanAskClaude) return $"Choose an AI connector in Settings › {SettingsSections.ProvidersAndKeys}.";
-            if (exactRange is not null) return AskClaude.TimeRange is null ? "Mark at least 0.1 s to ask Claude." : null;
+            if (exactRange is not null) return AskClaudeTimeRange is null ? "Mark at least 0.1 s to ask Claude." : null;
             return AskClaudeWordSelection is null ? TimelineRangeHint : null;
         }
     }

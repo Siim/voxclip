@@ -249,7 +249,7 @@ public sealed partial class EditorPage
     {
         try
         {
-            harnessIllustrationReady = ViewModel.AskClaudeServices?.Assets is { } service &&
+            harnessIllustrationReady = ViewModel.EffectAssets is { } service &&
                 await service.Key(lifetime.Token) is { Length: > 0 };
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
@@ -265,7 +265,7 @@ public sealed partial class EditorPage
         if (harnessAssetDisplay == display) return;
         harnessAssetDisplay = display;
         HarnessAssetRows.Children.Clear();
-        var services = ViewModel.AskClaudeServices?.Assets;
+        var services = ViewModel.EffectAssets;
         foreach (var asset in harnessAssets)
         {
             var illustration = asset.Kind == "illustration";

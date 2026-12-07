@@ -596,8 +596,6 @@ public sealed class AgentChatTests
         Assert.True(editor.OpenAskClaudeOnClip("c1"));
         Assert.Equal([AgentContextKind.Panel, AgentContextKind.TimeRange, AgentContextKind.Clip], chat.Attachments.Select(item => item.Kind));
         Assert.Equal(3, focusCalls);
-        Assert.Null(editor.AskClaude.Selection);
-        Assert.Null(editor.AskClaude.Run);
         Assert.Empty(chat.Turns);
     }
 
@@ -1949,6 +1947,39 @@ public sealed class AgentChatTests
         Assert.Equal("ding", updated.Sound?.Id);
         Assert.Equal(0.8, updated.End - updated.Start, 4);
         Assert.False(chat.NudgeEffectBoundary(false, 1));
+    }
+
+    [Fact]
+    public void AskClaudeFocusesChatWithoutLegacyPanelOrConnectorGate()
+    {
+        var app = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        Assert.False(File.Exists(Path.Combine(app, "Controls", "AskClaudePanel.cs")));
+        Assert.False(File.Exists(Path.Combine(app, "Pages", "EditorPage.AskClaude.cs")));
+        var page = File.ReadAllText(Path.Combine(app, "Pages", "EditorPage.AgentChat.cs"));
+        Assert.DoesNotContain("Ask Claude and Find Clips still use", page);
+        Assert.Contains("Find Clips still uses", page);
+        Assert.DoesNotContain("ChatConnectorReason() is not null || chat.Session?.Status is Status.Unavailable || chat.ContextFor(selection)", page);
+
+        var editor = new EditorViewModel(Basis());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        var focusCalls = 0;
+        editor.OpenAskClaudeInChat = selection =>
+        {
+            chat.AttachSelection([Assert.IsType<AgentContext>(chat.ContextFor(selection))], false);
+            focusCalls++;
+            return true;
+        };
+        Assert.True(editor.CanAskClaude);
+        editor.Select(10);
+        editor.Select(12, extend: true);
+        Assert.True(editor.OpenAskClaudeOnSelection());
+        Assert.Equal(editor.Words[10].Id, chat.Attachments[^1].StartWordId);
+        editor.SetAskClaudeTimeRange((2.0, 2.5));
+        Assert.True(editor.OpenAskClaudeOnTimeRange());
+        Assert.Equal(AgentContextKind.TimeRange, chat.Attachments[^1].Kind);
+        Assert.True(editor.OpenAskClaudeOnClip(editor.Project.Edits.Clips[0].Id));
+        Assert.Equal(AgentContextKind.Clip, chat.Attachments[^1].Kind);
+        Assert.Equal(3, focusCalls);
     }
 
     private static JsonObject EffectProposal(string kind, string field, JsonNode value) => new()

@@ -19,6 +19,19 @@ internal sealed partial class AgentChatViewModel
     internal AgentEffectCard? AdjustingEffectCard =>
         effectAdjustment is { } key ? AgentEffectCard.Actionable(project(), key) : null;
 
+    internal AgentEffectCard? FindEffectCard(string effectId)
+    {
+        var current = project();
+        if (current.AgentThread is not { } thread) return null;
+        for (var i = thread.Turns.Count - 1; i >= 0; i--)
+        {
+            var card = AgentEffectCard.ForTurn(thread.Turns[i], current)
+                .FirstOrDefault(candidate => candidate.ActionReason is null && candidate.Effect?.Id == effectId);
+            if (card is not null) return card;
+        }
+        return null;
+    }
+
     internal string? EffectAdjustmentReason(AgentEffectCard card) => card.ActionReason ?? EditReason;
 
     internal void BeginEffectAdjustment(AgentEffectCard card, IReadOnlyList<AskClaudeDetection>? detectedFaces = null)
@@ -42,7 +55,7 @@ internal sealed partial class AgentChatViewModel
             return;
         }
         Refresh();
-        if (live.Effect?.Kind is not ("blur" or "pixelate") || WorkspaceEditor?.AskClaudeServices?.Vision is not { } vision ||
+        if (live.Effect?.Kind is not ("blur" or "pixelate") || WorkspaceEditor?.EffectVision is not { } vision ||
             project().Media.Source.Video is null) return;
         var cts = effectDetectCts = new CancellationTokenSource();
         _ = DetectEffectFacesAsync(live, vision, cts);

@@ -695,7 +695,7 @@ public sealed partial class TimelineView : UserControl
         // (issue #41). Once the pointer moves 3 epx it is the Shift+drag scrub, snapped to word starts.
         extendPending = shift && !control && !ruler && model.TimelineActionRange is not null;
         // A click clears a range dragged in the FX lane; the exact range stays, so I and O can follow a scrub.
-        if (!extendPending && model.AskClaude.TimeRange is not null && model.ExactRange is null) model.SetAskClaudeTimeRange(null);
+        if (!extendPending && model.AskClaudeTimeRange is not null && model.ExactRange is null) model.SetAskClaudeTimeRange(null);
         // The ruler only scrubs; Ctrl+drag on the tracks selects: words with Snap on, else an exact range.
         scrubbing = true; selecting = control && !ruler && model.Words.Count > 0;
         selectAnchor = view.Time(point.X, track.ActualWidth); selectOrigin = point; selectMoved = false; wordAnchored = false;
@@ -1293,7 +1293,7 @@ public sealed partial class TimelineView : UserControl
     {
         // The exact range draws its own band and carries ✦ Ask Claude in the edit bar (issue #41).
         var exact = model?.ExactRange is not null;
-        if (model?.AskClaude.TimeRange is { } range && !exact)
+        if (model?.AskClaudeTimeRange is { } range && !exact)
         {
             var left = Math.Clamp(rendered.X(ToDisplay(range.Start), width), 0, width);
             var right = Math.Clamp(rendered.X(ToDisplay(range.End), width), 0, width);

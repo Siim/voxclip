@@ -116,7 +116,7 @@ public sealed partial class EditorViewModel
     internal async Task<bool> ApplyHarnessAssetAsync(ClipAutopilotAction.Asset asset, Project snapshot, decimal? price, CancellationToken ct)
     {
         bool Current() => !ct.IsCancellationRequested && ReferenceEquals(snapshot, project) && HarnessKeepBlocked is null;
-        if (!Current() || AskClaudeServices?.Assets is not { } service) return false;
+        if (!Current() || EffectAssets is not { } service) return false;
         using var hold = TryHoldProjectWork();
         if (hold is null) return false;
         var effect = await service.CollectAsync(asset, snapshot.Id, quoted => quoted == price && Current(), ct);
