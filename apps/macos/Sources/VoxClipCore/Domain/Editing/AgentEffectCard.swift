@@ -1,7 +1,7 @@
 import Foundation
 
 public struct AgentEffectCard: Identifiable, Sendable, Equatable {
-    public enum State: String, Sendable { case preview, kept, undone }
+    public enum State: String, Sendable { case preview, kept, undone, changed, removed }
 
     public let turnID: String
     public let changeID: String
@@ -15,6 +15,15 @@ public struct AgentEffectCard: Identifiable, Sendable, Equatable {
     public var start: Double { effect?.start ?? motion?.sourceStart ?? 0 }
     public var end: Double { effect?.end ?? motion?.sourceEnd ?? 0 }
 
+    public var actionReason: String? {
+        switch state {
+        case .changed: "This effect changed outside the chat."
+        case .removed: "This effect was removed outside the chat."
+        case .undone: "This effect was undone."
+        case .preview, .kept: nil
+        }
+    }
+
     public var title: String {
         switch effect?.kind {
         case .blur: "Blur"
@@ -26,6 +35,11 @@ public struct AgentEffectCard: Identifiable, Sendable, Equatable {
         }
     }
 
+    public static func actionable(_ card: Self, in project: Project) -> Self? {
+        guard let turn = project.agentThread?.turns.first(where: { $0.id == card.turnID }) else { return nil }
+        return cards(for: turn, in: project).first { $0.path == card.path && $0.actionReason == nil }
+    }
+
     public static func cards(for turn: AgentTurn, in project: Project) -> [Self] {
         turn.changes.flatMap { change in
             change.patch.compactMap { patch in
@@ -35,16 +49,31 @@ public struct AgentEffectCard: Identifiable, Sendable, Equatable {
                     guard let data = try? ProjectJSON.encoder().encode(patch.after) else { return nil }
                     return try? ProjectJSON.decoder().decode(Value.self, from: data)
                 }
-                let effect = root == "clipEffects" ? project.clipEffects.first { $0.id == id } : nil
-                let motion = root == "motionCues" ? project.motionCues.first { $0.id == id } : nil
-                let savedEffect: ClipEffect? = root == "clipEffects" ? effect ?? proposed() : nil
-                let savedMotion: MotionCue? = root == "motionCues" ? motion ?? proposed() : nil
-                if let savedEffect {
-                    guard [.blur, .pixelate, .title, .lowerThird, .sticker, .sound].contains(savedEffect.kind) else { return nil }
-                } else if savedMotion == nil { return nil }
-                let state: State = change.state == .undone || (effect == nil && motion == nil) ? .undone
-                    : turn.wasKept == true || turn.state == .kept || turn.isIndividuallyKept(patch) ? .kept : .preview
-                return Self(turnID: turn.id, changeID: change.id, path: patch.path, effect: savedEffect, motion: savedMotion, state: state)
+                func wireValue<Value: Encodable>(_ value: Value) -> JSONValue? {
+                    guard let data = try? ProjectJSON.encoder().encode(value) else { return nil }
+                    return try? ProjectJSON.decoder().decode(JSONValue.self, from: data)
+                }
+                let liveEffect = root == "clipEffects" ? project.clipEffects.first { $0.id == id } : nil
+                let liveMotion = root == "motionCues" ? project.motionCues.first { $0.id == id } : nil
+                let proposedEffect: ClipEffect? = root == "clipEffects" ? proposed() : nil
+                let proposedMotion: MotionCue? = root == "motionCues" ? proposed() : nil
+                guard proposedEffect != nil || proposedMotion != nil else { return nil }
+                if let proposedEffect {
+                    guard [.blur, .pixelate, .title, .lowerThird, .sticker, .sound].contains(proposedEffect.kind) else { return nil }
+                }
+                let matchesProposal = (liveEffect.flatMap(wireValue) == patch.after) || (liveMotion.flatMap(wireValue) == patch.after)
+                let state: State = if liveEffect == nil && liveMotion == nil {
+                    change.state == .undone ? .undone : .removed
+                } else if change.state == .undone || !matchesProposal {
+                    .changed
+                } else if turn.wasKept == true || turn.state == .kept || turn.isIndividuallyKept(patch) {
+                    .kept
+                } else {
+                    .preview
+                }
+                let displayedEffect = state == .changed || liveEffect == nil ? proposedEffect : liveEffect
+                let displayedMotion = state == .changed || liveMotion == nil ? proposedMotion : liveMotion
+                return Self(turnID: turn.id, changeID: change.id, path: patch.path, effect: displayedEffect, motion: displayedMotion, state: state)
             }
         }
     }

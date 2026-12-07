@@ -9,28 +9,29 @@ extension AgentChatViewModel {
     }
 
     var adjustingEffectCard: AgentEffectCard? {
-        guard let key = effectAdjustment, let turn = turns.first(where: { $0.id == key.turnID }) else { return nil }
-        return effectCards(for: turn).first { $0.id == key.id && $0.state != .undone }
+        _ = editor.projectRevision
+        guard let key = effectAdjustment else { return nil }
+        return AgentEffectCard.actionable(key, in: editor.project)
     }
 
     func beginEffectAdjustment(_ card: AgentEffectCard, in shell: WorkspaceShell, detectedFaces: [AskClaudeDetection]? = nil) {
-        guard effectAdjustmentReason(card) == nil else { return }
-        effectAdjustment = card
+        guard effectAdjustmentReason(card) == nil, let live = AgentEffectCard.actionable(card, in: editor.project) else { return }
+        effectAdjustment = live
         effectFaces = []
-        if card.effect?.kind.usesRect == true {
-            shell.choose(card.clipID.map(SidebarItem.clip) ?? .fullTake, byClick: false)
+        if live.effect?.kind.usesRect == true {
+            shell.choose(live.clipID.map(SidebarItem.clip) ?? .fullTake, byClick: false)
             if !shell.viewerShown { shell.toggleViewer() }
             if let timeline = editor.renderTimeline {
-                editor.seekPreview(edited: timeline.mapTime(card.start), source: card.start, on: timeline)
+                editor.seekPreview(edited: timeline.mapTime(live.start), source: live.start, on: timeline)
             }
         }
         if let detectedFaces { useEffectFaces(detectedFaces); return }
-        guard card.effect?.kind.isTracked == true, editor.mediaResolved,
+        guard live.effect?.kind.isTracked == true, editor.mediaResolved,
               editor.project.media.source.video != nil, FileManager.default.fileExists(atPath: editor.sourceURL.path) else { return }
         let url = editor.sourceURL
         Task { [weak self] in
-            let detections = (try? await ClipEffectVision.detect(source: url, start: card.start, end: card.end)) ?? []
-            guard let self, self.effectAdjustment == card else { return }
+            let detections = (try? await ClipEffectVision.detect(source: url, start: live.start, end: live.end)) ?? []
+            guard let self, self.effectAdjustment == live else { return }
             self.useEffectFaces(detections)
         }
     }
@@ -45,7 +46,7 @@ extension AgentChatViewModel {
     }
 
     func effectAdjustmentReason(_ card: AgentEffectCard) -> String? {
-        if card.state == .undone { return "This effect was undone." }
+        if let reason = card.actionReason { return reason }
         if isRunning { return Self.runningEditReason }
         return editor.capabilities.edit ? nil : "This project can't be edited."
     }
@@ -106,8 +107,8 @@ extension AgentChatViewModel {
     }
 
     func editEffectZoom(_ card: AgentEffectCard, in shell: WorkspaceShell) {
-        guard effectAdjustmentReason(card) == nil, let motion = card.motion,
-              editor.project.motionCues.contains(where: { $0.id == motion.id }) else { return }
+        guard effectAdjustmentReason(card) == nil, let live = AgentEffectCard.actionable(card, in: editor.project),
+              let motion = live.motion, editor.project.motionCues.contains(where: { $0.id == motion.id }) else { return }
         shell.choose(.clip(motion.clipID), byClick: false)
         guard editor.setScope(motion.clipID), editor.openMotionCueJob(id: motion.id, in: shell) else { return }
         endEffectAdjustment()
@@ -152,16 +153,16 @@ extension AgentChatViewModel {
     private var range: String { "\(timeLabel(card.start))–\(timeLabel(card.end))" }
 
     @ViewBuilder private var actions: some View {
-        let removed = card.state == .undone ? "This effect was undone." : nil
+        let blocked = card.actionReason
         let unavailable = chat.isRunning ? "Stop the running turn to edit effects."
             : !chat.editor.capabilities.edit ? "This project can't be edited." : nil
-        ChatAction(title: "▶ Play", reason: removed ?? (chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil)) {
+        ChatAction(title: "▶ Play", reason: blocked ?? (chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil)) {
             chat.playEffect(card, in: shell)
         }.accessibilityLabel("Play \(card.title)")
-        ChatAction(title: "Keep", reason: removed ?? unavailable ?? (card.state == .kept ? "This effect is kept." : nil)) {
+        ChatAction(title: "Keep", reason: blocked ?? unavailable ?? (card.state == .kept ? "This effect is kept." : nil)) {
             chat.keepEffect(card)
         }
-        ChatAction(title: "Undo", reason: removed ?? unavailable ?? chat.effectUndoReason([card])) { chat.undoEffect(card) }
+        ChatAction(title: "Undo", reason: blocked ?? unavailable ?? chat.effectUndoReason([card])) { chat.undoEffect(card) }
         ChatAction(title: isAdjusting ? "Done" : "Adjust", reason: chat.effectAdjustmentReason(card)) {
             if isAdjusting { chat.endEffectAdjustment() }
             else { chat.beginEffectAdjustment(card, in: shell) }
@@ -175,7 +176,7 @@ extension AgentChatViewModel {
     @ViewBuilder private var inlineControls: some View {
         if let effect = card.effect {
             if effect.kind.isTracked {
-                Picker("Target", selection: Binding(get: { chosenFace?.label }, set: chat.chooseEffectTarget)) {
+                Picker("Target", selection: Binding(get: { chosenFace?.label }, set: { chat.chooseEffectTarget($0) })) {
                     Text("Free box").tag(String?.none)
                     ForEach(Array(chat.effectFaces.enumerated()), id: \.element.label) { index, face in
                         Text(faceName(index)).tag(Optional(face.label))
@@ -222,6 +223,7 @@ extension AgentChatViewModel {
 
     private var detail: String {
         if card.state == .undone { return "Removed from this turn. Use Edit › Redo to bring it back." }
+        if let reason = card.actionReason { return reason }
         if let effect = card.effect {
             if effect.kind.isTracked {
                 switch effect.tracking ?? .none {

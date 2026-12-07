@@ -670,12 +670,12 @@ import VoxClipCore
     }
 
     func playEffect(_ card: AgentEffectCard, in shell: WorkspaceShell) {
-        guard card.state != .undone else { return }
+        guard let live = AgentEffectCard.actionable(card, in: editor.project) else { return }
         editor.setAgentPreviewMode(.proposed)
-        shell.choose(card.clipID.map(SidebarItem.clip) ?? .fullTake, byClick: false)
+        shell.choose(live.clipID.map(SidebarItem.clip) ?? .fullTake, byClick: false)
         guard let timeline = editor.renderTimeline else { return }
-        let start = max(0, timeline.mapTime(card.start) - 0.75)
-        let end = min(timeline.duration, timeline.mapTime(card.end) + 0.75)
+        let start = max(0, timeline.mapTime(live.start) - 0.75)
+        let end = min(timeline.duration, timeline.mapTime(live.end) + 0.75)
         guard end > start else { return }
         editor.seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
     }
@@ -689,15 +689,21 @@ import VoxClipCore
     }
 
     func undoAllEffects(in turn: AgentTurn) {
-        undoEffects(effectCards(for: turn).filter { $0.state != .undone }, name: "Undo all effects")
+        undoEffects(effectCards(for: turn).filter { $0.actionReason == nil }, name: "Undo all effects")
     }
 
     func effectUndoReason(_ cards: [AgentEffectCard]) -> String? {
         if isRunning { return Self.runningEditReason }
         if !editor.capabilities.edit { return "This project can't be edited." }
-        if cards.isEmpty || cards.contains(where: { $0.state == .undone }) { return "These effects are already undone." }
+        if cards.isEmpty { return "No effects from this turn can be undone." }
+        if let blocked = cards.compactMap(\.actionReason).first { return blocked }
         do { _ = try AgentTurns.undoEffects(cards, in: editor.project); return nil }
         catch { return reason(for: error) }
+    }
+
+    func askAgain(for turn: AgentTurn, in shell: WorkspaceShell) {
+        if !turn.request.context.isEmpty { attachSelection(turn.request.context, adding: false) }
+        shell.focusChat(for: editor, includeSelection: false)
     }
 
     private func undoEffects(_ cards: [AgentEffectCard], name: String) {

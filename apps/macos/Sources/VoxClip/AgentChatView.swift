@@ -10,7 +10,7 @@ import VoxClipCore
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
-                        if index == chat.turns.count - 1 || turn.isPending || turn.proposedClips?.isEmpty == false || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
+                        if index == chat.turns.count - 1 || turn.isPending || turn.proposedClips?.isEmpty == false || !chat.effectCards(for: turn).isEmpty || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
                             AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
                         } else {
                             DisclosureGroup("Turn \(index + 1) · \(title(turn)) · \(state(turn))") {
@@ -135,12 +135,20 @@ import VoxClipCore
             let effects = chat.effectCards(for: turn)
             ForEach(effects) { card in AgentChatEffectCardView(card: card, chat: chat, shell: shell) }
             if effects.count > 1 {
-                let active = effects.filter { $0.state != .undone }
+                let active = effects.filter { $0.actionReason == nil }
                 HStack(alignment: .top) {
-                    Text(active.isEmpty ? "All effects in this turn undone" : "\(active.filter { $0.state == .kept }.count) kept · \(active.filter { $0.state == .preview }.count) in preview")
+                    Text(active.isEmpty ? "No effects from this turn remain in chat" : "\(active.filter { $0.state == .kept }.count) kept · \(active.filter { $0.state == .preview }.count) in preview")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer(minLength: 4)
                     ChatAction(title: "Undo all", reason: chat.effectUndoReason(active)) { chat.undoAllEffects(in: turn) }
+                }
+            }
+            if !effects.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Button("Ask again") { chat.askAgain(for: turn, in: shell) }.buttonStyle(.link).font(.caption)
+                    if chat.adjustingEffectCard?.turnID == turn.id {
+                        Button("Done") { chat.endEffectAdjustment() }.buttonStyle(.borderless).font(.caption)
+                    }
                 }
             }
             if !turn.changes.isEmpty || !turn.offers.isEmpty || turn.check != nil { proposal }

@@ -783,6 +783,59 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(abs(updated.end - updated.start - 0.8) < 0.0001)
     }
 
+    @Test func externallyEditedEffectCardIsChanged() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern"))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Add a title")
+        let turn = try #require(chat.turns.last)
+        let proposed = try #require(chat.effectCards(for: turn).first)
+        let shell = WorkspaceShell(app: editor.app)
+        chat.beginEffectAdjustment(proposed, in: shell)
+        #expect(chat.adjustingEffectCard?.id == proposed.id)
+        var edited = try #require(editor.project.clipEffects.first)
+        edited.text = "Silver lantern"
+        editor.replace(try ClipEffects.adding([edited], to: editor.project), name: "Edit text by hand")
+        let stale = try #require(chat.effectCards(for: turn).first)
+        #expect(stale.state == .changed)
+        #expect(stale.effect?.text == "Copper lantern")
+        #expect(stale.actionReason != nil)
+        #expect(chat.adjustingEffectCard == nil)
+        #expect(chat.effectAdjustmentReason(stale) != nil)
+        #expect(AgentEffectCard.actionable(proposed, in: editor.project) == nil)
+        #expect(throws: AgentTurns.Refusal.unknownChange) { _ = try AgentTurns.keepEffect(proposed, in: editor.project) }
+        #expect(throws: AgentTurns.Refusal.unknownChange) { _ = try AgentTurns.undoEffects([proposed], in: editor.project) }
+        #expect(throws: AgentTurns.Refusal.unknownChange) { _ = try AgentTurns.updatingEffect(edited, for: proposed, in: editor.project) }
+    }
+
+    @Test func externallyRemovedEffectCardIsNotUndone() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Add a title and zoom")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        let title = try #require(cards.first { $0.effect != nil })
+        let zoom = try #require(cards.first { $0.motion != nil })
+        var next = try ClipEffects.removing([try #require(title.effect?.id)], from: editor.project)
+        next = try ContextDemoProject.settingMotionCues([], in: next)
+        editor.replace(next, name: "Remove effects by hand")
+        let staleTitle = try #require(chat.effectCards(for: turn).first { $0.id == title.id })
+        let staleZoom = try #require(chat.effectCards(for: turn).first { $0.id == zoom.id })
+        #expect(staleTitle.state == .removed && staleZoom.state == .removed)
+        #expect(AgentEffectCard.actionable(title, in: editor.project) == nil)
+        #expect(AgentEffectCard.actionable(zoom, in: editor.project) == nil)
+        #expect(throws: AgentTurns.Refusal.unknownChange) { _ = try AgentTurns.keepEffect(title, in: editor.project) }
+        #expect(throws: AgentTurns.Refusal.unknownChange) { _ = try AgentTurns.undoEffects([title], in: editor.project) }
+        let shell = WorkspaceShell(app: editor.app)
+        chat.editEffectZoom(staleZoom, in: shell)
+        #expect(shell.panelJob(for: editor) != .motion)
+    }
+
     @Test func effectCardActionsKeepAndUndoOnlyTheirOwnEffect() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
             ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
