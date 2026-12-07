@@ -301,7 +301,7 @@ public sealed partial class EditorPage
             Command("clip.make", "Make clip from selection", "Ctrl+Alt+K", () => ShellEditable && ViewModel.TimelineMakeClipReason is null, MakeClipAndReveal,
                 ShellEditable && ViewModel.ExactRange is not null ? ViewModel.TimelineMakeClipReason : "Select transcript words in an editable project first."),
             Command("edit.undo", "Undo", "Ctrl+Z", () => ShellEditable && ViewModel.CanUndo, ViewModel.Undo),
-            Command("edit.redo", "Redo", "Ctrl+Y", () => ShellEditable && ViewModel.CanRedo, ViewModel.Redo),
+            Command("edit.redo", "Redo", "Ctrl+Y", () => ShellEditable && CanRedoWithChat, RedoWithChat),
             Command("edit.tighten", "Tighten scope (local)", ShortcutPolicy.TightenScopeGesture, () => ShellEditable && ViewModel.WorkspaceEditReason(AgentSuggestions.TightenScope) is null, TightenScope),
             Command("edit.fillers", "Cut fillers", "Ctrl+Shift+U", () => ShellEditable && ViewModel.Summary.CanCutFillers, () => FillersClicked(this, new())),
             Command("edit.pauses", "Tighten pauses", "Ctrl+Shift+P", () => ShellEditable && ViewModel.Summary.CanTighten, () => PausesClicked(this, new())),

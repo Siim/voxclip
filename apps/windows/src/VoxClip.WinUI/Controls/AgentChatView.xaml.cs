@@ -278,6 +278,11 @@ public sealed partial class AgentChatView : UserControl
         }
         if (row.VisibleSteps.Count > 0) body.Children.Add(StepLines(row.VisibleSteps));
         foreach (var clip in row.ClipCards) body.Children.Add(ClipCard(clip, turn.Id));
+        if (row.EffectCards.Count > 1)
+        {
+            var reason = row.EditReason ?? (row.EffectCards.Any(card => card.ActionReason is null) ? null : "No effects from this turn can be undone.");
+            body.Children.Add(ActionButton("Undo all effects", reason, () => model.UndoAllEffects(turn.Id)));
+        }
         foreach (var effect in row.EffectCards) body.Children.Add(EffectCard(effect));
         if (turn.Changes.Count > 0 || turn.IsPending || turn.Check is not null || row.Offers.Count > 0) body.Children.Add(TurnCard(row));
         foreach (var (index, item) in turn.Events.Index())
@@ -404,6 +409,15 @@ public sealed partial class AgentChatView : UserControl
         var card = Ui.Stack(4);
         card.Children.Add(Line(effect.Title, strong: true));
         card.Children.Add(Line($"{TimeSpan.FromSeconds(effect.Start):m\\:ss}–{TimeSpan.FromSeconds(effect.End):m\\:ss} · {effect.State}", small: true));
+        var reason = model.EffectEditReason(effect);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        string IdFor(string action) => $"AgentEffect-{effect.TurnId}-{effect.Path}-{action}";
+        actions.Children.Add(ActionButton("▶ Play", model.EffectPlayReason(effect), () => model.PlayEffect(effect), $"Play {effect.Title}", IdFor("play")));
+        actions.Children.Add(ActionButton("Keep", reason ?? (effect.State == AgentEffectCardState.Kept ? "This effect is already kept." : null),
+            () => model.KeepEffect(effect), actionId: IdFor("keep")));
+        actions.Children.Add(ActionButton("Undo", reason, () => model.UndoEffect(effect), actionId: IdFor("undo")));
+        card.Children.Add(actions);
+        if (effect.ActionReason is { } unavailable) card.Children.Add(Line(unavailable, small: true));
         return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
     }
 

@@ -14,6 +14,50 @@ public sealed class AgentTurnException(AgentTurnError error, string? detail = nu
 
 public static class AgentTurns
 {
+    internal static string EffectKeepName(string path) => $"Keep effect: {path}";
+
+    public static Project KeepEffect(Project project, AgentEffectCard card, DateTimeOffset? at = null)
+    {
+        var live = AgentEffectCard.Actionable(project, card) ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
+        if (live.State != AgentEffectCardState.Preview) return project;
+        var history = Thread(project);
+        var turns = history.Turns.ToArray();
+        var index = Index(history, live.TurnId);
+        var turn = turns[index];
+        turns[index] = ResolveKeptClipChanges(turn with
+        {
+            Events = [.. turn.Events, new(AgentEventKind.Keep, EffectKeepName(live.Path), live.Title, at ?? DateTimeOffset.UtcNow)]
+        });
+        return project with { AgentThread = history with { Turns = turns } };
+    }
+
+    public static Project UndoEffects(Project project, IReadOnlyList<AgentEffectCard> cards)
+    {
+        foreach (var card in cards.Reverse())
+        {
+            var live = AgentEffectCard.Actionable(project, card) ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
+            var history = Thread(project);
+            var turns = history.Turns.ToArray();
+            var turnIndex = Index(history, live.TurnId);
+            var turn = turns[turnIndex];
+            var changes = turn.Changes.ToList();
+            var changeIndex = changes.FindIndex(change => change.Id == live.ChangeId);
+            var original = changes[changeIndex];
+            var changeId = original.Id;
+            if (original.Patch.Count > 1)
+            {
+                var marker = changeId.LastIndexOf(HandOrderMarker, StringComparison.Ordinal);
+                changeId = marker < 0 ? $"{changeId}:{live.Path}" : $"{changeId[..marker]}:{live.Path}{changeId[marker..]}";
+                changes[changeIndex] = original with { Patch = original.Patch.Where(patch => patch.Path != live.Path).ToArray() };
+                changes.Insert(changeIndex + 1, original with { Id = changeId, Label = live.Title, Patch = [original.Patch.Single(patch => patch.Path == live.Path)] });
+                turns[turnIndex] = turn with { Changes = changes.ToArray() };
+                project = project with { AgentThread = history with { Turns = turns } };
+            }
+            project = Undo(project, PlanUndo(project, live.TurnId, changeId));
+        }
+        return project;
+    }
+
     public const string PrunedReason = "This turn is too old to undo from the chat. Undo its changes by hand, or use File › Revert To.";
     public sealed record Dependency(string TurnId, string? ChangeId, string UndoName, string? Target);
 

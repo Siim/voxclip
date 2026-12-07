@@ -1758,6 +1758,71 @@ public sealed class AgentChatTests
         Assert.Equal("Copper lantern", cards.Single(card => card.Title == "Overlay text").Effect?.Text);
     }
 
+    [Fact]
+    public async Task ExternallyEditedEffectCardIsChanged()
+    {
+        var (editor, chat) = await OpenEffectChatAsync([EffectProposal("motionTitle", "text", "Copper lantern")]);
+        var proposed = Assert.Single(Assert.Single(chat.Turns).EffectCards);
+        var wire = JsonNode.Parse(Assert.Single(editor.Project.ClipEffects).GetRawText())!.AsObject();
+        wire["text"] = "Silver lantern";
+        Assert.True(editor.ReplaceProject(editor.Project with { ClipEffects = [JsonSerializer.SerializeToElement(wire)] }, "Edit text by hand"));
+        chat.Refresh();
+        Assert.Equal("Changed", Assert.Single(Assert.Single(chat.Turns).EffectCards).State.ToString());
+        Assert.Throws<AgentTurnException>(() => AgentTurns.KeepEffect(editor.Project, proposed));
+        Assert.Throws<AgentTurnException>(() => AgentTurns.UndoEffects(editor.Project, [proposed]));
+        Assert.Null(AgentEffectCard.Actionable(editor.Project, proposed));
+    }
+
+    [Fact]
+    public async Task ExternallyRemovedEffectCardIsNotUndone()
+    {
+        var (editor, chat) = await OpenEffectChatAsync([EffectProposal("motionTitle", "text", "Copper lantern")]);
+        var proposed = Assert.Single(Assert.Single(chat.Turns).EffectCards);
+        Assert.True(editor.ReplaceProject(editor.Project with { ClipEffects = [] }, "Remove text by hand"));
+        chat.Refresh();
+        Assert.Equal("Removed", Assert.Single(Assert.Single(chat.Turns).EffectCards).State.ToString());
+        Assert.Throws<AgentTurnException>(() => AgentTurns.KeepEffect(editor.Project, proposed));
+        Assert.Throws<AgentTurnException>(() => AgentTurns.UndoEffects(editor.Project, [proposed]));
+        Assert.Null(AgentEffectCard.Actionable(editor.Project, proposed));
+    }
+
+    [Fact]
+    public async Task EffectCardActionsKeepAndUndoOnlyTheirOwnEffect()
+    {
+        var (editor, chat) = await OpenEffectChatAsync([
+            EffectProposal("motionTitle", "text", "Copper lantern"), EffectProposal("zoom", "scale", 1.2)]);
+        var cards = Assert.Single(chat.Turns).EffectCards;
+        var title = cards.Single(card => card.Title == "Overlay text");
+        chat.KeepEffect(title);
+        cards = Assert.Single(chat.Turns).EffectCards;
+        Assert.Equal(AgentEffectCardState.Kept, cards.Single(card => card.Path == title.Path).State);
+        chat.UndoEffect(cards.Single(card => card.Title == "Zoom"));
+        Assert.Empty(editor.Project.MotionCues);
+        Assert.Single(editor.Project.ClipEffects);
+        Assert.Equal(AgentEffectCardState.Undone, Assert.Single(chat.Turns).EffectCards.Single(card => card.Title == "Zoom").State);
+    }
+
+    [Fact]
+    public async Task UndoAllEffectCardsSupportsImmediateEditRedo()
+    {
+        var (editor, chat) = await OpenEffectChatAsync([
+            EffectProposal("motionTitle", "text", "Copper lantern"), EffectProposal("zoom", "scale", 1.2)]);
+        var row = Assert.Single(chat.Turns);
+        var clips = editor.Project.Edits.Clips;
+        chat.UndoAllEffects(row.Turn.Id);
+        Assert.Empty(editor.Project.ClipEffects);
+        Assert.Empty(editor.Project.MotionCues);
+        Assert.Equal(clips, editor.Project.Edits.Clips);
+        Assert.True(chat.CanRedoEffectUndo);
+        chat.RedoEffectUndo();
+        Assert.Single(editor.Project.ClipEffects);
+        Assert.Single(editor.Project.MotionCues);
+        Assert.False(chat.CanRedoEffectUndo);
+        editor.Undo();
+        Assert.Empty(editor.Project.ClipEffects);
+        Assert.Empty(editor.Project.MotionCues);
+    }
+
     private static JsonObject EffectProposal(string kind, string field, JsonNode value) => new()
     {
         ["kind"] = kind, ["startWord"] = 10, ["endWord"] = 11, ["reason"] = "Highlight the lantern.", [field] = value

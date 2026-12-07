@@ -764,7 +764,13 @@ public sealed partial class EditorPage : Page
     }
     private void UndoClicked(object sender, RoutedEventArgs args) => ViewModel.Undo();
     private void ReloadPreviewClicked(object sender, RoutedEventArgs args) => _ = RunAsync(ReloadPreviewAsync, "Preview");
-    private void RedoClicked(object sender, RoutedEventArgs args) => ViewModel.Redo();
+    private bool CanRedoWithChat => agentChat?.CanRedoEffectUndo == true || ViewModel.CanRedo;
+    private void RedoWithChat()
+    {
+        if (agentChat?.CanRedoEffectUndo == true) agentChat.RedoEffectUndo();
+        else ViewModel.Redo();
+    }
+    private void RedoClicked(object sender, RoutedEventArgs args) => RedoWithChat();
     /// <summary>Make a clip, then select its pane row; the transcript keeps its selection (design §6.2).</summary>
     private void MakeClipAndReveal()
     {

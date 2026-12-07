@@ -58,6 +58,7 @@ public sealed partial class EditorPage
         };
         chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
         chat.ClipPlayRequested += id => _ = RunAsync(() => PlayChatClipAsync(id), "Preview");
+        chat.EffectPlayRequested += card => _ = RunAsync(() => PlayChatEffectAsync(card), "Preview");
         chat.ComposerFocusRequested += () => RevealChat();
         ViewModel.ExportStatesChanged += ChatExportStatesChanged;
         RefreshProposalBar();

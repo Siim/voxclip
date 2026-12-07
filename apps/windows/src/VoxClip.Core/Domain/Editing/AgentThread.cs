@@ -41,8 +41,9 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
 
     public bool IsIndividuallyKept(AgentChange change) => change.Patch.Count != 0 && change.Patch.All(IsIndividuallyKept);
 
-    internal bool IsIndividuallyKept(AgentPatch patch) => patch.BeforeMissing == true && ProposedClips?.Any(clip =>
-        clip.WasKept && patch.Path == $"/edits/clips[id={AgentPatchPath.Escape(clip.Id)}]") == true;
+    internal bool IsIndividuallyKept(AgentPatch patch) => patch.BeforeMissing == true &&
+        (ProposedClips?.Any(clip => clip.WasKept && patch.Path == $"/edits/clips[id={AgentPatchPath.Escape(clip.Id)}]") == true ||
+         Events.Any(item => item.Kind == AgentEventKind.Keep && item.UndoName == AgentTurns.EffectKeepName(patch.Path)));
 }
 
 public sealed record AgentRequest(string Text, IReadOnlyList<AgentContext> Context);

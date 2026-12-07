@@ -79,6 +79,28 @@ public sealed partial class EditorPage
             }));
     }
 
+    private async Task PlayChatEffectAsync(AgentEffectCard card)
+    {
+        if (agentChat is not { } chat || media is null || AgentEffectCard.Actionable(ViewModel.Project, card) is not { } live) return;
+        var request = ++reviewRequest;
+        SetViewerVisible(true);
+        if (ViewModel.State?.ActiveClipId != live.ClipId) SelectScope(live.ClipId);
+        var captured = ViewModel.Project;
+        if (!ReviewPreviewIsLoaded()) await UpdatePreviewAsync();
+        bool IsCurrent() => request == reviewRequest && ReferenceEquals(captured, ViewModel.Project) &&
+            ReviewPreviewIsLoaded() && chat.EffectPlayReason(live) is null && !chat.ComparingBefore;
+        await SourceTransportAsync(async token =>
+        {
+            if (!IsCurrent() || preview is not { } engine) return;
+            var snapshot = await SnapshotAsync(token);
+            if (!IsCurrent() || EditorViewModel.TimelineRangePlayback(snapshot.Timeline, new(live.Start, live.End)) is not { } range) return;
+            await engine.SeekAsync(Math.Max(0, range.Start - 0.75), true, token);
+            if (!IsCurrent()) return;
+            previewStop = (Math.Min(snapshot.Timeline.Duration, range.Stop + 0.75), true);
+            await engine.PlayAsync(token);
+        });
+    }
+
     private async Task RevealProposalAsync(AgentProposalChange entry, bool play)
     {
         var request = ++reviewRequest;

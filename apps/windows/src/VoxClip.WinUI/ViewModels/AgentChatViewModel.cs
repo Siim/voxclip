@@ -423,6 +423,43 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session is { } active ? DispatchAsync(() => active.RespondAsync(approval, allow, ct)) : Task.CompletedTask;
 
     internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
+
+    private (Project From, Project To)? effectRedo;
+    internal bool CanRedoEffectUndo => EditReason is null && effectRedo is { } redo && ReferenceEquals(project(), redo.From);
+    internal event Action<AgentEffectCard>? EffectPlayRequested;
+
+    internal void PlayEffect(AgentEffectCard card)
+    {
+        if (PlaybackReason() is not null || AgentEffectCard.Actionable(project(), card) is not { } live) return;
+        if (ComparingBefore) SetBefore(false);
+        EffectPlayRequested?.Invoke(live);
+    }
+
+    internal string? EffectPlayReason(AgentEffectCard card) => card.ActionReason ?? PlaybackReason();
+    internal string? EffectEditReason(AgentEffectCard card) => card.ActionReason ?? EditReason;
+    internal void KeepEffect(AgentEffectCard card) => Edit("Keep effect", current => AgentTurns.KeepEffect(current, card));
+    internal void UndoEffect(AgentEffectCard card) => Edit("Undo effect", current => AgentTurns.UndoEffects(current, [card]));
+
+    internal void UndoAllEffects(string turnId)
+    {
+        var before = project();
+        if (before.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == turnId) is not { } turn) return;
+        var cards = AgentEffectCard.ForTurn(turn, before).Where(card => card.ActionReason is null).ToArray();
+        if (cards.Length == 0) return;
+        Edit("Undo all effects", current => AgentTurns.UndoEffects(current, cards));
+        var after = project();
+        if (ReferenceEquals(before, after)) return;
+        effectRedo = (after, before);
+        Refresh();
+    }
+
+    internal void RedoEffectUndo()
+    {
+        if (!CanRedoEffectUndo || effectRedo is not { } redo) return;
+        effectRedo = null;
+        Edit("Redo effects", _ => redo.To);
+    }
+
     internal void KeepAll() => Edit("Keep all turns", AgentTurns.KeepAll);
     internal void Undo(string turnId, string? changeId = null, bool confirmed = false) => Edit("Undo turn change",
         current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed));
