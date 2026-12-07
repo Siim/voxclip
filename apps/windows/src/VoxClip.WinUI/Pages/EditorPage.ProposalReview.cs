@@ -105,7 +105,7 @@ public sealed partial class EditorPage
     {
         if (media is null || AgentEffectCard.Actionable(ViewModel.Project, card) is not { } live) return;
         SetViewerVisible(true);
-        if (ViewModel.State?.ActiveClipId != live.ClipId) SelectScope(live.ClipId);
+        SelectScope(live.ClipId);
         await SeekSourceAsync(live.Start);
     }
 
@@ -158,6 +158,7 @@ public sealed partial class EditorPage
     private void ToggleChatClicked(object sender, RoutedEventArgs args) => ShowChatColumn(ChatOn);
     private void ShowChatColumn(bool show)
     {
+        if (!show) agentChat?.EndEffectAdjustment();
         ChatToggle.IsChecked = show;
         ChatHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         FitViewer(ActualWidth);

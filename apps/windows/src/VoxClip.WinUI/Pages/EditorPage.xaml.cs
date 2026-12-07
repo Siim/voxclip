@@ -1303,9 +1303,9 @@ public sealed partial class EditorPage : Page
         Add(VirtualKey.J, VirtualKeyModifiers.Menu, () => agentChat?.StepReview(-1));
         Add(VirtualKey.K, VirtualKeyModifiers.Menu, () => agentChat?.StepReview(1));
         Add(VirtualKey.Z, VirtualKeyModifiers.Control, ViewModel.Undo);
-        Add(VirtualKey.Y, VirtualKeyModifiers.Control, ViewModel.Redo);
+        Add(VirtualKey.Y, VirtualKeyModifiers.Control, RedoWithChat);
         Add(VirtualKey.Y, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => Transcript.ShowOtherRecordingVersions(TimelineHasFocus));
-        Add(VirtualKey.Z, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, ViewModel.Redo);
+        Add(VirtualKey.Z, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, RedoWithChat);
         // Ctrl+R on a word selection with an empty field rewrites it in the default tone at once (design §6.3.1).
         Add(VirtualKey.R, VirtualKeyModifiers.Control, () =>
         {
@@ -1569,6 +1569,8 @@ public sealed partial class EditorPage : Page
             ViewModel.ReleaseFinishedTakeReviews();
             DetachCutEdges();
         }
+        agentChat?.EndEffectAdjustment();
+        AskClaudeBox.Detach();
         Transcript.Detach(); Timeline.Detach(); captions?.Detach();
         FindClips.Close();
         ViewModel?.CancelFramePass();

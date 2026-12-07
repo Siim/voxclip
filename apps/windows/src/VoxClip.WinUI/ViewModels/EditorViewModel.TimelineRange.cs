@@ -526,8 +526,8 @@ public sealed partial class EditorViewModel
     {
         get
         {
-            if (!CanEditTimeline) return TimelineNotReady;
-            if (!CanAskClaude) return $"Choose an AI connector in Settings › {SettingsSections.ProvidersAndKeys}.";
+            if (OpenAskClaudeInChat is null) return "Chat isn't available here.";
+            if (!HasTranscript || Busy || isLeaving) return TimelineNotReady;
             if (exactRange is not null) return AskClaudeTimeRange is null ? "Mark at least 0.1 s to ask Claude." : null;
             return AskClaudeWordSelection is null ? TimelineRangeHint : null;
         }

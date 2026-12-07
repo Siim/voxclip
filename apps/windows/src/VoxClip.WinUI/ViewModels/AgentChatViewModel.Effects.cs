@@ -11,8 +11,10 @@ internal sealed partial class AgentChatViewModel
     private AgentEffectCard? effectAdjustment;
     private IReadOnlyList<AskClaudeDetection> effectFaces = [];
     private CancellationTokenSource? effectDetectCts;
+    private readonly HashSet<string> retargetedEffectKeys = new(StringComparer.Ordinal);
 
     internal IReadOnlyList<AskClaudeDetection> EffectFaces => effectFaces;
+    internal bool HasRetargetedEffect(AgentEffectCard card) => retargetedEffectKeys.Contains($"{card.TurnId}:{card.Path}");
     internal event Action<AgentEffectCard>? EffectAdjustRevealRequested;
     internal event Action<AgentEffectCard>? EffectZoomEditRequested;
 
@@ -38,8 +40,8 @@ internal sealed partial class AgentChatViewModel
     {
         if (EffectAdjustmentReason(card) is not null || AgentEffectCard.Actionable(project(), card) is not { } live) return;
         effectDetectCts?.Cancel();
-        effectDetectCts?.Dispose();
         effectDetectCts = null;
+        WorkspaceEditor?.CancelEffectRetrack();
         effectAdjustment = live;
         effectFaces = [];
         if (live.Effect?.UsesRect == true)
@@ -63,14 +65,22 @@ internal sealed partial class AgentChatViewModel
 
     private async Task DetectEffectFacesAsync(AgentEffectCard card, IAskClaudeVision vision, CancellationTokenSource cts)
     {
+        var token = cts.Token;
         try
         {
-            var detected = await AskClaudeVision.DetectAsync(vision, card.Start, card.End, cts.Token);
-            if (cts.IsCancellationRequested || effectAdjustment?.TurnId != card.TurnId || effectAdjustment?.Path != card.Path) return;
+            var detected = await AskClaudeVision.DetectAsync(vision, card.Start, card.End, token);
+            if (token.IsCancellationRequested || !ReferenceEquals(effectDetectCts, cts) ||
+                AdjustingEffectCard is not { } active || active.TurnId != card.TurnId || active.Path != card.Path ||
+                active.Start != card.Start || active.End != card.End) return;
             UseEffectFaces(detected);
             Refresh();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException) { }
+        finally
+        {
+            if (ReferenceEquals(effectDetectCts, cts)) effectDetectCts = null;
+            cts.Dispose();
+        }
     }
 
     private void UseEffectFaces(IReadOnlyList<AskClaudeDetection> detections) => effectFaces = detections
@@ -78,13 +88,18 @@ internal sealed partial class AgentChatViewModel
         .OrderBy(detection => detection.Rect.X + detection.Rect.Width / 2)
         .ToArray();
 
-    internal void EndEffectAdjustment()
+    private void ClearEffectAdjustmentState()
     {
         effectDetectCts?.Cancel();
-        effectDetectCts?.Dispose();
         effectDetectCts = null;
+        WorkspaceEditor?.CancelEffectRetrack();
         effectAdjustment = null;
         effectFaces = [];
+    }
+
+    internal void EndEffectAdjustment()
+    {
+        ClearEffectAdjustmentState();
         Refresh();
     }
 
@@ -104,7 +119,11 @@ internal sealed partial class AgentChatViewModel
             var current = ShownRect(effect, editor.SourceTime);
             changed = await editor.RetrackProjectEffectAsync(effect.Id, "none", current, card, ct);
         }
-        if (changed) Refresh();
+        if (changed)
+        {
+            retargetedEffectKeys.Add($"{card.TurnId}:{card.Path}");
+            Refresh();
+        }
         return changed;
     }
 
@@ -188,13 +207,12 @@ internal sealed partial class AgentChatViewModel
         return changed;
     }
 
-    private static ClipEffectRect? ShownRect(ClipEffect effect, double time) =>
-        effect.Track.Count == 0 ? effect.Rect : effect.Track.MinBy(sample => Math.Abs(sample.T - time)).Rect;
+    private static ClipEffectRect? ShownRect(ClipEffect effect, double time) => effect.RectAt(time) ?? effect.Rect;
 
     internal static string[] EffectPositions(string kind) => kind switch
     {
         "title" => ["top", "center", "bottom"],
-        "lowerThird" => ["bottomLeft", "bottomRight"],
+        "lowerThird" => ["bottom", "bottomLeft", "bottomRight"],
         "progress" => ["top", "bottom"],
         _ => ["topLeft", "topRight", "center", "bottomLeft", "bottomRight"]
     };

@@ -77,15 +77,85 @@ public sealed class AskClaudeAppTests
     }
 
     [Fact]
-    public void AnEditorWithoutChatWiringOrReadOnlyOffersNoAskClaude()
+    public void AnEditorWithoutChatWiringOffersNoAskClaudeWhileReadOnlyStillOpensChat()
     {
         var (editor, _) = Open(available: false);
         Select(editor, 2, 5);
         Assert.False(editor.CanAskClaude);
         Assert.False(editor.OpenAskClaudeOnSelection());
+        Assert.Equal("Chat isn't available here.", editor.TimelineAskClaudeReason);
         var (offline, _) = Open();
         offline.SetMediaUnavailable(true);
-        Assert.False(offline.CanAskClaude);
+        Select(offline, 2, 5);
+        Assert.True(offline.CanAskClaude);
+        Assert.True(offline.OpenAskClaudeOnSelection());
+    }
+
+    [Fact]
+    public async Task ConcurrentRetrackCancelsEarlierTaskAndKeepsLatestChoice()
+    {
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var face1 = new ClipEffectRect(0.2, 0.2, 0.2, 0.3);
+        var face2 = new ClipEffectRect(0.6, 0.2, 0.2, 0.3);
+        var calls = 0;
+        var vision = new AsyncVision(async (time, ct) =>
+        {
+            var n = Interlocked.Increment(ref calls);
+            if (n == 1)
+            {
+                firstEntered.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+                return new([face1], []);
+            }
+            return new([face2], []);
+        });
+        var (editor, fake) = Open(vision: vision);
+        fake.StructuredReply = new JsonObject
+        {
+            ["say"] = "Blurred the face.", ["done"] = true,
+            ["calls"] = new JsonArray(new JsonObject
+            {
+                ["tool"] = "propose_timeline",
+                ["args"] = new JsonObject
+                {
+                    ["clipId"] = "c1", ["reason"] = "Blur the face.",
+                    ["effects"] = new JsonArray(new JsonObject
+                    {
+                        ["kind"] = "blur", ["startWord"] = 12, ["endWord"] = 14, ["reason"] = "Blur",
+                        ["rect"] = new JsonObject { ["x"] = 0.1, ["y"] = 0.2, ["width"] = 0.2, ["height"] = 0.3 }
+                    })
+                }
+            })
+        };
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, Root, fake, "fixture"));
+        await chat.SendAsync("blur", TestContext.Current.CancellationToken);
+        var card = Assert.Single(Assert.Single(chat.Turns).EffectCards);
+        chat.BeginEffectAdjustment(card, [
+            new AskClaudeDetection("D1", AskClaudeDetectionKind.Face, card.Start, card.End, face1),
+            new AskClaudeDetection("D2", AskClaudeDetectionKind.Face, card.Start, card.End, face2)]);
+
+        var first = chat.ChooseEffectTargetAsync("D1", TestContext.Current.CancellationToken);
+        await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal("Following what moves", Assert.Single(chat.Turns).EffectTrackingProgress);
+
+        var second = chat.ChooseEffectTargetAsync("D2", TestContext.Current.CancellationToken);
+        Assert.True(await second);
+        releaseFirst.TrySetResult();
+        Assert.False(await first);
+
+        var live = ClipEffect.Parse(Assert.Single(editor.Project.ClipEffects));
+        Assert.Equal(face2, live.Rect);
+        Assert.Equal("face", live.Tracking);
+        Assert.Null(editor.EffectTrackingProgress);
+        Assert.Null(Assert.Single(chat.Turns).EffectTrackingProgress);
+    }
+
+    private sealed class AsyncVision(Func<double, CancellationToken, Task<AskClaudeFrameFindings>> observe) : IAskClaudeVision
+    {
+        public Task<AskClaudeFrameFindings> ObserveAsync(double time, bool text, CancellationToken ct) => observe(time, ct);
     }
 
     [Fact]

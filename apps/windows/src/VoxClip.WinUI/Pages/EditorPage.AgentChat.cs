@@ -64,7 +64,8 @@ public sealed partial class EditorPage
         {
             if (card.Motion is not { } motion) return;
             SetViewerVisible(true);
-            if (ViewModel.State?.ActiveClipId != motion.ClipID) SelectScope(motion.ClipID);
+            SelectScope(motion.ClipID);
+            if (!TimelineShown) ToggleShellTimeline();
             Timeline.FocusMotionCue(motion.Id);
         };
         chat.ComposerFocusRequested += () => RevealChat();

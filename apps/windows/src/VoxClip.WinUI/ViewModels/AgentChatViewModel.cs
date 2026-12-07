@@ -3,7 +3,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using CommunityToolkit.Mvvm.ComponentModel;
 using VoxClip.Core.Domain.Autopilot;
+using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
@@ -22,8 +24,30 @@ internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collaps
     IReadOnlyList<AgentStep> FoldedSteps, string? FoldedStepsLabel, string? FoldedStepsSpokenLabel, IReadOnlyList<AgentChatOfferRow> Offers,
     string? EditReason, string? PlaybackReason, bool ShowBulkActions, IReadOnlyList<AgentChatViewModel.ReviewUndo> UndoActions,
     IReadOnlyList<string?> HandUndoReasons, IReadOnlyList<AgentChatClipCard> ClipCards, IReadOnlyList<AgentEffectCard> EffectCards,
-    string? AdjustingEffectPath, IReadOnlyList<AskClaudeDetection> AdjustingEffectFaces)
+    IReadOnlyList<string?> EffectUndoReasons, string? UndoAllEffectsReason, bool CanRedoEffectUndo,
+    IReadOnlyList<string> RetargetedEffectPaths, string? AdjustingEffectPath, IReadOnlyList<AskClaudeDetection> AdjustingEffectFaces,
+    string? EffectTrackingProgress)
 {
+    private static bool SameEffect(ClipEffect? a, ClipEffect? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        return (a with { WordIds = [], Track = [], GainPoints = null }) == (b with { WordIds = [], Track = [], GainPoints = null }) &&
+            a.WordIds.SequenceEqual(b.WordIds) && a.Track.SequenceEqual(b.Track) &&
+            (a.GainPoints is null ? b.GainPoints is null : b.GainPoints is not null && a.GainPoints.SequenceEqual(b.GainPoints));
+    }
+
+    private static bool SameMotion(MotionCue? a, MotionCue? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        return (a with { Keyframes = [] }) == (b with { Keyframes = [] }) && a.Keyframes.SequenceEqual(b.Keyframes);
+    }
+
+    private static bool SameEffectCard(AgentEffectCard a, AgentEffectCard b) =>
+        a.TurnId == b.TurnId && a.ChangeId == b.ChangeId && a.Path == b.Path && a.State == b.State &&
+        SameEffect(a.Effect, b.Effect) && SameMotion(a.Motion, b.Motion);
+
     internal bool SameCard(AgentChatTurnRow other) => Turn == other.Turn && Number == other.Number && Collapsed == other.Collapsed &&
         FoldedStepsLabel == other.FoldedStepsLabel && FoldedStepsSpokenLabel == other.FoldedStepsSpokenLabel &&
         VisibleSteps.SequenceEqual(other.VisibleSteps) && FoldedSteps.SequenceEqual(other.FoldedSteps) &&
@@ -31,8 +55,11 @@ internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collaps
         ShowBulkActions == other.ShowBulkActions && HandUndoReasons.SequenceEqual(other.HandUndoReasons) && UndoActions.Count == other.UndoActions.Count &&
         UndoActions.Zip(other.UndoActions).All(pair => pair.First.Matches(pair.Second)) &&
         ClipCards.Count == other.ClipCards.Count && ClipCards.Zip(other.ClipCards).All(pair => pair.First.Matches(pair.Second)) &&
-        EffectCards.SequenceEqual(other.EffectCards) && AdjustingEffectPath == other.AdjustingEffectPath &&
-        AdjustingEffectFaces.SequenceEqual(other.AdjustingEffectFaces);
+        EffectCards.Count == other.EffectCards.Count && EffectCards.Zip(other.EffectCards).All(pair => SameEffectCard(pair.First, pair.Second)) &&
+        EffectUndoReasons.SequenceEqual(other.EffectUndoReasons) && UndoAllEffectsReason == other.UndoAllEffectsReason &&
+        CanRedoEffectUndo == other.CanRedoEffectUndo && RetargetedEffectPaths.SequenceEqual(other.RetargetedEffectPaths) &&
+        AdjustingEffectPath == other.AdjustingEffectPath && AdjustingEffectFaces.SequenceEqual(other.AdjustingEffectFaces) &&
+        EffectTrackingProgress == other.EffectTrackingProgress;
 
     internal string Title => $"Turn {Number} · {(Turn.Summary.Length == 0 ? "Working…" : Turn.Summary)}";
     internal string? TurnPlaybackReason => AgentChatViewModel.FirstAppliedChange(Turn) is null ? "No applied changes remain." : PlaybackReason;
@@ -97,7 +124,27 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal AgentChatSession? Session => session;
     internal IReadOnlyList<AgentChatTurnRow> Turns { get; private set; } = [];
     internal IReadOnlyList<AgentSuggestions.Chip> Chips { get; private set; } = [];
-    internal EditorViewModel? WorkspaceEditor { get; init { field = value; Refresh(); } }
+    private string? lastTrackingProgress;
+    internal EditorViewModel? WorkspaceEditor
+    {
+        get => field;
+        init
+        {
+            if (field is not null) field.AskClaudeChanged -= WorkspaceAskClaudeChanged;
+            field = value;
+            if (field is not null) field.AskClaudeChanged += WorkspaceAskClaudeChanged;
+            lastTrackingProgress = field?.EffectTrackingProgress;
+            Refresh();
+        }
+    }
+
+    private void WorkspaceAskClaudeChanged(object? sender, EventArgs args)
+    {
+        var next = WorkspaceEditor?.EffectTrackingProgress;
+        if (next == lastTrackingProgress) return;
+        lastTrackingProgress = next;
+        Refresh();
+    }
     internal Func<AgentSuggestions.WorkspaceAction, string?>? WorkspaceJobReason { get; init; }
     internal Func<AgentSuggestions.WorkspaceAction, Task>? RunWorkspaceJob { get; init; }
 
@@ -220,6 +267,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal void Refresh()
     {
         if (WorkspaceEditor is { } editor) editor.AgentChatRunning = IsRunning;
+        if (effectAdjustment is not null && AdjustingEffectCard is null) ClearEffectAdjustmentState();
         var current = project();
         var sameProject = ReferenceEquals(presentedProject, current);
         RefreshReview(current);
@@ -280,7 +328,16 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var adjusting = AdjustingEffectCard;
         var adjustingPath = adjusting?.TurnId == turn.Id ? adjusting.Path : null;
         IReadOnlyList<AskClaudeDetection> adjustingFaces = adjustingPath is not null ? EffectFaces : [];
-        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards, effectCards, adjustingPath, adjustingFaces);
+        var effectUndoReasons = sameProjectRow is not null && sameProjectRow.EditReason == edit
+            ? sameProjectRow.EffectUndoReasons
+            : effectCards.Select(card => EffectUndoReason([card])).ToArray();
+        var activeEffects = effectCards.Where(card => card.ActionReason is null).ToArray();
+        var undoAllEffectsReason = sameProjectRow is not null && sameProjectRow.EditReason == edit
+            ? sameProjectRow.UndoAllEffectsReason
+            : effectCards.Length > 1 ? EffectUndoReason(activeEffects) : null;
+        var retargetedEffects = effectCards.Where(HasRetargetedEffect).Select(card => card.Path).ToArray();
+        var trackingProgress = adjustingPath is not null ? WorkspaceEditor?.EffectTrackingProgress : null;
+        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards, effectCards, effectUndoReasons, undoAllEffectsReason, CanRedoEffectUndoFor(turn.Id), retargetedEffects, adjustingPath, adjustingFaces, trackingProgress);
     }
 
     private AgentChatOfferRow PresentOffer(AgentOffer offer)
@@ -430,8 +487,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
 
-    private (Project From, Project To)? effectRedo;
+    private (string TurnId, Project From, Project To)? effectRedo;
     internal bool CanRedoEffectUndo => EditReason is null && effectRedo is { } redo && ReferenceEquals(project(), redo.From);
+    internal bool CanRedoEffectUndoFor(string turnId) => CanRedoEffectUndo && effectRedo?.TurnId == turnId;
     internal event Action<AgentEffectCard>? EffectPlayRequested;
 
     internal void PlayEffect(AgentEffectCard card)
@@ -443,8 +501,17 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal string? EffectPlayReason(AgentEffectCard card) => card.ActionReason ?? PlaybackReason();
     internal string? EffectEditReason(AgentEffectCard card) => card.ActionReason ?? EditReason;
-    internal void KeepEffect(AgentEffectCard card) => Edit("Keep effect", current => AgentTurns.KeepEffect(current, card));
-    internal void UndoEffect(AgentEffectCard card) => Edit("Undo effect", current => AgentTurns.UndoEffects(current, [card]));
+    internal string? EffectUndoReason(IReadOnlyList<AgentEffectCard> cards)
+    {
+        if (EditReason is { } edit) return edit;
+        if (cards.Count == 0) return "No effects from this turn can be undone.";
+        if (cards.Select(card => card.ActionReason).FirstOrDefault(reason => reason is not null) is { } blocked) return blocked;
+        try { _ = AgentTurns.UndoEffects(project(), cards); return null; }
+        catch (AgentTurnException error) { return UndoReason(error); }
+    }
+
+    internal void KeepEffect(AgentEffectCard card) => Edit($"Keep {card.Title}", current => AgentTurns.KeepEffect(current, card));
+    internal void UndoEffect(AgentEffectCard card) => UndoEffects(card.TurnId, [card], $"Undo {card.Title}");
 
     internal void UndoAllEffects(string turnId)
     {
@@ -452,11 +519,16 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (before.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == turnId) is not { } turn) return;
         var cards = AgentEffectCard.ForTurn(turn, before).Where(card => card.ActionReason is null).ToArray();
         if (cards.Length == 0) return;
-        Edit("Undo all effects", current => AgentTurns.UndoEffects(current, cards));
-        var after = project();
-        if (ReferenceEquals(before, after)) return;
-        effectRedo = (after, before);
-        Refresh();
+        UndoEffects(turnId, cards, "Undo all effects");
+    }
+
+    private void UndoEffects(string turnId, IReadOnlyList<AgentEffectCard> cards, string name)
+    {
+        if (cards.Count == 0) return;
+        if (effectAdjustment is { } adjusting && cards.Any(card => card.TurnId == adjusting.TurnId && card.Path == adjusting.Path))
+            ClearEffectAdjustmentState();
+        Edit(name, current => AgentTurns.UndoEffects(current, cards),
+            afterEdit: (before, after) => effectRedo = (turnId, after, before));
     }
 
     internal void RedoEffectUndo()
@@ -515,14 +587,19 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         catch (AgentTurnException error) { return new(label, UndoReason(error)); }
     }
 
-    private void Edit(string name, Func<Project, Project> edit)
+    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null)
     {
         if (EditReason is not null) return;
         try
         {
             var current = project();
             var next = edit(current);
-            if (!ReferenceEquals(next, current) && replaceProject(next, name)) session?.UpdateProject(project());
+            if (!ReferenceEquals(next, current) && replaceProject(next, name))
+            {
+                var applied = project();
+                session?.UpdateProject(applied);
+                afterEdit?.Invoke(current, applied);
+            }
             localNotice = null;
         }
         catch (AgentTurnException error) { localNotice = new(UndoReason(error)); }
@@ -532,7 +609,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private static string UndoReason(AgentTurnException error) => error.Error switch
     {
         AgentTurnError.Unavailable => AgentTurns.PrunedReason,
-        AgentTurnError.ConfirmationRequired or AgentTurnError.Conflict => "A later edit changed the same part of the project. Review the affected change before undoing it.",
+        AgentTurnError.ConfirmationRequired or AgentTurnError.Conflict =>
+            string.IsNullOrEmpty(error.Message) || error.Message == error.Error.ToString()
+                ? "A later edit changed the same part of the project. Review the affected change before undoing it."
+                : error.Message,
         AgentTurnError.StalePlan => "The affected changes have changed. Review them again before undoing.",
         _ => "This chat change can't be undone. Your edits are safe.",
     };

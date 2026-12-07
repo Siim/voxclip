@@ -36,9 +36,9 @@ public sealed class AskClaudeBoxOverlay : UserControl
         boxHost.Content = box;
         surface.Children.Add(boxHost);
         boxHost.Visibility = Visibility.Collapsed;
-        AutomationProperties.SetName(boxHost, "Effect box; drag to move it");
-        AutomationProperties.SetAutomationId(boxHost, "AskClaude.ViewerBox");
-        ToolTipService.SetToolTip(boxHost, "Drag to move the effect's box");
+        AutomationProperties.SetName(boxHost, "Effect box; drag to move it or use arrow keys");
+        AutomationProperties.SetAutomationId(boxHost, "AgentChat.EffectBox");
+        ToolTipService.SetToolTip(boxHost, "Drag to move the effect's box, or use arrow keys when focused");
         boxHost.PointerPressed += Pressed;
         boxHost.PointerMoved += Moved;
         boxHost.PointerReleased += Released;
@@ -85,6 +85,15 @@ public sealed class AskClaudeBoxOverlay : UserControl
         Refresh();
     }
 
+    internal void Detach()
+    {
+        if (model is not null) { model.Changed -= ModelChanged; model.PropertyChanged -= Moved; }
+        if (chat is not null) chat.Changed -= ModelChanged;
+        model = null;
+        chat = null;
+        Cancel();
+    }
+
     private void ModelChanged(object? sender, EventArgs args) => DispatcherQueue.TryEnqueue(Refresh);
     private void Moved(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
@@ -97,7 +106,7 @@ public sealed class AskClaudeBoxOverlay : UserControl
         {
             if (model is null || chat?.AdjustingEffectCard is not { Effect: { UsesRect: true } effect } card) return null;
             if (chat.EffectAdjustmentReason(card) is not null) return null;
-            if (effect.ClipId is not null && effect.ClipId != model.State?.ActiveClipId) return null;
+            if (effect.ClipId != model.State?.ActiveClipId) return null;
             return card;
         }
     }
@@ -120,8 +129,7 @@ public sealed class AskClaudeBoxOverlay : UserControl
         return ((ActualWidth - width) / 2, (ActualHeight - height) / 2, width, height);
     }
 
-    private static ClipEffectRect? Shown(ClipEffect effect, double time) =>
-        effect.Track.Count == 0 ? effect.Rect : effect.Track.MinBy(sample => Math.Abs(sample.T - time)).Rect;
+    private static ClipEffectRect? Shown(ClipEffect effect, double time) => effect.RectAt(time) ?? effect.Rect;
 
     private void Refresh()
     {
@@ -142,7 +150,6 @@ public sealed class AskClaudeBoxOverlay : UserControl
         var accent = Ui.ThemeBrush(this, "VcAccentTextBrush");
         box.Stroke = accent;
         boxHost.IsTabStop = true;
-        AutomationProperties.SetAutomationId(boxHost, "AgentChat.EffectBox");
         var moveX = dragging ? offsetX : 0;
         var moveY = dragging ? offsetY : 0;
         box.Width = Math.Max(4, frame.Width);
@@ -166,10 +173,11 @@ public sealed class AskClaudeBoxOverlay : UserControl
 
     private void Pressed(object sender, PointerRoutedEventArgs args)
     {
-        if (ActiveTarget() is null || !args.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (dragging || resizing is not null || ActiveTarget() is null || !args.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         boxHost.Focus(FocusState.Pointer);
+        if (!boxHost.CapturePointer(args.Pointer)) return;
         dragging = true; origin = args.GetCurrentPoint(this).Position; offsetX = offsetY = 0;
-        boxHost.CapturePointer(args.Pointer); args.Handled = true;
+        args.Handled = true;
     }
 
     private void Moved(object sender, PointerRoutedEventArgs args)
@@ -197,10 +205,11 @@ public sealed class AskClaudeBoxOverlay : UserControl
 
     private void HandlePressed(AskClaudeRectGeometry.RectCorner corner, UIElement element, PointerRoutedEventArgs args)
     {
-        if (ActiveChatCard is null || !args.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (dragging || resizing is not null || ActiveChatCard is null || !args.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         boxHost.Focus(FocusState.Pointer);
+        if (!element.CapturePointer(args.Pointer)) return;
         resizing = corner; origin = args.GetCurrentPoint(this).Position; offsetX = offsetY = 0;
-        element.CapturePointer(args.Pointer); args.Handled = true;
+        args.Handled = true;
     }
 
     private void HandleMoved(PointerRoutedEventArgs args)
@@ -230,16 +239,20 @@ public sealed class AskClaudeBoxOverlay : UserControl
     {
         if (ActiveChatCard is null || chat is null) return;
         const double step = 0.02;
-        var handled = args.Key switch
+        switch (args.Key)
         {
-            VirtualKey.Left => chat.MoveEffectBox(-step, 0),
-            VirtualKey.Right => chat.MoveEffectBox(step, 0),
-            VirtualKey.Up => chat.MoveEffectBox(0, -step),
-            VirtualKey.Down => chat.MoveEffectBox(0, step),
-            _ => false
-        };
-        if (handled) args.Handled = true;
+            case VirtualKey.Left: chat.MoveEffectBox(-step, 0); args.Handled = true; break;
+            case VirtualKey.Right: chat.MoveEffectBox(step, 0); args.Handled = true; break;
+            case VirtualKey.Up: chat.MoveEffectBox(0, -step); args.Handled = true; break;
+            case VirtualKey.Down: chat.MoveEffectBox(0, step); args.Handled = true; break;
+        }
     }
 
-    private void Cancel() { dragging = false; resizing = null; offsetX = offsetY = 0; Refresh(); }
+    private void Cancel()
+    {
+        dragging = false; resizing = null; offsetX = offsetY = 0;
+        boxHost.ReleasePointerCaptures();
+        foreach (var item in handles) item.Handle.ReleasePointerCaptures();
+        Refresh();
+    }
 }

@@ -28,9 +28,9 @@ internal sealed class SelectionFlyout
     internal Action? AddRecordingPart { get; set; }
     private readonly AppBarButton askClaude;
     private readonly AppBarSeparator askSeparator = new();
-    /// <summary>Whether ✦ Ask Claude can act on the selection (an AI is chosen and the project can change).</summary>
+    /// <summary>Whether ✦ Ask Claude can attach the selection to Agent Chat (design §6.8).</summary>
     internal Func<bool>? CanAskClaude { get; set; }
-    /// <summary>✦ Ask Claude: opens the inline field on the selected words in the right column (design §6.8).</summary>
+    /// <summary>✦ Ask Claude: focuses Agent Chat with the selected words attached (design §6.8).</summary>
     internal Action? AskClaude { get; set; }
     private readonly MenuFlyout tones = new() { Placement = FlyoutPlacementMode.Bottom };
     /// <summary>The "Rewrite as" strip's items, the default first (design §6.3.1); empty hides "✦ Rewrite as ▾".</summary>
@@ -181,8 +181,8 @@ internal sealed class SelectionFlyout
         addRecordingPartReason.Visibility = recordingPart is not null && !string.IsNullOrEmpty(recordingPartReason) ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(addRecordingPart, recordingPart ?? "");
         AutomationProperties.SetHelpText(addRecordingPart, recordingPartReason ?? "");
-        // Shown only when it can act: an AI is chosen and the project can change.
-        askClaude.Visibility = askSeparator.Visibility = editable && CanAskClaude?.Invoke() == true ? Visibility.Visible : Visibility.Collapsed;
+        // Every ✦ Ask Claude entry opens Chat, which shows any AI setup or read-only gate inline (design §6.8).
+        askClaude.Visibility = askSeparator.Visibility = CanAskClaude?.Invoke() == true ? Visibility.Visible : Visibility.Collapsed;
         UpdateEditButton(fillers, AgentSuggestions.CutFillers, editReason);
         UpdateEditButton(pauses, AgentSuggestions.TightenPauses, editReason);
         UpdateEditButton(restore, AgentSuggestions.RestoreCuts, editReason);

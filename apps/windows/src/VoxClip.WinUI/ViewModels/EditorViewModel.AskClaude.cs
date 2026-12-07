@@ -25,6 +25,8 @@ public sealed partial class EditorViewModel
     internal VoiceLabPriceCatalog? EffectPrices { get; set; }
     /// <summary>In-flight face-tracking notice while retracking a blur or pixelate effect.</summary>
     internal string? EffectTrackingProgress { get; private set; }
+    private CancellationTokenSource? effectRetrackCts;
+    private long effectRetrackGeneration;
     internal Func<AskClaudeSelection, bool>? OpenAskClaudeInChat { get; set; }
     /// <summary>The timeline range or tracking progress changed.</summary>
     public event EventHandler? AskClaudeChanged;
@@ -35,8 +37,9 @@ public sealed partial class EditorViewModel
 
     // MARK: Opening in Chat
 
-    /// <summary>✦ Ask Claude is offered when Chat is wired and the project is editable and transcribed.</summary>
-    public bool CanAskClaude => OpenAskClaudeInChat is not null && HasTranscript && !IsReadOnly && !isLeaving;
+    /// <summary>✦ Ask Claude is offered when Chat is wired and the project is transcribed and not leaving.
+    /// Chat shows any AI setup, unsupported-connector, or read-only gate inline after opening.</summary>
+    public bool CanAskClaude => OpenAskClaudeInChat is not null && HasTranscript && !isLeaving;
 
     /// <summary>The selected words, in the open clip's tab: what the selection flyout's ✦ Ask Claude asks about.</summary>
     public AskClaudeSelection? AskClaudeWordSelection =>
@@ -164,6 +167,7 @@ public sealed partial class EditorViewModel
         if (current.Kind is "blur" or "pixelate" && moved.Track.Count > 0 && (moved.Rect != current.Rect || moved.Start != current.Start || moved.End != current.End) &&
             entry.TryGetProperty("track", out var oldTrack) && next.TryGetProperty("track", out var newTrack) && JsonElement.DeepEquals(oldTrack, newTrack))
         {
+            node["tracking"] = "none";
             node["track"] = new JsonArray();
             next = Element(node);
         }
@@ -178,6 +182,22 @@ public sealed partial class EditorViewModel
         catch (Exception exception) when (exception is VoxClipException or AgentTurnException) { return false; }
     }
 
+    internal void CancelEffectRetrack()
+    {
+        effectRetrackGeneration++;
+        if (effectRetrackCts is { } cts)
+        {
+            effectRetrackCts = null;
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            cts.Dispose();
+        }
+        if (EffectTrackingProgress is not null)
+        {
+            EffectTrackingProgress = null;
+            AskClaudeNotify();
+        }
+    }
+
     internal async Task<bool> RetrackProjectEffectAsync(string effectId, string tracking, ClipEffectRect? rect = null, AgentEffectCard? agentCard = null, CancellationToken ct = default)
     {
         if (IsReadOnly || isLeaving) return false;
@@ -188,8 +208,9 @@ public sealed partial class EditorViewModel
         if (found is not { } entry) return false;
         var current = ClipEffect.Parse(entry);
         if (current.Kind is not ("blur" or "pixelate")) return false;
+        CancelEffectRetrack();
         var target = rect ?? current.Rect;
-        if (current.Tracking == tracking && current.Rect == target && (rect is null || current.Track.Count > 0)) return false;
+        if (current.Tracking == tracking && current.Rect == target && (tracking == "none" || current.Track.Count > 0)) return false;
         static JsonObject RectNode(ClipEffectRect box) => new() { ["x"] = box.X, ["y"] = box.Y, ["width"] = box.Width, ["height"] = box.Height };
         if (!AskClaudeVision.Follows(tracking) || EffectVision is not { } vision || project.Media.Source.Video is null || target is not { } box)
             return AdjustProjectEffect(effectId, node =>
@@ -198,11 +219,16 @@ public sealed partial class EditorViewModel
                 node["tracking"] = tracking;
                 node["track"] = new JsonArray();
             }, tracking == "none" ? "Hold the blur still" : "Set the blur target", agentCard);
+        var generation = effectRetrackGeneration;
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        effectRetrackCts = linked;
+        var token = linked.Token;
         EffectTrackingProgress = "Following what moves";
         AskClaudeNotify();
         try
         {
-            var track = await AskClaudeVision.TrackAsync(vision, tracking, current.Start, current.End, box, ct);
+            var track = await AskClaudeVision.TrackAsync(vision, tracking, current.Start, current.End, box, token);
+            if (token.IsCancellationRequested || generation != effectRetrackGeneration) return false;
             var live = project.ClipEffects.FirstOrDefault(item => item.GetProperty("id").GetString() == effectId);
             if (live.ValueKind == JsonValueKind.Undefined || !JsonElement.DeepEquals(live, entry)) return false;
             return AdjustProjectEffect(effectId, node =>
@@ -216,7 +242,16 @@ public sealed partial class EditorViewModel
             }, "Track the blur", agentCard);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException) { return false; }
-        finally { EffectTrackingProgress = null; AskClaudeNotify(); }
+        finally
+        {
+            if (ReferenceEquals(effectRetrackCts, linked)) effectRetrackCts = null;
+            linked.Dispose();
+            if (generation == effectRetrackGeneration && EffectTrackingProgress is not null)
+            {
+                EffectTrackingProgress = null;
+                AskClaudeNotify();
+            }
+        }
     }
 
     /// <summary>The Follow row's note on Windows, which follows faces only: "The moving subject" holds the box still.</summary>

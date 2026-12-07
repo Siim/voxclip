@@ -218,6 +218,7 @@ public sealed partial class EditorViewModel : ObservableObject
     internal void BeginLeaving()
     {
         CaptionDrag.Cancel();
+        CancelEffectRetrack();
         // Leaving takes the focus from an open correction: save its typed text before the project is saved (design §4.2).
         EndCorrection();
         isLeaving = true;

@@ -1982,6 +1982,62 @@ public sealed class AgentChatTests
         Assert.Equal(3, focusCalls);
     }
 
+    [Fact]
+    public async Task SingleCardUndoSetsTurnScopedRedoClearsAdjustmentAndStaysStableOnRefresh()
+    {
+        var (editor, chat) = await OpenEffectChatAsync([
+            EffectProposal("motionTitle", "text", "Copper lantern"), EffectProposal("zoom", "scale", 1.2)]);
+        var rowBefore = Assert.Single(chat.Turns);
+        // Refresh without project changes must keep the same row reference (no MotionCue.Keyframes reference-equality churn).
+        chat.Refresh();
+        Assert.Same(rowBefore, Assert.Single(chat.Turns));
+
+        var title = rowBefore.EffectCards.Single(card => card.Effect is not null);
+        chat.BeginEffectAdjustment(title);
+        Assert.NotNull(chat.AdjustingEffectCard);
+        chat.UndoEffect(title);
+        Assert.Null(chat.AdjustingEffectCard);
+        var undoneRow = Assert.Single(chat.Turns);
+        Assert.True(chat.CanRedoEffectUndo);
+        Assert.True(chat.CanRedoEffectUndoFor(undoneRow.Turn.Id));
+        Assert.False(chat.CanRedoEffectUndoFor("other-turn"));
+        Assert.True(undoneRow.CanRedoEffectUndo);
+        Assert.False(undoneRow.SameCard(undoneRow with { CanRedoEffectUndo = false }));
+
+        chat.RedoEffectUndo();
+        Assert.Single(editor.Project.ClipEffects);
+        Assert.Null(chat.AdjustingEffectCard);
+        Assert.False(Assert.Single(chat.Turns).CanRedoEffectUndo);
+
+        // KeepEffect must reject already-kept cards with NotPending (matching macOS Core).
+        var liveTitle = Assert.Single(chat.Turns).EffectCards.Single(card => card.Effect is not null);
+        chat.KeepEffect(liveTitle);
+        var keptTitle = Assert.Single(chat.Turns).EffectCards.Single(card => card.Effect is not null);
+        var keepError = Assert.Throws<AgentTurnException>(() => AgentTurns.KeepEffect(editor.Project, keptTitle));
+        Assert.Equal(AgentTurnError.NotPending, keepError.Error);
+
+        // Verify Windows page keyboard shortcuts & view wiring regressions stay fixed.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editorPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.xaml.cs"));
+        Assert.Contains("Add(VirtualKey.Y, VirtualKeyModifiers.Control, RedoWithChat);", editorPage);
+        Assert.Contains("Add(VirtualKey.Z, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, RedoWithChat);", editorPage);
+        var chatView = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.xaml.cs"));
+        Assert.Contains("change.Patch.All(patch => effectPaths.Contains(patch.Path))", chatView);
+        Assert.Contains("AgentEventKind.Keep => $\"You kept {(string.IsNullOrEmpty(item.Target)", chatView);
+        Assert.Contains("AgentEffect-{row.Turn.Id}-", chatView);
+    }
+
+    [Fact]
+    public void AgentToolDefinitionsInlineEffectSchemasAndIncludeBlurGuidance()
+    {
+        var definitions = VoxClip.Core.Services.Project.HarnessToolDefinition.AgentDefinitions(FixtureLoader.SharedRoot);
+        var raw = definitions.ToJsonString();
+        Assert.DoesNotContain("\"$ref\"", raw);
+        var propose = Assert.Single(definitions.OfType<JsonObject>(), item => (string?)item["name"] == "propose_timeline");
+        Assert.Contains("whoosh, pop and ding", (string)propose["description"]!);
+        Assert.Contains("blur", (string)propose["description"]!);
+    }
+
     private static JsonObject EffectProposal(string kind, string field, JsonNode value) => new()
     {
         ["kind"] = kind, ["startWord"] = 10, ["endWord"] = 11, ["reason"] = "Highlight the lantern.", [field] = value
