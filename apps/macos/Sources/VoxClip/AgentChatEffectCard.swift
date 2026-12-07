@@ -198,7 +198,7 @@ extension AgentChatViewModel {
     }
 
     private var chosenFace: AskClaudeDetection? {
-        guard let effect = card.effect, effect.tracking == .face || effect.track == nil else { return nil }
+        guard let effect = card.effect, effect.tracking == .face else { return nil }
         return chat.effectFaces.first { $0.rect == effect.rect }
     }
 
@@ -206,7 +206,7 @@ extension AgentChatViewModel {
         let choice: String
         if isAdjusting, let chosenFace, let index = chat.effectFaces.firstIndex(of: chosenFace) { choice = "the \(faceName(index).lowercased())" }
         else { choice = card.effect?.tracking == .face ? "a face" : "a box" }
-        return card.effect?.track == nil ? "Claude chose \(choice) ·" : "Target: \(choice) ·"
+        return card.effect?.tracking == .face ? "Target: \(choice) ·" : "Claude chose \(choice) ·"
     }
 
     private func faceName(_ index: Int) -> String {

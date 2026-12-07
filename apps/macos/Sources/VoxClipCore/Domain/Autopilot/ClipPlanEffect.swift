@@ -156,7 +156,7 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         case .blur:
             guard let rect else { return nil }
             let effect = ClipEffect(id: id, clipId: clipID, kind: .blur, start: first.lowerBound, end: last.upperBound,
-                                    rect: rect, tracking: ClipEffect.Tracking.none)
+                                    rect: rect, tracking: ClipEffect.Tracking.none, track: [])
             return .init(id: id, decision: .blur, action: .effect(effect), reason: reason)
         case .zoom, .punchIn:
             guard let scale else { return nil }

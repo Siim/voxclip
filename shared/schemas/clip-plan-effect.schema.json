@@ -52,12 +52,33 @@
       "description": "A known normalized box in the source picture, measured from its top left.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["x", "y", "width", "height"],
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
       "properties": {
-        "x": { "type": "number", "minimum": 0, "maximum": 1 },
-        "y": { "type": "number", "minimum": 0, "maximum": 1 },
-        "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
-        "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        }
       }
     },
     "text": {
@@ -154,13 +175,6 @@
     }
   },
   "allOf": [
-    {
-      "if": { "properties": { "kind": { "const": "blur" } } },
-      "then": {
-        "required": ["rect"],
-        "propertyNames": { "enum": ["kind", "startWord", "endWord", "reason", "rect"] }
-      }
-    },
     {
       "if": {
         "properties": {
@@ -379,6 +393,29 @@
             "template",
             "fadeIn",
             "fadeOut"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "blur"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rect"
+        ],
+        "propertyNames": {
+          "enum": [
+            "kind",
+            "startWord",
+            "endWord",
+            "reason",
+            "rect"
           ]
         }
       }

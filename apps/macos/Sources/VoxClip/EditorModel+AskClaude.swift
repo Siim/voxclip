@@ -148,7 +148,7 @@ extension EditorModel {
     func retrackProjectEffect(_ current: ClipEffect, tracking: ClipEffect.Tracking, rect: ClipEffect.Rect? = nil, agentCard: AgentEffectCard? = nil) {
         let target = rect ?? current.rect
         guard capabilities.edit, project.clipEffects.first(where: { $0.id == current.id }) == current, current.kind.isTracked,
-              current.tracking != tracking || current.rect != target || (rect != nil && current.track == nil) else { return }
+              current.tracking != tracking || current.rect != target || (rect != nil && (current.track ?? []).isEmpty) else { return }
         if let agentCard {
             guard !agentChat.isRunning, AgentEffectCard.actionable(agentCard, in: project)?.effect?.id == current.id else { return }
         }

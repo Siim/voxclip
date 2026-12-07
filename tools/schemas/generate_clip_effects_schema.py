@@ -119,7 +119,16 @@ def update_plan_schema():
     kinds = fields['kind']['enum']
     if 'motionTemplate' not in kinds:
         kinds.insert(kinds.index('emojiPop') + 1, 'motionTemplate')
+    if 'blur' not in kinds:
+        kinds.append('blur')
     fields['template'] = {'$ref': 'motion-template.schema.json'}
+    fields['rect'] = {
+        'description': 'A known normalized box in the source picture, measured from its top left.',
+        'type': 'object', 'additionalProperties': False,
+        'required': ['x', 'y', 'width', 'height'],
+        'properties': {'x': unit(), 'y': unit(),
+                       'width': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 1},
+                       'height': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 1}}}
     shape = {'fadeIn': number(0, 5), 'fadeOut': number(0, 5)}
     sound = {'gainDb': number(-30, 6), 'soundFrom': number(0), 'volume': {
         'type': 'array', 'minItems': 1, 'maxItems': 64,
@@ -127,10 +136,11 @@ def update_plan_schema():
     fields.update(shape | sound)
     payloads = [('scale', ['zoom', 'punchIn']), ('text', ['motionTitle', 'lowerThird', 'emojiPop']),
                 ('query', ['soundEffect']), ('prompt', ['illustration']), ('look', ['colourLook']),
-                ('rate', ['speedForPart']), ('footage', ['bRoll', 'screenshot', 'videoStack']), ('template', ['motionTemplate'])]
+                ('rate', ['speedForPart']), ('footage', ['bRoll', 'screenshot', 'videoStack']),
+                ('template', ['motionTemplate']), ('rect', ['blur'])]
     schema['allOf'] = []
     for payload, applicable in payloads:
-        optional = {} if payload in ('scale', 'rate') else (
+        optional = {} if payload in ('scale', 'rate', 'rect') else (
             {'fadeIn': number(0, 2), 'fadeOut': number(0, 2)} if payload == 'footage' else shape)
         if payload == 'query':
             optional = optional | sound
