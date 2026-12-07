@@ -151,7 +151,7 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
               !(startWord...endWord).contains(where: isCut) else { return nil }
         let duration = last.upperBound - first.lowerBound
         guard first.lowerBound.isFinite, last.upperBound.isFinite, first.lowerBound >= 0,
-              (0.1...(footage == nil ? 5 : 60)).contains(duration) else { return nil }
+              (0.1...(footage != nil || kind == .blur ? 60 : 5)).contains(duration) else { return nil }
         switch kind {
         case .blur:
             guard let rect else { return nil }
@@ -190,9 +190,10 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
             return .init(id: id, decision: kind == .colourLook ? .look : .stretch, action: .effect(effect), reason: reason)
         case .soundEffect, .illustration:
             if kind == .soundEffect, let query, let sound = AskClaudeValidator.bundledSound(query.lowercased()),
-               fadeIn == nil, fadeOut == nil, soundFrom == nil, volume == nil {
+               soundFrom == nil, volume == nil {
                 let effect = ClipEffect(id: id, clipId: clipID, kind: .sound, start: first.lowerBound,
-                                        end: first.lowerBound + sound.durationSeconds, sound: sound, gainDb: gainDb ?? AskClaudeValidator.defaultSoundGainDb)
+                                        end: first.lowerBound + sound.durationSeconds, sound: sound, gainDb: gainDb ?? AskClaudeValidator.defaultSoundGainDb,
+                                        fadeInSeconds: fadeIn, fadeOutSeconds: fadeOut)
                 return .init(id: id, decision: .sound, action: .effect(effect), reason: reason)
             }
             guard let text = query ?? prompt else { return nil }

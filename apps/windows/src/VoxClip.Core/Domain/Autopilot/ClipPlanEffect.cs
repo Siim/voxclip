@@ -161,9 +161,10 @@ public sealed class ClipPlanEffect
     public ClipAutopilotOperation? Operation(string id, string clipId, WordSpan scope,
         Func<int, (double Start, double End)?> anchor, Func<int, bool> isCut, IReadOnlySet<string> stickers)
     {
+        var maxDuration = Kind == "blur" ? 60.0 : 5.0;
         if (StartWord < scope.Start || EndWord > scope.End || anchor(StartWord) is not { } first || anchor(EndWord) is not { } last ||
             Enumerable.Range(StartWord, EndWord - StartWord + 1).Any(isCut) ||
-            !double.IsFinite(first.Start) || !double.IsFinite(last.End) || first.Start < 0 || last.End - first.Start is not (>= 0.1 and <= 5)) return null;
+            !double.IsFinite(first.Start) || !double.IsFinite(last.End) || first.Start < 0 || last.End - first.Start is not (>= 0.1 and var span) || span > maxDuration) return null;
 
         if (Kind is "zoom" or "punchIn")
         {
@@ -190,7 +191,7 @@ public sealed class ClipPlanEffect
             };
             return new(id, ClipAutopilotDecision.Blur, new ClipAutopilotAction.Effect(Element(blur)), Reason);
         }
-        if (Kind == "soundEffect" && FadeIn is null && FadeOut is null && shape["soundFrom"] is null && shape["volume"] is null &&
+        if (Kind == "soundEffect" && shape["soundFrom"] is null && shape["volume"] is null &&
             AskClaudeValidator.BundledSound(AiJson.String(payload)!.ToLowerInvariant()) is { } sound)
         {
             var wire = new JsonObject
@@ -199,6 +200,7 @@ public sealed class ClipPlanEffect
                 ["end"] = first.Start + sound["durationSeconds"]!.GetValue<double>(), ["sound"] = sound,
                 ["gainDb"] = AiJson.Number(shape["gainDb"]) ?? AskClaudeValidator.DefaultSoundGainDb
             };
+            WriteFades(wire);
             return new(id, ClipAutopilotDecision.Sound, new ClipAutopilotAction.Effect(Element(wire)), Reason);
         }
         if (Kind is "soundEffect" or "illustration")

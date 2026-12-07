@@ -20,11 +20,12 @@ public static class AgentTurns
     public static Project KeepEffect(Project project, AgentEffectCard card, DateTimeOffset? at = null)
     {
         var live = AgentEffectCard.Actionable(project, card) ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
-        if (live.State != AgentEffectCardState.Preview) return project;
         var history = Thread(project);
         var turns = history.Turns.ToArray();
         var index = Index(history, live.TurnId);
         var turn = turns[index];
+        if (live.State != AgentEffectCardState.Preview || !turn.IsPending)
+            throw new AgentTurnException(AgentTurnError.NotPending);
         turns[index] = ResolveKeptClipChanges(turn with
         {
             Events = [.. turn.Events, new(AgentEventKind.Keep, EffectKeepName(live.Path), live.Title, at ?? DateTimeOffset.UtcNow)]
@@ -35,8 +36,8 @@ public static class AgentTurns
     public static Project UpdateEffect(Project project, JsonElement effect, AgentEffectCard card)
     {
         var live = AgentEffectCard.Actionable(project, card) ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
-        if (live.Effect is null || !effect.TryGetProperty("id", out var idProp) || idProp.GetString() != live.Effect.Id ||
-            !ClipEffects.IsValidEntry(effect, project.Id))
+        if (live.Effect is null || !effect.TryGetProperty("id", out var idProp) || idProp.ValueKind != JsonValueKind.String ||
+            idProp.GetString() != live.Effect.Id || !ClipEffects.IsValidEntry(effect, project.Id))
             throw new AgentTurnException(AgentTurnError.UnknownChange);
         var history = Thread(project);
         var turns = history.Turns.ToArray();
@@ -77,7 +78,10 @@ public static class AgentTurns
                 turns[turnIndex] = turn with { Changes = changes.ToArray() };
                 project = project with { AgentThread = history with { Turns = turns } };
             }
-            project = Undo(project, PlanUndo(project, live.TurnId, changeId));
+            var plan = PlanUndo(project, live.TurnId, changeId);
+            if (plan.RequiresConfirmation)
+                throw new AgentTurnException(AgentTurnError.ConfirmationRequired, "A later change depends on this effect. Undo that change first.");
+            project = Undo(project, plan);
         }
         return project;
     }

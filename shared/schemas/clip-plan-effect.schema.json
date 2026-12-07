@@ -49,7 +49,7 @@
       "maximum": 1.35
     },
     "rect": {
-      "description": "A known normalized box in the source picture, measured from its top left.",
+      "description": "A known normalized box in the source picture, measured from its top left. Runtime also checks that x + width and y + height stay inside 1.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -71,12 +71,12 @@
         },
         "width": {
           "type": "number",
-          "exclusiveMinimum": 0,
+          "minimum": 0.01,
           "maximum": 1
         },
         "height": {
           "type": "number",
-          "exclusiveMinimum": 0,
+          "minimum": 0.01,
           "maximum": 1
         }
       }

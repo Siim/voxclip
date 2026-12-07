@@ -2067,10 +2067,7 @@ Sound effects are fetched from Openverse's sound-effects category only. CC0, CC 
 allowed; a CC BY result without attribution is skipped. The sound must fit the selected span, is mixed under the
 voice, and its title, licence, attribution and source are recorded with the effect. The MP4 comment carries the
 sound credits. Illustrations use the fal.ai key and the fixed price and size in `shared/data/clip-illustration.json`.
-They are cutaways at the selected words, not replacements for the clip's audio. Claude mode and Make it postable
-skip generation if the remaining cap cannot cover it. Ask Claude shows the free sound action or a single priced
-illustration action inline. An illustration is written to the project's asset folder before placement, even if the
-run was stopped while the provider finished; the same prompt can reuse it without another charge.
+They are cutaways at the selected words, not replacements for the clip's audio. Claude mode and Make it postable skip generation if the remaining cap cannot cover it. Agent Chat proposes paid illustrations as priced offer cards inline (`spec/agent-chat-proposals.md`). An illustration is written to the project's asset folder before placement, even if the run was stopped while the provider finished; the same prompt can reuse it without another charge.
 
 On Windows, the temporary video-only MP4 prepared for lip sync does not carry sound-effect credits. It is a picture input, not the final composed MP4, whose comment still carries the credits for the sound effects it mixes.
 
@@ -2131,10 +2128,8 @@ The standalone Ask Claude panel UI has been retired on both macOS and Windows in
   normalized top-left rect and, for text, what it reads (cut to 60 characters). At most `limits.maxDetections` (24)
   are listed. The detections stand in for frame thumbnails; connectors can take images now (§19.3), but Ask Claude
   does not send them yet.
-- **Send.** Feature `askClaude`, output `ask_claude_ops` (strict), `maxOutputTokens` 4000, effort `xhigh` (decision,
-  §4.4.1), after the inline connector confirmation (verb "Ask Claude", consent action `askClaude`). Refusal and
-  truncation have their own `askClaude` messages; other failures use the shared connector errors, inline under the
-  field.
+- **Send (legacy `askClaude` request wire).** Feature `askClaude`, output `ask_claude_ops` (strict), `maxOutputTokens` 4000, effort `xhigh` (decision,
+  §4.4.1). Refusal and truncation have their own `askClaude` error messages in the shared connector error tables. (The standalone Ask Claude panel that sent this request directly is retired; live effect proposals go through Agent Chat.)
 
 ### 18.2 Toolbox and contract
 
@@ -2228,7 +2223,7 @@ scale, sound, language, choice, reason}]}`, every field required: an unused fiel
   0.5–2 and sticker scales to 0.5–3; text is trimmed and cut to `limits.maxTextChars` (80).
 - **Regions.** `target` may name a detection (D1…), "face" or "screen", or the op gives a rect. With neither, the
   largest face seen in the stretch (else the largest text box) is pre-picked and named ("the face at the left",
-  "the text \"INVOICE 1042\""): `choices[opId]` makes the row read "Claude chose … · Change". A face target tracks
+  "the text \"INVOICE 1042\""): `choices[opId]` records the auto-chosen label. A face target tracks
   the face unless the op says otherwise.
 - **Sounds.** Unknown names map through aliases (swoosh → whoosh, click → pop, chime → ding…) and otherwise to a
   whoosh, noting the choice. Lengths: whoosh 0.45 s, pop 0.12 s, ding 0.8 s, at −6 dB.
@@ -2236,9 +2231,7 @@ scale, sound, language, choice, reason}]}`, every field required: an unused fiel
   emoji."): no words or time in the selection, no text, no region, the same speed, words already cut, no new
   spelling, a zoom or music with no clip, a duck with no music, an invalid language tag, or a kind outside the
   toolbox. Each built effect is validated against the project contract before it is kept.
-- **Paid.** `rewrite` and `music` operations are listed in `paid`. The editor never applies them with the answer: the
-  rewrite row shows "Voice it · about $X" (the text priced at the ElevenLabs `eleven_multilingual_v2`
-  text-to-speech rate) and hands off to Rewrite, which confirms the exact price; the music row opens Music.
+- **Paid.** `rewrite` and `music` operations are listed in `paid` and are never applied automatically by `AskClaudeValidator`. (In Agent Chat, paid voice rewrites and generated music are proposed as priced offer cards that hand off to Rewrite or Music.)
 
 ### 18.5 Rendering (Mac)
 
@@ -2300,7 +2293,7 @@ renders them (design §6.8). The request and validator are a twin of the Mac's (
 `FaceDetector` and `OcrEngine`, and tracking follows faces only (a "subject" track holds the box). The standalone Ask
 Claude panel UI is retired on Windows as on macOS; inline effect cards in Agent Chat (`spec/agent-chat-proposals.md`)
 use `WindowsAskClaudeVision` for face detection and tracking.
-Windows renders saved harness templates using the same source-time poses in `EffectFrames`; proposing them still requires the Mac harness.
+Windows renders and proposes saved harness templates using the same schema and source-time poses in `EffectFrames`.
 
 ## 19. Claude sees the picture: frames measured on the Mac, small frames to the AI (ADR-R48)
 

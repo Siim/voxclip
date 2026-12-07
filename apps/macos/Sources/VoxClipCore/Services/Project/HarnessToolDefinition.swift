@@ -10,7 +10,9 @@ extension HarnessTool {
             var definition: [String: JSONValue] = ["name": .string(name), "inputSchema": .object(schema)]
             if tool == .proposeTimeline {
                 let fonts = try ClipAutopilotFonts.load(shared: shared).keys.map { "\($0.family) (\($0.weight))" }.sorted()
-                definition["description"] = .string("Supported bundled caption fonts (family and weight): " + fonts.joined(separator: ", "))
+                definition["description"] = .string(
+                    "A blur requires a known normalized source box; soundEffect queries whoosh, pop and ding use bundled sounds. Supported bundled caption fonts (family and weight): " + fonts.joined(separator: ", ")
+                )
             }
             return .object(definition)
         }

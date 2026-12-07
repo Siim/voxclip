@@ -53,7 +53,7 @@ public sealed record AgentEffectCard(string TurnId, string ChangeId, string Path
             if (root.Name == "clipEffects") effect = ClipEffect.Parse(state == AgentEffectCardState.Changed || wire.ValueKind == JsonValueKind.Undefined ? patch.After : wire);
             if (root.Name == "motionCues") motion = state == AgentEffectCardState.Changed || motion is null ? patch.After.Deserialize(ProjectJsonContext.Default.MotionCue) : motion;
         }
-        catch (JsonException) { return null; }
+        catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException) { return null; }
         if (motion is null && effect?.Kind is not ("blur" or "pixelate" or "title" or "lowerThird" or "sticker" or "sound")) return null;
         return new(turn.Id, change.Id, patch.Path, effect, motion, state);
     }

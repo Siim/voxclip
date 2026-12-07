@@ -123,12 +123,12 @@ def update_plan_schema():
         kinds.append('blur')
     fields['template'] = {'$ref': 'motion-template.schema.json'}
     fields['rect'] = {
-        'description': 'A known normalized box in the source picture, measured from its top left.',
+        'description': 'A known normalized box in the source picture, measured from its top left. Runtime also checks that x + width and y + height stay inside 1.',
         'type': 'object', 'additionalProperties': False,
         'required': ['x', 'y', 'width', 'height'],
         'properties': {'x': unit(), 'y': unit(),
-                       'width': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 1},
-                       'height': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 1}}}
+                       'width': {'type': 'number', 'minimum': 0.01, 'maximum': 1},
+                       'height': {'type': 'number', 'minimum': 0.01, 'maximum': 1}}}
     shape = {'fadeIn': number(0, 5), 'fadeOut': number(0, 5)}
     sound = {'gainDb': number(-30, 6), 'soundFrom': number(0), 'volume': {
         'type': 'array', 'minItems': 1, 'maxItems': 64,

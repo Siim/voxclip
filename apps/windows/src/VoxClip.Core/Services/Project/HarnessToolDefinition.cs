@@ -27,7 +27,7 @@ public static class HarnessToolDefinition
             {
                 var fonts = ClipAutopilotFonts.Load(sharedRoot).Keys
                     .Select(font => $"{font.Family} ({font.Weight.ToString(CultureInfo.InvariantCulture)})").Order(StringComparer.Ordinal);
-                definition["description"] = "Supported bundled caption fonts (family and weight): " + string.Join(", ", fonts);
+                definition["description"] = "A blur requires a known normalized source box; soundEffect queries whoosh, pop and ding use bundled sounds. Supported bundled caption fonts (family and weight): " + string.Join(", ", fonts);
             }
             return definition;
         })]);
