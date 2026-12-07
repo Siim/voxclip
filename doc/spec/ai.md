@@ -2109,10 +2109,9 @@ for each clip, with a one-line reason. A caption style the user fixed is never s
   dropped counts) and 14 clip style contract cases (validation, fixing, pruning and the summary). It also records the
   sha256 of the prompt and of `shared/data/clip-styles.json`, so a stale fixture fails both Cores.
 
-## 18. Ask Claude (`askClaude`)
+## 18. Ask Claude (`askClaude`) and clip effects
 
-The creator selects words, a clip or a time range, types what they want, and gets edits from one shared toolbox
-(design.md §6.8). The free edits apply as one undo step; anything that can cost money waits for its own priced click.
+The standalone Ask Claude panel UI has been retired on both macOS and Windows in favor of Agent Chat effect cards (`spec/agent-chat-proposals.md`, `design.md` §6.8): every **✦ Ask Claude** entry focuses the chat composer with the selection, clip or time range attached. The Core toolbox, `clipEffects` wire format, `AskClaudeValidator`/`AskClaudeVision` building blocks, shared fixtures (`shared/fixtures/ask-claude/ask-claude-cases.json`), and preview/export rendering specified below remain active and unchanged.
 
 ### 18.1 Request
 
@@ -2298,8 +2297,9 @@ renders them (design §6.8). The request and validator are a twin of the Mac's (
 `Services/LLM/AskClaudeService.cs`): the same prompt file, schema and printf-exact numbers, so the request matches
 `shared/fixtures/ask-claude` byte for byte and every reply validates op by op to the same operations and repair counts
 (`Tracks/win-ai/AskClaudeTests`). Detections come through `IAskClaudeVision`; the native implementation uses Windows
-`FaceDetector` and `OcrEngine`, and tracking follows faces only (a "subject" track holds the box). The send runs at the
-decision effort (extra high). Zoom cues and music changes validate but stay later rows, since Windows renders neither yet.
+`FaceDetector` and `OcrEngine`, and tracking follows faces only (a "subject" track holds the box). The standalone Ask
+Claude panel UI is retired on Windows as on macOS; inline effect cards in Agent Chat (`spec/agent-chat-proposals.md`)
+use `WindowsAskClaudeVision` for face detection and tracking.
 Windows renders saved harness templates using the same source-time poses in `EffectFrames`; proposing them still requires the Mac harness.
 
 ## 19. Claude sees the picture: frames measured on the Mac, small frames to the AI (ADR-R48)
