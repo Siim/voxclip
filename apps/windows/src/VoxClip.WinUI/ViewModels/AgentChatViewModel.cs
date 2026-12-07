@@ -239,6 +239,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         var current = project();
         if (ReferenceEquals(current, presentedProject)) return;
+        if (effectRedo is { } redo && !SameProjectIgnoringScope(current, redo.From)) effectRedo = null;
         session?.UpdateProject(current);
         Refresh();
     }
@@ -487,8 +488,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
 
+    private static bool SameProjectIgnoringScope(Project a, Project b) =>
+        ReferenceEquals(a, b) || (a with { Edits = a.Edits with { ActiveClipId = b.Edits.ActiveClipId } }) == b;
+
     private (string TurnId, Project From, Project To)? effectRedo;
-    internal bool CanRedoEffectUndo => EditReason is null && effectRedo is { } redo && ReferenceEquals(project(), redo.From);
+    internal bool CanRedoEffectUndo => EditReason is null && effectRedo is { } redo && SameProjectIgnoringScope(project(), redo.From);
     internal bool CanRedoEffectUndoFor(string turnId) => CanRedoEffectUndo && effectRedo?.TurnId == turnId;
     internal event Action<AgentEffectCard>? EffectPlayRequested;
 
@@ -535,7 +539,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (!CanRedoEffectUndo || effectRedo is not { } redo) return;
         effectRedo = null;
-        Edit("Redo effects", _ => redo.To);
+        var scope = project().Edits.ActiveClipId;
+        var restored = scope is null || redo.To.Edits.Clips.Any(clip => clip.Id == scope)
+            ? redo.To with { Edits = redo.To.Edits with { ActiveClipId = scope } }
+            : redo.To;
+        Edit("Redo effects", _ => restored);
     }
 
     internal void KeepAll() => Edit("Keep all turns", AgentTurns.KeepAll);

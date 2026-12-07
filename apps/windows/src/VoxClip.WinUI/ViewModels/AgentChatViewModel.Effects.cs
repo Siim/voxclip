@@ -142,7 +142,7 @@ internal sealed partial class AgentChatViewModel
         var current = ShownRect(effect, editor.SourceTime);
         if (current is not { } rect) return;
         var moved = horizontal != 0 || vertical != 0
-            ? AskClaudeRectGeometry.Moved(rect, horizontal, vertical, editor.Project) : rect;
+            ? AskClaudeRectGeometry.Moved(rect, horizontal, vertical, editor.Project, effect.ClipId) : rect;
         if (factor != 1) moved = AskClaudeRectGeometry.Scaled(moved, factor);
         node["rect"] = new JsonObject { ["x"] = moved.X, ["y"] = moved.Y, ["width"] = moved.Width, ["height"] = moved.Height };
     }, name);

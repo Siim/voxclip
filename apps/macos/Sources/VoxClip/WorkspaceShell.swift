@@ -1216,11 +1216,11 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     private var canRedoChatEffect: Bool {
         guard let editor = (windowController as? ShellWindowController)?.shell.editor,
               editor.agentChat.canRedoEffectUndo else { return false }
-        return !(firstResponder is NSTextView) || firstResponder?.undoManager === editor.undoManager
+        return !(firstResponder is NSTextView) || firstResponder is TranscriptNSTextView || firstResponder?.undoManager === editor.undoManager
     }
     @objc func redo(_ sender: Any?) {
         if canRedoChatEffect { (windowController as? ShellWindowController)?.shell.editor?.agentChat.redoEffectUndo() }
-        else { undoManager?.redo() }
+        else { (firstResponder?.undoManager ?? undoManager)?.redo() }
     }
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(redo(_:)) {
@@ -1228,10 +1228,12 @@ enum WorkspaceCanvasTab: String, CaseIterable {
                 (item as? NSMenuItem)?.title = "Redo Effects"
                 return true
             }
-            if let undo = undoManager {
+            if let undo = firstResponder?.undoManager ?? undoManager {
                 (item as? NSMenuItem)?.title = undo.canRedo ? undo.redoMenuItemTitle : "Redo"
                 return undo.canRedo
             }
+            (item as? NSMenuItem)?.title = "Redo"
+            return false
         }
         return super.validateUserInterfaceItem(item)
     }

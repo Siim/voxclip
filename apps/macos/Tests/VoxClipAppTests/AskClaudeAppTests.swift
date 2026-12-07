@@ -105,6 +105,58 @@ import CoreImage
         #expect(editor.agentChat.focusRevision == 2)
     }
 
+    @Test func mainWindowRedoPreservesTranscriptDocumentRedoAndFieldEditorRedo() async throws {
+        let (shell, editor, _) = try await open()
+        defer { editor.close() }
+        let controller = MainWindowController(shell: shell)
+        let window = try #require(controller.window as? MainWindow)
+        defer { window.close() }
+        let docUndo = try #require(window.undoManager)
+        docUndo.groupsByEvent = false
+        editor.undoManager = docUndo
+        // Focus non-editable TranscriptNSTextView: redo: must bubble to MainWindow and preserve normal document Redo.
+        let transcript = TranscriptNSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        transcript.isEditable = false
+        transcript.allowsUndo = false
+        transcript.model = editor
+        window.contentView?.addSubview(transcript)
+        #expect(window.makeFirstResponder(transcript))
+        #expect(transcript.undoManager == nil)
+        #expect(!transcript.responds(to: #selector(MainWindow.redo(_:))))
+        let item = NSMenuItem(title: "Redo Effects", action: #selector(MainWindow.redo(_:)), keyEquivalent: "Z")
+        #expect(!window.validateUserInterfaceItem(item) && item.title == "Redo")
+        // Register a normal document edit, undo it, and confirm Edit > Redo restores it while TranscriptNSTextView is focused.
+        let title = ClipEffect(id: "fx-redo-1", clipId: nil, kind: .title, start: editor.words[2].start, end: editor.words[5].end, text: "Test", position: .top)
+        docUndo.beginUndoGrouping()
+        editor.replace(try ClipEffects.adding([title], to: editor.project), name: "Add title")
+        docUndo.endUndoGrouping()
+        docUndo.undo()
+        #expect(editor.project.clipEffects.isEmpty)
+        #expect(window.validateUserInterfaceItem(item) && item.title == "Redo Add title")
+        window.redo(nil)
+        #expect(editor.project.clipEffects.count == 1)
+        // With a field editor that has its own UndoManager, field-editor Redo takes precedence over document Redo.
+        final class FieldEditorTextView: NSTextView {
+            let localUndo = UndoManager()
+            override var undoManager: UndoManager? { localUndo }
+        }
+        let field = FieldEditorTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+        var fieldRestored = false
+        field.localUndo.groupsByEvent = false
+        field.localUndo.beginUndoGrouping()
+        field.localUndo.registerUndo(withTarget: field) { _ in
+            field.localUndo.registerUndo(withTarget: field) { _ in fieldRestored = true }
+        }
+        field.localUndo.setActionName("Typing")
+        field.localUndo.endUndoGrouping()
+        field.localUndo.undo()
+        window.contentView?.addSubview(field)
+        #expect(window.makeFirstResponder(field))
+        #expect(window.validateUserInterfaceItem(item) && item.title == "Redo Typing")
+        window.redo(nil)
+        #expect(fieldRestored)
+    }
+
     /// Adjust on a flipped or turned clip (design.md §6.8, §6.9): the viewer's box maps through the clip's flip and quarter
     /// turns, so it sits where the render draws the blur, and a drag maps back to the rect as filmed, which is what is
     /// stored. Dragging the box by a distance moves the drawn box by exactly that distance.

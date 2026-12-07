@@ -1429,10 +1429,6 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
         return menu
     }
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(redo(_:)), model?.agentChat.canRedoEffectUndo == true {
-            (item as? NSMenuItem)?.title = "Redo Effects"
-            return true
-        }
         if [#selector(toggleVoiceLab), #selector(deleteVoiceLab), #selector(chooseVoiceLab(_:))].contains(item.action) {
             return model?.app.voiceLabRewriteEnabled == true && voiceLabSegment != nil && model?.capabilities.edit == true && model?.capabilities.exporting == false && model?.capabilities.aiBusy == false
         }
@@ -1458,10 +1454,6 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
             return model?.capabilities.edit == true && model?.selectedIDs.isEmpty == false
         }
         return super.validateUserInterfaceItem(item)
-    }
-    @objc func redo(_ sender: Any?) {
-        if model?.agentChat.canRedoEffectUndo == true { model?.agentChat.redoEffectUndo() }
-        else { undoManager?.redo() }
     }
     @objc private func retryTranscriptionSpot(_ item: NSMenuItem) {
         if let id = item.representedObject as? String { model?.transcription.retrySpots(ids: [id]) }

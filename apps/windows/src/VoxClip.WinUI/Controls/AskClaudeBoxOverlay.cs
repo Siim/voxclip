@@ -141,7 +141,7 @@ public sealed class AskClaudeBoxOverlay : UserControl
         }
         var stage = Stage();
         var rect = resizing is { } corner ? AskClaudeRectGeometry.Resized(baseRect, corner, offsetX, offsetY, model.Project, stage.Width, stage.Height) : baseRect;
-        if (AskClaudeRectGeometry.Frame(rect, model.Project, stage.Width, stage.Height) is not { } frame)
+        if (AskClaudeRectGeometry.Frame(rect, model.Project, stage.Width, stage.Height, clipToStage: resizing is null) is not { } frame)
         {
             boxHost.Visibility = Visibility.Collapsed;
             foreach (var item in handles) item.Handle.Visibility = Visibility.Collapsed;

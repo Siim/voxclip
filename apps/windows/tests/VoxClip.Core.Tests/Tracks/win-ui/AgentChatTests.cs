@@ -2004,10 +2004,38 @@ public sealed class AgentChatTests
         Assert.True(undoneRow.CanRedoEffectUndo);
         Assert.False(undoneRow.SameCard(undoneRow with { CanRedoEffectUndo = false }));
 
+        // Switching clip tabs must keep CanRedoEffectUndo alive and preserve the active tab on Redo.
+        var clipId = editor.Project.Edits.Clips[0].Id;
+        var switchedScope = editor.Project.Edits.ActiveClipId == clipId ? null : clipId;
+        Assert.True(editor.SetScope(switchedScope));
+        Assert.True(chat.CanRedoEffectUndo);
+        Assert.True(chat.CanRedoEffectUndoFor(undoneRow.Turn.Id));
+
         chat.RedoEffectUndo();
+        Assert.Equal(switchedScope, editor.Project.Edits.ActiveClipId);
         Assert.Single(editor.Project.ClipEffects);
         Assert.Null(chat.AdjustingEffectCard);
         Assert.False(Assert.Single(chat.Turns).CanRedoEffectUndo);
+
+        // Moving an adjusted blur on a flipped clip while on Full Take must use the effect's own ClipId orientation.
+        var (blurEditor, blurChat) = await OpenEffectChatAsync([
+            EffectProposal("blur", "rect", new JsonObject { ["x"] = 0.2, ["y"] = 0.2, ["width"] = 0.2, ["height"] = 0.2 })]);
+        var blurClipId = blurEditor.Project.Edits.Clips[0].Id;
+        var flipped = VoxClip.Core.Domain.Clips.ClipControlsProject.Setting(
+            VoxClip.Core.Domain.Clips.ClipControlsProject.Controls(blurClipId, blurEditor.Project)! with { FlipHorizontal = true }, blurEditor.Project);
+        Assert.True(blurEditor.ReplaceProject(flipped, "Flip clip"));
+        blurChat.Refresh();
+        var blurCard = Assert.Single(Assert.Single(blurChat.Turns).EffectCards);
+        blurChat.BeginEffectAdjustment(blurCard);
+        Assert.True(blurEditor.SetScope(null));
+        Assert.True(blurChat.MoveEffectBox(0.05, 0));
+        var movedBlur = VoxClip.Core.Domain.Effects.ClipEffect.Parse(Assert.Single(blurEditor.Project.ClipEffects));
+        Assert.Equal(0.15, movedBlur.Rect!.Value.X, 4);
+        // Active corner resize stays non-null even when dragged past a cropped portrait stage.
+        var portrait = blurEditor.Project with { Export = blurEditor.Project.Export with { Aspect = VoxClip.Core.Domain.Shared.ExportAspect.Portrait } };
+        var offCrop = new VoxClip.Core.Domain.Effects.ClipEffectRect(0.01, 0.2, 0.05, 0.1);
+        Assert.Null(AskClaudeRectGeometry.Frame(offCrop, portrait, 180, 320, clipToStage: true));
+        Assert.NotNull(AskClaudeRectGeometry.Frame(offCrop, portrait, 180, 320, clipToStage: false));
 
         // KeepEffect must reject already-kept cards with NotPending (matching macOS Core).
         var liveTitle = Assert.Single(chat.Turns).EffectCards.Single(card => card.Effect is not null);

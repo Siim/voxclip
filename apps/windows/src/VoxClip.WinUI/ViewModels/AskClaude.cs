@@ -28,8 +28,8 @@ public static class AskClaudeRectGeometry
         return (stageWidth * width / cropWidth, stageHeight * height / cropHeight);
     }
 
-    /// <summary>The box on a stage of <paramref name="stageWidth"/> × <paramref name="stageHeight"/>, top-left origin; null outside it.</summary>
-    public static (double X, double Y, double Width, double Height)? Frame(ClipEffectRect filmed, Project project, double stageWidth, double stageHeight)
+    /// <summary>The box on a stage of <paramref name="stageWidth"/> × <paramref name="stageHeight"/>, top-left origin; null outside it when <paramref name="clipToStage"/> is true.</summary>
+    public static (double X, double Y, double Width, double Height)? Frame(ClipEffectRect filmed, Project project, double stageWidth, double stageHeight, bool clipToStage = true)
     {
         if (stageWidth <= 0 || stageHeight <= 0) return null;
         var rect = Controls(project).MapRect(filmed);
@@ -38,7 +38,7 @@ public static class AskClaudeRectGeometry
         var y = stageHeight / 2 + (rect.Y - 0.5) * scale.Height;
         var width = rect.Width * scale.Width;
         var height = rect.Height * scale.Height;
-        return x < stageWidth && y < stageHeight && x + width > 0 && y + height > 0 ? (x, y, width, height) : null;
+        return !clipToStage || (x < stageWidth && y < stageHeight && x + width > 0 && y + height > 0) ? (x, y, width, height) : null;
     }
 
     /// <summary>The rect as filmed after its box is dragged by (<paramref name="dx"/>, <paramref name="dy"/>) stage points, kept inside the frame.</summary>
@@ -56,9 +56,13 @@ public static class AskClaudeRectGeometry
     public enum RectCorner { TopLeft, TopRight, BottomLeft, BottomRight }
 
     /// <summary>The rect as filmed after moving by (<paramref name="horizontal"/>, <paramref name="vertical"/>) in the shown picture orientation.</summary>
-    public static ClipEffectRect Moved(ClipEffectRect filmed, double horizontal, double vertical, Project project)
+    public static ClipEffectRect Moved(ClipEffectRect filmed, double horizontal, double vertical, Project project) =>
+        Moved(filmed, horizontal, vertical, project, project.Edits.ActiveClipId);
+
+    /// <summary>The rect as filmed after moving by (<paramref name="horizontal"/>, <paramref name="vertical"/>) in <paramref name="clipId"/>'s picture orientation.</summary>
+    public static ClipEffectRect Moved(ClipEffectRect filmed, double horizontal, double vertical, Project project, string? clipId)
     {
-        var controls = Controls(project);
+        var controls = ClipControlsRendering.Controls(project, clipId);
         var shown = controls.MapRect(filmed);
         shown = AskClaudeValidator.Clamped(shown with { X = shown.X + horizontal, Y = shown.Y + vertical });
         return AskClaudeValidator.Clamped(controls.UnmapRect(shown));
