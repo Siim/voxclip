@@ -575,6 +575,14 @@ public sealed partial class TimelineView
         ? selected ? selectedItems.Append(id) : selectedItems.Where(item => item != id)
         : selected ? [id] : []);
 
+    internal bool FocusMotionCue(string cueId)
+    {
+        var id = new TimelineItemId(TimelineItemType.Motion, cueId);
+        SelectItem(id, true, false);
+        itemStartField?.Focus(FocusState.Programmatic);
+        return selectedItems.Contains(id);
+    }
+
     private void OpenItem(TimelineItem item)
     {
         switch (TimelineItemEditing.OpenTarget(item.Id.Type))

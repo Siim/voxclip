@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CommunityToolkit.Mvvm.ComponentModel;
+using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
@@ -20,7 +21,8 @@ internal sealed record AgentChatOfferRow(AgentOffer Offer, string Label, string?
 internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collapsed, IReadOnlyList<AgentStep> VisibleSteps,
     IReadOnlyList<AgentStep> FoldedSteps, string? FoldedStepsLabel, string? FoldedStepsSpokenLabel, IReadOnlyList<AgentChatOfferRow> Offers,
     string? EditReason, string? PlaybackReason, bool ShowBulkActions, IReadOnlyList<AgentChatViewModel.ReviewUndo> UndoActions,
-    IReadOnlyList<string?> HandUndoReasons, IReadOnlyList<AgentChatClipCard> ClipCards, IReadOnlyList<AgentEffectCard> EffectCards)
+    IReadOnlyList<string?> HandUndoReasons, IReadOnlyList<AgentChatClipCard> ClipCards, IReadOnlyList<AgentEffectCard> EffectCards,
+    string? AdjustingEffectPath, IReadOnlyList<AskClaudeDetection> AdjustingEffectFaces)
 {
     internal bool SameCard(AgentChatTurnRow other) => Turn == other.Turn && Number == other.Number && Collapsed == other.Collapsed &&
         FoldedStepsLabel == other.FoldedStepsLabel && FoldedStepsSpokenLabel == other.FoldedStepsSpokenLabel &&
@@ -29,7 +31,8 @@ internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collaps
         ShowBulkActions == other.ShowBulkActions && HandUndoReasons.SequenceEqual(other.HandUndoReasons) && UndoActions.Count == other.UndoActions.Count &&
         UndoActions.Zip(other.UndoActions).All(pair => pair.First.Matches(pair.Second)) &&
         ClipCards.Count == other.ClipCards.Count && ClipCards.Zip(other.ClipCards).All(pair => pair.First.Matches(pair.Second)) &&
-        EffectCards.SequenceEqual(other.EffectCards);
+        EffectCards.SequenceEqual(other.EffectCards) && AdjustingEffectPath == other.AdjustingEffectPath &&
+        AdjustingEffectFaces.SequenceEqual(other.AdjustingEffectFaces);
 
     internal string Title => $"Turn {Number} · {(Turn.Summary.Length == 0 ? "Working…" : Turn.Summary)}";
     internal string? TurnPlaybackReason => AgentChatViewModel.FirstAppliedChange(Turn) is null ? "No applied changes remain." : PlaybackReason;
@@ -274,7 +277,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             [UndoAction(turn.Id), .. turn.Changes.Select(change => change.State == AgentChangeState.Undone ? new ReviewUndo("Redo", edit) : UndoAction(turn.Id, change.Id))];
         var handUndo = sameProjectRow is not null && sameProjectRow.EditReason == edit ? sameProjectRow.HandUndoReasons :
             turn.Events.Select((item, eventIndex) => item.Kind == AgentEventKind.Hand ? HandUndoReason(turn.Id, eventIndex, item) : null).ToArray();
-        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards, effectCards);
+        var adjusting = AdjustingEffectCard;
+        var adjustingPath = adjusting?.TurnId == turn.Id ? adjusting.Path : null;
+        IReadOnlyList<AskClaudeDetection> adjustingFaces = adjustingPath is not null ? EffectFaces : [];
+        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards, effectCards, adjustingPath, adjustingFaces);
     }
 
     private AgentChatOfferRow PresentOffer(AgentOffer offer)

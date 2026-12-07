@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Collections.ObjectModel;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -7,7 +8,10 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Autopilot;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Services.LLM;
 
 namespace VoxClip.App.Controls;
@@ -281,9 +285,21 @@ public sealed partial class AgentChatView : UserControl
         if (row.EffectCards.Count > 1)
         {
             var reason = row.EditReason ?? (row.EffectCards.Any(card => card.ActionReason is null) ? null : "No effects from this turn can be undone.");
-            body.Children.Add(ActionButton("Undo all effects", reason, () => model.UndoAllEffects(turn.Id)));
+            var batch = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            batch.Children.Add(ActionButton("Undo all", reason, () => model.UndoAllEffects(turn.Id), "Undo all effects", $"Chat.{turn.Id}.effects-undo-all"));
+            if (model.CanRedoEffectUndo)
+                batch.Children.Add(ActionButton("Edit › Redo", null, model.RedoEffectUndo, "Redo undone effects", $"Chat.{turn.Id}.effects-redo"));
+            body.Children.Add(batch);
         }
-        foreach (var effect in row.EffectCards) body.Children.Add(EffectCard(effect));
+        foreach (var effect in row.EffectCards) body.Children.Add(EffectCard(effect, row));
+        if (row.EffectCards.Count > 0)
+        {
+            var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            footer.Children.Add(ActionButton("Ask again", null, () => model.AskAgainForTurn(turn.Id), "Ask again", $"Chat.{turn.Id}.effects-again"));
+            if (row.AdjustingEffectPath is not null)
+                footer.Children.Add(ActionButton("Done", null, model.EndEffectAdjustment, "Done adjusting effect", $"Chat.{turn.Id}.effects-done"));
+            body.Children.Add(footer);
+        }
         if (turn.Changes.Count > 0 || turn.IsPending || turn.Check is not null || row.Offers.Count > 0) body.Children.Add(TurnCard(row));
         foreach (var (index, item) in turn.Events.Index())
         {
@@ -404,21 +420,224 @@ public sealed partial class AgentChatView : UserControl
         return button;
     }
 
-    private Border EffectCard(AgentEffectCard effect)
+    private Border EffectCard(AgentEffectCard card, AgentChatTurnRow row)
     {
-        var card = Ui.Stack(4);
-        card.Children.Add(Line(effect.Title, strong: true));
-        card.Children.Add(Line($"{TimeSpan.FromSeconds(effect.Start):m\\:ss}–{TimeSpan.FromSeconds(effect.End):m\\:ss} · {effect.State}", small: true));
-        var reason = model.EffectEditReason(effect);
+        var panel = Ui.Stack(5);
+        var isAdjusting = row.AdjustingEffectPath == card.Path && card.ActionReason is null;
+        var range = $"{EffectTime(card.Start)}–{EffectTime(card.End)}";
+        panel.Children.Add(Line($"{card.Title} · {card.State}", strong: true));
+        panel.Children.Add(Line(range, small: true));
+        panel.Children.Add(Line(EffectDetail(card, range), small: true));
+        if (card.Effect is { Kind: "blur" or "pixelate" } tracked)
+        {
+            var chosen = isAdjusting && tracked.Rect is { } rect && (tracked.Tracking == "face" || tracked.Track.Count == 0)
+                ? row.AdjustingEffectFaces.FirstOrDefault(face => face.Rect == rect) : null;
+            var targetLabel = chosen is not null
+                ? "the " + FaceName(row.AdjustingEffectFaces, chosen).ToLowerInvariant()
+                : tracked.Tracking == "face" ? "a face" : "a box";
+            var prefix = tracked.Track.Count == 0 ? $"Claude chose {targetLabel} ·" : $"Target: {targetLabel} ·";
+            var choiceRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            choiceRow.Children.Add(Line(prefix, small: true));
+            var changeReason = model.EffectAdjustmentReason(card);
+            var change = new HyperlinkButton { Content = "Change Claude’s choice", Padding = new(0), FontSize = 12, IsEnabled = changeReason is null };
+            change.Click += (_, _) => model.BeginEffectAdjustment(card);
+            AutomationProperties.SetHelpText(change, changeReason ?? "Choose a detected face or a free box.");
+            choiceRow.Children.Add(change);
+            panel.Children.Add(choiceRow);
+        }
+        var reason = model.EffectEditReason(card);
+        var adjustReason = model.EffectAdjustmentReason(card);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        string IdFor(string action) => $"AgentEffect-{effect.TurnId}-{effect.Path}-{action}";
-        actions.Children.Add(ActionButton("▶ Play", model.EffectPlayReason(effect), () => model.PlayEffect(effect), $"Play {effect.Title}", IdFor("play")));
-        actions.Children.Add(ActionButton("Keep", reason ?? (effect.State == AgentEffectCardState.Kept ? "This effect is already kept." : null),
-            () => model.KeepEffect(effect), actionId: IdFor("keep")));
-        actions.Children.Add(ActionButton("Undo", reason, () => model.UndoEffect(effect), actionId: IdFor("undo")));
-        card.Children.Add(actions);
-        if (effect.ActionReason is { } unavailable) card.Children.Add(Line(unavailable, small: true));
-        return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
+        string IdFor(string action) => $"AgentEffect-{card.TurnId}-{card.Path}-{action}";
+        actions.Children.Add(ActionButton("▶ Play", model.EffectPlayReason(card), () => model.PlayEffect(card), $"Play {card.Title}", IdFor("play")));
+        actions.Children.Add(ActionButton("Keep", reason ?? (card.State == AgentEffectCardState.Kept ? "This effect is already kept." : null),
+            () => model.KeepEffect(card), actionId: IdFor("keep")));
+        actions.Children.Add(ActionButton("Undo", reason, () => model.UndoEffect(card), actionId: IdFor("undo")));
+        actions.Children.Add(ActionButton(isAdjusting ? "Done" : "Adjust", adjustReason, () =>
+        {
+            if (isAdjusting) model.EndEffectAdjustment();
+            else model.BeginEffectAdjustment(card);
+        }, isAdjusting ? $"Done adjusting {card.Title}" : $"Adjust {card.Title}", IdFor("adjust")));
+        panel.Children.Add(actions);
+        if (isAdjusting) panel.Children.Add(EffectAdjuster(card, row.AdjustingEffectFaces));
+        else if (card.Motion is not null) panel.Children.Add(MotionHandoffLink(card));
+        if (card.ActionReason is { } unavailable) panel.Children.Add(Line(unavailable, small: true));
+        return new Border { Child = panel, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
+    }
+
+    private FrameworkElement EffectAdjuster(AgentEffectCard card, IReadOnlyList<AskClaudeDetection> faces)
+    {
+        var box = Ui.Stack(6);
+        if (card.Motion is not null)
+        {
+            box.Children.Add(Line("Zoom timing is edited on the timeline.", small: true));
+            box.Children.Add(MotionHandoffLink(card));
+            return new Border { Child = box, Padding = new(8), CornerRadius = new(6), Background = Ui.ThemeBrush(this, "VcBgElevatedBrush") };
+        }
+        if (card.Effect is not { } effect) return box;
+        if (effect.Kind is "blur" or "pixelate")
+        {
+            var labels = new List<string> { "Free box" };
+            var ids = new List<string?> { null };
+            foreach (var face in faces) { labels.Add(FaceName(faces, face)); ids.Add(face.Label); }
+            var selected = effect.Rect is { } rect && (effect.Tracking == "face" || effect.Track.Count == 0)
+                ? faces.Index().FirstOrDefault(item => item.Item.Rect == rect).Index + (faces.Any(face => face.Rect == rect) ? 1 : 0) : 0;
+            var target = Ui.Choice("Target", labels, selected);
+            target.SelectionChanged += (_, _) =>
+            {
+                if (target.SelectedIndex >= 0 && target.SelectedIndex < ids.Count && target.SelectedIndex != selected)
+                    _ = model.ChooseEffectTargetAsync(ids[target.SelectedIndex]);
+            };
+            box.Children.Add(target);
+        }
+        box.Children.Add(EffectNudge("Start", effect.Start, steps => model.NudgeEffectBoundary(true, steps)));
+        if (effect.Kind != "sound")
+            box.Children.Add(EffectNudge("End", effect.End, steps => model.NudgeEffectBoundary(false, steps)));
+        if (effect.Kind is "title" or "lowerThird")
+        {
+            var current = effect.Text ?? "";
+            var textRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var input = new TextBox { Text = current, MaxLength = ClipHookTitle.MaximumTitleScalars, MinWidth = 140 };
+            AutomationProperties.SetName(input, "Overlay text");
+            var apply = Ui.Button("Apply", () => model.ApplyEffectText(input.Text));
+            apply.IsEnabled = false;
+            void RefreshApply()
+            {
+                var trimmed = AskClaudeValidator.Scalars(input.Text.Trim(), ClipHookTitle.MaximumTitleScalars);
+                apply.IsEnabled = trimmed.Length > 0 && trimmed != current;
+            }
+            input.TextChanged += (_, _) => RefreshApply();
+            input.KeyDown += (_, args) =>
+            {
+                if (args.Key != Windows.System.VirtualKey.Enter) return;
+                args.Handled = true;
+                model.ApplyEffectText(input.Text);
+            };
+            textRow.Children.Add(input);
+            textRow.Children.Add(apply);
+            box.Children.Add(textRow);
+        }
+        if (effect.UsesPosition)
+        {
+            var options = AgentChatViewModel.EffectPositions(effect.Kind);
+            var current = Math.Max(0, Array.IndexOf(options, effect.Position));
+            var choice = Ui.Choice("Position", options.Select(AgentChatViewModel.EffectPositionName), current);
+            choice.SelectionChanged += (_, _) =>
+            {
+                if (choice.SelectedIndex >= 0 && options[choice.SelectedIndex] != effect.Position)
+                    model.SetEffectPlacement(options[choice.SelectedIndex]);
+            };
+            box.Children.Add(choice);
+        }
+        if (effect.Kind == "sticker")
+        {
+            var scale = effect.Scale ?? 1;
+            var size = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            size.Children.Add(Line($"Size {Math.Round(scale * 100)}%", small: true));
+            size.Children.Add(ActionButton("−", null, () => model.SetEffectEmojiSize(scale - 0.25), "Smaller emoji"));
+            size.Children.Add(ActionButton("+", null, () => model.SetEffectEmojiSize(scale + 0.25), "Bigger emoji"));
+            box.Children.Add(size);
+        }
+        if (effect.UsesRect)
+        {
+            var nudges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+            nudges.Children.Add(Line("Box", small: true));
+            nudges.Children.Add(ActionButton("←", null, () => model.MoveEffectBox(-0.02, 0), "Move the box left"));
+            nudges.Children.Add(ActionButton("→", null, () => model.MoveEffectBox(0.02, 0), "Move the box right"));
+            nudges.Children.Add(ActionButton("↑", null, () => model.MoveEffectBox(0, -0.02), "Move the box up"));
+            nudges.Children.Add(ActionButton("↓", null, () => model.MoveEffectBox(0, 0.02), "Move the box down"));
+            nudges.Children.Add(ActionButton("−", null, () => model.MoveEffectBox(0, 0, 0.9), "Make the box smaller"));
+            nudges.Children.Add(ActionButton("+", null, () => model.MoveEffectBox(0, 0, 1.1), "Make the box bigger"));
+            box.Children.Add(nudges);
+            box.Children.Add(Line("Drag the box to move it, or drag a corner to resize.", small: true));
+        }
+        if (effect.Kind is "blur" or "pixelate")
+        {
+            string[] modes = ["none", "face", "saliency"];
+            var follow = Ui.Choice("Follow", ["Hold still", "A face", "The moving subject"], Math.Max(0, Array.IndexOf(modes, effect.Tracking)));
+            follow.SelectionChanged += (_, _) =>
+            {
+                if (follow.SelectedIndex >= 0 && modes[follow.SelectedIndex] != effect.Tracking)
+                    _ = model.SetEffectTrackingAsync(modes[follow.SelectedIndex]);
+            };
+            box.Children.Add(follow);
+            if (EditorViewModel.AskClaudeFollowNote(effect) is { } note) box.Children.Add(Line(note, small: true));
+        }
+        if (effect.Kind == "sound" && effect.Sound is { } sound)
+        {
+            var ids = new List<string>();
+            var names = new List<string>();
+            if (string.IsNullOrEmpty(sound.Id)) { ids.Add(""); names.Add(sound.Title ?? "Sound"); }
+            foreach (var id in new[] { "whoosh", "pop", "ding" }) { ids.Add(id); names.Add(char.ToUpperInvariant(id[0]) + id[1..]); }
+            var current = Math.Max(0, ids.IndexOf(sound.Id ?? ""));
+            var picker = Ui.Choice("Sound", names, current);
+            picker.SelectionChanged += (_, _) =>
+            {
+                if (picker.SelectedIndex >= 0 && ids[picker.SelectedIndex] is { Length: > 0 } picked && picked != sound.Id)
+                    model.ChooseBundledEffectSound(picked);
+            };
+            box.Children.Add(picker);
+            box.Children.Add(Line("The end follows the sound’s duration.", small: true));
+        }
+        AutomationProperties.SetName(box, "Adjust " + card.Title);
+        return new Border { Child = box, Padding = new(8), CornerRadius = new(6), Background = Ui.ThemeBrush(this, "VcBgElevatedBrush") };
+    }
+
+    private HyperlinkButton MotionHandoffLink(AgentEffectCard card)
+    {
+        var reason = model.EffectAdjustmentReason(card);
+        var link = new HyperlinkButton { Content = "Edit the zoom in Motion ↗", Padding = new(0), FontSize = 12, IsEnabled = reason is null };
+        link.Click += (_, _) => model.EditEffectZoom(card);
+        AutomationProperties.SetHelpText(link, reason ?? "Select this zoom cue on the timeline.");
+        return link;
+    }
+
+    private static StackPanel EffectNudge(string title, double value, Action<int> step)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        row.Children.Add(new TextBlock { Text = title, Width = 44, VerticalAlignment = VerticalAlignment.Center });
+        row.Children.Add(new TextBlock { Text = value.ToString("0.00", CultureInfo.InvariantCulture) + " s", Width = 60, VerticalAlignment = VerticalAlignment.Center });
+        row.Children.Add(ActionButton("−", null, () => step(-1), $"{title} earlier by a tenth of a second"));
+        row.Children.Add(ActionButton("+", null, () => step(1), $"{title} later by a tenth of a second"));
+        return row;
+    }
+
+    private static string FaceName(IReadOnlyList<AskClaudeDetection> faces, AskClaudeDetection face)
+    {
+        var index = faces.Index().FirstOrDefault(item => item.Item == face).Index;
+        return faces.Count switch
+        {
+            1 => "Face",
+            2 => index == 0 ? "Left face" : "Right face",
+            _ => $"Face {index + 1}"
+        };
+    }
+
+    private static string EffectTime(double seconds)
+    {
+        var clamped = Math.Max(0, double.IsFinite(seconds) ? seconds : 0);
+        return FormattableString.Invariant($"{(int)clamped / 60}:{clamped % 60:00.0}");
+    }
+
+    private static string EffectDetail(AgentEffectCard card, string range)
+    {
+        if (card.State == AgentEffectCardState.Undone) return "Removed from this turn. Use Edit › Redo to bring it back.";
+        if (card.ActionReason is { } reason) return reason;
+        if (card.Effect is { } effect)
+        {
+            if (effect.Kind is "blur" or "pixelate")
+                return effect.Tracking switch
+                {
+                    "face" => $"Tracks the face across {range}",
+                    "saliency" => $"Tracks the moving subject across {range}",
+                    _ => $"Holds the box still across {range}"
+                };
+            if (effect.Text is { } text && effect.Position is { } pos)
+                return $"{text} · {AgentChatViewModel.EffectPositionName(pos)}";
+            if (effect.Sound is { } sound)
+                return $"{sound.Title} · {(sound.Source == "bundled" ? "Bundled sound" : "Sound")}";
+        }
+        return card.Motion is null ? "Overlays the selected range" : "Pushes in on the selected range";
     }
 
     private Border ClipCard(AgentChatClipCard clip, string turnId)

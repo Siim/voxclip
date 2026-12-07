@@ -101,6 +101,14 @@ public sealed partial class EditorPage
         });
     }
 
+    private async Task RevealChatEffectAsync(AgentEffectCard card)
+    {
+        if (media is null || AgentEffectCard.Actionable(ViewModel.Project, card) is not { } live) return;
+        SetViewerVisible(true);
+        if (ViewModel.State?.ActiveClipId != live.ClipId) SelectScope(live.ClipId);
+        await SeekSourceAsync(live.Start);
+    }
+
     private async Task RevealProposalAsync(AgentProposalChange entry, bool play)
     {
         var request = ++reviewRequest;

@@ -2,6 +2,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.ContextDemo;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Core.Domain.Editing;
@@ -28,7 +29,30 @@ public static class AgentTurns
         {
             Events = [.. turn.Events, new(AgentEventKind.Keep, EffectKeepName(live.Path), live.Title, at ?? DateTimeOffset.UtcNow)]
         });
-        return project with { AgentThread = history with { Turns = turns } };
+        return Finish(project, history with { Turns = turns });
+    }
+
+    public static Project UpdateEffect(Project project, JsonElement effect, AgentEffectCard card)
+    {
+        var live = AgentEffectCard.Actionable(project, card) ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
+        if (live.Effect is null || !effect.TryGetProperty("id", out var idProp) || idProp.GetString() != live.Effect.Id ||
+            !ClipEffects.IsValidEntry(effect, project.Id))
+            throw new AgentTurnException(AgentTurnError.UnknownChange);
+        var history = Thread(project);
+        var turns = history.Turns.ToArray();
+        var turnIndex = Index(history, live.TurnId);
+        var turn = turns[turnIndex];
+        var changes = turn.Changes.ToArray();
+        var changeIndex = Array.FindIndex(changes, change => change.Id == live.ChangeId && change.State == AgentChangeState.Applied);
+        if (changeIndex < 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
+        var patches = changes[changeIndex].Patch.ToArray();
+        var patchIndex = Array.FindIndex(patches, patch => patch.Path == live.Path && patch.BeforeMissing == true);
+        if (patchIndex < 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
+        var next = ClipEffects.Adding([effect], project);
+        patches[patchIndex] = patches[patchIndex] with { After = effect.Clone() };
+        changes[changeIndex] = changes[changeIndex] with { Patch = patches };
+        turns[turnIndex] = turn with { Changes = changes };
+        return Finish(next, history with { Turns = turns });
     }
 
     public static Project UndoEffects(Project project, IReadOnlyList<AgentEffectCard> cards)

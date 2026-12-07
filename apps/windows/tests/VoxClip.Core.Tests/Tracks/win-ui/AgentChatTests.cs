@@ -1838,6 +1838,119 @@ public sealed class AgentChatTests
         Assert.Equal(0.12, sound.End - sound.Start, 6);
     }
 
+    [Fact]
+    public async Task BlurCardAdjustsFaceFreeBoxAndTimingOneStepAtATime()
+    {
+        var (editor, chat) = await OpenEffectChatAsync([
+            EffectProposal("blur", "rect", new JsonObject { ["x"] = 0.1, ["y"] = 0.2, ["width"] = 0.25, ["height"] = 0.3 })]);
+        var card = Assert.Single(Assert.Single(chat.Turns).EffectCards);
+        var left = card.Effect!.Rect!.Value;
+        var right = new VoxClip.Core.Domain.Effects.ClipEffectRect(0.6, 0.15, 0.2, 0.3);
+        chat.BeginEffectAdjustment(card, [
+            new VoxClip.Core.Domain.Autopilot.AskClaudeDetection("D2", VoxClip.Core.Domain.Autopilot.AskClaudeDetectionKind.Face, card.Start, card.End, right),
+            new VoxClip.Core.Domain.Autopilot.AskClaudeDetection("D1", VoxClip.Core.Domain.Autopilot.AskClaudeDetectionKind.Face, card.Start, card.End, left)]);
+        Assert.Equal(["D1", "D2"], chat.EffectFaces.Select(face => face.Label).ToArray());
+        Assert.Equal(card.Path, chat.AdjustingEffectCard?.Path);
+
+        async Task CheckAsync(Func<Task> edit, Func<VoxClip.Core.Domain.Effects.ClipEffect, bool> matches)
+        {
+            var before = editor.Project.ClipEffects.Single().GetRawText();
+            await edit();
+            var live = VoxClip.Core.Domain.Effects.ClipEffect.Parse(editor.Project.ClipEffects.Single());
+            Assert.True(matches(live));
+            Assert.Equal(AgentEffectCardState.Preview, chat.AdjustingEffectCard?.State);
+            editor.Undo();
+            Assert.Equal(before, editor.Project.ClipEffects.Single().GetRawText());
+            editor.Redo();
+            Assert.True(matches(VoxClip.Core.Domain.Effects.ClipEffect.Parse(editor.Project.ClipEffects.Single())));
+        }
+
+        await CheckAsync(() => chat.ChooseEffectTargetAsync("D2"), effect => effect.Rect == right && effect.Tracking == "face");
+        await CheckAsync(() => chat.ChooseEffectTargetAsync(null), effect => effect.Rect == right && effect.Tracking == "none");
+        await CheckAsync(() => { chat.MoveEffectBox(-0.02, 0); return Task.CompletedTask; }, effect => Math.Abs((effect.Rect?.X ?? 0) - 0.58) < 0.0001);
+        var beforeResize = chat.AdjustingEffectCard!.Effect!.Rect!.Value;
+        await CheckAsync(() =>
+        {
+            var resized = AskClaudeRectGeometry.Resized(beforeResize, AskClaudeRectGeometry.RectCorner.BottomRight, 100, 50, editor.Project, 1000, 562.5);
+            chat.SetEffectBox(resized, "Resize effect box");
+            return Task.CompletedTask;
+        }, effect => effect.Rect is { } next && next.X == beforeResize.X && next.Y == beforeResize.Y &&
+            next.Width > beforeResize.Width && next.Height > beforeResize.Height);
+        await CheckAsync(() => { chat.NudgeEffectBoundary(true, -1); return Task.CompletedTask; }, effect => Math.Abs(effect.Start - (card.Start - 0.1)) < 0.0001);
+        await CheckAsync(() => { chat.NudgeEffectBoundary(false, 1); return Task.CompletedTask; }, effect => Math.Abs(effect.End - (card.End + 0.1)) < 0.0001);
+
+        // External edit outside chat must immediately lock adjustment and refuse Core UpdateEffect.
+        var externallyEdited = JsonNode.Parse(editor.Project.ClipEffects.Single().GetRawText())!.AsObject();
+        externallyEdited["tracking"] = "saliency";
+        var externalWire = JsonSerializer.SerializeToElement(externallyEdited);
+        Assert.True(editor.ReplaceProject(editor.Project with { ClipEffects = [externalWire] }, "Edit blur by hand"));
+        chat.Refresh();
+        Assert.Null(chat.AdjustingEffectCard);
+        var stale = Assert.Single(Assert.Single(chat.Turns).EffectCards);
+        Assert.Equal(AgentEffectCardState.Changed, stale.State);
+        Assert.NotNull(chat.EffectAdjustmentReason(stale));
+        Assert.False(chat.MoveEffectBox(0.02, 0));
+        Assert.Throws<AgentTurnException>(() => AgentTurns.UpdateEffect(editor.Project, externalWire, stale));
+
+        // Undo the hand edit: card is live again and Undo removes only this effect.
+        editor.Undo();
+        chat.Refresh();
+        chat.UndoEffect(Assert.Single(Assert.Single(chat.Turns).EffectCards));
+        Assert.Empty(editor.Project.ClipEffects);
+    }
+
+    [Fact]
+    public async Task OverlayCardAppliesTextAndPlacementAndZoomCardOpensMotion()
+    {
+        var (editor, chat) = await OpenEffectChatAsync([
+            EffectProposal("motionTitle", "text", "Copper lantern"), EffectProposal("zoom", "scale", 1.2)]);
+        var cards = Assert.Single(chat.Turns).EffectCards;
+        var overlay = cards.Single(card => card.Effect is not null);
+        var zoom = cards.Single(card => card.Motion is not null);
+        chat.BeginEffectAdjustment(overlay);
+        Assert.True(chat.ApplyEffectText("Glass lantern"));
+        Assert.True(chat.SetEffectPlacement("bottom"));
+        var adjusted = Assert.Single(chat.Turns).EffectCards.Single(card => card.Path == overlay.Path);
+        Assert.Equal("Glass lantern", adjusted.Effect?.Text);
+        Assert.Equal("bottom", adjusted.Effect?.Position);
+        Assert.Equal(AgentEffectCardState.Preview, adjusted.State);
+
+        AgentEffectCard? openedZoom = null;
+        chat.EffectZoomEditRequested += card => openedZoom = card;
+        Assert.True(chat.EditEffectZoom(zoom));
+        Assert.Equal(zoom.Motion?.Id, openedZoom?.Motion?.Id);
+        Assert.Equal(zoom.Motion?.ClipID, editor.State?.ActiveClipId);
+        Assert.Null(chat.AdjustingEffectCard);
+
+        // Externally removed zoom cue must show Removed and refuse Motion handoff.
+        openedZoom = null;
+        Assert.True(editor.ReplaceProject(editor.Project with { MotionCues = [] }, "Remove zoom by hand"));
+        chat.Refresh();
+        var staleZoom = Assert.Single(chat.Turns).EffectCards.Single(card => card.Path == zoom.Path);
+        Assert.Equal(AgentEffectCardState.Removed, staleZoom.State);
+        Assert.False(chat.EditEffectZoom(staleZoom));
+        Assert.Null(openedZoom);
+    }
+
+    [Fact]
+    public async Task EmojiAndSoundCardsApplyTheirInlineChoices()
+    {
+        var (editor, chat) = await OpenEffectChatAsync([
+            EffectProposal("emojiPop", "text", "⭐"), EffectProposal("soundEffect", "query", "pop")]);
+        var cards = Assert.Single(chat.Turns).EffectCards;
+        var emoji = cards.Single(card => card.Title == "Emoji");
+        var sound = cards.Single(card => card.Title == "Sound effect");
+        chat.BeginEffectAdjustment(emoji);
+        Assert.True(chat.SetEffectEmojiSize(1.25));
+        Assert.Equal(1.25, chat.AdjustingEffectCard?.Effect?.Scale);
+        chat.BeginEffectAdjustment(sound);
+        Assert.True(chat.ChooseBundledEffectSound("ding"));
+        var updated = chat.AdjustingEffectCard!.Effect!;
+        Assert.Equal("ding", updated.Sound?.Id);
+        Assert.Equal(0.8, updated.End - updated.Start, 4);
+        Assert.False(chat.NudgeEffectBoundary(false, 1));
+    }
+
     private static JsonObject EffectProposal(string kind, string field, JsonNode value) => new()
     {
         ["kind"] = kind, ["startWord"] = 10, ["endWord"] = 11, ["reason"] = "Highlight the lantern.", [field] = value

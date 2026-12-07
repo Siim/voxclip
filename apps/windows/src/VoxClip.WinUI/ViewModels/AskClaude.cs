@@ -174,6 +174,38 @@ public static class AskClaudeRectGeometry
         return AskClaudeValidator.Clamped(controls.UnmapRect(shown));
     }
 
+    /// <summary>Corner handles for viewer box resizing.</summary>
+    public enum RectCorner { TopLeft, TopRight, BottomLeft, BottomRight }
+
+    /// <summary>The rect as filmed after moving by (<paramref name="horizontal"/>, <paramref name="vertical"/>) in the shown picture orientation.</summary>
+    public static ClipEffectRect Moved(ClipEffectRect filmed, double horizontal, double vertical, Project project)
+    {
+        var controls = Controls(project);
+        var shown = controls.MapRect(filmed);
+        shown = AskClaudeValidator.Clamped(shown with { X = shown.X + horizontal, Y = shown.Y + vertical });
+        return AskClaudeValidator.Clamped(controls.UnmapRect(shown));
+    }
+
+    /// <summary>The rect as filmed after resizing <paramref name="corner"/> by (<paramref name="dx"/>, <paramref name="dy"/>) stage points.</summary>
+    public static ClipEffectRect Resized(ClipEffectRect filmed, RectCorner corner, double dx, double dy, Project project, double stageWidth, double stageHeight)
+    {
+        var controls = Controls(project);
+        var scale = PictureScale(project, stageWidth, stageHeight);
+        if (scale.Width <= 0 || scale.Height <= 0) return filmed;
+        var shown = controls.MapRect(filmed);
+        const double minimum = 0.01;
+        var left = corner is RectCorner.TopLeft or RectCorner.BottomLeft;
+        var top = corner is RectCorner.TopLeft or RectCorner.TopRight;
+        var right = shown.X + shown.Width;
+        var bottom = shown.Y + shown.Height;
+        var x = left ? Math.Min(right - minimum, Math.Max(0, shown.X + dx / scale.Width)) : shown.X;
+        var y = top ? Math.Min(bottom - minimum, Math.Max(0, shown.Y + dy / scale.Height)) : shown.Y;
+        var endX = left ? right : Math.Max(x + minimum, Math.Min(1, right + dx / scale.Width));
+        var endY = top ? bottom : Math.Max(y + minimum, Math.Min(1, bottom + dy / scale.Height));
+        var resized = new ClipEffectRect(x, y, endX - x, endY - y);
+        return AskClaudeValidator.Clamped(controls.UnmapRect(resized));
+    }
+
     /// <summary>A box scaled about its centre by <paramref name="factor"/>, kept inside the frame.</summary>
     public static ClipEffectRect Scaled(ClipEffectRect rect, double factor) => AskClaudeVision.Grown(rect, factor - 1);
 }

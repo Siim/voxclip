@@ -648,9 +648,18 @@ public sealed partial class EditorViewModel
 
     /// <summary>Replaces an applied effect with <paramref name="change"/> applied, as one undo step ("Adjust Blur"). Times stay in order,
     /// a freeze at most 5 s, a sound its own length, a rect inside the frame; a moved tracked box holds still until traced again.</summary>
-    public bool AdjustAskClaudeEffect(string id, Action<JsonObject> change, string? name = null)
+    public bool AdjustAskClaudeEffect(string id, Action<JsonObject> change, string? name = null) =>
+        AskClaudeEffectEntry(id) is { } entry && entry.GetProperty("id").GetString() is { } effectId &&
+        AdjustProjectEffect(effectId, change, name);
+
+    internal bool AdjustProjectEffect(string effectId, Action<JsonObject> change, string? name = null, AgentEffectCard? agentCard = null)
     {
-        if (AskClaudeEffectEntry(id) is not { } entry) return false;
+        if (IsReadOnly || isLeaving) return false;
+        if (agentCard is not null && (AgentChatRunning || AgentEffectCard.Actionable(project, agentCard)?.Effect?.Id != effectId)) return false;
+        JsonElement? found = null;
+        foreach (var candidate in project.ClipEffects)
+            if (candidate.GetProperty("id").GetString() == effectId) { found = candidate; break; }
+        if (found is not { } entry) return false;
         var current = ClipEffect.Parse(entry);
         var node = JsonNode.Parse(entry.GetRawText())!.AsObject();
         change(node);
@@ -670,14 +679,20 @@ public sealed partial class EditorViewModel
         var moved = ClipEffect.Parse(next);
         // A moved or nudged tracked box holds still until it is traced again.
         if (current.Kind is "blur" or "pixelate" && moved.Track.Count > 0 && (moved.Rect != current.Rect || moved.Start != current.Start || moved.End != current.End) &&
-            JsonElement.DeepEquals(entry.GetProperty("track"), next.GetProperty("track")))
+            entry.TryGetProperty("track", out var oldTrack) && next.TryGetProperty("track", out var newTrack) && JsonElement.DeepEquals(oldTrack, newTrack))
         {
             node["track"] = new JsonArray();
             next = Element(node);
         }
         if (JsonElement.DeepEquals(entry, next) || !ClipEffects.IsValidEntry(next, project.Id)) return false;
-        try { return ReplaceProject(ClipEffects.Adding([next], project), name ?? "Adjust " + AskClaudeRowTitle(new(id, ClipAutopilotDecision.Overlay, new ClipAutopilotAction.Effect(next), ""))); }
-        catch (VoxClipException) { return false; }
+        var undoName = name ?? "Adjust " + AskClaudeRowTitle(new(effectId, ClipAutopilotDecision.Overlay, new ClipAutopilotAction.Effect(next), ""));
+        try
+        {
+            return agentCard is not null
+                ? ReplaceChatProject(AgentTurns.UpdateEffect(project, next, agentCard), undoName)
+                : ReplaceProject(ClipEffects.Adding([next], project), undoName);
+        }
+        catch (Exception exception) when (exception is VoxClipException or AgentTurnException) { return false; }
     }
 
     /// <summary>Start or End earlier or later by a tenth of a second.</summary>
@@ -725,25 +740,46 @@ public sealed partial class EditorViewModel
 
     /// <summary>What a blur or pixelate follows: Hold still keeps its box; A face is traced again on this PC; Windows cannot follow
     /// the moving subject, so that choice holds the box and the row says so.</summary>
-    public async Task<bool> RetrackAskClaudeEffectAsync(string id, string tracking)
+    public Task<bool> RetrackAskClaudeEffectAsync(string id, string tracking) =>
+        AskClaudeEffectEntry(id) is { } entry && entry.GetProperty("id").GetString() is { } effectId
+            ? RetrackProjectEffectAsync(effectId, tracking) : Task.FromResult(false);
+
+    internal async Task<bool> RetrackProjectEffectAsync(string effectId, string tracking, ClipEffectRect? rect = null, AgentEffectCard? agentCard = null, CancellationToken ct = default)
     {
-        if (AskClaudeEffect(id) is not { Kind: "blur" or "pixelate" } current || current.Tracking == tracking) return false;
-        if (!AskClaudeVision.Follows(tracking) || AskClaudeServices?.Vision is not { } vision || project.Media.Source.Video is null || current.Rect is not { } rect)
-            return AdjustAskClaudeEffect(id, node => { node["tracking"] = tracking; node["track"] = new JsonArray(); }, tracking == "none" ? "Hold the blur still" : "Track the blur");
+        if (IsReadOnly || isLeaving) return false;
+        if (agentCard is not null && (AgentChatRunning || AgentEffectCard.Actionable(project, agentCard)?.Effect?.Id != effectId)) return false;
+        JsonElement? found = null;
+        foreach (var candidate in project.ClipEffects)
+            if (candidate.GetProperty("id").GetString() == effectId) { found = candidate; break; }
+        if (found is not { } entry) return false;
+        var current = ClipEffect.Parse(entry);
+        if (current.Kind is not ("blur" or "pixelate")) return false;
+        var target = rect ?? current.Rect;
+        if (current.Tracking == tracking && current.Rect == target && (rect is null || current.Track.Count > 0)) return false;
+        static JsonObject RectNode(ClipEffectRect box) => new() { ["x"] = box.X, ["y"] = box.Y, ["width"] = box.Width, ["height"] = box.Height };
+        if (!AskClaudeVision.Follows(tracking) || AskClaudeServices?.Vision is not { } vision || project.Media.Source.Video is null || target is not { } box)
+            return AdjustProjectEffect(effectId, node =>
+            {
+                if (target is { } value) node["rect"] = RectNode(value);
+                node["tracking"] = tracking;
+                node["track"] = new JsonArray();
+            }, tracking == "none" ? "Hold the blur still" : "Set the blur target", agentCard);
         AskClaude.Progress = "Following what moves";
         AskClaudeNotify();
         try
         {
-            var track = await AskClaudeVision.TrackAsync(vision, tracking, current.Start, current.End, rect, CancellationToken.None);
-            if (AskClaudeEffect(id) != current) return false;
-            return AdjustAskClaudeEffect(id, node =>
+            var track = await AskClaudeVision.TrackAsync(vision, tracking, current.Start, current.End, box, ct);
+            var live = project.ClipEffects.FirstOrDefault(item => item.GetProperty("id").GetString() == effectId);
+            if (live.ValueKind == JsonValueKind.Undefined || !JsonElement.DeepEquals(live, entry)) return false;
+            return AdjustProjectEffect(effectId, node =>
             {
+                node["rect"] = RectNode(box);
                 node["tracking"] = tracking;
                 node["track"] = new JsonArray(track.Select(sample => (JsonNode)new JsonObject
                 {
                     ["t"] = sample.T, ["x"] = sample.Rect.X, ["y"] = sample.Rect.Y, ["width"] = sample.Rect.Width, ["height"] = sample.Rect.Height
                 }).ToArray());
-            }, "Track the blur");
+            }, "Track the blur", agentCard);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException) { return false; }
         finally { AskClaude.Progress = null; AskClaudeNotify(); }

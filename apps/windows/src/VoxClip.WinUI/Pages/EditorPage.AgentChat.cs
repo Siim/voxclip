@@ -59,7 +59,16 @@ public sealed partial class EditorPage
         chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
         chat.ClipPlayRequested += id => _ = RunAsync(() => PlayChatClipAsync(id), "Preview");
         chat.EffectPlayRequested += card => _ = RunAsync(() => PlayChatEffectAsync(card), "Preview");
+        chat.EffectAdjustRevealRequested += card => _ = RunAsync(() => RevealChatEffectAsync(card), "Preview");
+        chat.EffectZoomEditRequested += card =>
+        {
+            if (card.Motion is not { } motion) return;
+            SetViewerVisible(true);
+            if (ViewModel.State?.ActiveClipId != motion.ClipID) SelectScope(motion.ClipID);
+            Timeline.FocusMotionCue(motion.Id);
+        };
         chat.ComposerFocusRequested += () => RevealChat();
+        AskClaudeBox.Attach(ViewModel, chat);
         ViewModel.ExportStatesChanged += ChatExportStatesChanged;
         RefreshProposalBar();
         _ = RefreshChatAgentsAsync();
