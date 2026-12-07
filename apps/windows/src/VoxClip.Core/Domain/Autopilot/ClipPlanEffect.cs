@@ -13,6 +13,12 @@ namespace VoxClip.Core.Domain.Autopilot;
 /// <summary>One reasoned effect proposal anchored to an inclusive span of transcript items.</summary>
 public sealed class ClipPlanEffect
 {
+    private static JsonElement Element(JsonObject value)
+    {
+        using var document = JsonDocument.Parse(value.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
     /// <summary>Maximum proposals per plan.</summary>
     public const int MaximumEntries = 12;
     /// <summary>The shared effect kind.</summary>
@@ -42,7 +48,7 @@ public sealed class ClipPlanEffect
 
     private static string[] ShapeKeys(string kind) => kind switch
     {
-        "zoom" or "punchIn" or "speedForPart" => [],
+        "zoom" or "punchIn" or "speedForPart" or "blur" => [],
         "soundEffect" => ["fadeIn", "fadeOut", "gainDb", "soundFrom", "volume"],
         _ => ["fadeIn", "fadeOut"],
     };
@@ -53,6 +59,7 @@ public sealed class ClipPlanEffect
         "motionTitle" or "lowerThird" or "emojiPop" => "text",
         "motionTemplate" => "template",
         "soundEffect" => "query", "illustration" => "prompt", "colourLook" => "look", "speedForPart" => "rate",
+        "blur" => "rect",
         "bRoll" or "screenshot" or "videoStack" => "footage",
         _ => null
     };
@@ -107,6 +114,9 @@ public sealed class ClipPlanEffect
             "emojiPop" => Line(payload, 16) is not null,
             "motionTemplate" => MotionTemplate.Read(payload) is not null,
             "soundEffect" => Line(payload, 120) is not null,
+            "blur" => payload is JsonObject { Count: 4 } rect &&
+                new[] { "x", "y", "width", "height" }.All(key => AiJson.Number(rect[key]) is not null) &&
+                ClipEffects.RectIsValid(Element(rect)),
             "illustration" => Line(payload, 500) is not null,
             "colourLook" => AiJson.String(payload) is "original" or "muted" or "warm" or "bw",
             "speedForPart" => AiJson.Number(payload) is >= 0.5 and <= 2,
@@ -170,6 +180,26 @@ public sealed class ClipPlanEffect
             using var document = JsonDocument.Parse(timed.ToJsonString());
             return new(id, Kind == "colourLook" ? ClipAutopilotDecision.Look : ClipAutopilotDecision.Stretch,
                 new ClipAutopilotAction.Effect(document.RootElement.Clone()), Reason);
+        }
+        if (Kind == "blur")
+        {
+            var blur = new JsonObject
+            {
+                ["id"] = id, ["clipId"] = clipId, ["kind"] = Kind, ["start"] = first.Start, ["end"] = last.End,
+                ["rect"] = payload.DeepClone(), ["tracking"] = "none", ["track"] = new JsonArray()
+            };
+            return new(id, ClipAutopilotDecision.Blur, new ClipAutopilotAction.Effect(Element(blur)), Reason);
+        }
+        if (Kind == "soundEffect" && FadeIn is null && FadeOut is null && shape["soundFrom"] is null && shape["volume"] is null &&
+            AskClaudeValidator.BundledSound(AiJson.String(payload)!.ToLowerInvariant()) is { } sound)
+        {
+            var wire = new JsonObject
+            {
+                ["id"] = id, ["clipId"] = clipId, ["kind"] = "sound", ["start"] = first.Start,
+                ["end"] = first.Start + sound["durationSeconds"]!.GetValue<double>(), ["sound"] = sound,
+                ["gainDb"] = AiJson.Number(shape["gainDb"]) ?? AskClaudeValidator.DefaultSoundGainDb
+            };
+            return new(id, ClipAutopilotDecision.Sound, new ClipAutopilotAction.Effect(Element(wire)), Reason);
         }
         if (Kind is "soundEffect" or "illustration")
         {

@@ -1823,6 +1823,21 @@ public sealed class AgentChatTests
         Assert.Empty(editor.Project.MotionCues);
     }
 
+    [Fact]
+    public async Task ChatCanProposeBlurEmojiAndBundledSound()
+    {
+        var (_, chat) = await OpenEffectChatAsync([
+            EffectProposal("blur", "rect", new JsonObject { ["x"] = 0.1, ["y"] = 0.2, ["width"] = 0.25, ["height"] = 0.3 }),
+            EffectProposal("emojiPop", "text", "⭐"), EffectProposal("soundEffect", "query", "pop")]);
+        var cards = Assert.Single(chat.Turns).EffectCards;
+        Assert.Equal(new VoxClip.Core.Domain.Effects.ClipEffectRect(0.1, 0.2, 0.25, 0.3), cards.Single(card => card.Title == "Blur").Effect?.Rect);
+        Assert.Equal("⭐", cards.Single(card => card.Title == "Emoji").Effect?.Text);
+        var sound = cards.Single(card => card.Title == "Sound effect");
+        Assert.Equal("bundled", sound.Effect?.Sound?.Source);
+        Assert.Equal("pop", sound.Effect?.Sound?.Id);
+        Assert.Equal(0.12, sound.End - sound.Start, 6);
+    }
+
     private static JsonObject EffectProposal(string kind, string field, JsonNode value) => new()
     {
         ["kind"] = kind, ["startWord"] = 10, ["endWord"] = 11, ["reason"] = "Highlight the lantern.", [field] = value

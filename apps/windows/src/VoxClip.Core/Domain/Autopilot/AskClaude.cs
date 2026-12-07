@@ -318,6 +318,12 @@ public sealed partial class AskClaudeValidator(AskClaudePrompt prompt, AskClaude
     };
     /// <summary>A sound effect's level.</summary>
     public const double DefaultSoundGainDb = -6;
+    /// <summary>The project wire value for a known bundled sound.</summary>
+    public static JsonObject? BundledSound(string id) => SoundSeconds.TryGetValue(id, out var seconds) ? new()
+    {
+        ["source"] = "bundled", ["id"] = id, ["durationSeconds"] = seconds,
+        ["title"] = char.ToUpperInvariant(id[0]) + id[1..], ["license"] = "cc0"
+    } : null;
     private const double StickerScale = 1;
     private const double ZoomScale = 1.2;
     private const double MinimumZoomSeconds = 0.1;
@@ -468,11 +474,7 @@ public sealed partial class AskClaudeValidator(AskClaudePrompt prompt, AskClaude
                     var start = Math.Max(scope.Start, Math.Min(scope.End, Seconds(AiJson.Get(item, "start")) ?? scope.Start));
                     var length = SoundSeconds.GetValueOrDefault(sound, 0.45);
                     var value = Entry(Next("sound"), "sound", start, start + length);
-                    value["sound"] = new JsonObject
-                    {
-                        ["source"] = "bundled", ["id"] = sound, ["durationSeconds"] = length,
-                        ["title"] = char.ToUpperInvariant(sound[0]) + sound[1..], ["license"] = "cc0"
-                    };
+                    value["sound"] = BundledSound(sound);
                     value["gainDb"] = DefaultSoundGainDb;
                     effectIds.Add(value["id"]!.GetValue<string>());
                     Add(ClipAutopilotDecision.Sound, new ClipAutopilotAction.Effect(Element(value)));
