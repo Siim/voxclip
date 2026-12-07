@@ -5,9 +5,9 @@ import VoxClipMedia
 extension EditorModel {
     // MARK: Opening in Chat
 
-    /// ✦ Ask Claude can attach context when the project is editable and transcribed.
-    /// Chat shows any AI setup or connector gate inline after opening.
-    var canAskClaude: Bool { capabilities.edit && project.transcript != nil }
+    /// ✦ Ask Claude can attach context whenever the project is transcribed and not leaving.
+    /// Chat shows any AI setup, unsupported-connector, or read-only gate inline after opening.
+    var canAskClaude: Bool { project.transcript != nil && !isLeaving }
 
     /// The selection the selection bar's ✦ Ask Claude asks about: the selected words, in the open clip's tab.
     var askClaudeWordSelection: AskClaudeSelection? {
@@ -129,7 +129,10 @@ extension EditorModel {
         if let rect = effect.rect { effect.rect = rect.clamped }
         // A moved or nudged tracked rect holds still until it is tracked again.
         if effect.rect != current.rect || effect.start != current.start || effect.end != current.end,
-           effect.kind.isTracked, effect.track == current.track { effect.track = [] }
+           effect.kind.isTracked, !(effect.track ?? []).isEmpty, effect.track == current.track {
+            effect.tracking = ClipEffect.Tracking.none
+            effect.track = []
+        }
         guard effect != current, (try? ClipEffects.validate(effect, projectId: project.id)) != nil else { return }
         let updated: Project
         if let agentCard {
@@ -143,33 +146,49 @@ extension EditorModel {
                 fromAgentChat: agentCard != nil)
     }
 
+    func cancelEffectRetrack() {
+        effectRetrackGeneration &+= 1
+        effectRetrackTask?.cancel()
+        effectRetrackTask = nil
+        effectTrackingProgress = nil
+    }
+
     /// Changes what a blur or pixelate follows. Hold still keeps its rect; a face or the moving subject is tracked again on
     /// this Mac (Vision), then stored as one undo step.
-    func retrackProjectEffect(_ current: ClipEffect, tracking: ClipEffect.Tracking, rect: ClipEffect.Rect? = nil, agentCard: AgentEffectCard? = nil) {
+    @discardableResult
+    func retrackProjectEffect(_ current: ClipEffect, tracking: ClipEffect.Tracking, rect: ClipEffect.Rect? = nil, agentCard: AgentEffectCard? = nil, onCommit: (() -> Void)? = nil) -> Bool {
         let target = rect ?? current.rect
-        guard capabilities.edit, project.clipEffects.first(where: { $0.id == current.id }) == current, current.kind.isTracked,
-              current.tracking != tracking || current.rect != target || (rect != nil && (current.track ?? []).isEmpty) else { return }
+        guard capabilities.edit, project.clipEffects.first(where: { $0.id == current.id }) == current, current.kind.isTracked else { return false }
         if let agentCard {
-            guard !agentChat.isRunning, AgentEffectCard.actionable(agentCard, in: project)?.effect?.id == current.id else { return }
+            guard !agentChat.isRunning, AgentEffectCard.actionable(agentCard, in: project)?.effect?.id == current.id else { return false }
         }
+        cancelEffectRetrack()
+        guard current.tracking != tracking || current.rect != target || (tracking != ClipEffect.Tracking.none && (current.track ?? []).isEmpty) else { return false }
         guard tracking != ClipEffect.Tracking.none, mediaResolved, project.media.source.video != nil,
               FileManager.default.fileExists(atPath: sourceURL.path) else {
             adjustProjectEffect(current, name: tracking == .none ? "Hold the blur still" : "Set the blur target", agentCard: agentCard) {
                 $0.rect = target; $0.tracking = tracking; $0.track = []
             }
-            return
+            let committed = project.clipEffects.first(where: { $0.id == current.id }) != current
+            if committed { onCommit?() }
+            return committed
         }
         let source = URL(fileURLWithPath: project.media.source.absolutePath)
         var effect = current
         effect.tracking = tracking
         effect.rect = target
+        let generation = effectRetrackGeneration
         effectTrackingProgress = "Following what moves"
-        Task { [self] in
-            defer { effectTrackingProgress = nil }
-            let track = (try? await ClipEffectVision.track(source: source, effect: effect)) ?? []
-            guard project.clipEffects.first(where: { $0.id == current.id }) == current else { return }
-            adjustProjectEffect(current, name: "Track the blur", agentCard: agentCard) { $0.rect = target; $0.tracking = tracking; $0.track = track }
+        effectRetrackTask = Task { [weak self] in
+            let result = try? await ClipEffectVision.track(source: source, effect: effect)
+            guard let self, !Task.isCancelled, self.effectRetrackGeneration == generation else { return }
+            self.effectTrackingProgress = nil
+            self.effectRetrackTask = nil
+            guard let track = result, self.project.clipEffects.first(where: { $0.id == current.id }) == current else { return }
+            self.adjustProjectEffect(current, name: "Track the blur", agentCard: agentCard) { $0.rect = target; $0.tracking = tracking; $0.track = track }
+            if self.project.clipEffects.first(where: { $0.id == current.id }) != current { onCommit?() }
         }
+        return true
     }
 
     /// Open the persisted effect even after reopening a project or running another operation.

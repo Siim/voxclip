@@ -22,9 +22,12 @@ import VoxClipCore
     @ObservationIgnored private var workerActivity: [AgentChatActivity.Worker] = []
     @ObservationIgnored private(set) var workerActivityTurnID: String?
     @ObservationIgnored private var announcedActivityStep: String?
-    @ObservationIgnored private var effectEditRedo: (from: Project, to: Project)?
+    @ObservationIgnored private var effectEditRedo: (turnID: String, from: Project, to: Project)?
     var effectAdjustment: AgentEffectCard?
     var effectFaces: [AskClaudeDetection] = []
+    @ObservationIgnored var effectDetectTask: Task<Void, Never>?
+    @ObservationIgnored var effectDetectGeneration: UInt64 = 0
+    private(set) var retargetedEffectKeys: Set<String> = []
     @ObservationIgnored private lazy var stepLabels: [String: String] = {
         guard let shared = editor.app.shared,
               let data = try? Data(contentsOf: shared.root.appendingPathComponent("fixtures/agent-activity/step-labels.json")) else { return [:] }
@@ -297,7 +300,20 @@ import VoxClipCore
         else { setUp(.claudeCode) }
     }
 
-    func syncProject() { session?.updateProject(editor.project) }
+    func syncProject() {
+        session?.updateProject(editor.project)
+        if effectAdjustment != nil && adjustingEffectCard == nil { endEffectAdjustment() }
+    }
+
+    func resetOnReload() {
+        endEffectAdjustment()
+        effectEditRedo = nil
+        retargetedEffectKeys.removeAll()
+    }
+
+    func clearEffectEditRedo() {
+        effectEditRedo = nil
+    }
 
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = []) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -444,6 +460,7 @@ import VoxClipCore
 
     func close() {
         closed = true
+        endEffectAdjustment()
         session?.stop()
         session = nil
         activity = .idle()
@@ -670,15 +687,14 @@ import VoxClipCore
     }
 
     func playEffect(_ card: AgentEffectCard, in shell: WorkspaceShell) {
-        guard editor.playbackRecordingHold == nil,
+        let scope: ExportTarget = card.clipID.map(ExportTarget.clip) ?? .fullEdit
+        guard editor.recordingRenderReason(for: scope) == nil, editor.playbackRecordingHold == nil,
+              editor.capabilities.media,
               let live = AgentEffectCard.actionable(card, in: editor.project) else { return }
-        editor.setAgentPreviewMode(.proposed)
+        if !shell.viewerShown { shell.toggleViewer() }
+        if !shell.viewerPaneShown { shell.toggleViewerPane() }
         shell.choose(live.clipID.map(SidebarItem.clip) ?? .fullTake, byClick: false)
-        guard let timeline = editor.renderTimeline else { return }
-        let start = max(0, timeline.mapTime(live.start) - 0.75)
-        let end = min(timeline.duration, timeline.mapTime(live.end) + 0.75)
-        guard end > start else { return }
-        editor.seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
+        editor.playEffectRange(clipID: live.clipID, start: live.start, end: live.end)
     }
 
     func keepEffect(_ card: AgentEffectCard) {
@@ -707,22 +723,51 @@ import VoxClipCore
         shell.focusChat(for: editor, includeSelection: false)
     }
 
+    func hasRetargetedEffect(_ card: AgentEffectCard) -> Bool {
+        retargetedEffectKeys.contains("\(card.turnID):\(card.path)")
+    }
+
+    func markEffectRetargeted(_ card: AgentEffectCard) {
+        retargetedEffectKeys.insert("\(card.turnID):\(card.path)")
+    }
+
     private func undoEffects(_ cards: [AgentEffectCard], name: String) {
-        guard !cards.isEmpty else { return }
+        guard let first = cards.first else { return }
+        if let adjusting = effectAdjustment, cards.contains(where: { $0.turnID == adjusting.turnID && $0.path == adjusting.path }) {
+            endEffectAdjustment()
+        }
         let before = editor.project
         if change(name, { try AgentTurns.undoEffects(cards, in: $0) }) {
-            effectEditRedo = (from: editor.project, to: before)
+            effectEditRedo = (turnID: first.turnID, from: editor.project, to: before)
         }
     }
 
+    private static func sameProjectIgnoringScope(_ lhs: Project, _ rhs: Project) -> Bool {
+        var a = lhs, b = rhs
+        a.edits.activeClipId = nil
+        b.edits.activeClipId = nil
+        return a == b
+    }
+
     var canRedoEffectUndo: Bool {
-        !isRunning && editor.capabilities.edit && effectEditRedo?.from == editor.project
+        _ = editor.projectRevision
+        guard !isRunning, editor.capabilities.edit, let redo = effectEditRedo else { return false }
+        return Self.sameProjectIgnoringScope(redo.from, editor.project)
+    }
+
+    func canRedoEffectUndo(for turnID: String) -> Bool {
+        canRedoEffectUndo && effectEditRedo?.turnID == turnID
     }
 
     func redoEffectUndo() {
         guard canRedoEffectUndo, let snapshot = effectEditRedo else { return }
         effectEditRedo = nil
-        change("Redo effects") { _ in snapshot.to }
+        var restored = snapshot.to
+        let currentScope = editor.project.edits.activeClipId
+        if currentScope == nil || restored.edits.clips.contains(where: { $0.id == currentScope }) {
+            restored.edits.activeClipId = currentScope
+        }
+        change("Redo effects") { _ in restored }
     }
 
     private func previewClip(for change: AgentChange) -> ClipRange? {

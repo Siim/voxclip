@@ -144,6 +144,8 @@ struct EditorRenderSnapshot {
     var askClaudeTimeRange: ClosedRange<Double>?
     /// In-flight face/subject tracking notice while retracking a blur or pixelate effect.
     var effectTrackingProgress: String?
+    @ObservationIgnored var effectRetrackTask: Task<Void, Never>?
+    @ObservationIgnored var effectRetrackGeneration: UInt64 = 0
     @ObservationIgnored lazy var agentChat = AgentChatViewModel(editor: self)
     @ObservationIgnored private var videoSpendProjectID: String
     @ObservationIgnored private var videoSpendBudgets: [String: MakeItBudget] = [:]
@@ -793,6 +795,7 @@ struct EditorRenderSnapshot {
     @ObservationIgnored private var renderedMusic: [ProjectMusic] = []
     @ObservationIgnored private var renderedClipControls: [ProjectClipControls] = []
     @ObservationIgnored private var renderedClipEffects: [ClipEffect] = []
+    @ObservationIgnored private var renderedAgentThread: AgentThread?
     @ObservationIgnored private(set) var fillerCandidateIDs: Set<String> = []
     @ObservationIgnored private var planningSegments: [EditSegment]?
     @ObservationIgnored private var planningWordIndex: [String: Int] = [:]
@@ -837,7 +840,7 @@ struct EditorRenderSnapshot {
     /// before setting this (`WorkspaceShell.leave`).
     var projectSwitchLocked = false
     var pendingVideoVoiceMatches = 0
-    var isLeaving = false { didSet { if isLeaving { seekIntent &+= 1; app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
+    var isLeaving = false { didSet { if isLeaving { seekIntent &+= 1; cancelEffectRetrack(); agentChat.endEffectAdjustment(); app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
     /// Called when a refresh finds a different active clip, for example after Undo.
     @ObservationIgnored var onActiveClipChange: ((String?) -> Void)?
     /// Called when a refresh finds the clips changed: made, kept, dismissed, removed, or back after Undo. The tabs follow it.
@@ -1058,6 +1061,7 @@ struct EditorRenderSnapshot {
         if mediaUsable { await updatePreview(load: true); await transcription.openOnImport() }
     }
     func close() {
+        cancelEffectRetrack()
         agentChat.close()
         recordingMediaRevision &+= 1
         recordingMediaCheck = nil
@@ -1084,6 +1088,8 @@ struct EditorRenderSnapshot {
         cacheLease?.release(); cacheLease = nil
     }
     func reloadFromDocument(previousProjectID: String) {
+        cancelEffectRetrack()
+        agentChat.resetOnReload()
         syncVideoSpendProject()
         spokenRetakeReview = document.isVersion ? nil : project.pendingSpokenRetakes
         if claudeModeOn { keepSpokenRetakes() }
@@ -1108,6 +1114,7 @@ struct EditorRenderSnapshot {
         preview.pause(); isPlaying = false; previewStop = nil
         history = nil
         renderedTranscript = nil; renderedEdits = nil; renderedMedia = nil; renderedVoiceLab = nil
+        renderedClipEffects = []; renderedAgentThread = nil
         planningSegments = nil; planningWordIndex = [:]; summaryCache.removeAll()
         correctionID = nil; selectedWordIDs = []; selectedPauseIDs = []; timelineRange = nil
         fallbackNote = nil; focusedSuggestion = nil; clipError = nil; error = nil; previewError = nil
@@ -1143,9 +1150,14 @@ struct EditorRenderSnapshot {
                 timelineEffectID = nil
             }
         }
-        if renderedClipEffects != project.clipEffects {
+        let clipEffectsChanged = renderedClipEffects != project.clipEffects
+        if clipEffectsChanged {
             renderedClipEffects = project.clipEffects
             timelineEffectsRevision += 1
+        }
+        let agentThreadChanged = renderedAgentThread != project.agentThread
+        if agentThreadChanged {
+            renderedAgentThread = project.agentThread
         }
         let edits = project.edits
         let clockChanged = renderedMedia?.source != project.media.source
@@ -1153,7 +1165,10 @@ struct EditorRenderSnapshot {
             || (project.media.spokenSources?.isEmpty == false && renderedMedia?.additionalSources != project.media.additionalSources)
         let transcriptChanged = renderedTranscript != project.transcript || clockChanged
         let editChanged = renderedEdits != edits
-        guard transcriptChanged || editChanged || renderedMedia != project.media || renderedVoiceLab != project.voiceLab || renderedContextDemo != project.contextDemo || renderedMotionCues != project.motionCues || renderedMusic != project.music || renderedClipControls != project.clipControls || renderedEdits == nil else { return }
+        guard transcriptChanged || editChanged || renderedMedia != project.media || renderedVoiceLab != project.voiceLab || renderedContextDemo != project.contextDemo || renderedMotionCues != project.motionCues || renderedMusic != project.music || renderedClipControls != project.clipControls || renderedEdits == nil else {
+            if clipEffectsChanged || agentThreadChanged { projectRevision += 1 }
+            return
+        }
         if transcriptChanged { recordingClock = ProjectClock.build(project) }
         let words = self.words
         let clipsChanged = renderedEdits?.clips != edits.clips
@@ -1368,6 +1383,7 @@ struct EditorRenderSnapshot {
         #endif
         }
         document.replaceProject(changed)
+        agentChat.clearEffectEditRedo()
         // The open Rewrite session follows: an edit outside its scope moves it on, one inside shows R3 (design.md R3).
         openRewrite?.follow(changed, name: name)
         // A relink, or its undo or redo, may change the content key: the lease moves with the project.
@@ -1949,6 +1965,24 @@ struct EditorRenderSnapshot {
                 let message = await app.safeError(error, context: .preview)
                 if isCurrentSeek(intent) { previewError = message }
             }
+        }
+    }
+
+    func playEffectRange(clipID: String?, start sourceStart: Double, end sourceEnd: Double) {
+        setAgentPreviewMode(.proposed)
+        if project.edits.activeClipId != clipID { _ = setScope(clipID) }
+        seekIntent &+= 1
+        let intent = seekIntent
+        let update = updateTask
+        Task { [weak self] in
+            await update?.value
+            guard let self, isCurrentSeek(intent), agentPreviewMode == .proposed,
+                  project.edits.activeClipId == clipID, beforePreviewTimeline == nil,
+                  let timeline = renderTimeline else { return }
+            let start = max(0, timeline.mapTime(sourceStart) - 0.75)
+            let end = min(timeline.duration, timeline.mapTime(sourceEnd) + 0.75)
+            guard end > start else { return }
+            seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
         }
     }
 

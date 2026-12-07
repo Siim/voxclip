@@ -98,6 +98,11 @@ import CoreImage
         #expect(editor.agentChat.attachments.last?.kind == .words)
         #expect(editor.agentChat.focusRevision == 1)
         #expect(editor.agentChat.disabledReason != nil)
+        // Read-only projects also route ✦ Ask Claude to Chat so the inline read-only gate shows.
+        editor.mediaResolved = false
+        #expect(!editor.capabilities.edit && editor.canAskClaude)
+        editor.openAskClaudeOnSelection()
+        #expect(editor.agentChat.focusRevision == 2)
     }
 
     /// Adjust on a flipped or turned clip (design.md §6.8, §6.9): the viewer's box maps through the clip's flip and quarter

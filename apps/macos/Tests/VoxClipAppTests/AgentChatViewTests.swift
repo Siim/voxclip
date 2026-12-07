@@ -857,6 +857,68 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.clipEffects.isEmpty && editor.project.motionCues.isEmpty)
     }
 
+    @Test func effectRedoIsTurnScopedClearsAdjustmentAndScaleUsesPlayheadTrack() async throws {
+        let rect: JSONValue = .object(["x": .number(0.1), "y": .number(0.2), "width": .number(0.2), "height": .number(0.2)])
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([("blur", "rect", rect)])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Blur the screen")
+        let turn = try #require(chat.turns.last)
+        let card = try #require(chat.effectCards(for: turn).first)
+        let shell = WorkspaceShell(app: editor.app)
+        chat.beginEffectAdjustment(card, in: shell, detectedFaces: [
+            .init(label: "D1", kind: .face, start: card.start, end: card.end, rect: .init(x: 0.6, y: 0.2, width: 0.2, height: 0.2))
+        ])
+        #expect(!chat.hasRetargetedEffect(card))
+        chat.chooseEffectTarget("D1")
+        #expect(chat.hasRetargetedEffect(card))
+        // Add a tracked sample at a different position and verify scaling uses the playhead sample rather than frame 0.
+        var tracked = try #require(editor.project.clipEffects.first)
+        let sampleRect = ClipEffect.Rect(x: 0.2, y: 0.5, width: 0.2, height: 0.2)
+        tracked.track = [.init(t: card.start, rect: sampleRect)]
+        let updated = try AgentTurns.updatingEffect(tracked, for: try #require(chat.adjustingEffectCard), in: editor.project)
+        editor.replace(updated, name: "Seed track", fromAgentChat: true)
+        editor.sourceTime = card.start
+        chat.scaleEffectBox(factor: 1.1)
+        let scaled = try #require(editor.project.clipEffects.first)
+        #expect(abs((scaled.rect?.midX ?? 0) - sampleRect.midX) < 0.001)
+        #expect(abs((scaled.rect?.midY ?? 0) - sampleRect.midY) < 0.001)
+        #expect(scaled.tracking == ClipEffect.Tracking.none && (scaled.track ?? []).isEmpty)
+
+        // Undoing the adjusted card clears adjustment and scopes Edit > Redo strictly to that turn.
+        let beforeUndoRevision = editor.projectRevision
+        chat.undoEffect(try #require(chat.adjustingEffectCard))
+        #expect(editor.projectRevision > beforeUndoRevision, "ClipEffect-only Undo must bump projectRevision so SwiftUI redraws")
+        #expect(chat.adjustingEffectCard == nil)
+        #expect(chat.canRedoEffectUndo(for: turn.id))
+        #expect(!chat.canRedoEffectUndo(for: "other-turn"))
+        // Switching tabs must not invalidate Edit > Redo.
+        let originalScope = editor.project.edits.activeClipId
+        _ = editor.setScope(originalScope == nil ? editor.project.edits.clips.first?.id : nil)
+        #expect(chat.canRedoEffectUndo(for: turn.id))
+        _ = editor.setScope(originalScope)
+        let beforeRedoRevision = editor.projectRevision
+        chat.redoEffectUndo()
+        #expect(editor.projectRevision > beforeRedoRevision, "ClipEffect-only Redo must bump projectRevision so SwiftUI redraws")
+        #expect(chat.adjustingEffectCard == nil)
+        #expect(!chat.canRedoEffectUndo(for: turn.id))
+    }
+
+    @Test func chatTurnWithTimeRangeContextSavesAndRoundTripsThroughProjectJSON() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([])]), syntheticWords: true)
+        defer { editor.close() }
+        let start = editor.words[2].start, end = editor.words[5].end
+        editor.askClaudeTimeRange = start...end
+        editor.openAskClaudeOnTimeRange()
+        let attached = try #require(editor.agentChat.attachments.last)
+        #expect(attached.kind == .timeRange && attached.startSeconds == start && attached.endSeconds == end)
+        await editor.agentChat.send("Blur this moment", context: editor.agentChat.attachments)
+        let encoded = try ProjectJSON.encode(editor.project)
+        let reopened = try ProjectJSON.decode(encoded)
+        let savedContext = try #require(reopened.agentThread?.turns.last?.request.context.last)
+        #expect(savedContext.kind == .timeRange && savedContext.startSeconds == start && savedContext.endSeconds == end)
+    }
+
     @Test func clipCardsFollowProposedClipsInThreadOrder() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]), syntheticWords: true)
         defer { editor.close() }

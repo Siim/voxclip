@@ -110,12 +110,27 @@ import VoxClipCore
             ForEach([("arrow.left", "left", -0.02, 0.0), ("arrow.right", "right", 0.02, 0.0), ("arrow.up", "up", 0.0, -0.02), ("arrow.down", "down", 0.0, 0.02)], id: \.1) { item in
                 Button {
                     if agentCard != nil { model.agentChat.moveEffectBox(horizontal: item.2, vertical: item.3) }
-                    else { apply { $0.rect?.x += item.2; $0.rect?.y += item.3 } }
+                    else {
+                        let transform = effect.clipId.flatMap { ClipControlsProject.controls(for: $0, in: model.project) }
+                        apply { current in
+                            guard let rect = current.rect(at: model.sourceTime) ?? current.rect else { return }
+                            var shown = transform?.mapRect(rect) ?? rect
+                            shown.x += item.2
+                            shown.y += item.3
+                            current.rect = transform?.unmapRect(shown.clamped) ?? shown.clamped
+                        }
+                    }
                 } label: { Image(systemName: item.0) }.buttonStyle(.borderless).accessibilityLabel("Move the box \(item.1)")
             }
-            Button { apply { $0.rect = $0.rect.map { Self.scaled($0, 0.9) } } } label: { Image(systemName: "minus.magnifyingglass") }
+            Button {
+                if agentCard != nil { model.agentChat.scaleEffectBox(factor: 0.9) }
+                else { apply { $0.rect = ($0.rect(at: model.sourceTime) ?? $0.rect).map { Self.scaled($0, 0.9) } } }
+            } label: { Image(systemName: "minus.magnifyingglass") }
                 .buttonStyle(.borderless).accessibilityLabel("Make the box smaller")
-            Button { apply { $0.rect = $0.rect.map { Self.scaled($0, 1.1) } } } label: { Image(systemName: "plus.magnifyingglass") }
+            Button {
+                if agentCard != nil { model.agentChat.scaleEffectBox(factor: 1.1) }
+                else { apply { $0.rect = ($0.rect(at: model.sourceTime) ?? $0.rect).map { Self.scaled($0, 1.1) } } }
+            } label: { Image(systemName: "plus.magnifyingglass") }
                 .buttonStyle(.borderless).accessibilityLabel("Make the box bigger")
         }
         .frame(height: 24)
@@ -129,7 +144,7 @@ import VoxClipCore
     static func positions(_ kind: ClipEffect.Kind) -> [ClipEffect.Position] {
         switch kind {
         case .title: [.top, .center, .bottom]
-        case .lowerThird: [.bottomLeft, .bottomRight]
+        case .lowerThird: [.bottom, .bottomLeft, .bottomRight]
         case .progress: [.top, .bottom]
         default: [.topLeft, .topRight, .center, .bottomLeft, .bottomRight]
         }
@@ -192,7 +207,7 @@ import VoxClipCore
     var body: some View {
         if let card = chatCard, let effect = card.effect,
            let rect = effect.rect(at: model.sourceTime) ?? effect.rect,
-           let frame = Self.frame(resizing.map { resized(rect, corner: $0.0, by: $0.1) } ?? rect, project: model.project, stage: stage) {
+           let frame = Self.frame(resizing.map { resized(rect, corner: $0.0, by: $0.1) } ?? rect, project: model.project, stage: stage, clipToStage: resizing == nil) {
             Rectangle()
                 .strokeBorder(DesignValues.color("accent.text"), style: StrokeStyle(lineWidth: 2, dash: [6, 3]))
                 .background(Color.white.opacity(0.001))
@@ -214,7 +229,7 @@ import VoxClipCore
             ForEach(Corner.allCases, id: \.self) { corner in
                 Circle().fill(DesignValues.color("accent.text")).frame(width: 8, height: 8)
                     .frame(width: 22, height: 22).contentShape(Rectangle())
-                    .position(x: corner.left ? frame.minX : frame.maxX, y: corner.top ? frame.minY : frame.maxY)
+                    .position(x: (corner.left ? frame.minX : frame.maxX) + offset.width, y: (corner.top ? frame.minY : frame.maxY) + offset.height)
                     .gesture(DragGesture(coordinateSpace: .global)
                         .onChanged { resizing = (corner, $0.translation); boxFocused = true }
                         .onEnded { value in
@@ -273,15 +288,15 @@ import VoxClipCore
     }
 
     /// A rect of the source as filmed on the stage, top-left origin, where the render draws it; nil when it falls outside
-    /// the shown crop.
-    static func frame(_ filmed: ClipEffect.Rect, project: Project, stage: CGSize) -> CGRect? {
+    /// the shown crop (unless `clipToStage` is false during an active corner resize).
+    static func frame(_ filmed: ClipEffect.Rect, project: Project, stage: CGSize, clipToStage: Bool = true) -> CGRect? {
         guard stage.width > 0, stage.height > 0 else { return nil }
         let rect = controls(project)?.mapRect(filmed) ?? filmed
         let scale = pictureScale(project: project, stage: stage)
         // The crop is centred, so picture 0.5 sits at the stage's centre.
         let x = stage.width / 2 + (rect.x - 0.5) * scale.width, y = stage.height / 2 + (rect.y - 0.5) * scale.height
         let frame = CGRect(x: x, y: y, width: rect.width * scale.width, height: rect.height * scale.height)
-        return frame.intersects(CGRect(origin: .zero, size: stage)) ? frame : nil
+        return !clipToStage || frame.intersects(CGRect(origin: .zero, size: stage)) ? frame : nil
     }
 
     /// The rect as filmed after its box is dragged by `translation` stage points on the flipped and turned picture,

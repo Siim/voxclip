@@ -145,7 +145,7 @@ import VoxClipCore
             }
             if !effects.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if chat.canRedoEffectUndo && effects.contains(where: { $0.state == .undone }) {
+                    if chat.canRedoEffectUndo(for: turn.id) && effects.contains(where: { $0.state == .undone }) {
                         Button("Edit \u{203A} Redo") { chat.redoEffectUndo() }.buttonStyle(.link).font(.caption)
                     }
                     Button("Ask again") { chat.askAgain(for: turn, in: shell) }.buttonStyle(.link).font(.caption)

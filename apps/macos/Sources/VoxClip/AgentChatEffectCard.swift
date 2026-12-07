@@ -16,6 +16,10 @@ extension AgentChatViewModel {
 
     func beginEffectAdjustment(_ card: AgentEffectCard, in shell: WorkspaceShell, detectedFaces: [AskClaudeDetection]? = nil) {
         guard effectAdjustmentReason(card) == nil, let live = AgentEffectCard.actionable(card, in: editor.project) else { return }
+        effectDetectGeneration &+= 1
+        effectDetectTask?.cancel()
+        effectDetectTask = nil
+        editor.cancelEffectRetrack()
         effectAdjustment = live
         effectFaces = []
         if live.effect?.kind.usesRect == true {
@@ -29,9 +33,13 @@ extension AgentChatViewModel {
         guard live.effect?.kind.isTracked == true, editor.mediaResolved,
               editor.project.media.source.video != nil, FileManager.default.fileExists(atPath: editor.sourceURL.path) else { return }
         let url = editor.sourceURL
-        Task { [weak self] in
+        let generation = effectDetectGeneration
+        effectDetectTask = Task { [weak self] in
             let detections = (try? await ClipEffectVision.detect(source: url, start: live.start, end: live.end)) ?? []
-            guard let self, self.effectAdjustment == live else { return }
+            guard let self, !Task.isCancelled, self.effectDetectGeneration == generation,
+                  let active = self.adjustingEffectCard, active.turnID == live.turnID, active.path == live.path,
+                  active.start == live.start, active.end == live.end else { return }
+            self.effectDetectTask = nil
             self.useEffectFaces(detections)
         }
     }
@@ -41,6 +49,10 @@ extension AgentChatViewModel {
     }
 
     func endEffectAdjustment() {
+        effectDetectGeneration &+= 1
+        effectDetectTask?.cancel()
+        effectDetectTask = nil
+        editor.cancelEffectRetrack()
         effectAdjustment = nil
         effectFaces = []
     }
@@ -53,16 +65,25 @@ extension AgentChatViewModel {
 
     func chooseEffectTarget(_ label: String?) {
         guard let card = adjustingEffectCard, effectAdjustmentReason(card) == nil, let effect = card.effect else { return }
+        let commit: () -> Void = { [weak self] in self?.markEffectRetargeted(card) }
         if let label {
             guard let face = effectFaces.first(where: { $0.label == label }) else { return }
-            editor.retrackProjectEffect(effect, tracking: .face, rect: face.rect, agentCard: card)
+            editor.retrackProjectEffect(effect, tracking: .face, rect: face.rect, agentCard: card, onCommit: commit)
         } else {
-            editor.retrackProjectEffect(effect, tracking: .none, rect: effect.rect(at: editor.sourceTime) ?? effect.rect, agentCard: card)
+            editor.retrackProjectEffect(effect, tracking: .none, rect: effect.rect(at: editor.sourceTime) ?? effect.rect, agentCard: card, onCommit: commit)
+        }
+    }
+
+    func scaleEffectBox(factor: Double) {
+        editAdjustedEffect { effect in
+            guard let rect = effect.rect(at: editor.sourceTime) ?? effect.rect else { return }
+            effect.rect = ProjectEffectControls.scaled(rect, factor)
         }
     }
 
     func moveEffectBox(horizontal: Double, vertical: Double) {
-        let transform = AskClaudeRectOverlay.controls(editor.project)
+        guard let card = adjustingEffectCard else { return }
+        let transform = card.clipID.flatMap { ClipControlsProject.controls(for: $0, in: editor.project) }
         editAdjustedEffect { effect in
             guard let rect = effect.rect(at: editor.sourceTime) ?? effect.rect else { return }
             var shown = transform?.mapRect(rect) ?? rect
@@ -130,18 +151,24 @@ extension AgentChatViewModel {
             Text(range).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Text(detail).font(.caption)
             if card.effect?.kind.isTracked == true {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(targetAnnotation).font(.caption).foregroundStyle(.secondary)
-                    Button("Change Claude’s choice") { chat.beginEffectAdjustment(card, in: shell) }
-                        .buttonStyle(.link).font(.caption).disabled(chat.effectAdjustmentReason(card) != nil)
-                        .help(chat.effectAdjustmentReason(card) ?? "Choose a detected face or a free box.")
+                let changeReason = chat.effectAdjustmentReason(card)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(targetAnnotation).font(.caption).foregroundStyle(.secondary)
+                        Button("Change Claude’s choice") { chat.beginEffectAdjustment(card, in: shell) }
+                            .buttonStyle(.link).font(.caption).disabled(changeReason != nil)
+                            .help(changeReason ?? "Choose a detected face or a free box.")
+                    }
+                    if let changeReason, changeReason != card.actionReason {
+                        Text(changeReason).font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
             }
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 8) { actions }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 6) { actions }
             }
-            if isAdjusting { inlineControls }
+            if isAdjusting && !chat.isRunning && chat.editor.capabilities.edit { inlineControls }
             else if card.motion != nil { motionLink }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,17 +183,25 @@ extension AgentChatViewModel {
         let blocked = card.actionReason
         let unavailable = chat.isRunning ? "Stop the running turn to edit effects."
             : !chat.editor.capabilities.edit ? "This project can't be edited." : nil
-        ChatAction(title: "▶ Play", reason: blocked ?? chat.editor.playbackRecordingHold ?? (chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil)) {
+        let scope: ExportTarget = card.clipID.map(ExportTarget.clip) ?? .fullEdit
+        let playReason = blocked ?? chat.editor.recordingRenderReason(for: scope) ?? chat.editor.playbackRecordingHold ??
+            (!chat.editor.capabilities.media ? "Locate the recording to play this effect." : chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil)
+        let keepReason = blocked ?? unavailable ?? (card.state == .kept ? "This effect is kept." : nil)
+        let undoReason = blocked ?? unavailable ?? chat.effectUndoReason([card])
+        let adjustReason = isAdjusting ? nil : chat.effectAdjustmentReason(card)
+        ChatAction(title: "▶ Play", reason: playReason == blocked ? nil : playReason) {
             chat.playEffect(card, in: shell)
-        }.accessibilityLabel("Play \(card.title)")
-        ChatAction(title: "Keep", reason: blocked ?? unavailable ?? (card.state == .kept ? "This effect is kept." : nil)) {
+        }.disabled(blocked != nil).help(blocked ?? "").accessibilityLabel("Play \(card.title)")
+        ChatAction(title: "Keep", reason: keepReason == blocked ? nil : keepReason) {
             chat.keepEffect(card)
-        }
-        ChatAction(title: "Undo", reason: blocked ?? unavailable ?? chat.effectUndoReason([card])) { chat.undoEffect(card) }
-        ChatAction(title: isAdjusting ? "Done" : "Adjust", reason: chat.effectAdjustmentReason(card)) {
+        }.disabled(blocked != nil).help(blocked ?? "")
+        ChatAction(title: "Undo", reason: undoReason == blocked ? nil : undoReason) {
+            chat.undoEffect(card)
+        }.disabled(blocked != nil).help(blocked ?? "")
+        ChatAction(title: isAdjusting ? "Done" : "Adjust", reason: adjustReason == blocked ? nil : adjustReason) {
             if isAdjusting { chat.endEffectAdjustment() }
             else { chat.beginEffectAdjustment(card, in: shell) }
-        }
+        }.disabled(!isAdjusting && blocked != nil).help(!isAdjusting ? (blocked ?? "") : "")
     }
 
     private var isAdjusting: Bool {
@@ -193,20 +228,29 @@ extension AgentChatViewModel {
     }
 
     private var motionLink: some View {
-        Button("Edit the zoom in Motion ↗") { chat.editEffectZoom(card, in: shell) }.buttonStyle(.link)
-            .disabled(chat.effectAdjustmentReason(card) != nil).help(chat.effectAdjustmentReason(card) ?? "Open the existing Motion panel.")
+        let reason = chat.effectAdjustmentReason(card)
+        return VStack(alignment: .leading, spacing: 2) {
+            Button("Edit the zoom in Motion ↗") { chat.editEffectZoom(card, in: shell) }.buttonStyle(.link)
+                .disabled(reason != nil).help(reason ?? "Open the existing Motion panel.")
+            if let reason, reason != card.actionReason {
+                Text(reason).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private var chosenFace: AskClaudeDetection? {
-        guard let effect = card.effect, effect.tracking == .face else { return nil }
-        return chat.effectFaces.first { $0.rect == effect.rect }
+        guard let effect = card.effect, let rect = effect.rect, effect.tracking == .face || !chat.hasRetargetedEffect(card) else { return nil }
+        return chat.effectFaces.first { face in
+            abs(face.rect.x - rect.x) < 0.02 && abs(face.rect.y - rect.y) < 0.02 &&
+            abs(face.rect.width - rect.width) < 0.02 && abs(face.rect.height - rect.height) < 0.02
+        }
     }
 
     private var targetAnnotation: String {
         let choice: String
         if isAdjusting, let chosenFace, let index = chat.effectFaces.firstIndex(of: chosenFace) { choice = "the \(faceName(index).lowercased())" }
         else { choice = card.effect?.tracking == .face ? "a face" : "a box" }
-        return card.effect?.tracking == .face ? "Target: \(choice) ·" : "Claude chose \(choice) ·"
+        return chat.hasRetargetedEffect(card) ? "Target: \(choice) ·" : "Claude chose \(choice) ·"
     }
 
     private func faceName(_ index: Int) -> String {
@@ -218,7 +262,8 @@ extension AgentChatViewModel {
     }
 
     private func timeLabel(_ seconds: Double) -> String {
-        String(format: "%d:%04.1f", Int(seconds) / 60, seconds.truncatingRemainder(dividingBy: 60))
+        let tenths = Int((max(0, seconds.isFinite ? seconds : 0) * 10).rounded())
+        return String(format: "%d:%02d.%d", tenths / 600, (tenths / 10) % 60, tenths % 10)
     }
 
     private var detail: String {

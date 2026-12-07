@@ -1213,6 +1213,28 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         }
         super.sendEvent(event)
     }
+    private var canRedoChatEffect: Bool {
+        guard let editor = (windowController as? ShellWindowController)?.shell.editor,
+              editor.agentChat.canRedoEffectUndo else { return false }
+        return !(firstResponder is NSTextView) || firstResponder?.undoManager === editor.undoManager
+    }
+    @objc func redo(_ sender: Any?) {
+        if canRedoChatEffect { (windowController as? ShellWindowController)?.shell.editor?.agentChat.redoEffectUndo() }
+        else { undoManager?.redo() }
+    }
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(redo(_:)) {
+            if canRedoChatEffect {
+                (item as? NSMenuItem)?.title = "Redo Effects"
+                return true
+            }
+            if let undo = undoManager {
+                (item as? NSMenuItem)?.title = undo.canRedo ? undo.redoMenuItemTitle : "Redo"
+                return undo.canRedo
+            }
+        }
+        return super.validateUserInterfaceItem(item)
+    }
     override func performClose(_ sender: Any?) {
         guard let closeProject, (windowController?.document as? VoxClipDocument) != nil else { super.performClose(sender); return }
         Task { @MainActor in if await closeProject() { closeNow() } }
