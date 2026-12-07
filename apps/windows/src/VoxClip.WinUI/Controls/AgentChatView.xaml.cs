@@ -278,6 +278,7 @@ public sealed partial class AgentChatView : UserControl
         }
         if (row.VisibleSteps.Count > 0) body.Children.Add(StepLines(row.VisibleSteps));
         foreach (var clip in row.ClipCards) body.Children.Add(ClipCard(clip, turn.Id));
+        foreach (var effect in row.EffectCards) body.Children.Add(EffectCard(effect));
         if (turn.Changes.Count > 0 || turn.IsPending || turn.Check is not null || row.Offers.Count > 0) body.Children.Add(TurnCard(row));
         foreach (var (index, item) in turn.Events.Index())
         {
@@ -396,6 +397,14 @@ public sealed partial class AgentChatView : UserControl
         if (actionId is not null) AutomationProperties.SetAutomationId(button, actionId);
         if (reason is not null) AutomationProperties.SetHelpText(button, reason);
         return button;
+    }
+
+    private Border EffectCard(AgentEffectCard effect)
+    {
+        var card = Ui.Stack(4);
+        card.Children.Add(Line(effect.Title, strong: true));
+        card.Children.Add(Line($"{TimeSpan.FromSeconds(effect.Start):m\\:ss}–{TimeSpan.FromSeconds(effect.End):m\\:ss} · {effect.State}", small: true));
+        return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
     }
 
     private Border ClipCard(AgentChatClipCard clip, string turnId)

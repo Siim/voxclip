@@ -1745,6 +1745,42 @@ public sealed class AgentChatTests
         Assert.Equal(2, chat.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: true)?.Workers.Count);
     }
 
+    [Fact]
+    public async Task EffectCardsFollowScriptedTimelineProposals()
+    {
+        var (editor, chat) = await OpenEffectChatAsync([
+            EffectProposal("motionTitle", "text", "Copper lantern"), EffectProposal("zoom", "scale", 1.2)]);
+        Assert.Single(editor.Project.ClipEffects);
+        Assert.Single(editor.Project.MotionCues);
+        var cards = Assert.Single(chat.Turns).EffectCards;
+        Assert.Equal(["Overlay text", "Zoom"], cards.Select(card => card.Title).Order());
+        Assert.All(cards, card => { Assert.Equal(AgentEffectCardState.Preview, card.State); Assert.True(card.Start < card.End); });
+        Assert.Equal("Copper lantern", cards.Single(card => card.Title == "Overlay text").Effect?.Text);
+    }
+
+    private static JsonObject EffectProposal(string kind, string field, JsonNode value) => new()
+    {
+        ["kind"] = kind, ["startWord"] = 10, ["endWord"] = 11, ["reason"] = "Highlight the lantern.", [field] = value
+    };
+
+    private static async Task<(EditorViewModel Editor, AgentChatViewModel Chat)> OpenEffectChatAsync(JsonNode[] effects)
+    {
+        var editor = new EditorViewModel(Basis());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(new RawCompletion(null,
+            new JsonObject { ["say"] = "Effects", ["done"] = true, ["calls"] = new JsonArray(new JsonObject
+            {
+                ["tool"] = "propose_timeline", ["args"] = new JsonObject
+                {
+                    ["clipId"] = editor.Project.Edits.Clips[0].Id, ["reason"] = "Highlight the lantern.", ["effects"] = new JsonArray(effects)
+                }
+            }) }, model, new StopKind.Complete(), null, null)));
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync("Highlight the lantern", TestContext.Current.CancellationToken);
+        return (editor, chat);
+    }
+
     private static Project Basis() => ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
 
     private static RawCompletion Completion(string model, bool done = true) => new(null,
