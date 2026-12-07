@@ -21,7 +21,8 @@ actor AskClaudeSmokeConnector: LLMConnector {
     func contextTokens(model: String) -> Int? { 128_000 }
     func send(_ request: LLMRequest, model: String) -> RawCompletion {
         requests.append(request)
-        return RawCompletion(text: reply, model: model, stop: .complete)
+        let parsed = try? JSONDecoder().decode(JSONValue.self, from: Data(reply.utf8))
+        return RawCompletion(text: reply, object: parsed, model: model, stop: .complete)
     }
 }
 
@@ -31,7 +32,7 @@ extension DebugRewriteSmoke {
     }
 
     nonisolated static func timelineCall(clipID: String = "clip-whole", reason: String, effects: [[String: Any]]) -> [String: Any] {
-        ["id": "call-timeline", "tool": "propose_timeline", "arguments": ["clipId": clipID, "reason": reason, "effects": effects]]
+        ["tool": "propose_timeline", "args": ["clipId": clipID, "reason": reason, "effects": effects]]
     }
 
     /// No takes are made, so the exact-length pass would only repeat these: their fixture counts as exact already.
@@ -42,7 +43,7 @@ extension DebugRewriteSmoke {
                    requiresCompletion: false, fixture: askFixture) { harness in
             let reply = chatReply("Blurred the invoice and added a pop sound.", calls: [
                 timelineCall(reason: "Blur the invoice and accent the beat.", effects: [
-                    ["kind": "blur", "startWord": 6, "endWord": 10, "reason": "Blur the invoice",
+                    ["kind": "blur", "startWord": 6, "endWord": 9, "reason": "Blur the invoice",
                      "rect": ["x": 0.55, "y": 0.2, "width": 0.35, "height": 0.3]],
                     ["kind": "soundEffect", "startWord": 7, "endWord": 8, "reason": "Accent the amount", "query": "pop"],
                 ])
@@ -56,19 +57,19 @@ extension DebugRewriteSmoke {
         },
         Definition(id: "S-ask-overlay", title: "Chat effects: a title, an emoji and a zoom; the paid rewrite waits for its offer click; Adjust; Undo all",
                    requiresCompletion: false, fixture: askFixture) { harness in
-            let wordIDs = (13...19).map { "w\($0)" }
+            let wordIDs = harness.editor.map { Array($0.words[13...18].map(\.id)) } ?? (13...18).map { "w\($0)" }
             let reply = chatReply("Added a title, an emoji and a zoom, and offered a rewrite.", calls: [
                 timelineCall(reason: "Highlight the passage.", effects: [
-                    ["kind": "motionTitle", "startWord": 11, "endWord": 15, "reason": "Add title", "text": "Day 1"],
-                    ["kind": "emojiPop", "startWord": 14, "endWord": 17, "reason": "Add emoji", "text": "\u{2B50}"],
-                    ["kind": "zoom", "startWord": 11, "endWord": 16, "reason": "Push in", "scale": 1.2],
+                    ["kind": "motionTitle", "startWord": 11, "endWord": 13, "reason": "Add title", "text": "Day 1"],
+                    ["kind": "emojiPop", "startWord": 15, "endWord": 17, "reason": "Add emoji", "text": "\u{2B50}"],
+                    ["kind": "zoom", "startWord": 11, "endWord": 14, "reason": "Push in", "scale": 1.2],
                 ]),
-                ["id": "call-offer", "tool": "offer", "arguments": [
+                ["tool": "offer", "args": [
                     "kind": "revoice", "target": "clip-whole", "words": wordIDs, "brief": "film a quick clip in one go"
                 ]]
             ])
             try await AskClaudeSmoke(harness, reply: reply).run(
-                words: 11...19,
+                words: 11...18,
                 instruction: "add a title Day 1, an emoji and a zoom",
                 expected: [.title, .sticker],
                 expectedZooms: 1,
