@@ -187,36 +187,6 @@ public sealed class RewriteToneEntryTests
     }
 
     [Fact]
-    public void AskClaudeRewordsTheAskedWordsAndKeepsEditsApart()
-    {
-        var (editor, _, requests) = Open("funny");
-        editor.AskClaudeServices = new AskClaudeServices { Ask = (_, _) => throw new InvalidOperationException("not sent"), Available = () => true, CostLine = () => "" };
-        editor.SetScope("c1");
-        editor.Select(12);
-        editor.Select(14, extend: true);
-        Assert.True(editor.OpenAskClaudeOnSelection());
-        var quick = editor.AskClaudeQuickTones;
-        Assert.Equal(["funny", RewriteStripItem.FixMistakesId, RewriteStripItem.ShorterId, "punchy-reel"], quick.Select(item => item.Id));
-        Assert.True(quick[0].IsDefault);
-        Assert.Equal(quick, editor.AskClaudeTones);
-        // Tones never join the effect chips.
-        var effects = AskClaudeState.Chips.Select(chip => chip.Label).ToHashSet();
-        Assert.DoesNotContain(editor.RewriteStripItems, item => effects.Contains(item.Title));
-        // More… shows every chip of the strip, in place.
-        editor.ShowAllAskClaudeTones();
-        Assert.Equal(editor.RewriteStripItems, editor.AskClaudeTones);
-        // A chip is the strip's chip: Rewrite runs at once on the asked words with that tone, and the field closes.
-        Assert.True(editor.AskClaudeRewriteAs(quick[0]));
-        Assert.Equal(new RewriteAsRequest(quick[0].Instruction, quick[0].Title, Words: (12, 14)), requests[^1]);
-        Assert.False(editor.AskClaude.IsOpen);
-        // On a whole clip it rewords the clip.
-        Assert.True(editor.OpenAskClaudeOnClip("c1"));
-        var shorter = editor.RewriteStripItems.First(item => item.Id == RewriteStripItem.ShorterId);
-        Assert.True(editor.AskClaudeRewriteAs(shorter));
-        Assert.Equal(new RewriteAsRequest(shorter.Instruction, shorter.Title, ClipId: "c1"), requests[^1]);
-    }
-
-    [Fact]
     public void TheStripsAreWiredWhereTheCreatorAsks()
     {
         var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");

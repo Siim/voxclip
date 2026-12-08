@@ -65,7 +65,6 @@ import Testing
         #expect(editor.project.clipStyle?.tone == .tone("storyteller"))
         #expect(editor.rewriteStripItems.first?.id == "storyteller" && editor.rewriteStripItems.first?.isDefault == true)
         #expect(editor.rewriteStripItems.count == items.count)
-        #expect(editor.askClaudeQuickTones.map(\.id) == ["storyteller", "fix-mistakes", "make-shorter", "punchy-reel"])
         // Settings keep the tone with the default style, so a new project's strips start from it.
         #expect(app.settings.values["clipStyle.default"]?[ai: "tone"].aiString == "storyteller")
         // Auto and As I said it have no tone to rewrite in: Fix mistakes leads again.
@@ -134,30 +133,6 @@ import Testing
         let bar = try String(contentsOf: root.appendingPathComponent("Sources/VoxClip/SelectionBar.swift"), encoding: .utf8)
         #expect(bar.contains("voxclip.selectionBar.rewriteAs") && !bar.contains("model.runRewrite()"))
         #expect(bar.range(of: "voxclip.selectionBar.rewriteAs")!.lowerBound < bar.range(of: "voxclip.selectionBar.askClaude")!.lowerBound)
-    }
-
-    @Test func askClaudeRewordsTheAskedWordsAndKeepsEditsApart() async throws {
-        let (shell, editor, _) = try await open(defaultTone: .tone("funny"))
-        defer { editor.closeRewrite(returnFocus: false); editor.closeAskClaude(); editor.close() }
-        shell.selection = .clip("five-2")
-        let start = try #require(editor.activeClip.flatMap { editor.index($0.startWordId) })
-        editor.selectedWordIDs = Set(editor.words[start...(start + 2)].map(\.id))
-        editor.openAskClaudeOnSelection(inChat: false)
-        #expect(editor.askClaude.selection != nil)
-        #expect(AskClaudeState.placeholder == "Say what to change: reword it, bleep it, blur, add a title…")
-        #expect(editor.askClaudeRewriteScope == .selection(start...(start + 2)))
-        let quick = editor.askClaudeQuickTones
-        #expect(quick.map(\.id) == ["funny", "fix-mistakes", "make-shorter", "punchy-reel"] && quick.first?.isDefault == true)
-        // Tones never join the effect chips.
-        let effects = Set(AskClaudeState.chips.map(\.label))
-        #expect(editor.rewriteStripItems.allSatisfy { !effects.contains($0.title) })
-        editor.rewriteAs(try #require(quick.first), scope: editor.askClaudeRewriteScope)
-        let session = try await opened(editor)
-        #expect(session.rewriteScope == .selection(start...(start + 2)) && session.instruction == quick.first?.instruction)
-        // On a whole clip it rewords the clip.
-        editor.closeRewrite(returnFocus: false)
-        editor.openAskClaude(clip: "five-3", inChat: false)
-        #expect(editor.askClaudeRewriteScope == .clip("five-3"))
     }
 
     @Test func aClipRowRewritesItsClipAndKeepsASuggestionFirst() async throws {

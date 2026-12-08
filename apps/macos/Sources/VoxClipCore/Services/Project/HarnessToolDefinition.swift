@@ -10,7 +10,9 @@ extension HarnessTool {
             var definition: [String: JSONValue] = ["name": .string(name), "inputSchema": .object(schema)]
             if tool == .proposeTimeline {
                 let fonts = try ClipAutopilotFonts.load(shared: shared).keys.map { "\($0.family) (\($0.weight))" }.sorted()
-                definition["description"] = .string("Supported bundled caption fonts (family and weight): " + fonts.joined(separator: ", "))
+                definition["description"] = .string(
+                    "A blur requires a known normalized source box; soundEffect queries whoosh, pop and ding use bundled sounds. Supported bundled caption fonts (family and weight): " + fonts.joined(separator: ", ")
+                )
             }
             return .object(definition)
         }
@@ -43,7 +45,7 @@ extension HarnessTool {
             schema = object(["times": .object(["type": .string("array"), "minItems": .number(1), "maxItems": .number(4),
                                                "items": .object(["type": .string("number"), "minimum": .number(0)])])], required: ["times"])
         case .proposeTimeline:
-            description = "Stage one timeline, or up to six in timelines, for individual Keep or Undo. Use newClip and ordered parts to make a story. Never sends, spends or captures consent."
+            description = "Stage one timeline, or up to six in timelines, for individual Keep or Undo. Use newClip and ordered parts to make a story. A blur requires a known normalized source box; soundEffect queries whoosh, pop and ding use bundled sounds. Never sends, spends or captures consent."
             func load(_ file: String) throws -> JSONValue {
                 try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("schemas/" + file)))
             }

@@ -247,6 +247,10 @@ public struct AskClaudeValidator: Sendable {
 
     /// Bundled sound lengths in seconds; `shared/sfx/<id>.wav` holds exactly these (tools/media/gen_sfx.py).
     public static let soundSeconds: [String: Double] = ["whoosh": 0.45, "pop": 0.12, "ding": 0.8]
+    public static func bundledSound(_ id: String) -> ClipEffect.Sound? {
+        guard let duration = soundSeconds[id] else { return nil }
+        return .init(source: .bundled, id: id, durationSeconds: duration, title: id.capitalized, license: "cc0")
+    }
     static let soundAliases: [String: String] = ["swoosh": "whoosh", "swish": "whoosh", "woosh": "whoosh", "click": "pop", "boop": "pop",
                                                  "bloop": "pop", "bell": "ding", "chime": "ding", "ping": "ding", "ding-dong": "ding"]
     static let defaultSoundGainDb = -6.0

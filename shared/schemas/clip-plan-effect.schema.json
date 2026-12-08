@@ -26,7 +26,8 @@
         "speedForPart",
         "bRoll",
         "screenshot",
-        "videoStack"
+        "videoStack",
+        "blur"
       ]
     },
     "startWord": {
@@ -46,6 +47,39 @@
       "type": "number",
       "minimum": 1.05,
       "maximum": 1.35
+    },
+    "rect": {
+      "description": "A known normalized box in the source picture, measured from its top left. Runtime also checks that x + width and y + height stay inside 1.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 1
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 1
+        }
+      }
     },
     "text": {
       "type": "string",
@@ -359,6 +393,29 @@
             "template",
             "fadeIn",
             "fadeOut"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "blur"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rect"
+        ],
+        "propertyNames": {
+          "enum": [
+            "kind",
+            "startWord",
+            "endWord",
+            "reason",
+            "rect"
           ]
         }
       }

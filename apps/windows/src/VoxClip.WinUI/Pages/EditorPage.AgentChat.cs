@@ -58,7 +58,26 @@ public sealed partial class EditorPage
         };
         chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
         chat.ClipPlayRequested += id => _ = RunAsync(() => PlayChatClipAsync(id), "Preview");
+        chat.EffectPlayRequested += card => _ = RunAsync(() => PlayChatEffectAsync(card), "Preview");
+        chat.EffectAdjustRevealRequested += card => _ = RunAsync(() => RevealChatEffectAsync(card), "Preview");
+        chat.EffectZoomEditRequested += card =>
+        {
+            if (card.Motion is not { } motion) return;
+            SetViewerVisible(true);
+            SelectScope(motion.ClipID);
+            if (!TimelineShown) ToggleShellTimeline();
+            Timeline.FocusMotionCue(motion.Id);
+        };
         chat.ComposerFocusRequested += () => RevealChat();
+        ViewModel.TimelineEffectOpenRequested += (_, effectId) =>
+        {
+            if (agentChat?.FindEffectCard(effectId) is { } card)
+            {
+                agentChat.BeginEffectAdjustment(card);
+                RevealChat();
+            }
+        };
+        AskClaudeBox.Attach(ViewModel, chat);
         ViewModel.ExportStatesChanged += ChatExportStatesChanged;
         RefreshProposalBar();
         _ = RefreshChatAgentsAsync();
@@ -75,7 +94,7 @@ public sealed partial class EditorPage
     private string? ChatConnectorReason()
     {
         if (ChatProvider is { } provider && !SupportsChat(provider))
-            return $"The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Ask Claude and Find Clips still use {ChatModel(provider)}.";
+            return $"The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Find Clips still uses {ChatModel(provider)}.";
         return chatAvailability is { } availability ? AgentChatViewModel.ConnectorReason(availability, agentChat?.Provider) : null;
     }
 
@@ -275,7 +294,7 @@ public sealed partial class EditorPage
 
     private bool AskInChat(AskClaudeSelection selection)
     {
-        if (agentChat is not { } chat || ChatConnectorReason() is not null || chat.Session?.Status is Status.Unavailable || chat.ContextFor(selection) is not { } context) return false;
+        if (agentChat is not { } chat || chat.ContextFor(selection) is not { } context) return false;
         chat.AttachSelection([context], InputState.Down(VirtualKey.Shift));
         return RevealChat();
     }
@@ -286,7 +305,7 @@ public sealed partial class EditorPage
         var clip = ViewModel.Project.Edits.ActiveClipId;
         if (Timeline.ChatSelection.Count > 0)
             chat.AttachSelection(Timeline.ChatSelection.Select(item => chat.ContextFor(item, clip)).OfType<AgentContext>(), adding: true);
-        else if ((ViewModel.AskClaude.TimeRange is { } range ? new AskClaudeSelection(new AskClaudeSelection.Scope.Time(range.Start, range.End), clip) : ViewModel.AskClaudeWordSelection) is { } selection && chat.ContextFor(selection) is { } context)
+        else if ((ViewModel.AskClaudeTimeRange is { } range ? new AskClaudeSelection(new AskClaudeSelection.Scope.Time(range.Start, range.End), clip) : ViewModel.AskClaudeWordSelection) is { } selection && chat.ContextFor(selection) is { } context)
             chat.AttachSelection([context], adding: true);
     }
 
@@ -313,7 +332,7 @@ public sealed partial class EditorPage
         AgentOfferKind.GenerateMusic when timelineMusicSection is null => "Music generation isn't available here.",
         AgentOfferKind.GenerateMusic when ViewModel.Music.Phase == MusicPanelPhase.Using => "Finish the current music task first.",
         AgentOfferKind.Revoice or AgentOfferKind.LipSync when !App.Services.VoiceLabEnabled => "Enable Voice Lab in Settings to use this offer.",
-        AgentOfferKind.Illustration when ViewModel.AskClaudeServices?.Assets?.Price is null => "Illustration pricing isn't available.",
+        AgentOfferKind.Illustration when ViewModel.EffectAssets?.Price is null => "Illustration pricing isn't available.",
         AgentOfferKind.MakeItPostable when offer.Target is not { } clip || !ViewModel.CanMakeItPostable(clip) => "Choose an editable clip first.",
         _ => null,
     };

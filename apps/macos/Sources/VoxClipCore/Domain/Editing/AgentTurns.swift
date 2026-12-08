@@ -62,6 +62,62 @@ public enum AgentTurns {
         return try finish(project, thread)
     }
 
+    public static func keepEffect(_ card: AgentEffectCard, in project: Project, at time: Date = Date()) throws -> Project {
+        guard let live = AgentEffectCard.actionable(card, in: project) else { throw Refusal.unknownChange }
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: live.turnID, in: thread)
+        let turn = thread.turns[turnIndex]
+        guard live.state == .preview, turn.isPending else { throw Refusal.notPending }
+        thread.turns[turnIndex].events.append(.init(kind: .keep, undoName: "Keep effect: \(live.path)", target: live.title, at: time))
+        resolveKeptClipChanges(&thread.turns[turnIndex])
+        return try finish(project, thread)
+    }
+
+    public static func updatingEffect(_ effect: ClipEffect, for card: AgentEffectCard, in project: Project) throws -> Project {
+        guard let live = AgentEffectCard.actionable(card, in: project), let original = live.effect, effect.id == original.id else {
+            throw Refusal.unknownChange
+        }
+        try ClipEffects.validate(effect, projectId: project.id)
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: live.turnID, in: thread)
+        guard let changeIndex = thread.turns[turnIndex].changes.firstIndex(where: { $0.id == live.changeID && $0.state == .applied }),
+              let patchIndex = thread.turns[turnIndex].changes[changeIndex].patch.firstIndex(where: { $0.path == live.path && $0.beforeMissing == true }) else {
+            throw Refusal.unknownChange
+        }
+        let next = try ClipEffects.adding([effect], to: project)
+        let data = try ProjectJSON.encoder().encode(effect)
+        thread.turns[turnIndex].changes[changeIndex].patch[patchIndex].after = try ProjectJSON.decoder().decode(JSONValue.self, from: data)
+        return try finish(next, thread)
+    }
+
+    public static func undoEffects(_ cards: [AgentEffectCard], in project: Project) throws -> Project {
+        var next = project
+        for card in cards.reversed() {
+            guard let live = AgentEffectCard.actionable(card, in: next) else { throw Refusal.unknownChange }
+            var history = try thread(in: next)
+            let turnIndex = try index(of: live.turnID, in: history)
+            let turn = history.turns[turnIndex]
+            guard let changeIndex = turn.changes.firstIndex(where: { $0.id == live.changeID }),
+                  let patch = turn.changes[changeIndex].patch.first(where: { $0.path == live.path }) else { throw Refusal.unknownChange }
+            let original = turn.changes[changeIndex]
+            let changeID: String
+            if original.patch.count == 1 {
+                changeID = original.id
+            } else {
+                let parts = original.id.components(separatedBy: handOrderMarker)
+                changeID = ([parts[0] + ":" + live.path] + parts.dropFirst()).joined(separator: handOrderMarker)
+                history.turns[turnIndex].changes[changeIndex].patch.removeAll { $0.path == live.path }
+                history.turns[turnIndex].changes.insert(.init(id: changeID, label: live.title, undoName: original.undoName,
+                    patch: [patch]), at: changeIndex + 1)
+                next.agentThread = history
+            }
+            let plan = try planUndo(next, turnId: live.turnID, changeId: changeID)
+            guard !plan.requiresConfirmation else { throw Refusal.unavailable("A later change depends on this effect. Undo that change first.") }
+            next = try undo(next, plan: plan)
+        }
+        return next
+    }
+
     public static func recoveringAfterRelaunch(_ project: Project) -> Project {
         var project = project
         guard var thread = project.agentThread else { return project }

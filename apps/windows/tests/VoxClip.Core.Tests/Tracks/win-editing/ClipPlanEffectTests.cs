@@ -178,4 +178,33 @@ public sealed class ClipPlanEffectTests
             Assert.Equal((double?)expected["rate"], stored.TryGetProperty("rate", out var rate) ? rate.GetDouble() : null);
         }
     }
+
+    [Fact]
+    public void BlurAllowsSixSecondSpanRejectsOutOfBoundsRectAndBundledSoundPreservesFades()
+    {
+        var longBlur = ClipPlanEffect.Read(new JsonObject
+        {
+            ["kind"] = "blur", ["startWord"] = 0, ["endWord"] = 1, ["reason"] = "Blur the face across 6 s.",
+            ["rect"] = new JsonObject { ["x"] = 0.2, ["y"] = 0.15, ["width"] = 0.2, ["height"] = 0.3 }
+        });
+        Assert.NotNull(longBlur);
+        var op = longBlur!.Operation("fx-blur-1", "clip", new(0, 1), i => i == 0 ? (12.0, 15.0) : (15.0, 18.0), _ => false, new HashSet<string>());
+        var placed = ClipEffect.Parse(Assert.IsType<ClipAutopilotAction.Effect>(op?.Action).Value);
+        Assert.Equal(("blur", 12.0, 18.0), (placed.Kind, placed.Start, placed.End));
+
+        Assert.Null(ClipPlanEffect.Read(new JsonObject
+        {
+            ["kind"] = "blur", ["startWord"] = 0, ["endWord"] = 0, ["reason"] = "Out of bounds.",
+            ["rect"] = new JsonObject { ["x"] = 0.85, ["y"] = 0.2, ["width"] = 0.25, ["height"] = 0.2 }
+        }));
+
+        var fadedPop = ClipPlanEffect.Read(new JsonObject
+        {
+            ["kind"] = "soundEffect", ["startWord"] = 0, ["endWord"] = 0, ["query"] = "pop",
+            ["reason"] = "Pop with fade.", ["fadeIn"] = 0.05
+        });
+        var soundOp = fadedPop!.Operation("fx-sound-1", "clip", new(0, 1), _ => (2.0, 3.0), _ => false, new HashSet<string>());
+        var sound = ClipEffect.Parse(Assert.IsType<ClipAutopilotAction.Effect>(soundOp?.Action).Value);
+        Assert.Equal(("sound", "bundled", "pop", 0.05), (sound.Kind, sound.Sound?.Source, sound.Sound?.Id, sound.FadeInSeconds));
+    }
 }

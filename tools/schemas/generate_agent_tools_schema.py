@@ -29,6 +29,14 @@ def obj(properties, *required):
 
 def generate():
     timeline = json.loads((SCHEMAS / "harness-timeline.schema.json").read_text())
+    effect = json.loads((SCHEMAS / "clip-plan-effect.schema.json").read_text())
+    template = json.loads((SCHEMAS / "motion-template.schema.json").read_text())
+    effect.pop("$schema", None)
+    effect.pop("$id", None)
+    template.pop("$schema", None)
+    template.pop("$id", None)
+    effect["properties"]["template"] = template
+    timeline["properties"]["effects"]["items"] = effect
     metadata = {key: timeline.pop(key) for key in ("$schema", "$id")}
     timeline["properties"]["label"] = text(120, "Short label for this timeline's changes on the turn card.")
     revises = text(200, "ID of a pending turn to replace in the live project.")

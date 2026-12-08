@@ -12,10 +12,6 @@ private struct ChatTestKeys: ProviderKeyStore {
     func save(_ value: String, for provider: String) async throws { throw SecretError.disabled }
 }
 
-private struct OfflineIllustrationHTTP: MusicHTTP {
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { throw URLError(.notConnectedToInternet) }
-}
-
 @MainActor final class AgentChatViewTests {
     @Test func projectGroupSuggestionIsPrivateUnmeteredAndOptIn() async throws {
         struct NoKeys: KeyProvider {
@@ -143,7 +139,8 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         defer { editor.close() }
         let clip = try #require(editor.project.edits.clips.first)
         editor.openAskClaude(clip: clip.id)
-        #expect(editor.app.shell.panelJob(for: editor) == .transcript && !editor.askClaude.inView)
+        #expect(editor.app.shell.panelJob(for: editor) == .transcript)
+        #expect(!PanelJob.allCases.map(\.rawValue).contains("askClaude"))
         #expect(editor.agentChat.attachments == [.init(kind: .clip, clipId: clip.id)])
         #expect(editor.agentChat.focusRevision == 1)
         let first = try #require(editor.project.transcript?.words.first)
@@ -154,25 +151,25 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.agentChat.focusRevision == 3)
     }
 
-    @Test func localConnectorKeepsAskClaudeInItsLegacyPanel() throws {
+    @Test func localConnectorAskClaudeFocusesChatWithWordsClipAndRange() throws {
         let editor = try open(ScriptedConnector(id: .ollama, replies: []))
         defer { editor.close() }
         #expect(editor.canAskClaude)
         let word = try #require(editor.words.first)
         editor.selectedWordIDs = [word.id]
         editor.openAskClaudeOnSelection()
-        #expect(editor.askClaude.selection?.scope == .words(0...0))
+        #expect(editor.agentChat.attachments.last?.startWordId == word.id)
 
         let clip = try #require(editor.project.edits.clips.first)
         editor.openAskClaude(clip: clip.id)
-        #expect(editor.askClaude.selection?.scope == .clip(clip.id))
+        #expect(editor.agentChat.attachments.last == .init(kind: .clip, clipId: clip.id))
 
         #expect(editor.setTimelineRange(source: 0.1...0.28, anchor: 0.1))
-        let range = try #require(editor.timelineAskClaudeTimeRange)
         editor.askClaudeOnTimelineRange()
-        #expect(editor.askClaude.selection?.scope == .time(range))
-        #expect(editor.app.shell.panelJob(for: editor) == .askClaude && editor.askClaude.inView)
-        #expect(editor.agentChat.attachments.isEmpty && editor.agentChat.focusRevision == 0)
+        #expect(editor.agentChat.attachments.last?.kind == .timeRange)
+        #expect(editor.app.shell.panelJob(for: editor) == .transcript)
+        #expect(!PanelJob.allCases.map(\.rawValue).contains("askClaude"))
+        #expect(editor.agentChat.focusRevision == 3)
     }
 
     @Test func plainAskReplacesSelectionContextButKeepsManualAttachments() throws {
@@ -229,7 +226,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(chat.attachments.last == .init(kind: .laneItem, clipId: clip.id, itemId: "test-music", itemKind: "music"))
 
         editor.selectTimelineItems([])
-        editor.askClaude.timeRange = 0.1...0.2
+        editor.askClaudeTimeRange = 0.1...0.2
         editor.app.shell.focusChat(for: editor)
         #expect(chat.attachments.last?.kind == .timeRange && chat.focusRevision == 3)
     }
@@ -285,33 +282,6 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.agentChat.isRunning)
         release.yield(())
         await sending.value
-    }
-
-    @Test func standaloneIllustrationAndProjectSwitchCannotOverlap() async throws {
-        let seed = try open()
-        let shell = WorkspaceShell(app: seed.app)
-        await shell.attachForTesting(seed.document, selection: .fullTake, preview: DemoPreviewEngine())
-        let editor = try #require(shell.editor)
-        defer { editor.close(); seed.close() }
-        let clip = try #require(editor.project.edits.clips.first)
-        let asset = ClipPlanAsset(id: "switch-illustration", kind: .illustration, clipID: clip.id, start: 1, end: 2, text: "a paper boat")
-        let run = AskClaudeRun(instruction: "Draw a paper boat", selection: .init(scope: .clip(clip.id), clipID: clip.id), label: "Fixture clip")
-        run.rows = [.init(operation: .init(id: asset.id, decision: .overlay, action: .asset(asset), reason: "Illustrate the clip"),
-                          status: .asset(title: "Generate illustration", disabled: nil), title: "Paper boat", detail: "", choice: nil)]
-        editor.askClaude.run = run
-        editor.askClaude.illustrationKeyAvailable = true
-        let client = ClipPlanAssets(http: OfflineIllustrationHTTP())
-
-        editor.projectSwitchLocked = true
-        editor.runAskAsset(asset.id, client: client)
-        #expect(editor.askClaude.assetWorking == nil)
-        editor.projectSwitchLocked = false
-
-        editor.runAskAsset(asset.id, client: client)
-        try #require(editor.askClaude.assetWorking == asset.id)
-        #expect(await shell.openProject(at: dataRoot.appendingPathComponent("Other.voxclip")) == false)
-        #expect(shell.notice == "Wait for the illustration to finish saving its result.")
-        #expect(shell.editor === editor)
     }
     #endif
 
@@ -659,6 +629,295 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.lastAnnouncement?.hasPrefix("You undid ") == true)
     }
     #endif
+
+    @Test func effectCardsFollowScriptedTimelineProposals() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Overlay a title and zoom in")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        #expect(Set(cards.map(\.title)) == ["Overlay text", "Zoom"])
+        #expect(cards.allSatisfy { $0.state == .preview && $0.start < $0.end })
+        #expect(cards.first { $0.title == "Overlay text" }?.effect?.text == "Copper lantern")
+    }
+
+    private func effectProposal(_ effects: [(String, String, JSONValue)]) -> JSONValue {
+        call("propose_timeline", ["clipId": .string("clip-2f1c"), "reason": .string("Highlight the lantern."),
+            "effects": .array(effects.map { kind, payload, value in
+                .object(["kind": .string(kind), "startWord": .number(10), "endWord": .number(11),
+                         "reason": .string("Highlight the lantern."), payload: value])
+            })])
+    }
+
+    @Test func chatCanProposeBlurEmojiAndBundledSound() async throws {
+        let rect: JSONValue = .object(["x": .number(0.1), "y": .number(0.2), "width": .number(0.25), "height": .number(0.3)])
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("blur", "rect", rect), ("emojiPop", "text", .string("⭐")), ("soundEffect", "query", .string("pop"))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Blur the left side, add a star and play a pop")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        #expect(cards.first { $0.title == "Blur" }?.effect?.rect == .init(x: 0.1, y: 0.2, width: 0.25, height: 0.3))
+        #expect(cards.first { $0.title == "Emoji" }?.effect?.text == "⭐")
+        let sound = try #require(cards.first { $0.title == "Sound effect" }?.effect?.sound)
+        #expect(sound.source == .bundled && sound.id == "pop")
+    }
+
+    @Test func blurCardAdjustsFaceFreeBoxAndTimingOneStepAtATime() async throws {
+        let rect: JSONValue = .object(["x": .number(0.1), "y": .number(0.2), "width": .number(0.25), "height": .number(0.3)])
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([("blur", "rect", rect)])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Blur the left side")
+        let turn = try #require(chat.turns.last)
+        let card = try #require(chat.effectCards(for: turn).first)
+        let right = ClipEffect.Rect(x: 0.6, y: 0.15, width: 0.2, height: 0.3)
+        let left = try #require(card.effect?.rect)
+        chat.beginEffectAdjustment(card, in: WorkspaceShell(app: editor.app), detectedFaces: [
+            .init(label: "D2", kind: .face, start: card.start, end: card.end, rect: right),
+            .init(label: "D1", kind: .face, start: card.start, end: card.end, rect: left)
+        ])
+        #expect(chat.effectFaces.map(\.label) == ["D1", "D2"])
+        #expect(chat.adjustingEffectCard?.id == card.id)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        func check(_ edit: () -> Void, result: (ClipEffect) -> Bool) throws {
+            let before = try #require(editor.project.clipEffects.first)
+            undo.removeAllActions()
+            undo.beginUndoGrouping()
+            edit()
+            undo.endUndoGrouping()
+            #expect(result(try #require(editor.project.clipEffects.first)))
+            undo.undo()
+            #expect(editor.project.clipEffects.first == before && !undo.canUndo)
+            undo.redo()
+        }
+        try check({ chat.chooseEffectTarget("D2") }) { $0.rect == right && $0.tracking == .face }
+        try check({ chat.chooseEffectTarget(nil) }) { $0.rect == right && $0.tracking == ClipEffect.Tracking.none }
+        try check({ chat.moveEffectBox(horizontal: -0.02, vertical: 0) }) { abs(($0.rect?.x ?? 0) - 0.58) < 0.0001 }
+        try check({ chat.nudgeEffectBoundary(start: true, steps: -1) }) { abs($0.start - (card.start - 0.1)) < 0.0001 }
+        try check({ chat.nudgeEffectBoundary(start: false, steps: 1) }) { abs($0.end - (card.end + 0.1)) < 0.0001 }
+        undo.beginUndoGrouping()
+        chat.undoEffect(try #require(chat.adjustingEffectCard))
+        undo.endUndoGrouping()
+        #expect(editor.project.clipEffects.isEmpty)
+    }
+
+    @Test func overlayCardAppliesTextAndPlacementAndZoomCardOpensMotion() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Overlay a title and zoom in")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        let overlay = try #require(cards.first { $0.effect != nil })
+        let zoom = try #require(cards.first { $0.motion != nil })
+        let shell = WorkspaceShell(app: editor.app)
+        chat.beginEffectAdjustment(overlay, in: shell)
+        chat.applyEffectText("Glass lantern")
+        chat.setEffectPlacement(.bottom)
+        let adjusted = try #require(chat.effectCards(for: turn).first { $0.id == overlay.id })
+        #expect(adjusted.effect?.text == "Glass lantern" && adjusted.effect?.position == .bottom)
+        chat.editEffectZoom(zoom, in: shell)
+        #expect(editor.motionCueEditing?.draft.original == zoom.motion)
+        #expect(shell.panelJob(for: editor) == .motion)
+    }
+
+    @Test func emojiAndSoundCardsApplyTheirInlineChoices() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("emojiPop", "text", .string("⭐")), ("soundEffect", "query", .string("pop"))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Add a star and play a pop")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        let emoji = try #require(cards.first { $0.title == "Emoji" })
+        let sound = try #require(cards.first { $0.title == "Sound effect" })
+        let shell = WorkspaceShell(app: editor.app)
+        chat.beginEffectAdjustment(emoji, in: shell)
+        chat.setEffectEmojiSize(1.25)
+        #expect(chat.adjustingEffectCard?.effect?.scale == 1.25)
+        chat.beginEffectAdjustment(sound, in: shell)
+        chat.chooseBundledEffectSound("ding")
+        let updated = try #require(chat.adjustingEffectCard?.effect)
+        #expect(updated.sound?.id == "ding")
+        #expect(abs(updated.end - updated.start - 0.8) < 0.0001)
+    }
+
+    @Test func externallyEditedEffectCardIsChanged() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern"))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Add a title")
+        let turn = try #require(chat.turns.last)
+        let proposed = try #require(chat.effectCards(for: turn).first)
+        let shell = WorkspaceShell(app: editor.app)
+        chat.beginEffectAdjustment(proposed, in: shell)
+        #expect(chat.adjustingEffectCard?.id == proposed.id)
+        var edited = try #require(editor.project.clipEffects.first)
+        edited.text = "Silver lantern"
+        editor.replace(try ClipEffects.adding([edited], to: editor.project), name: "Edit text by hand")
+        let stale = try #require(chat.effectCards(for: turn).first)
+        #expect(stale.state == .changed)
+        #expect(stale.effect?.text == "Copper lantern")
+        #expect(stale.actionReason != nil)
+        #expect(chat.adjustingEffectCard == nil)
+        #expect(chat.effectAdjustmentReason(stale) != nil)
+        #expect(AgentEffectCard.actionable(proposed, in: editor.project) == nil)
+        #expect(throws: AgentTurns.Refusal.unknownChange) { _ = try AgentTurns.keepEffect(proposed, in: editor.project) }
+        #expect(throws: AgentTurns.Refusal.unknownChange) { _ = try AgentTurns.undoEffects([proposed], in: editor.project) }
+        #expect(throws: AgentTurns.Refusal.unknownChange) { _ = try AgentTurns.updatingEffect(edited, for: proposed, in: editor.project) }
+    }
+
+    @Test func externallyRemovedEffectCardIsNotUndone() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Add a title and zoom")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        let title = try #require(cards.first { $0.effect != nil })
+        let zoom = try #require(cards.first { $0.motion != nil })
+        var next = try ClipEffects.removing([try #require(title.effect?.id)], from: editor.project)
+        next = try ContextDemoProject.settingMotionCues([], in: next)
+        editor.replace(next, name: "Remove effects by hand")
+        let staleTitle = try #require(chat.effectCards(for: turn).first { $0.id == title.id })
+        let staleZoom = try #require(chat.effectCards(for: turn).first { $0.id == zoom.id })
+        #expect(staleTitle.state == .removed && staleZoom.state == .removed)
+        #expect(AgentEffectCard.actionable(title, in: editor.project) == nil)
+        #expect(AgentEffectCard.actionable(zoom, in: editor.project) == nil)
+        #expect(throws: AgentTurns.Refusal.unknownChange) { _ = try AgentTurns.keepEffect(title, in: editor.project) }
+        #expect(throws: AgentTurns.Refusal.unknownChange) { _ = try AgentTurns.undoEffects([title], in: editor.project) }
+        let shell = WorkspaceShell(app: editor.app)
+        chat.editEffectZoom(staleZoom, in: shell)
+        #expect(shell.panelJob(for: editor) != .motion)
+    }
+
+    @Test func effectCardActionsKeepAndUndoOnlyTheirOwnEffect() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Overlay a title and zoom in")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.effectCards(for: turn)
+        let title = try #require(cards.first { $0.effect != nil })
+        let zoom = try #require(cards.first { $0.motion != nil })
+        chat.playEffect(title, in: WorkspaceShell(app: editor.app))
+        try #require(await TestDeadline.until { editor.previewStop != nil })
+        let timeline = try #require(editor.renderTimeline)
+        let stop = try #require(editor.previewStop)
+        #expect(stop > timeline.mapTime(title.end) && stop < timeline.duration)
+        chat.keepEffect(title)
+        #expect(chat.effectCards(for: turn).first { $0.id == title.id }?.state == .kept)
+        #expect(chat.effectCards(for: turn).first { $0.id == zoom.id }?.state == .preview)
+        chat.undoEffect(title)
+        #expect(chat.effectCards(for: turn).first { $0.id == title.id }?.state == .undone)
+        #expect(chat.effectCards(for: turn).first { $0.id == zoom.id }?.state == .preview)
+        #expect(editor.project.clipEffects.isEmpty && editor.project.motionCues.count == 1)
+    }
+
+    @Test func undoAllEffectCardsSupportsImmediateEditRedo() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([
+            ("motionTitle", "text", .string("Copper lantern")), ("zoom", "scale", .number(1.2))
+        ])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Overlay a title and zoom in")
+        let turn = try #require(chat.turns.last)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        chat.undoAllEffects(in: turn)
+        undo.endUndoGrouping()
+        #expect(chat.effectCards(for: turn).allSatisfy { $0.state == .undone })
+        #expect(editor.project.clipEffects.isEmpty && editor.project.motionCues.isEmpty)
+        #expect(chat.canRedoEffectUndo)
+        undo.beginUndoGrouping()
+        chat.redoEffectUndo()
+        undo.endUndoGrouping()
+        #expect(editor.project.clipEffects.count == 1 && editor.project.motionCues.count == 1)
+        #expect(!chat.canRedoEffectUndo)
+        undo.undo()
+        #expect(editor.project.clipEffects.isEmpty && editor.project.motionCues.isEmpty)
+    }
+
+    @Test func effectRedoIsTurnScopedClearsAdjustmentAndScaleUsesPlayheadTrack() async throws {
+        let rect: JSONValue = .object(["x": .number(0.1), "y": .number(0.2), "width": .number(0.2), "height": .number(0.2)])
+        let editor = try open(ScriptedConnector(replies: [reply([effectProposal([("blur", "rect", rect)])])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Blur the screen")
+        let turn = try #require(chat.turns.last)
+        let card = try #require(chat.effectCards(for: turn).first)
+        let shell = WorkspaceShell(app: editor.app)
+        chat.beginEffectAdjustment(card, in: shell, detectedFaces: [
+            .init(label: "D1", kind: .face, start: card.start, end: card.end, rect: .init(x: 0.6, y: 0.2, width: 0.2, height: 0.2))
+        ])
+        #expect(!chat.hasRetargetedEffect(card))
+        chat.chooseEffectTarget("D1")
+        #expect(chat.hasRetargetedEffect(card))
+        // Add a tracked sample at a different position and verify scaling uses the playhead sample rather than frame 0.
+        var tracked = try #require(editor.project.clipEffects.first)
+        let sampleRect = ClipEffect.Rect(x: 0.2, y: 0.5, width: 0.2, height: 0.2)
+        tracked.track = [.init(t: card.start, rect: sampleRect)]
+        let updated = try AgentTurns.updatingEffect(tracked, for: try #require(chat.adjustingEffectCard), in: editor.project)
+        editor.replace(updated, name: "Seed track", fromAgentChat: true)
+        editor.sourceTime = card.start
+        chat.scaleEffectBox(factor: 1.1)
+        let scaled = try #require(editor.project.clipEffects.first)
+        #expect(abs((scaled.rect?.midX ?? 0) - sampleRect.midX) < 0.001)
+        #expect(abs((scaled.rect?.midY ?? 0) - sampleRect.midY) < 0.001)
+        #expect(scaled.tracking == ClipEffect.Tracking.none && (scaled.track ?? []).isEmpty)
+
+        // Undoing the adjusted card clears adjustment and scopes Edit > Redo strictly to that turn.
+        let beforeUndoRevision = editor.projectRevision
+        chat.undoEffect(try #require(chat.adjustingEffectCard))
+        #expect(editor.projectRevision > beforeUndoRevision, "ClipEffect-only Undo must bump projectRevision so SwiftUI redraws")
+        #expect(chat.adjustingEffectCard == nil)
+        #expect(chat.canRedoEffectUndo(for: turn.id))
+        #expect(!chat.canRedoEffectUndo(for: "other-turn"))
+        // Switching tabs must not invalidate Edit > Redo.
+        let originalScope = editor.project.edits.activeClipId
+        _ = editor.setScope(originalScope == nil ? editor.project.edits.clips.first?.id : nil)
+        #expect(chat.canRedoEffectUndo(for: turn.id))
+        _ = editor.setScope(originalScope)
+        let beforeRedoRevision = editor.projectRevision
+        chat.redoEffectUndo()
+        #expect(editor.projectRevision > beforeRedoRevision, "ClipEffect-only Redo must bump projectRevision so SwiftUI redraws")
+        #expect(chat.adjustingEffectCard == nil)
+        #expect(!chat.canRedoEffectUndo(for: turn.id))
+    }
+
+    @Test func chatTurnWithTimeRangeContextSavesAndRoundTripsThroughProjectJSON() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([])]), syntheticWords: true)
+        defer { editor.close() }
+        let start = editor.words[2].start, end = editor.words[5].end
+        editor.askClaudeTimeRange = start...end
+        editor.openAskClaudeOnTimeRange()
+        let attached = try #require(editor.agentChat.attachments.last)
+        #expect(attached.kind == .timeRange && attached.startSeconds == start && attached.endSeconds == end)
+        await editor.agentChat.send("Blur this moment", context: editor.agentChat.attachments)
+        let encoded = try ProjectJSON.encode(editor.project)
+        let reopened = try ProjectJSON.decode(encoded)
+        let savedContext = try #require(reopened.agentThread?.turns.last?.request.context.last)
+        #expect(savedContext.kind == .timeRange && savedContext.startSeconds == start && savedContext.endSeconds == end)
+    }
 
     @Test func clipCardsFollowProposedClipsInThreadOrder() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]), syntheticWords: true)

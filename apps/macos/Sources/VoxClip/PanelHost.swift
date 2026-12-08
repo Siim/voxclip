@@ -7,7 +7,7 @@ import VoxClipCore
 
 /// A job of the right column's one panel (notes.md §7).
 enum PanelJob: String, CaseIterable, Sendable {
-    case transcript, captions, music, picture, rewrite, voice, takes, director, demo, motion, export, makeIt, askClaude, timelineEdit
+    case transcript, captions, music, picture, rewrite, voice, takes, director, demo, motion, export, makeIt, timelineEdit
 
     var title: String {
         switch self {
@@ -23,7 +23,6 @@ enum PanelJob: String, CaseIterable, Sendable {
         case .demo: "Context demo"
         case .motion: "Motion"
         case .makeIt: "Make it postable"
-        case .askClaude: "Ask Claude"
         case .timelineEdit: "Timeline edit"
         }
     }
@@ -42,7 +41,6 @@ enum PanelJob: String, CaseIterable, Sendable {
         case .demo: "record.circle"
         case .motion: "viewfinder"
         case .makeIt: "sparkles"
-        case .askClaude: "sparkles"
         case .timelineEdit: "timeline.selection"
         }
     }
@@ -60,7 +58,6 @@ enum PanelJob: String, CaseIterable, Sendable {
         if model.capabilities.writable || model.contextDemoDocument != nil || model.contextDemoSession != nil { jobs.append(.demo) }
         if model.motionCueEditing != nil { jobs.append(.motion) }
         if model.makeIt.shown != nil { jobs.append(.makeIt) }
-        if model.askClaude.isOpen { jobs.append(.askClaude) }
         if model.timelineEditor != nil { jobs.append(.timelineEdit) }
         return jobs
     }
@@ -156,7 +153,6 @@ extension WorkspaceShell {
         if model.timelineEditor != nil { return .timelineEdit }
         if let run = model.makeIt.active, jobs.contains(.makeIt), !model.sendConfirmation.isPresented,
            selected?.makeItRun !== run { return .makeIt }
-        if model.askClaude.inView, jobs.contains(.askClaude) { return .askClaude }
         if let selected { return selected.job }
         if model.hasVoiceJob, flow.originTask === task, flow.originTurn == (task?.turn ?? 0) { return .voice }
         if task == nil, model.currentVoiceFeedback != nil { return .voice }
@@ -181,7 +177,6 @@ extension WorkspaceShell {
         model.wantsTranscriptFocus = job == .transcript && !model.findVisible
         if model.timelineEditor != nil { model.resetTimelineEditor() }
         let current = panelJob(for: model)
-        model.askClaude.inView = job == .askClaude
         if current == .voice, job != .voice { model.app.voiceLabSession.leaveVoiceControls(owner: model) }
         if job == .export, current != .export { exportReturnJob = current }
         if current == .demo, job != .demo { model.contextDemoSession?.cancel() }
@@ -278,7 +273,6 @@ extension WorkspaceShell {
                     TimelineEditorPanel(model: model, shell: shell, route: route).id(route)
                 }
                 else if job == .makeIt, let run = model.makeIt.shown { MakeItPanel(model: model, run: run).modifier(EditorPaneFocus(model: model, pane: .panel)) }
-                else if job == .askClaude, model.askClaude.isOpen { AskClaudePanel(model: model).modifier(EditorPaneFocus(model: model, pane: .panel)) }
                 else if job != .transcript { CaptionsSection(model: model, fineTune: fineTune, width: width).modifier(EditorPaneFocus(model: model, pane: .panel)) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

@@ -135,4 +135,40 @@ import Testing
             }
         }
     }
+
+    @Test func blurAllowsSixSecondSpanRejectsOutOfBoundsRectAndBundledSoundPreservesFades() throws {
+        let longBlur = try #require(ClipPlanEffect.read(.object([
+            "kind": .string("blur"), "startWord": .number(0), "endWord": .number(1), "reason": .string("Blur the face across 6 s."),
+            "rect": .object(["x": .number(0.2), "y": .number(0.15), "width": .number(0.2), "height": .number(0.3)])
+        ])))
+        let op = try #require(longBlur.operation(id: "fx-blur-1", clipID: "clip", scope: 0...1,
+            anchor: { $0 == 0 ? 12.0..<15.0 : 15.0..<18.0 }, stickers: []))
+        guard case .effect(let placed) = op.action else { Issue.record("expected blur effect"); return }
+        #expect(placed.kind == .blur && placed.start == 12.0 && placed.end == 18.0)
+
+        #expect(ClipPlanEffect.read(.object([
+            "kind": .string("blur"), "startWord": .number(0), "endWord": .number(0), "reason": .string("Out of bounds."),
+            "rect": .object(["x": .number(0.85), "y": .number(0.2), "width": .number(0.25), "height": .number(0.2)])
+        ])) == nil)
+
+        let fadedPop = try #require(ClipPlanEffect.read(.object([
+            "kind": .string("soundEffect"), "startWord": .number(0), "endWord": .number(0),
+            "query": .string("pop"), "reason": .string("Pop with fade."), "fadeIn": .number(0.05)
+        ])))
+        let soundOp = try #require(fadedPop.operation(id: "fx-sound-1", clipID: "clip", scope: 0...1,
+            anchor: { _ in 2.0..<3.0 }, stickers: []))
+        guard case .effect(let sound) = soundOp.action else { Issue.record("expected bundled sound effect"); return }
+        #expect(sound.kind == .sound && sound.sound?.source == .bundled && sound.sound?.id == "pop" && sound.fadeInSeconds == 0.05)
+    }
+
+    @Test func agentToolDefinitionsInlineEffectSchemasAndIncludeBlurGuidance() throws {
+        let shared = try SharedResources.locate()
+        let definitions = try HarnessTool.agentDefinitions(shared: shared)
+        let data = try JSONEncoder().encode(definitions)
+        let raw = try #require(String(data: data, encoding: .utf8))
+        #expect(!raw.contains("\"$ref\""))
+        let propose = try #require(definitions.first { $0[ai: "name"].aiString == "propose_timeline" })
+        let description = try #require(propose[ai: "description"].aiString)
+        #expect(description.contains("whoosh, pop and ding") && description.contains("blur"))
+    }
 }

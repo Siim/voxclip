@@ -53,7 +53,6 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
             workspaceSelectionActions
         }
         .buttonStyle(.plain)
-        .disabled(!model.capabilities.edit)
         .font(.system(size: 13))
         .foregroundStyle(DesignValues.color("text.primary"))
         .padding(.horizontal, 6)
@@ -61,6 +60,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
     @ViewBuilder private var expandedActions: some View {
             if let editWord {
                 Button(action: editWord) { label("Edit word", "") }
+                    .disabled(!model.capabilities.edit)
                     .focused($focused)
                     .help("Select a word and type to replace it in the transcript and captions. The audio stays the same.")
                     .accessibilityIdentifier("voxclip.selectionBar.editWord")
@@ -71,6 +71,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
                     .accessibilityIdentifier("voxclip.selectionBar.rewriteAs")
             } else if let rewriteAs, !model.selectedIDs.isEmpty, model.capabilities.ai {
                 Button(action: rewriteAs) { label("\u{2726} Rewrite as \u{25BE}", "⇧⌘R") }
+                    .disabled(!model.capabilities.edit)
                     .background(stripOpen ? DesignValues.color("bg.selectedRow") : .clear, in: RoundedRectangle(cornerRadius: 6))
                     .help("Rewrite these words in a tone. ⇧⌘R uses your default, \(model.defaultRewriteItem?.title ?? "Fix mistakes").")
                     .accessibilityLabel("Rewrite as")
@@ -83,8 +84,8 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
                     if model.askClaudeWordSelection != nil {
                         Button("Ask Claude") { askClaude() }
                     }
-                    Button("Make Clip") { makeClip() }
-                    Button("Cut") { cut() }
+                    Button("Make Clip") { makeClip() }.disabled(!model.capabilities.edit)
+                    Button("Cut") { cut() }.disabled(!model.capabilities.edit)
                 } label: { Image(systemName: "ellipsis").frame(minWidth: 26, minHeight: 26) }
                     .menuStyle(.borderlessButton).fixedSize()
                     .accessibilityLabel("More selection actions").help("More selection actions")
@@ -95,13 +96,16 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
     @ViewBuilder private var compactActions: some View {
         if let editWord {
             Button(action: editWord) { label("Edit word", "") }
+                .disabled(!model.capabilities.edit)
                 .focused($focused)
                 .accessibilityIdentifier("voxclip.selectionBar.editWord")
         } else {
             Button { makeClip() } label: { label("Make Clip", "") }
+                .disabled(!model.capabilities.edit)
                 .focused($focused)
                 .help(makeClipHelp)
             Button { cut() } label: { label("Cut", "") }
+                .disabled(!model.capabilities.edit)
             if model.askClaudeWordSelection != nil {
                 Button { askClaude() } label: { label("Ask Claude", "") }
                     .accessibilityIdentifier("voxclip.selectionBar.askClaude")
@@ -111,17 +115,17 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
             if let reason = model.storyRewriteReason(), !model.selectedIDs.isEmpty {
                 Button("Rewrite as") {}.disabled(true).accessibilityHint(reason)
             } else if let rewriteAs, !model.selectedIDs.isEmpty, model.capabilities.ai {
-                Button(stripOpen ? "Hide Rewrite Tones" : "Rewrite as", action: rewriteAs)
+                Button(stripOpen ? "Hide Rewrite Tones" : "Rewrite as", action: rewriteAs).disabled(!model.capabilities.edit)
             }
             if let title = model.recordingPartSelectionTitle {
                 Button(title) { model.addSelectionAsStoryPart(); dismiss() }
-                    .disabled(model.addStoryPartReason != nil)
+                    .disabled(!model.capabilities.edit || model.addStoryPartReason != nil)
                     .accessibilityHint(model.addStoryPartReason ?? "")
             }
             if editWord != nil {
                 if model.askClaudeWordSelection != nil { Button("Ask Claude") { askClaude() } }
-                Button("Make Clip") { makeClip() }
-                Button("Cut") { cut() }
+                Button("Make Clip") { makeClip() }.disabled(!model.capabilities.edit)
+                Button("Cut") { cut() }.disabled(!model.capabilities.edit)
             }
         } label: { Image(systemName: "ellipsis").frame(minWidth: 26, minHeight: 26) }
             .menuStyle(.borderlessButton).fixedSize()
@@ -140,11 +144,13 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
             Divider().frame(height: 18)
         }
         Button { makeClip() } label: { label("Make Clip", "⌥⌘K") }
+            .disabled(!model.capabilities.edit)
             .background(Color(nsColor: .unemphasizedSelectedContentBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
             .focused($focused)
             .help(makeClipHelp)
         addRecordingPartButton
         Button { cut() } label: { label("Cut", "⌫") }
+            .disabled(!model.capabilities.edit)
     }
     private var workspaceSelectionActions: some View {
         ForEach(AgentSuggestions.WorkspaceAction.allCases.filter { $0.edit != nil }, id: \.self) { action in
@@ -170,7 +176,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
     @ViewBuilder private var addRecordingPartButton: some View {
         if let title = model.recordingPartSelectionTitle {
             Button { model.addSelectionAsStoryPart(); dismiss() } label: { label(title, "") }
-                .disabled(model.addStoryPartReason != nil)
+                .disabled(!model.capabilities.edit || model.addStoryPartReason != nil)
                 .accessibilityHint(model.addStoryPartReason ?? "")
                 .accessibilityIdentifier("voxclip.selectionBar.addRecordingPart")
         }

@@ -55,7 +55,9 @@ public sealed partial class EditorPage
         ViewModel.MakeItChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdateMakeItCommand);
         InitializeClaudeMode();
         InitializeRewriteTones();
-        InitializeAskClaude();
+        ViewModel.EffectPrices = prices;
+        ViewModel.EffectAssets = ViewModel.MakeIt.Services?.Assets;
+        ViewModel.EffectVision = new WindowsAskClaudeVision(() => !demo && media is { Video: not null } info && MediaPath is { } path ? (path, info.Video.RotationDegrees, info.OrientedSize) : null);
         InitializeMusic();
     }
 

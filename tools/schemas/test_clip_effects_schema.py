@@ -71,7 +71,8 @@ class ClipEffectsSchemaTests(unittest.TestCase):
             with self.subTest(kind=vector["kind"], reason=vector["reason"]):
                 entry = {key: value for key, value in vector.items() if key not in {"duration", "placement", "invalid", "editedLength", "editedFits"}}
                 self.assertEqual(not vector.get("invalid", False), validator.is_valid(entry))
-        self.assertEqual(set(offered), {vector["entry"]["kind"] for vector in vectors if "placement" in vector}
+        # Blur needs a known source box and is proposed by Agent Chat's timeline tool, not the text-only clip-autopilot prompt.
+        self.assertEqual(set(offered) | {"blur"}, {vector["entry"]["kind"] for vector in vectors if "placement" in vector}
                          | {vector["kind"] for vector in footage if vector.get("placement")}
                          | {template["kind"] for template in templates})
         self.assertEqual(set(plan["properties"]["kind"]["enum"]),

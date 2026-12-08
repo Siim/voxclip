@@ -16,36 +16,42 @@ namespace VoxClip.App.Services;
 internal sealed class WindowsAskClaudeVision(Func<(string Path, int Rotation, PixelSize Oriented)?> source) : IAskClaudeVision
 {
     private const int LongSide = 1280;
+    private readonly SemaphoreSlim gate = new(1, 1);
     private FaceDetector? faces;
     private OcrEngine? reader;
 
     public async Task<AskClaudeFrameFindings> ObserveAsync(double time, bool text, CancellationToken ct)
     {
         if (source() is not { } media || media.Oriented.Width <= 0 || media.Oriented.Height <= 0) return AskClaudeFrameFindings.None;
-        var scale = Math.Min(1, (double)LongSide / Math.Max(media.Oriented.Width, media.Oriented.Height));
-        var size = new PixelSize(Math.Max(2, (int)Math.Round(media.Oriented.Width * scale) / 2 * 2), Math.Max(2, (int)Math.Round(media.Oriented.Height * scale) / 2 * 2));
-        var frame = await CurrentFrames.ReadAsync(media.Path, Math.Max(0, time), media.Rotation, size, size, ct, preserveSource: true);
-        ct.ThrowIfCancellationRequested();
-        var packed = WindowsFrameText.Packed(frame);
-        using var bitmap = SoftwareBitmap.CreateCopyFromBuffer(packed.AsBuffer(), BitmapPixelFormat.Bgra8, frame.Width, frame.Height, BitmapAlphaMode.Ignore);
-        var found = new List<ClipEffectRect>();
-        if (FaceDetector.IsSupported)
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            faces ??= await FaceDetector.CreateAsync();
-            using var gray = SoftwareBitmap.Convert(bitmap, BitmapPixelFormat.Gray8);
-            foreach (var face in await faces.DetectFacesAsync(gray))
-                found.Add(Rect(face.FaceBox.X, face.FaceBox.Y, face.FaceBox.Width, face.FaceBox.Height, frame.Width, frame.Height));
-        }
-        var lines = new List<AskClaudeTextLine>();
-        if (text && (reader ??= OcrEngine.TryCreateFromUserProfileLanguages()) is { } ocr)
-        {
-            var result = await ocr.RecognizeAsync(bitmap);
-            foreach (var line in result.Lines)
+            var scale = Math.Min(1, (double)LongSide / Math.Max(media.Oriented.Width, media.Oriented.Height));
+            var size = new PixelSize(Math.Max(2, (int)Math.Round(media.Oriented.Width * scale) / 2 * 2), Math.Max(2, (int)Math.Round(media.Oriented.Height * scale) / 2 * 2));
+            var frame = await CurrentFrames.ReadAsync(media.Path, Math.Max(0, time), media.Rotation, size, size, ct, preserveSource: true).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            var packed = WindowsFrameText.Packed(frame);
+            using var bitmap = SoftwareBitmap.CreateCopyFromBuffer(packed.AsBuffer(), BitmapPixelFormat.Bgra8, frame.Width, frame.Height, BitmapAlphaMode.Ignore);
+            var found = new List<ClipEffectRect>();
+            if (FaceDetector.IsSupported)
             {
-                if (WindowsFrameText.LineBox(line, frame.Width, frame.Height) is { } box) lines.Add(new(line.Text.Trim(), box));
+                faces ??= await FaceDetector.CreateAsync();
+                using var gray = SoftwareBitmap.Convert(bitmap, BitmapPixelFormat.Gray8);
+                foreach (var face in await faces.DetectFacesAsync(gray))
+                    found.Add(Rect(face.FaceBox.X, face.FaceBox.Y, face.FaceBox.Width, face.FaceBox.Height, frame.Width, frame.Height));
             }
+            var lines = new List<AskClaudeTextLine>();
+            if (text && (reader ??= OcrEngine.TryCreateFromUserProfileLanguages()) is { } ocr)
+            {
+                var result = await ocr.RecognizeAsync(bitmap);
+                foreach (var line in result.Lines)
+                {
+                    if (WindowsFrameText.LineBox(line, frame.Width, frame.Height) is { } box) lines.Add(new(line.Text.Trim(), box));
+                }
+            }
+            return new(found, lines);
         }
-        return new(found, lines);
+        finally { gate.Release(); }
     }
 
     private static ClipEffectRect Rect(double x, double y, double width, double height, int frameWidth, int frameHeight) =>

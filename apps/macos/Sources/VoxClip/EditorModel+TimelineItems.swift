@@ -92,7 +92,7 @@ extension EditorModel {
         timelineRange = nil
         selectedWordIDs = []
         selectedPauseIDs = []
-        askClaude.timeRange = nil
+        askClaudeTimeRange = nil
     }
 
     @discardableResult

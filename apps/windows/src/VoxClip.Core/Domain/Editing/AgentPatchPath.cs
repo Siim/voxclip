@@ -20,7 +20,7 @@ internal static class AgentPatchPath
         return Escape(decoded) == value && decoded.Length > 0 ? decoded : null;
     }
 
-    private static Token[]? Tokens(string path)
+    internal static Token[]? Tokens(string path)
     {
         if (!path.StartsWith('/')) return null;
         var tokens = new List<Token>();

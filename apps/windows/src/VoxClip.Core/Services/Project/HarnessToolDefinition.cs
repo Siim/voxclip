@@ -27,7 +27,7 @@ public static class HarnessToolDefinition
             {
                 var fonts = ClipAutopilotFonts.Load(sharedRoot).Keys
                     .Select(font => $"{font.Family} ({font.Weight.ToString(CultureInfo.InvariantCulture)})").Order(StringComparer.Ordinal);
-                definition["description"] = "Supported bundled caption fonts (family and weight): " + string.Join(", ", fonts);
+                definition["description"] = "A blur requires a known normalized source box; soundEffect queries whoosh, pop and ding use bundled sounds. Supported bundled caption fonts (family and weight): " + string.Join(", ", fonts);
             }
             return definition;
         })]);
@@ -55,7 +55,7 @@ public static class HarnessToolDefinition
                     ["times"] = new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 4,
                         ["items"] = new JsonObject { ["type"] = "number", ["minimum"] = 0 } }
                 }, "times")),
-            HarnessTool.ProposeTimeline => ("Stage one to six timelines, each for Keep or Undo in VoxClip. Use newClip and ordered parts for a story or showreel. Never applies edits, sends data, spends money or captures consent.", TimelineSchema(sharedRoot)),
+            HarnessTool.ProposeTimeline => ("Stage one to six timelines, each for Keep or Undo in VoxClip. Use newClip and ordered parts for a story or showreel. A blur requires a known normalized source box; soundEffect queries whoosh, pop and ding use bundled sounds. Never applies edits, sends data, spends money or captures consent.", TimelineSchema(sharedRoot)),
             _ => throw new HarnessException("Unknown tool or invalid call.")
         };
         return new() { ["name"] = name, ["description"] = description, ["inputSchema"] = schema,

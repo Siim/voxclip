@@ -764,7 +764,13 @@ public sealed partial class EditorPage : Page
     }
     private void UndoClicked(object sender, RoutedEventArgs args) => ViewModel.Undo();
     private void ReloadPreviewClicked(object sender, RoutedEventArgs args) => _ = RunAsync(ReloadPreviewAsync, "Preview");
-    private void RedoClicked(object sender, RoutedEventArgs args) => ViewModel.Redo();
+    private bool CanRedoWithChat => agentChat?.CanRedoEffectUndo == true || ViewModel.CanRedo;
+    private void RedoWithChat()
+    {
+        if (agentChat?.CanRedoEffectUndo == true) agentChat.RedoEffectUndo();
+        else ViewModel.Redo();
+    }
+    private void RedoClicked(object sender, RoutedEventArgs args) => RedoWithChat();
     /// <summary>Make a clip, then select its pane row; the transcript keeps its selection (design §6.2).</summary>
     private void MakeClipAndReveal()
     {
@@ -1297,9 +1303,9 @@ public sealed partial class EditorPage : Page
         Add(VirtualKey.J, VirtualKeyModifiers.Menu, () => agentChat?.StepReview(-1));
         Add(VirtualKey.K, VirtualKeyModifiers.Menu, () => agentChat?.StepReview(1));
         Add(VirtualKey.Z, VirtualKeyModifiers.Control, ViewModel.Undo);
-        Add(VirtualKey.Y, VirtualKeyModifiers.Control, ViewModel.Redo);
+        Add(VirtualKey.Y, VirtualKeyModifiers.Control, RedoWithChat);
         Add(VirtualKey.Y, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => Transcript.ShowOtherRecordingVersions(TimelineHasFocus));
-        Add(VirtualKey.Z, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, ViewModel.Redo);
+        Add(VirtualKey.Z, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, RedoWithChat);
         // Ctrl+R on a word selection with an empty field rewrites it in the default tone at once (design §6.3.1).
         Add(VirtualKey.R, VirtualKeyModifiers.Control, () =>
         {
@@ -1563,6 +1569,8 @@ public sealed partial class EditorPage : Page
             ViewModel.ReleaseFinishedTakeReviews();
             DetachCutEdges();
         }
+        agentChat?.EndEffectAdjustment();
+        AskClaudeBox.Detach();
         Transcript.Detach(); Timeline.Detach(); captions?.Detach();
         FindClips.Close();
         ViewModel?.CancelFramePass();

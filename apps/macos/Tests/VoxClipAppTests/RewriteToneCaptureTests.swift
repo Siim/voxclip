@@ -87,11 +87,6 @@ import Testing
             SelectionRewriteStrip(model: editor, dismiss: {})
         }.padding(16)
         try write(hosting(selection, app: app, width: 520), "1-selection-strip", in: folder)
-
-        // 2 · ✦ Ask Claude on the selection: "Reword these words" and "Edit the video here".
-        editor.openAskClaudeOnSelection()
-        try write(hosting(AskClaudePanel(model: editor), app: app, width: 340, height: 360), "2-ask-claude", in: folder)
-        editor.closeAskClaude()
         editor.selectedWordIDs = []
 
         // 3 · Clip rows, kept and suggested, selected so ✦ and Rewrite as show; and the ⋯ menu's Rewrite As items.

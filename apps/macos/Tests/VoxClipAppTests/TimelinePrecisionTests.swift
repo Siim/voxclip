@@ -127,7 +127,7 @@ private actor PrecisionTestSettings: SettingsStore {
         canvas.mouseDragged(with: try mouse(.leftMouseDragged, p(17.3), in: canvas)); await settle()
         #expect(abs(model.sourceTime - 17.3) < 1e-3, "The playhead follows the pointer, not a word edge")
         canvas.mouseUp(with: try mouse(.leftMouseUp, p(17.3), in: canvas)); await settle()
-        #expect(model.selectedWordIDs == ["t20", "t21"] && model.askClaude.timeRange == nil, "A scrub keeps the selection it found")
+        #expect(model.selectedWordIDs == ["t20", "t21"] && model.askClaudeTimeRange == nil, "A scrub keeps the selection it found")
         #expect(model.undoSteps == 0 && !model.document.isDocumentEdited)
     }
 
@@ -225,7 +225,7 @@ private actor PrecisionTestSettings: SettingsStore {
         let wash = canvas.overlay.wash.frame
         #expect(!canvas.overlay.wash.isHidden && abs(wash.minX - canvas.viewport.x(shown.lowerBound)) < 0.001)
         #expect(model.timelineRangeReadout == "4.23\u{00A0}s · 0:12.83\u{2013}0:17.07")
-        #expect(model.askClaude.timeRange == 385.0 / 30...512.0 / 30)
+        #expect(model.askClaudeTimeRange == 385.0 / 30...512.0 / 30)
         #expect(!model.timelineCanCut && model.undoSteps == 0 && !model.document.isDocumentEdited)
     }
 
@@ -272,7 +272,7 @@ private actor PrecisionTestSettings: SettingsStore {
         #expect(model.timelineRange == nil, "A word selection replaces the range")
         _ = model.setTimelineRange(from: 11.5, to: 13.9, on: .source)
         #expect(canvas.interaction.key(53, shift: false))
-        #expect(model.timelineRange == nil && model.selectedWordIDs.isEmpty && model.askClaude.timeRange == nil)
+        #expect(model.timelineRange == nil && model.selectedWordIDs.isEmpty && model.askClaudeTimeRange == nil)
         #expect(!canvas.interaction.key(53, shift: false), "Esc with nothing left passes on")
         #expect(model.undoSteps == 1, "Only the title is an undo step")
     }

@@ -443,7 +443,7 @@ public sealed class TimelinePrecisionTests
         Assert.Equal(512, range.End * 30, 6);
         Assert.Equal((model.Index("t13"), model.Index("t16")), (model.SelectionStart, model.SelectionEnd));
         Assert.Equal("4.23" + (char)0xA0 + "s · 0:12.83–0:17.07", model.ExactRangeReadout);
-        Assert.Equal((385.0 / 30, 512.0 / 30), model.AskClaude.TimeRange);
+        Assert.Equal((385.0 / 30, 512.0 / 30), model.AskClaudeTimeRange);
         Assert.Equal("Exact range, 4 words inside", model.TimelineSelectionStatus);
         Assert.False(model.TimelineCanCut);
         Assert.False(model.CanUndo);
@@ -463,7 +463,7 @@ public sealed class TimelinePrecisionTests
         model.ClearSelection();
         Assert.Null(model.ExactRange);
         Assert.False(model.HasSelection);
-        Assert.Null(model.AskClaude.TimeRange);
+        Assert.Null(model.AskClaudeTimeRange);
         model.SetExactRange(11.5, 13.9, 11.5);
         model.Select(model.Index("t20"));
         Assert.Null(model.ExactRange);
@@ -472,7 +472,7 @@ public sealed class TimelinePrecisionTests
         Assert.True(model.ClearExactRange());
         Assert.Null(model.ExactRange);
         Assert.False(model.HasSelection);
-        Assert.Null(model.AskClaude.TimeRange);
+        Assert.Null(model.AskClaudeTimeRange);
         Assert.False(model.ClearExactRange());
         // A range of no words, as a drag inside a gap leaves, is still a range an item selection replaces.
         model.SetExactRange(12.85, 12.95, 12.85);

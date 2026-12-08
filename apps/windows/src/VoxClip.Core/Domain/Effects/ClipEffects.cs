@@ -294,7 +294,7 @@ public static class ClipEffects
         }).ToArray();
     }
 
-    private static bool RectIsValid(JsonElement rect)
+    internal static bool RectIsValid(JsonElement rect)
     {
         double Get(string key) => rect.GetProperty(key).GetDouble();
         var (x, y, width, height) = (Get("x"), Get("y"), Get("width"), Get("height"));

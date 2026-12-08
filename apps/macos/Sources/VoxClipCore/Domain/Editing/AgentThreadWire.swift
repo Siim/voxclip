@@ -28,7 +28,7 @@ enum AgentThreadWire {
             }
             let request = try fields(turn["request"], "text context")
             for context in try ProjectValidation.array(request["context"]) {
-                _ = try fields(context, "kind", "clipId part sourceKey startWordId endWordId line panel")
+                _ = try fields(context, "kind", "clipId part sourceKey startWordId endWordId line panel itemId itemKind startSeconds endSeconds")
             }
             for step in try ProjectValidation.array(turn["steps"]) { _ = try fields(step, "tool ok digest ms") }
             if let links = turn["links"] {
@@ -60,7 +60,13 @@ enum AgentThreadWire {
                 try require(ids(clips.map(\.id)) && clips.allSatisfy { $0.number > 0 }, "Invalid proposed clip references")
             }
             try require(ids(turn.changes.map(\.id)) && ids(turn.offers.map(\.id)), "Invalid change or offer id")
-            try require(turn.request.context.allSatisfy { ($0.part ?? 1) > 0 && ($0.line ?? 1) > 0 }, "Invalid context")
+            try require(turn.request.context.allSatisfy { context in
+                (context.part ?? 1) > 0 && (context.line ?? 1) > 0 &&
+                context.itemId.map { !$0.isEmpty } != false &&
+                context.itemKind.map { !$0.isEmpty } != false &&
+                ((context.startSeconds == nil && context.endSeconds == nil) ||
+                 context.startSeconds.flatMap { start in context.endSeconds.map { end in start.isFinite && end.isFinite && start >= 0 && end > start } } == true)
+            }, "Invalid context")
             try require(turn.offers.allSatisfy { $0.quoteUSD.range(of: #"\A[0-9]+\.[0-9]{2}\z"#, options: .regularExpression) != nil }, "Invalid offer quote")
             for patch in turn.changes.map(\.patch) + turn.events.compactMap(\.patch) {
                 try require(Set(patch.map(\.path)).count == patch.count && patch.allSatisfy(AgentPatchPath.isValid), "Invalid checkpoint patch")

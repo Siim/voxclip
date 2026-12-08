@@ -589,28 +589,45 @@ import Testing
         #expect(preview.playCount == expectedPlayCount)
     }
 
-    @Test func askClaudePlaybackDoesNotSeekOrPlayUntilLocate() async throws {
+    @Test func chatEffectPlaybackDoesNotSeekOrPlayUntilLocate() async throws {
         let (url, shell, editor, preview) = try await openRecordingActionFixture()
         defer { editor.close(); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         shell.choose(.clip("companion"))
         await editor.waitForPendingPreviewForAudit()
-        let run = AskClaudeRun(instruction: "Fix the word", selection: .init(scope: .clip("companion"), clipID: "companion"), label: "Clip")
-        run.rows = [.init(operation: .init(id: "correction", decision: .correction, action: .edit(.correct(id: "r2.w1", text: "fixed")), reason: "Typo"),
-                          status: .applied, title: "Fixed word", detail: "", choice: nil)]
-        editor.askClaude.run = run
+        let word = try #require(editor.words.first { $0.id == "r2.w1" })
+        let effect = ClipEffect(id: "fx-companion-title", clipId: "companion", kind: .title,
+                                start: word.start, end: max(word.end, word.start + 0.5), text: "Companion", position: .top)
+        let before = editor.project
+        let after = try ClipEffects.adding([effect], to: before)
+        let change = try #require(try AgentTurns.change(from: before, to: after, id: "chg-companion-effect", label: "Overlay text", undoName: "Add title"))
+        let turn = AgentTurn(
+            id: "turn-companion-effect",
+            createdAt: Date(timeIntervalSince1970: 0),
+            request: .init(text: "Add a title", context: [.init(kind: .clip, clipId: "companion")]),
+            connector: "claude-code",
+            model: "fixture",
+            summary: "Added title.",
+            state: .pending,
+            changes: [change])
+        let project = try AgentTurns.record(turn, in: after, threadId: "thread-companion")
+        editor.undoManager?.beginUndoGrouping()
+        editor.replace(project, name: "Propose companion title", fromAgentChat: true)
+        editor.undoManager?.endUndoGrouping()
+        let card = try #require(editor.agentChat.effectCards(for: turn).first)
 
         let region = try await holdCompanionRecording(url, editor: editor)
         #expect(editor.playbackRecordingHold == editor.recordingMissingReason(region))
         let plays = preview.playCount
         editor.previewStop = 1
-        editor.playAskClaudeRow("correction")
+        editor.agentChat.playEffect(card, in: shell)
+        await Task.yield()
         #expect(preview.playCount == plays && editor.previewStop == 1)
 
         try await locateOriginalRecording(url, region: region, editor: editor)
         try #require(editor.playbackRecordingHold == nil)
         let restoredPlays = preview.playCount
-        editor.playAskClaudeRow("correction")
-        #expect(preview.playCount == restoredPlays + 1)
+        editor.agentChat.playEffect(card, in: shell)
+        #expect(await TestDeadline.until { preview.playCount == restoredPlays + 1 })
     }
 
     @Test func heldRewriteAsDoesNotKeepTheSuggestionOrSwitchTabs() async throws {

@@ -102,28 +102,22 @@ public sealed class HarnessReviewTests
         };
         var leave = new ProjectLeaveBoundary(editor);
         Exception? refused = null;
-        editor.AskClaudeServices = new()
-        {
-            Ask = (_, _) => throw new InvalidOperationException("No connector request expected."),
-            Available = () => true,
-            CostLine = () => "Fixture only",
-            Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
-                (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, accepted, _) =>
+        editor.EffectAssets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
+            (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, accepted, _) =>
+            {
+                sent++;
+                refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+                leave.Resume();
+                accepted();
+                accepted();
+                if (purchaseError is not null) throw purchaseError;
+                if (handEdit)
                 {
-                    sent++;
-                    refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
-                    leave.Resume();
-                    accepted();
-                    accepted();
-                     if (purchaseError is not null) throw purchaseError;
-                    if (handEdit)
-                    {
-                        var edited = editor.Project.Edits.Clips.Select(item => item.Id == clip ? item with { Title = "Hand edit" } : item).ToArray();
-                        Assert.True(editor.ReplaceChatProject(editor.Project with { Edits = editor.Project.Edits with { Clips = edited } }, "Chat update"));
-                    }
-                    return JsonSerializer.SerializeToElement(new { id = offer.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile });
-                })
-        };
+                    var edited = editor.Project.Edits.Clips.Select(item => item.Id == clip ? item with { Title = "Hand edit" } : item).ToArray();
+                    Assert.True(editor.ReplaceChatProject(editor.Project with { Edits = editor.Project.Edits with { Clips = edited } }, "Chat update"));
+                }
+                return JsonSerializer.SerializeToElement(new { id = offer.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile });
+            });
         var budget = new MakeItBudget(0.05m);
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => budget);
         var request = new ClipAutopilotAction.Asset(offer.Id, "illustration", clip, 1, 1.2, "A lighthouse");
@@ -145,10 +139,8 @@ public sealed class HarnessReviewTests
         Assert.False(editor.HasProjectWorkInFlight);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task TimelineIllustrationHoldsTheProjectOpenDuringGeneration(bool askClaude)
+    [Fact]
+    public async Task TimelineIllustrationHoldsTheProjectOpenDuringGeneration()
     {
         using var review = new ReviewProject();
         var editor = review.Editor;
@@ -157,28 +149,15 @@ public sealed class HarnessReviewTests
         var request = new ClipAutopilotAction.Asset("art", "illustration", clip, 1, 1.2, "A lighthouse");
         var imageFile = $"{editor.Project.Id}/illustration-{new string('f', 64)}.png";
         Exception? refused = null;
-        editor.AskClaudeServices = new()
-        {
-            Ask = (_, _) => throw new InvalidOperationException("No connector request expected."),
-            Available = () => true,
-            CostLine = () => "Fixture only",
-            Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
-                (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, accepted, _) =>
-                {
-                    refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
-                    leave.Resume();
-                    accepted();
-                    return JsonSerializer.SerializeToElement(new { id = request.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile });
-                })
-        };
-        if (askClaude)
-        {
-            editor.AskClaude.IllustrationReady = true;
-            editor.AskClaude.Run = new("Illustrate", new(new AskClaudeSelection.Scope.Clip(clip), clip), "Clip");
-            editor.AskClaude.Run.Rows.Add(new(new(request.Id, ClipAutopilotDecision.Overlay, request, ""), AskClaudeRowStatus.Asset, "Illustrate", "", null));
-            await editor.ApplyAskAssetAsync(request.Id);
-        }
-        else Assert.True(await editor.ApplyHarnessAssetAsync(request, editor.Project, 0.03m, TestContext.Current.CancellationToken));
+        editor.EffectAssets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
+            (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, accepted, _) =>
+            {
+                refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+                leave.Resume();
+                accepted();
+                return JsonSerializer.SerializeToElement(new { id = request.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile });
+            });
+        Assert.True(await editor.ApplyHarnessAssetAsync(request, editor.Project, 0.03m, TestContext.Current.CancellationToken));
 
         Assert.IsType<ProjectLeaveHeldException>(refused);
         Assert.Single(editor.Project.ClipEffects);
@@ -189,23 +168,17 @@ public sealed class HarnessReviewTests
     {
         using var review = new ReviewProject();
         var sends = 0;
-        review.Editor.AskClaudeServices = new AskClaudeServices
-        {
-            Ask = (_, _) => throw new InvalidOperationException("The harness must not ask the connector."),
-            Available = () => true,
-            CostLine = () => "Fixture only",
-            Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
-                (_, _, _) => throw new InvalidOperationException("No sound was requested."), (_, _, _, accepted, _) =>
+        review.Editor.EffectAssets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
+            (_, _, _) => throw new InvalidOperationException("No sound was requested."), (_, _, _, accepted, _) =>
+            {
+                accepted();
+                sends++;
+                return Task.FromResult(JsonSerializer.SerializeToElement(new
                 {
-                    accepted();
-                    sends++;
-                    return Task.FromResult(JsonSerializer.SerializeToElement(new
-                    {
-                        id = "fixture-illustration", clipId = "clip-2f1c", kind = "illustration", start = 1.0, end = 1.2,
-                        imageFile = $"{review.Editor.Project.Id}/illustration-{new string('f', 64)}.png"
-                    }));
-                })
-        };
+                    id = "fixture-illustration", clipId = "clip-2f1c", kind = "illustration", start = 1.0, end = 1.2,
+                    imageFile = $"{review.Editor.Project.Id}/illustration-{new string('f', 64)}.png"
+                }));
+            });
         review.Stage("""
             {"clipId":"clip-2f1c","reason":"Show the scene.","effects":[{"kind":"illustration","startWord":9,"endWord":9,
                 "prompt":"A lighthouse","reason":"Show the place."}]}

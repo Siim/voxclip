@@ -794,7 +794,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         page.ViewModel.ClearSelection();
         if (page.MakeItPostable(id)) ShowScope(id);
     }
-    /// <summary>A clip row's ⋯ "Ask Claude…" (design §6.8): the clip opens and the inline field asks about the whole clip.</summary>
+    /// <summary>A clip row's ⋯ "Ask Claude…" (design §6.8): opens the clip and focuses Agent Chat with it attached.</summary>
     private void AskClaudeClipClicked(object sender, RoutedEventArgs args)
     {
         if (sender is not FrameworkElement { Tag: string id } || editor is not { } page || !Shell.Rows.Any(row => row.ClipId == id && row.CanAskClaude)) return;

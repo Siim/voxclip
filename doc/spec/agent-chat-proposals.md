@@ -1,4 +1,4 @@
-# Agent chat proposals on macOS
+# Agent chat proposals
 
 Each proposal in a chat reply checks for edits made outside the reply before it applies. Once the editor saves a proposal, the next proposal compares against that saved project, including any cut edges seated during the save.
 
@@ -17,6 +17,21 @@ Rewrite records a bill without marking an offer bought until it has saved an ass
 The bar above the timeline appears for a pending turn. It names the newest turn and shows the selected change and the total. The arrows select and reveal that turn's changes; they stop at the ends. The shortcuts are ⇧⌥J and ⇧⌥K so ⌥K still adds a volume keyframe.
 
 Keep accepts the pending turn; Keep All accepts every pending turn. Undo targets the newest pending turn. If undo would also revert other changes, the bar asks inline before applying it, just as the turn card does.
+
+## Effect cards (macOS and Windows, issue #71)
+
+Chat shows separate cards for blur, pixelate, overlay text (title and lower third), zoom, emoji and bundled or library sound effects. Each card shows its title, state badge (`Preview`, `Kept`, `Undone`, `Changed`, or `Removed`), source time range, detail line, and per-card actions: **▶ Play**, **Keep**, **Undo**, and **Adjust** (**Done** while open). **▶ Play** switches to the effect's clip scope, uses the clip's edited clock with up to 0.75 seconds of context on either side, and respects the same recording playback hold as Play. **Keep** and **Undo** affect only that card. **Undo all** removes the turn's remaining actionable effects in one undo step without removing its clips or other changes; **Edit › Redo** (inline and via the Edit menu) restores that batch if the project has not changed since. Under any effect turn, **Ask again** reattaches the turn's context and focuses the chat composer; **Done** closes inline Adjust when open.
+
+If an effect or motion cue is edited outside the chat after it was proposed, its card switches to **Changed** (keeping the proposed values visible) and refuses Play, Keep, Undo, Undo all, Adjust and Zoom handoff with “This effect changed outside the chat.” If it is removed outside the chat, its card switches to **Removed** (distinct from **Undone**) with “This effect was removed outside the chat.” Both the UI and Core reducers enforce these stale-card guards so an older card can never overwrite or delete a later manual edit.
+
+**Adjust** opens inline inside the card and each applied edit is one editor undo step:
+
+- **Blur and pixelate.** Shows “Claude chose … · Change Claude’s choice” (switching to “Target: … · Change Claude’s choice” after manual retargeting) and lets the user pick a detected face or a free box. Face alternatives are detected locally on device (`ClipEffectVision` on macOS; `WindowsAskClaudeVision` `FaceDetector` on Windows) without sending image frames. **Follow** switches between “Hold still”, “A face”, and “The moving subject” (Windows follows faces only and notes inline that “The moving subject” holds the box still). On the viewer, the dashed effect box maps through the clip's flip, rotation and export crop (`mapRect`/`unmapRect`) and supports drag-to-move, four corner resize handles, and arrow-key nudge when focused.
+- **Timing, text, emoji, sound, zoom.** **Start** and **End** step by 0.1 seconds (sound effects fix End from the sound's duration). Overlay text edits inline with **Apply** and a **Position** picker; emoji exposes a **Size** stepper; sound exposes a bundled sound picker (`Whoosh`, `Pop`, `Ding`). **Edit the zoom in Motion ↗** opens the Motion panel at that cue on macOS and switches to the clip, reveals the viewer, and focuses the zoom cue on the timeline on Windows.
+
+The timeline tool (`propose_timeline`) accepts `blur` with a known normalized source `rect` and resolves exact `whoosh`, `pop` and `ding` `soundEffect` queries to bundled CC0 sounds without searching for an asset; other sound queries keep the existing asset flow. Whole-clip changes and paid offers (voice rewrites, generated music, illustrations, Make it postable) remain inline rows in the turn card and keep their existing review and approval flows.
+
+The standalone Ask Claude panel is retired on both macOS and Windows. Every **✦ Ask Claude** entry (word selection bar/flyout, timeline range/edit bar, clip row **⋯** menu) focuses Agent Chat with the selection, time range or clip attached as context; Chat displays any AI setup, unsupported-connector or read-only gate inline.
 
 ## Timeline marks
 

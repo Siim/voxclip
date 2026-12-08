@@ -90,7 +90,7 @@ import VoxClipCore
         guard selectionBeforeDrag == nil else { return }
         let installed = model.preview.installedTimeline
         selectionBeforeDrag = .init(words: model.selectedWordIDs, pauses: model.selectedPauseIDs,
-            exactRange: model.timelineRange, askRange: model.askClaude.timeRange, transcriptScope: model.transcriptRecordingScope,
+            exactRange: model.timelineRange, askRange: model.askClaudeTimeRange, transcriptScope: model.transcriptRecordingScope,
             sourceTime: model.sourceTime, playhead: model.playhead,
             playheadTimeline: installed)
     }
@@ -102,7 +102,7 @@ import VoxClipCore
         model.selectedWordIDs = saved.words
         model.selectedPauseIDs = saved.pauses
         model.timelineRange = saved.exactRange
-        model.askClaude.timeRange = saved.askRange
+        model.askClaudeTimeRange = saved.askRange
         model.seekPreview(edited: saved.playhead, source: saved.sourceTime, on: saved.playheadTimeline)
     }
 
@@ -213,7 +213,7 @@ import VoxClipCore
         drag = .range(anchor: time(point), point: point, moved: false)
         model.timelineRange = nil
         model.selectedWordIDs = []; model.selectedPauseIDs = []
-        model.askClaude.timeRange = nil
+        model.askClaudeTimeRange = nil
         model.seekTimeline(time(point), on: model.timelineAxis)
     }
     func mouseDragged(_ event: NSEvent) {
