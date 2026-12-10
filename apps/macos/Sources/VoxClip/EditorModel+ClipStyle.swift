@@ -3,6 +3,7 @@ import VoxClipCore
 
 /// The editor's clip style card and caption pick state (design.md §6.6).
 @MainActor @Observable final class ClipStyleState {
+    var kitNotice: String?
     /// The card was reopened from the status bar after a choice.
     var reopened = false
     var picking = false
@@ -45,7 +46,26 @@ extension EditorModel {
     /// What the card shows: the project's clip style, else the one a new project starts with (nothing is stored until
     /// the user chooses).
     var cardClipStyle: ClipStyle? {
-        project.clipStyle ?? clipStyles?.initial(saved: savedClipStyle)
+        project.clipStyle ?? defaultStyleKit?.clipStyle ?? clipStyles?.initial(saved: savedClipStyle)
+    }
+
+    var defaultStyleKit: StyleKit? {
+        guard let library = try? app.openStyleKitLibrary(), let id = library.defaultID else { return nil }
+        return try? library.kit(id: id)
+    }
+
+    var latestStyleKit: StyleKit? {
+        guard let snapshot = project.styleKit, let library = try? app.openStyleKitLibrary(),
+              let kit = try? library.kit(id: snapshot.id), kit.isNewer(than: snapshot) else { return nil }
+        return kit
+    }
+
+    func updateToLatestStyleKit() {
+        guard capabilities.edit, let kit = latestStyleKit else { return }
+        do {
+            replace(try kit.applying(to: project, captionStyles: Set(app.styles.map(\.id))), name: "Update to latest kit")
+            clipStyleState.kitNotice = "Updated to \(kit.name)"
+        } catch { clipStyleState.kitNotice = error.localizedDescription }
     }
 
     /// The card shows once above the clip list, the first time the project has clips, until the user chooses; the
@@ -110,6 +130,14 @@ extension EditorModel {
             value["captionPicks"] = nil
             app.set("clipStyle.default", .object(value))
         }
+        do {
+            let library = try app.openStyleKitLibrary()
+            if library.defaultID == StyleKit.migrationID, var kit = try library.kit(id: StyleKit.migrationID), kit.clipStyle != style.settingsDefault {
+                kit.clipStyle = style.settingsDefault
+                _ = try library.update(kit)
+                app.styleKitRevision += 1
+            }
+        } catch { clipStyleState.kitNotice = error.localizedDescription }
         if collapse { clipStyleState.reopened = false }
     }
 

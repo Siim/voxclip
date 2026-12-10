@@ -51,6 +51,7 @@ import VoxClipCore
     private var skillsDismissed = false
     private var skillIndex = 0
     private(set) var chosenSkill: ResolvedSkill?
+    private(set) var chosenStyleKit: StyleKit?
     private(set) var attachments: [AgentTurn.Context] = []
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
     private(set) var focusRevision = 0
@@ -136,7 +137,7 @@ import VoxClipCore
     var draftReason: String? {
         if let disabledReason { return disabledReason }
         if skillPickerOpen { return "Choose a skill or enter a message." }
-        return chosenSkill == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter a message to send." : nil
+        return chosenSkill == nil && chosenStyleKit == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter a message to send." : nil
     }
 
     private var skillQuery: String? {
@@ -162,6 +163,20 @@ import VoxClipCore
     }
     func dismissSkills() { skillsDismissed = true }
     func removeSkill() { chosenSkill = nil }
+
+    func styleKitMatches(_ query: String) -> [StyleKit] {
+        guard let library = try? editor.app.openStyleKitLibrary() else { return [] }
+        return Array(library.list().filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.mentionName.contains(query.lowercased()) }.prefix(8))
+    }
+
+    var currentStyleKitID: String? { editor.project.styleKit?.id ?? (try? editor.app.openStyleKitLibrary().defaultID) }
+
+    func pickStyleKit(_ kit: StyleKit) {
+        chosenStyleKit = kit
+        if let at = draft.lastIndex(of: "@") { draft.removeSubrange(at...) }
+    }
+
+    func removeStyleKit() { chosenStyleKit = nil }
 
     private func loadSkills() -> SkillLibrary {
         guard let shared = editor.app.shared?.root else { return SkillLibrary(shipped: [:], creator: [:]) }
@@ -361,7 +376,7 @@ import VoxClipCore
     }
 
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], skill: ResolvedSkill? = nil,
-              preserveWhitespace: Bool = false) async {
+              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil) async {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         syncProject()
@@ -369,7 +384,7 @@ import VoxClipCore
         notice = nil
         sending += 1
         defer { sending -= 1 }
-        let request = AgentTurn.Request(text: text, context: context, skill: skill)
+        let request = AgentTurn.Request(text: text, context: context, skill: skill, styleKit: styleKit)
         if steer { await session.steer(request) }
         else { await session.send(request) }
     }
@@ -377,14 +392,16 @@ import VoxClipCore
     func submitDraft(steer: Bool = false) async {
         guard !closed, draftReason == nil else { return }
         let skill = chosenSkill
+        let kit = chosenStyleKit
         let preserveWhitespace = skillQuery != nil
-        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? "" : draft
+        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? kit.map { "Apply @\($0.mentionName)." } ?? "" : draft
         let context = attachments
         draft = ""
         chosenSkill = nil
+        chosenStyleKit = nil
         attachments = []
         selectionAttachments = []
-        await send(message, steer: steer && skill == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace)
+        await send(message, steer: steer && skill == nil && kit == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace, styleKit: kit)
     }
 
     func focusComposer(includeSelection: Bool) {

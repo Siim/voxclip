@@ -3,6 +3,18 @@ import VoxClipCore
 import VoxClipMedia
 
 extension AgentChatViewModel {
+    func saveToStyleKit(_ card: AgentEffectCard) -> String {
+        if let reason = card.actionReason { return reason }
+        do {
+            let library = try editor.app.openStyleKitLibrary()
+            guard let id = editor.project.styleKit?.id ?? library.defaultID,
+                  let kit = try library.kit(id: id) else { return "This style kit is no longer in the library." }
+            let saved = try library.update(kit.saving(card))
+            editor.app.styleKitRevision += 1
+            return "Saved to \(saved.name)"
+        } catch { return error.localizedDescription }
+    }
+
     func effectCards(for turn: AgentTurn) -> [AgentEffectCard] {
         _ = editor.projectRevision
         return AgentEffectCard.cards(for: turns.first { $0.id == turn.id } ?? turn, in: editor.project)
@@ -140,6 +152,7 @@ extension AgentChatViewModel {
     let card: AgentEffectCard
     let chat: AgentChatViewModel
     let shell: WorkspaceShell
+    @State private var styleKitNotice: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -170,6 +183,13 @@ extension AgentChatViewModel {
             }
             if isAdjusting && !chat.isRunning && chat.editor.capabilities.edit { inlineControls }
             else if card.motion != nil { motionLink }
+            if StyleKit.effectPart(card) != nil {
+                Button("Save this to my style") {
+                    styleKitNotice = chat.saveToStyleKit(card)
+                }.buttonStyle(.link).font(.caption).disabled(card.actionReason != nil)
+                    .help(card.actionReason ?? "Save the settings of this effect to the current kit.")
+                if let styleKitNotice { Text(styleKitNotice).font(.caption).foregroundStyle(.secondary) }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)

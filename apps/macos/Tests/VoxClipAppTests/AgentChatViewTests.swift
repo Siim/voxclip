@@ -642,6 +642,15 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(Set(cards.map(\.title)) == ["Overlay text", "Zoom"])
         #expect(cards.allSatisfy { $0.state == .preview && $0.start < $0.end })
         #expect(cards.first { $0.title == "Overlay text" }?.effect?.text == "Copper lantern")
+        let overlay = try #require(cards.first { $0.title == "Overlay text" })
+        let library = try editor.app.openStyleKitLibrary()
+        let before = try library.kit(id: StyleKit.migrationID)
+        let projectBeforeSaving = editor.project
+        #expect(chat.saveToStyleKit(overlay) == "Saved to My style")
+        let saved = try library.kit(id: StyleKit.migrationID)
+        #expect(saved?.version == (before?.version ?? 0) + 1)
+        #expect(saved?.effectTemplates?.values.contains { $0[ai: "text"] == .string("Copper lantern") } == true)
+        #expect(editor.project == projectBeforeSaving)
     }
 
     private func effectProposal(_ effects: [(String, String, JSONValue)]) -> JSONValue {
@@ -1427,6 +1436,36 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.music.isEmpty)
         #expect(editor.agentChat.turns.last?.offers.first?.assetId == nil)
         #expect(editor.agentChat.capLeft == Decimal(string: "1.99"))
+    }
+
+    @Test func styleKitPickerAndUpdateUseTheSavedVersion() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        let kit = try #require(migrated)
+        let chat = editor.agentChat
+        chat.draft = "Edit @my"
+        #expect(chat.styleKitMatches("my").map(\.id) == [kit.id])
+        chat.pickStyleKit(kit)
+        #expect(chat.chosenStyleKit?.id == kit.id && chat.draft == "Edit ")
+        chat.removeStyleKit()
+        #expect(chat.chosenStyleKit == nil)
+        editor.replace(try kit.applying(to: editor.project, captionStyles: []), name: "Apply style kit")
+        #expect(editor.latestStyleKit == nil)
+        var renamed = kit
+        renamed.name = "Studio notes"
+        let latest = try library.update(renamed)
+        #expect(editor.latestStyleKit?.version == latest.version && editor.project.styleKit?.name == kit.name)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        editor.updateToLatestStyleKit()
+        undo.endUndoGrouping()
+        #expect(editor.project.styleKit?.name == latest.name)
+        undo.undo()
+        #expect(editor.project.styleKit?.name == kit.name)
     }
 
     @Test func skillPickerFiltersPicksRemovesAndClosesInline() async throws {

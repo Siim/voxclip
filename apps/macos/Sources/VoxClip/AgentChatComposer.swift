@@ -11,8 +11,14 @@ import VoxClipCore
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if focused && chat.skillPickerOpen { skillList }
-            else if let query = mention, !matches(query).isEmpty { mentionList(query) }
+            else if let query = mention, !matches(query).isEmpty || !chat.styleKitMatches(query).isEmpty { mentionList(query) }
             if let skill = chat.chosenSkill { skillTag(skill) }
+            if let kit = chat.chosenStyleKit {
+                Button { chat.removeStyleKit() } label: {
+                    Label("@\(kit.mentionName)", systemImage: "xmark").font(.caption.monospaced()).padding(5)
+                }.buttonStyle(.plain).background(.quaternary, in: Capsule())
+                    .accessibilityLabel("Remove style kit \(kit.name)")
+            }
             if !chat.attachments.isEmpty { attachedContexts }
             HStack(alignment: .top, spacing: 8) {
                 field
@@ -75,6 +81,7 @@ import VoxClipCore
             .onKeyPress(keys: [.return], phases: [.down]) { press in
                 if press.modifiers.contains(.shift) { return .ignored }
                 if chat.skillPickerOpen { chat.pickHighlightedSkill(); return .handled }
+                if let query = mention, let kit = chat.styleKitMatches(query).first { chat.pickStyleKit(kit); return .handled }
                 send(steer: press.modifiers.contains(.command))
                 return .handled
             }
@@ -265,8 +272,19 @@ import VoxClipCore
     }
 
     private func mentionList(_ query: String) -> some View {
-        ScrollView {
+        let kits = chat.styleKitMatches(query)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 4) {
+                if !kits.isEmpty { Text("STYLE KITS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
+                ForEach(kits) { kit in
+                    Button { chat.pickStyleKit(kit); focused = true } label: {
+                        HStack(spacing: 6) {
+                            Circle().fill(kit.id == chat.currentStyleKitID ? Color.accentColor : Color.clear).frame(width: 5, height: 5)
+                            Text("@\(kit.mentionName)").font(.caption.monospaced())
+                            Text(kit.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }.buttonStyle(.plain).accessibilityIdentifier("voxclip.chat.styleKit.\(kit.id)")
+                }
                 ForEach(Array(matches(query).enumerated()), id: \.offset) { _, item in
                     Button(item.label) {
                         chat.attach(item.context)
@@ -275,6 +293,6 @@ import VoxClipCore
                     }.buttonStyle(.link)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-        }.frame(maxHeight: 100).scrollBounceBehavior(.basedOnSize)
+        }.frame(maxHeight: 160).scrollBounceBehavior(.basedOnSize)
     }
 }
