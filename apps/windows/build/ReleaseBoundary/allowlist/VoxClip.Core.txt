@@ -5881,12 +5881,15 @@ member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private Parse(byte
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private PathFor(string)
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private Read(string)
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private Write(string,byte[])
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private get_DLogMPreference()
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public .ctor()
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public .ctor(string)
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public Entries()
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public ImportFile(string)
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public IsId(string)
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public Load(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public SetDLogMDefault(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public get_DLogMDefault()
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method private .ctor(VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry)
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method private get_EqualityContract()
@@ -6014,6 +6017,12 @@ member VoxClip.Core.Domain.Clips.RawClipPart :: method public op_Inequality(VoxC
 member VoxClip.Core.Domain.Clips.RawClipPart :: method public set_End(double)
 member VoxClip.Core.Domain.Clips.RawClipPart :: method public set_Start(double)
 member VoxClip.Core.Domain.Clips.RawClipPart :: method public set_TakeReason(string)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: field private Key
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method private CopyExtensions(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Read(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Resolve(string,string,string)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Restore(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Setting(string,string,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: field private beats
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: field private recordings
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: field private solo
@@ -12103,10 +12112,13 @@ member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public ToString()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Captions()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Clip()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_ContextDemo()
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_DLogMLut()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Footage()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Media()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Output()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Plan()
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_PrimaryRecordingKey()
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_RecordingLogChoices()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_RenderedDuration()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_RenderedSamples()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_SpanSources()
@@ -12118,10 +12130,13 @@ member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public op_Inequality
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Captions(VoxClip.Core.Domain.Captions.CaptionTrack)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Clip(VoxClip.Core.Domain.Shared.ClipRenderInput)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_ContextDemo(VoxClip.Core.Domain.ContextDemo.ContextDemoRenderLayers)
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_DLogMLut(string)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Footage(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.FootageRenderLayer>)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Media(VoxClip.Core.Domain.Shared.MediaInfo)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Output(VoxClip.Core.Domain.Shared.OutputSpec)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Plan(VoxClip.Core.Domain.Editing.EditPlan)
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_PrimaryRecordingKey(string)
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_RecordingLogChoices(System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_SpanSources(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.RecordingRenderSource>)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_VoiceLab(VoxClip.Core.Domain.Shared.VoiceLabRenderInput)
 member VoxClip.Core.Domain.Shared.EncoderCacheKey :: method private .ctor(VoxClip.Core.Domain.Shared.EncoderCacheKey)
@@ -24203,6 +24218,7 @@ type VoxClip.Core.Domain.Clips.NumberedLine
 type VoxClip.Core.Domain.Clips.ProjectClipControls
 type VoxClip.Core.Domain.Clips.RawClip
 type VoxClip.Core.Domain.Clips.RawClipPart
+type VoxClip.Core.Domain.Clips.RecordingLogChoice
 type VoxClip.Core.Domain.Clips.RecordingProposalContext
 type VoxClip.Core.Domain.Clips.RecordingProposalContext+Beat
 type VoxClip.Core.Domain.Clips.RecordingProposalContext+Recording

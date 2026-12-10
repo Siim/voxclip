@@ -1085,6 +1085,7 @@ member VoxClip.Media.Ffmpeg.VideoDecoder :: field private toneMapper
 member VoxClip.Media.Ffmpeg.VideoDecoder :: field private toneWidth
 member VoxClip.Media.Ffmpeg.VideoDecoder :: field private transfer
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal .ctor(string,bool,bool)
+member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal DetectCameraLog(VoxClip.Media.Ffmpeg.DecodeSession)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal ReadAt(double,bool,System.Threading.CancellationToken)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal ReadNear(double,double,System.Threading.CancellationToken)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal Seek(double)
@@ -1093,7 +1094,6 @@ member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal get_Position()
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal get_RotationDegrees()
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal get_Width()
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method private Advance(System.Threading.CancellationToken)
-member VoxClip.Media.Ffmpeg.VideoDecoder :: method private DetectCameraLog(VoxClip.Media.Ffmpeg.DecodeSession)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method private Prime(double,System.Threading.CancellationToken)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method private Read(byte[],double&,System.Threading.CancellationToken)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method private get_Current()
@@ -2031,6 +2031,7 @@ member VoxClip.Media.Pipeline.RecordingRendering :: method internal RequirePathA
 member VoxClip.Media.Pipeline.RecordingRendering :: method private Reference(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Media.Pipeline.RecordingRendering :: method public AvailableAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken,string)
 member VoxClip.Media.Pipeline.RecordingRendering :: method public BindAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.ComposeSnapshot,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Services.Project.RecordingMediaResolution>)
+member VoxClip.Media.Pipeline.RecordingRendering :: method public DetectCameraLog(string)
 member VoxClip.Media.Pipeline.RecordingSourceMissingException :: method public .ctor(string,string,System.Nullable`1<bool>)
 member VoxClip.Media.Pipeline.RecordingSourceMissingException :: method public get_ChangedOnDisk()
 member VoxClip.Media.Pipeline.RecordingSourceMissingException :: method public get_SourceKey()

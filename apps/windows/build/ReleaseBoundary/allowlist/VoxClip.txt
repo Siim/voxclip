@@ -2724,6 +2724,7 @@ member VoxClip.App.Pages.EditorPage :: field private projectWrites
 member VoxClip.App.Pages.EditorPage :: field private readingHarness
 member VoxClip.App.Pages.EditorPage :: field private readingRecording
 member VoxClip.App.Pages.EditorPage :: field private ready
+member VoxClip.App.Pages.EditorPage :: field private recordingColorTags
 member VoxClip.App.Pages.EditorPage :: field private recordingMediaInput
 member VoxClip.App.Pages.EditorPage :: field private recordingProgress
 member VoxClip.App.Pages.EditorPage :: field private recordingProgressText
@@ -2956,6 +2957,7 @@ member VoxClip.App.Pages.EditorPage :: method private ProposalComparisonChanged(
 member VoxClip.App.Pages.EditorPage :: method private ProposalKeepClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private ProposalUndoClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private ReadMakeItVoiceCapAsync(System.Threading.CancellationToken)
+member VoxClip.App.Pages.EditorPage :: method private RecordingColorRow(VoxClip.Core.Domain.Shared.MediaReference)
 member VoxClip.App.Pages.EditorPage :: method private RecordingDragOver(object,Microsoft.UI.Xaml.DragEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private RecordingDrop(object,Microsoft.UI.Xaml.DragEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private RediscoverRewriteAsync(VoxClip.App.ViewModels.RewriteSession,System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.RewriteGeneration>)
@@ -5520,6 +5522,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLineAu
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLineCopyReason(VoxClip.App.ViewModels.RecordingClipLine,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLineDisabledReason(VoxClip.App.ViewModels.RecordingClipLine,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLocateDisabledReason(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLogFor(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingOf(int)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingOffersLocate(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingOmission(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TakeMatch+Take>)
@@ -5580,6 +5583,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExportActivi
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExportRecords(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.ExportRecord>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetImportPreview(string,VoxClip.Core.Domain.Shared.MediaInfo)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetOtherRecordingLinesExpanded(bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SetRecordingLog(string,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetRecordingTransportHold(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetTimelineRangeEdge(bool,VoxClip.App.ViewModels.TimelineStory,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetVoiceLabLabelPosition(VoxClip.Core.Domain.VoiceLab.VoiceLabLabelPosition)
@@ -5636,6 +5640,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeR
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeReviewUnavailable()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClipParts()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClipsAutopilot()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ColorRecording()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CutEdgeOffer()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_EffectAssets()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_EffectPrices()
