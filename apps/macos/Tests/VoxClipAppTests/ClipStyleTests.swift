@@ -49,8 +49,17 @@ private actor PickFixtureConnector: LLMConnector {
     @Test func savedClipSkillsReachTheirActionsWithoutAnotherQuestion() async throws {
         let (shell, editor) = try await open()
         defer { editor.close(); _ = shell }
-        #expect(editor.app.set(ClipsMode.claudeSkillKey, .string("my-discovery")))
-        #expect(editor.app.set(ClipsMode.postSkillKey, .string("my-post")))
+        let library = SkillLibrary(shipped: [:], creator: [
+            "my-discovery": "---\nname: my-discovery\ndescription: My clip taste.\ncategory: Clips\nruns: Claude mode\n---\nBegin quietly.",
+            "my-post": "---\nname: my-post\ndescription: My post taste.\ncategory: Posting\nruns: Make it postable\n---\nEnd with a question."
+        ])
+        let settings = ClipsSettings(app: editor.app)
+        let discovery = settings.skillSelection(.claudeMode, library: library)
+        let post = settings.skillSelection(.makeItPostable, library: library)
+        discovery.wrappedValue = "my-discovery"
+        post.wrappedValue = "my-post"
+        #expect(discovery.wrappedValue == "my-discovery")
+        #expect(post.wrappedValue == "my-post")
         let transcript = try #require(editor.project.transcript)
         let claude = editor.makeStoryRequest(transcript, claudeRun: true)
         #expect(claude.discoveryRun == .claudeMode)

@@ -322,17 +322,31 @@ public sealed class ClaudeModeTests
     public void SavedClipSkillsReachTheirActionsWithoutAnotherQuestion()
     {
         var (editor, claude, _) = Video();
-        claude.Settings = claude.Settings with { ClaudeSkill = "my-discovery", PostSkill = "my-post" };
+        var settings = new AppSettings("voxclip-settings/1").WithClipsAutopilot(claude.Settings);
+        var library = new SkillLibrary(new Dictionary<string, string>(), new Dictionary<string, string>
+        {
+            ["my-discovery"] = "---\nname: my-discovery\ndescription: My clip taste.\ncategory: Clips\nruns: Claude mode\n---\nBegin quietly.",
+            ["my-post"] = "---\nname: my-post\ndescription: My post taste.\ncategory: Posting\nruns: Make it postable\n---\nEnd with a question."
+        });
+        void Save(string key, string value)
+        {
+            settings = settings.With(key, JsonSerializer.SerializeToElement(value));
+            claude.Settings = settings.GetClipsAutopilot();
+        }
+        var discovery = new ClipSkillPicker(ClipSkillPicker.Use.ClaudeMode, library, claude.Settings, Save);
+        var post = new ClipSkillPicker(ClipSkillPicker.Use.MakeItPostable, library, claude.Settings, Save);
+        Assert.Equal(["Default", "my-discovery"], discovery.Options);
+        Assert.Equal(["Default", "my-post"], post.Options);
+        discovery.SelectedIndex = 1;
+        post.SelectedIndex = 1;
+        Assert.Equal(1, discovery.SelectedIndex);
+        Assert.Equal(1, post.SelectedIndex);
         var transcript = Assert.IsType<Transcript>(editor.Project.Transcript);
         var request = editor.MakeStoryRequest(transcript, claudeRun: true);
         Assert.Equal(SkillLibrary.ClaudeMode, request.DiscoveryRun);
         Assert.Equal("my-discovery", request.DiscoverySkill);
         Assert.Null(editor.MakeStoryRequest(transcript).DiscoverySkill);
         Assert.Equal("my-post", request.PostSkill);
-        var settings = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI", "SettingsWindow.xaml.cs");
-        var source = File.ReadAllText(settings);
-        Assert.Contains("AddClipSkillChoice(\"Claude mode skill\"", source);
-        Assert.Contains("AddClipSkillChoice(\"Make it postable skill\"", source);
     }
 
     [Fact]

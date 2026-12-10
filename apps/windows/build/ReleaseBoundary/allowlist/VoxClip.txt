@@ -3916,7 +3916,7 @@ member VoxClip.App.SettingsWindow :: method internal ShowCreateVoice(VoxClip.App
 member VoxClip.App.SettingsWindow :: method internal ShowSection(string)
 member VoxClip.App.SettingsWindow :: method internal TrackTextField(Microsoft.UI.Xaml.Controls.TextBox,System.Func`1<System.Threading.Tasks.Task`1<bool>>)
 member VoxClip.App.SettingsWindow :: method private AboutAsync()
-member VoxClip.App.SettingsWindow :: method private AddClipSkillChoice(string,string,string,string,VoxClip.Core.Domain.Editing.SkillLibrary)
+member VoxClip.App.SettingsWindow :: method private AddClipSkillChoice(string,VoxClip.App.ViewModels.ClipSkillPicker)
 member VoxClip.App.SettingsWindow :: method private AddMusicFolderSetting()
 member VoxClip.App.SettingsWindow :: method private AddSetting(Microsoft.UI.Xaml.FrameworkElement)
 member VoxClip.App.SettingsWindow :: method private ClearCache(bool)
@@ -5015,6 +5015,20 @@ member VoxClip.App.ViewModels.ClipRow :: method public set_Reason(string)
 member VoxClip.App.ViewModels.ClipRow :: method public set_Score(System.Nullable`1<int>)
 member VoxClip.App.ViewModels.ClipRow :: method public set_Thumbnail(string)
 member VoxClip.App.ViewModels.ClipRow :: method public set_Title(string)
+member VoxClip.App.ViewModels.ClipSkillPicker :: field private key
+member VoxClip.App.ViewModels.ClipSkillPicker :: field private library
+member VoxClip.App.ViewModels.ClipSkillPicker :: field private names
+member VoxClip.App.ViewModels.ClipSkillPicker :: field private run
+member VoxClip.App.ViewModels.ClipSkillPicker :: field private save
+member VoxClip.App.ViewModels.ClipSkillPicker :: field private selected
+member VoxClip.App.ViewModels.ClipSkillPicker :: method internal .ctor(VoxClip.App.ViewModels.ClipSkillPicker+Use,VoxClip.Core.Domain.Editing.SkillLibrary,VoxClip.Core.Services.Settings.ClipsAutopilotSettings,System.Action`2<string,string>)
+member VoxClip.App.ViewModels.ClipSkillPicker :: method internal get_Notice()
+member VoxClip.App.ViewModels.ClipSkillPicker :: method internal get_Options()
+member VoxClip.App.ViewModels.ClipSkillPicker :: method internal get_SelectedIndex()
+member VoxClip.App.ViewModels.ClipSkillPicker :: method internal set_SelectedIndex(int)
+member VoxClip.App.ViewModels.ClipSkillPicker+Use :: field public ClaudeMode
+member VoxClip.App.ViewModels.ClipSkillPicker+Use :: field public MakeItPostable
+member VoxClip.App.ViewModels.ClipSkillPicker+Use :: field public value__
 member VoxClip.App.ViewModels.ClipStripState :: field public Exported
 member VoxClip.App.ViewModels.ClipStripState :: field public Kept
 member VoxClip.App.ViewModels.ClipStripState :: field public NotHoldingTogether
@@ -12849,6 +12863,8 @@ type VoxClip.App.ViewModels.ClipCallouts
 type VoxClip.App.ViewModels.ClipExportState
 type VoxClip.App.ViewModels.ClipPartRow
 type VoxClip.App.ViewModels.ClipRow
+type VoxClip.App.ViewModels.ClipSkillPicker
+type VoxClip.App.ViewModels.ClipSkillPicker+Use
 type VoxClip.App.ViewModels.ClipStripState
 type VoxClip.App.ViewModels.ColumnBoundsDecision
 type VoxClip.App.ViewModels.ColumnBoundsGate

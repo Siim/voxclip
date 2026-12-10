@@ -261,8 +261,8 @@ public sealed partial class SettingsWindow : Window
         try
         {
             var library = SkillLibrary.Load(SharedResources.ResolveRoot(), DataLocations.Resolve().Root);
-            AddClipSkillChoice("Claude mode skill", ClipsMode.ClaudeSkillKey, SkillLibrary.ClaudeMode, settings.ClaudeSkill, library);
-            AddClipSkillChoice("Make it postable skill", ClipsMode.PostSkillKey, SkillLibrary.MakeItPostable, settings.PostSkill, library);
+            AddClipSkillChoice("Claude mode skill", new(ClipSkillPicker.Use.ClaudeMode, library, settings, Save));
+            AddClipSkillChoice("Make it postable skill", new(ClipSkillPicker.Use.MakeItPostable, library, settings, Save));
         }
         catch (VoxClipException exception) { Body.Children.Add(Ui.Text(exception.Message, "HelperText")); }
         Body.Children.Add(Ui.Text("✦ Claude does it all: after a new video is transcribed and its clips found, Claude (Opus, extra high) makes the top clips " +
@@ -271,20 +271,17 @@ public sealed partial class SettingsWindow : Window
         YourTones();
     }
 
-    private void AddClipSkillChoice(string label, string key, string run, string? selected, SkillLibrary library)
+    private void AddClipSkillChoice(string label, ClipSkillPicker model)
     {
-        var choices = library.CreatorChoices(run).Select(skill => skill.Name).Prepend("").ToArray();
-        var picker = Ui.Radios(label, choices.Select(name => name.Length == 0 ? "Default" : name).ToArray(),
-            Math.Max(0, Array.IndexOf(choices, selected)));
-        picker.IsEnabled = choices.Length > 1;
-        var fallback = Ui.Text(library.Bind(run, selected)?.Notice ?? "", "HelperText");
+        var picker = Ui.Radios(label, model.Options, model.SelectedIndex);
+        picker.IsEnabled = model.Options.Count > 1;
+        var fallback = Ui.Text(model.Notice ?? "", "HelperText");
         fallback.Visibility = fallback.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         picker.SelectionChanged += (_, _) =>
         {
             if (picker.SelectedIndex < 0) return;
-            var name = choices[picker.SelectedIndex];
-            Save(key, name);
-            fallback.Text = library.Bind(run, name.Length == 0 ? null : name)?.Notice ?? "";
+            model.SelectedIndex = picker.SelectedIndex;
+            fallback.Text = model.Notice ?? "";
             fallback.Visibility = fallback.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         };
         AddSetting(picker);
