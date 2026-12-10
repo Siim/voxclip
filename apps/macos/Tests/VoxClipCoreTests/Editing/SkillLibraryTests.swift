@@ -104,6 +104,7 @@ import VoxClipTestSupport
             let shipped: String
             let unboundOverride: String
             let invalidOverride: String
+            let movedAction: String
             let fallback: String
             let invalidFallback: String
         }
@@ -118,6 +119,20 @@ import VoxClipTestSupport
         let invalid = SkillLibrary(shipped: shipped, creator: ["sample-recipe": vector.invalidOverride])
         #expect(invalid.boundSkill("sample-action")?.notice == vector.invalidFallback)
         #expect(invalid.boundSkill("sample-action")?.skill.text == "Shipped beats.")
+
+        func moved(_ text: String) -> [String: String] {
+            ["sample-recipe": text.replacingOccurrences(of: "category: Clips\n", with: "category: Clips\nruns: \(vector.movedAction)\n")]
+        }
+        let movedEnabled = SkillLibrary(shipped: shipped, creator: moved(vector.unboundOverride))
+        #expect(movedEnabled.boundSkill("sample-action") == nil)
+        #expect(movedEnabled.boundSkill(vector.movedAction)?.skill.text == "Use the alternate beat.")
+        let movedDisabled = SkillLibrary(shipped: shipped, creator: moved(vector.unboundOverride), preferences: ["sample-recipe": .init(enabled: false)])
+        let movedInvalid = SkillLibrary(shipped: shipped, creator: moved(vector.invalidOverride))
+        for (library, notice) in [(movedDisabled, vector.fallback), (movedInvalid, vector.invalidFallback)] {
+            #expect(library.boundSkill("sample-action")?.notice == notice)
+            #expect(library.boundSkill("sample-action")?.skill.text == "Shipped beats.")
+            #expect(library.boundSkill(vector.movedAction) == nil)
+        }
     }
 
     @Test func showsWhenTheArchivedTextWasSaved() throws {

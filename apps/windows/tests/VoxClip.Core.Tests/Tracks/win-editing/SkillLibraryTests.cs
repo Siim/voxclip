@@ -125,6 +125,24 @@ public sealed class SkillLibraryTests
         var invalid = new SkillLibrary(shipped, creator).BoundSkill("sample-action");
         Assert.Equal(Text("invalidFallback"), invalid?.Notice);
         Assert.Equal("Shipped beats.", invalid?.Skill.Text);
+
+        var movedAction = Text("movedAction");
+        Dictionary<string, string> Moved(string key) => new()
+        {
+            ["sample-recipe"] = Text(key).Replace("category: Clips\n", $"category: Clips\nruns: {movedAction}\n"),
+        };
+        var movedEnabled = new SkillLibrary(shipped, Moved("unboundOverride"));
+        Assert.Null(movedEnabled.BoundSkill("sample-action"));
+        Assert.Equal("Use the alternate beat.", movedEnabled.BoundSkill(movedAction)?.Skill.Text);
+        var movedDisabled = new SkillLibrary(shipped, Moved("unboundOverride"), preferences);
+        var movedInvalid = new SkillLibrary(shipped, Moved("invalidOverride"));
+        foreach (var (library, notice) in new[] { (movedDisabled, Text("fallback")), (movedInvalid, Text("invalidFallback")) })
+        {
+            var fallback = library.BoundSkill("sample-action");
+            Assert.Equal(notice, fallback?.Notice);
+            Assert.Equal("Shipped beats.", fallback?.Skill.Text);
+            Assert.Null(library.BoundSkill(movedAction));
+        }
     }
 
     [Fact]

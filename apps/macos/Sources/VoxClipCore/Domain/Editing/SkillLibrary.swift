@@ -127,10 +127,14 @@ public struct SkillLibrary: Sendable {
             case .invalid(let message, _): (skill, reason) = (nil, message)
             }
             let file = sourceFiles[source.name]
+            let preference = preferences[source.name] ?? Preference()
+            let shippedBinding = shippedBindings[source.name]
+            let runs = bundledNames.contains(source.name) && (!preference.enabled || skill == nil)
+                ? shippedBinding : source.runs ?? shippedBinding
             return Entry(name: source.name, description: source.description, category: source.category,
-                         runs: source.runs ?? shippedBindings[source.name], resolved: skill, reason: reason, markdown: file?.markdown ?? "",
+                         runs: runs, resolved: skill, reason: reason, markdown: file?.markdown ?? "",
                          bases: source.bases, hasShipped: bundledNames.contains(source.name),
-                         isOverride: localNames.contains(source.name), preference: preferences[source.name] ?? Preference(),
+                         isOverride: localNames.contains(source.name), preference: preference,
                          folder: file?.folder ?? source.name)
         }
     }

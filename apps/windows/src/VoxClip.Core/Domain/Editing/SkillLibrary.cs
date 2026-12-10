@@ -103,10 +103,13 @@ public sealed partial class SkillLibrary
         {
             var result = Resolve(source.Name, []);
             var file = files[source.Name];
-            return new Entry(source.Name, source.Description, source.Category, source.Runs ?? shippedBindings.GetValueOrDefault(source.Name),
+            var preference = preferences?.GetValueOrDefault(source.Name) ?? new();
+            var hasShipped = shippedNames.Contains(source.Name);
+            var shippedBinding = shippedBindings.GetValueOrDefault(source.Name);
+            var runs = hasShipped && (!preference.Enabled || result.Text is null) ? shippedBinding : source.Runs ?? shippedBinding;
+            return new Entry(source.Name, source.Description, source.Category, runs,
                 result.Text is { } text ? new(source.Name, text) : null, result.Reason, file.Markdown, source.Bases,
-                shippedNames.Contains(source.Name), creatorNames.Contains(source.Name),
-                preferences?.GetValueOrDefault(source.Name) ?? new()) { Folder = file.Folder };
+                hasShipped, creatorNames.Contains(source.Name), preference) { Folder = file.Folder };
         }).ToArray();
     }
 
