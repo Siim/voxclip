@@ -2028,7 +2028,15 @@ struct EditorRenderSnapshot {
         previewStopArmed = armed
         return previewStop
     }
+    func pauseForRecordingNotes() {
+        if recordingAuditionTask != nil { stopRecordingAudition() }
+        seekIntent &+= 1
+        preview.pause()
+        isPlaying = false
+    }
+
     func transport(_ key: String, shift: Bool = false) {
+        guard recordingNotesMode == nil else { return }
         if recordingAuditionTask != nil { stopRecordingAudition(); return }
         let startsPlayback = [" ", "l", "p"].contains(key.lowercased())
         if startsPlayback, playbackRecordingHold != nil { return }

@@ -15,7 +15,11 @@ import VoxClipTestSupport
         editor.undoManager = undo
         let recording = try #require(project.media.additionalSources.first)
         editor.app.set("transcription.engineMode", .string("elevenlabs"))
+        editor.previewStop = 1.5
+        editor.playbackRate = 2
         editor.openRecordingNotes(recording.contentKey)
+        #expect(editor.previewStop == 1.5)
+        #expect(editor.playbackRate == 2)
         let mode = try #require(editor.recordingNotesMode)
         let word = try #require(editor.words.first)
         editor.select(word.id)

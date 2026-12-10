@@ -3144,7 +3144,7 @@ Rules:
 | Find Clips | Inline Stage form | Inline right-column job |
 | Notes mode | Raw Stage, a single read-only timeline with note dots, and timestamped notes in the Chat column | Same; clip edits and editing shortcuts stay off until Back or Esc |
 
-Back and Esc restore the layout from before Notes, including the selected Transcript or Viewer tab in Two-Pane Focus.
+Back and Esc restore the layout from before Notes, including the selected Transcript or Viewer tab in Two-Pane Focus. On Mac, opening Notes pauses the edit without changing its playback speed or range stop.
 | Rewrite scope bar field | `TextField` with `textInputSuggestions` | `AutoSuggestBox` |
 | AI picker | `Menu` | `DropDownButton` with a `MenuFlyout` of `RadioMenuFlyoutItem`s |
 | Rewrite change list | rows with `Toggle(.checkbox)` | `ListView` with `CheckBox` templates |

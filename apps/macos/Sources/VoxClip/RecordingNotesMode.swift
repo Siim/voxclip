@@ -87,7 +87,7 @@ import VoxClipMedia
         guard capabilities.writable, let source = ([project.media.source] + project.media.additionalSources).first(where: { $0.contentKey == key }) else { return }
         let local = recordingClock?.localTime(playhead)
         let initial = local?.key == key ? local?.localSeconds ?? 0 : key == project.media.source.contentKey && local == nil ? playhead : 0
-        transport("k", shift: false)
+        pauseForRecordingNotes()
         closeRecordingNotes()
         let mode = RecordingNotesMode(key: key, duration: source.durationSeconds, seconds: initial)
         recordingNotesMode = mode
