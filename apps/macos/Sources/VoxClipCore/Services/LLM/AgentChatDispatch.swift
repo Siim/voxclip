@@ -33,19 +33,29 @@ extension AgentChatSession {
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
             let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
             if let timeline { try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0, revision: timeline.1) }
-            let revision = timeline?.1
+            let aim = turn.request.aim.flatMap { $0.kind == .change && timeline != nil ? $0 : nil }
+            let revision = aim?.turnId ?? timeline?.1
+            var basis = snapshot
             if let revision {
-                guard snapshot.agentThread?.turns.first(where: { $0.id == revision })?.isPending == true else {
+                let original = snapshot.agentThread?.turns.first { $0.id == revision }
+                if let changeID = aim?.changeId {
+                    guard (timeline?.1 == nil || timeline?.1 == revision), original?.revisionOf != turn.id else {
+                        throw HarnessError.invalid("Revise only the aimed change once per request.")
+                    }
+                    basis = try AgentTurns.undo(snapshot, plan: AgentTurns.planUndo(snapshot, turnId: revision, changeId: changeID))
+                } else if original?.isPending != true {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
                 }
             }
-            let result = try await HarnessTools.call(tool, arguments: call.args, project: snapshot, shared: shared,
+            let result = try await HarnessTools.call(tool, arguments: call.args, project: basis, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
                                                      music: music, check: check, postableCap: context.capLeft)
             guard !stopping, !Task.isCancelled else { return nil }
             if timeline != nil {
                 try retarget(&run, publish: false)
                 turn = run.turn
+                let currentAim = turn.request.aim.flatMap { $0.kind == .change ? $0 : nil }
+                guard aim == currentAim else { throw HarnessError.invalid("The aimed change moved. Try the proposal again.") }
             }
             let live = project
             guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
@@ -56,7 +66,8 @@ extension AgentChatSession {
             let firstOffer = turn.offers.count
             var fields = result.fields
             if let proposal = result.proposal {
-                let change = try apply(proposal, result: result, to: candidate, turn: &turn, revision: revision)
+                let change = try apply(proposal, result: result, to: candidate, turn: &turn, revision: revision,
+                                       replacingChangeID: aim?.changeId, basis: aim == nil ? candidate : basis)
                 candidate = change.project
                 fields["clipIds"] = .array(change.clipIDs.map(JSONValue.string))
                 fields["changes"] = .array(change.changes.map { change in
@@ -212,9 +223,10 @@ extension AgentChatSession {
     }
 
     private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,
-                       turn: inout AgentTurn, revision: String?) throws -> (project: Project, clipIDs: [String], changes: [AgentChange]) {
+                       turn: inout AgentTurn, revision: String?, replacingChangeID: String?, basis: Project)
+        throws -> (project: Project, clipIDs: [String], changes: [AgentChange]) {
         let refused = Set(result.fields["refusals"]?.aiArray.compactMap { $0[ai: "timelineIndex"].aiInt } ?? [])
-        var edited = live
+        var edited = basis
         var clipIDs: [String] = []
         var revisionCheck: String?
         var revisionRanges: [(clipID: String, checks: [String: String])] = []
@@ -276,7 +288,7 @@ extension AgentChatSession {
         turn.addClipReferences(clipIDs.filter { !existingClips.contains($0) }, in: edited)
         if mode == .claude { turn.wasKept = true }
         guard let revision else { return (edited, clipIDs, Array(turn.changes.dropFirst(firstChange))) }
-        guard edited != live else { return (live, clipIDs, []) }
+        guard edited != basis else { return (live, clipIDs, []) }
         let revised = try AgentTurns.revise(live, proposed: edited, turnId: revision, revisionId: turn.id,
                                             changeId: "\(revision)-\(turn.id)", label: labels.first?.aiString ?? proposal.timeline.reason,
                                             undoName: "Revise agent edit", checkFromBasis: { basis in
@@ -296,8 +308,12 @@ extension AgentChatSession {
                 }
             }
             return revisionCheck
-        }, reviewIfChecked: mode == .claude ? .applied : .needsYou)
+        }, reviewIfChecked: mode == .claude ? .applied : .needsYou, replacingChangeID: replacingChangeID)
         let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
+        if let replacingChangeID {
+            return (mode == .claude ? try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID) : revised,
+                    clipIDs, changes.filter { $0.id == replacingChangeID })
+        }
         return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision) : revised, clipIDs, changes)
     }
 

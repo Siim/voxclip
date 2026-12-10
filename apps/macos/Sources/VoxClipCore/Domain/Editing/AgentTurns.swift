@@ -257,16 +257,24 @@ public enum AgentTurns {
     public static func revise(_ project: Project, proposed: Project, turnId: String, revisionId: String,
                               changeId: String, label: String, undoName: String,
                               checkFromBasis: ((Project) -> String?)? = nil,
-                              reviewIfChecked: AgentChange.Review = .applied) throws -> Project {
+                              reviewIfChecked: AgentChange.Review = .applied,
+                              replacingChangeID: String? = nil) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
-        guard thread.turns[index].isPending else { throw Refusal.notPending }
-        let prepared = try prepareUndo(project, turnId: turnId, changeId: nil)
+        guard replacingChangeID != nil || thread.turns[index].isPending else { throw Refusal.notPending }
+        let selected = replacingChangeID.flatMap { id in thread.turns[index].changes.firstIndex { $0.id == id } }
+        if replacingChangeID != nil, selected == nil { throw Refusal.unknownChange }
+        let prepared = try prepareUndo(project, turnId: turnId, changeId: replacingChangeID)
         guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
         let basis = try Self.project(from: prepared.document, basedOn: project)
-        var revised = try change(from: basis, to: proposed, id: changeId, label: label, undoName: undoName)
-        let version = thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
+        var revised = try change(from: basis, to: proposed, id: replacingChangeID ?? changeId, label: label, undoName: undoName)
+        let oldChange = selected.map { thread.turns[index].changes[$0] }
+        if let oldChange, let revised, revised.patch.contains(where: { replacement in
+            !oldChange.patch.contains { AgentPatchPath.sameChange($0, replacement) }
+        }) { throw Refusal.unavailable("That proposal changes more than the aimed edit.") }
+        let version = oldChange?.reviewVersion ?? thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
         revised?.version = min(version, Int(Int32.max) - 1) + 1
+        revised?.previousLabel = oldChange?.label
         if revised != nil {
             let check = checkFromBasis?(basis)
             revised?.check = check
@@ -277,7 +285,17 @@ public enum AgentTurns {
         if let conflict = revisionDelta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
             throw Refusal.conflict(conflict.path)
         }
-        thread.turns[index].changes = revised.map { [$0] } ?? []
+        if let selected {
+            guard let revised else { return project }
+            let original = thread.turns[index]
+            for other in original.changes.indices where other != selected && original.reviewState(for: original.changes[other]) == .kept {
+                thread.turns[index].changes[other].review = .kept
+            }
+            thread.turns[index].wasKept = nil
+            thread.turns[index].changes[selected] = revised
+        } else {
+            thread.turns[index].changes = revised.map { [$0] } ?? []
+        }
         thread.turns[index].revisionOf = revisionId
         thread.turns[index].state = .pending
         return try finish(proposed, thread)

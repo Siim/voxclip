@@ -79,6 +79,7 @@ def populate(schema):
         'check': {'type': 'string', 'minLength': 1, 'maxLength': 140},
         'review': choice('needsYou', 'applied', 'kept', 'undone', 'revising'),
         'version': positive,
+        'previousLabel': nullable(text),
     })
     defs['agentPatch'] = obj({'path': path, 'before': {}, 'after': {}}, {
         'beforeMissing': nullable({'const': True}), 'afterMissing': nullable({'const': True}),

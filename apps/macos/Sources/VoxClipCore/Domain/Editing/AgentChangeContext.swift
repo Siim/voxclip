@@ -1,0 +1,102 @@
+import Foundation
+
+public struct AgentChangeContext: Equatable, Sendable {
+    public enum Mark: Equatable, Sendable { case unchanged, removed, added }
+    public struct Segment: Equatable, Sendable {
+        public let text: String
+        public let mark: Mark
+    }
+
+    public private(set) var before: [Segment] = []
+    public private(set) var after: [Segment] = []
+    public private(set) var sourceSpan: ClosedRange<Double>?
+    public static let previewPadding = 1.5
+
+    public static func build(_ change: AgentChange, in project: Project) -> Self {
+        let clock = ProjectClock.build(project)
+        let words = clock.words.filter { $0.kind != .event }
+        let byID = Dictionary(words.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var result = Self()
+        for patch in change.patch {
+            let keys = (AgentPatchPath.tokens(patch.path) ?? []).compactMap { token -> String? in
+                if case .key(let key) = token { return key }; return nil
+            }
+            guard let field = keys.last, !["activeClipId", "selected", "cutEdges"].contains(field) else { continue }
+            if field == "cutWordIds" {
+                let old = Set(patch.before.aiArray.compactMap(\.aiString))
+                let new = Set(patch.after.aiArray.compactMap(\.aiString))
+                let changed = old.symmetricDifference(new)
+                let indices = words.indices.filter { changed.contains(words[$0].id) }
+                if !indices.isEmpty {
+                    var last: Int?
+                    let context = Set(indices.flatMap { Array(max(0, $0 - 3)...min(words.count - 1, $0 + 3)) })
+                    for index in context.sorted() {
+                        if let last, index > last + 1 {
+                            result.before.append(.init(text: "…", mark: .unchanged))
+                            result.after.append(.init(text: "…", mark: .unchanged))
+                        }
+                        last = index
+                        let word = words[index]
+                        let text = project.edits.corrections[word.id] ?? word.text
+                        if !old.contains(word.id) { result.before.append(.init(text: text, mark: new.contains(word.id) ? .removed : .unchanged)) }
+                        if !new.contains(word.id) { result.after.append(.init(text: text, mark: old.contains(word.id) ? .added : .unchanged)) }
+                        if changed.contains(word.id) { result.include(word.start, word.end) }
+                    }
+                    continue
+                }
+            }
+            if field == "cutPauseIds" {
+                let old = Set(patch.before.aiArray.compactMap(\.aiString)), new = Set(patch.after.aiArray.compactMap(\.aiString))
+                let changed = old.symmetricDifference(new)
+                let pauses = (try? clock.pauses(thresholdSeconds: project.edits.pauseThresholdSeconds)) ?? []
+                for pause in pauses where changed.contains(pause.id) { result.include(pause.start, pause.end) }
+                result.append(old.isSuperset(of: new) ? "Shortened pause" : "Original pause",
+                              new.isSuperset(of: old) ? "Shortened pause" : "Original pause")
+                continue
+            }
+            if keys.dropLast().last == "corrections", let word = byID[field] {
+                result.include(word.start, word.end)
+                result.append(patch.before.aiString ?? word.text, patch.after.aiString ?? word.text)
+                continue
+            }
+            let heading = ["startWordId": "Start", "endWordId": "End", "@order": "Order"][field]
+                ?? field.prefix(1).uppercased() + field.dropFirst()
+            func value(_ value: JSONValue) -> String {
+                if ["startWordId", "endWordId"].contains(field), let id = value.aiString, let word = byID[id] {
+                    return project.edits.corrections[id] ?? word.text
+                }
+                return Self.display(value)
+            }
+            if ["startWordId", "endWordId"].contains(field) {
+                for id in [patch.before.aiString, patch.after.aiString].compactMap({ $0 }) {
+                    if let word = byID[id] { result.include(field == "startWordId" ? word.start : word.end, field == "startWordId" ? word.start : word.end) }
+                }
+            }
+            result.append("\(heading): \(value(patch.before))", "\(heading): \(value(patch.after))")
+        }
+        return result
+    }
+
+    private mutating func append(_ old: String, _ new: String) {
+        before.append(.init(text: old, mark: .removed))
+        after.append(.init(text: new, mark: .added))
+    }
+
+    private mutating func include(_ start: Double, _ end: Double) {
+        sourceSpan = min(start, sourceSpan?.lowerBound ?? start)...max(end, sourceSpan?.upperBound ?? end)
+    }
+
+    private static func display(_ value: JSONValue) -> String {
+        switch value {
+        case .string(let text): text
+        case .number(let number): number.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never))
+        case .bool(let flag): flag ? "On" : "Off"
+        case .null: "None"
+        case .array(let items): items.map(display).joined(separator: " → ")
+        case .object(let fields): fields.keys.sorted().compactMap { key in
+            guard !["id", "kind"].contains(key), let item = fields[key], item != .null else { return nil }
+            return "\(key): \(display(item))"
+        }.joined(separator: " · ")
+        }
+    }
+}

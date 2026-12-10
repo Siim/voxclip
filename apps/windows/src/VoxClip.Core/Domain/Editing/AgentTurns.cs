@@ -266,19 +266,26 @@ public static class AgentTurns
     }
 
     public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label,
-        string undoName, Func<Project, string?>? checkFromBasis = null, AgentReviewState reviewIfChecked = AgentReviewState.Applied)
+        string undoName, Func<Project, string?>? checkFromBasis = null, AgentReviewState reviewIfChecked = AgentReviewState.Applied,
+        string? replacingChangeId = null)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
         var turns = thread.Turns.ToArray();
-        if (!turns[index].IsPending) throw new AgentTurnException(AgentTurnError.NotPending);
-        var prepared = PrepareUndo(project, turnId, null);
+        if (replacingChangeId is null && !turns[index].IsPending) throw new AgentTurnException(AgentTurnError.NotPending);
+        var oldChange = replacingChangeId is null ? null : turns[index].Changes.FirstOrDefault(change => change.Id == replacingChangeId)
+            ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
+        var prepared = PrepareUndo(project, turnId, replacingChangeId);
         if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
         var basis = ProjectFrom(prepared.Document);
-        var revised = Change(basis, proposed, changeId, label, undoName);
-        var version = turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
+        var revised = Change(basis, proposed, replacingChangeId ?? changeId, label, undoName);
+        if (oldChange is not null && revised is not null && revised.Patch.Any(replacement =>
+            !oldChange.Patch.Any(previous => AgentPatchPath.SameChange(previous, replacement))))
+            throw new AgentTurnException(AgentTurnError.Unavailable, "That proposal changes more than the aimed edit.");
+        var version = oldChange?.ReviewVersion ?? turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
         if (revised is not null)
         {
+            revised = revised with { PreviousLabel = oldChange?.Label };
             var check = checkFromBasis?.Invoke(basis);
             revised = revised with { Version = Math.Min(version, int.MaxValue - 1) + 1, Check = check,
                 Review = check is null ? AgentReviewState.Applied : reviewIfChecked };
@@ -286,7 +293,13 @@ public static class AgentTurns
         var later = turns.Skip(index + 1).SelectMany(turn => turn.Changes).Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
         var conflict = Diff(project, proposed).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
         if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
-        turns[index] = turns[index] with { Changes = revised is null ? [] : [revised], RevisionOf = revisionId, State = AgentTurnState.Pending };
+        if (oldChange is not null && revised is null) return project;
+        var original = turns[index];
+        turns[index] = original with { Changes = oldChange is null ? (revised is null ? [] : [revised]) :
+            original.Changes.Select(change => change.Id == replacingChangeId ? revised! :
+                original.ReviewState(change) == AgentReviewState.Kept && change.Review != AgentReviewState.Kept
+                    ? change with { Review = AgentReviewState.Kept } : change).ToArray(),
+            WasKept = oldChange is null ? original.WasKept : null, RevisionOf = revisionId, State = AgentTurnState.Pending };
         return Finish(proposed, thread with { Turns = turns });
     }
 

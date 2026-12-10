@@ -130,6 +130,46 @@ import VoxClipTestSupport
         }
     }
 
+    @Test func contextShowsWhatChanged() throws {
+        struct Vector: Decodable { let patch: AgentPatch; let before: [String]; let after: [String] }
+        let vectors = try FixtureLoader.decode([Vector].self, at: "fixtures/agent-chat/change-context.json")
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        for vector in vectors {
+            let change = AgentChange(id: "change", label: "Change", undoName: "Edit", patch: [vector.patch])
+            let context = AgentChangeContext.build(change, in: project)
+            let display: (AgentChangeContext.Segment) -> String = { segment in
+                (segment.mark == .removed ? "-" : segment.mark == .added ? "+" : "") + segment.text
+            }
+            #expect(context.before.map(display) == vector.before, "\(vector.patch.path)")
+            #expect(context.after.map(display) == vector.after, "\(vector.patch.path)")
+        }
+    }
+
+    @Test func aimedRevisionReplacesOnlyTheSelectedChange() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.replies + [replay.revisionReply]), model: "fixture")
+        await session.send(.init(text: replay.request))
+        let original = try #require(session.project.agentThread?.turns.last)
+        let selected = try #require(original.changes.last)
+        let basis = try AgentTurns.undo(session.project, plan: AgentTurns.planUndo(session.project, turnId: original.id, changeId: selected.id))
+        await session.send(.init(text: "Try the adjacent word instead.", aim: .change(original.id, change: selected.id)))
+        let revised = try #require(session.project.agentThread?.turns.first { $0.id == original.id })
+        #expect(revised.changes.dropLast() == original.changes.dropLast())
+        let replacement = try #require(revised.changes.last)
+        #expect(replacement.id == selected.id && replacement.reviewVersion == 2)
+        #expect(replacement.check == "Listen to the new join.")
+        let restored = try AgentTurns.undo(session.project, plan: AgentTurns.planUndo(session.project, turnId: original.id, changeId: selected.id))
+        #expect(restored.edits == basis.edits)
+        let kept = try AgentTurns.keepChange(session.project, turnId: original.id, changeId: selected.id)
+        let keptTurn = try #require(kept.agentThread?.turns.first { $0.id == original.id })
+        #expect(keptTurn.changes.dropLast() == original.changes.dropLast())
+        let keptChange = try #require(keptTurn.changes.last)
+        #expect(keptTurn.reviewState(for: keptChange) == .kept)
+    }
+
     @Test func keepAllLeavesTheFlaggedChangeOpen() async throws {
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
@@ -9,6 +10,49 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 
 public sealed class AgentChatReviewTests
 {
+    [Fact]
+    public void ContextShowsWhatChanged()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var vectors = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/change-context.json"))!.AsArray();
+        foreach (var vector in vectors)
+        {
+            var patch = vector!["patch"]!.Deserialize<AgentPatch>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            var change = new AgentChange("change", "Change", "Edit", AgentChangeState.Applied, [patch]);
+            var context = AgentChangeContext.Build(change, project);
+            static string Display(AgentChangeContext.Segment segment) =>
+                (segment.Mark == AgentChangeContext.Mark.Removed ? "-" : segment.Mark == AgentChangeContext.Mark.Added ? "+" : "") + segment.Text;
+            Assert.Equal(vector["before"]!.Deserialize<string[]>(), context.Before.Select(Display));
+            Assert.Equal(vector["after"]!.Deserialize<string[]>(), context.After.Select(Display));
+        }
+    }
+
+    [Fact]
+    public async Task AimedRevisionReplacesOnlyTheSelectedChange()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["replies"]!.AsArray().Concat([replay["revisionReply"]])), "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
+        var original = session.Project.AgentThread!.Turns.Last();
+        var selected = original.Changes.Last();
+        var basis = AgentTurns.Undo(session.Project, AgentTurns.PlanUndo(session.Project, original.Id, selected.Id));
+        await session.SendAsync(new("Try the adjacent word instead.", [], Aim: AgentAim.Change(original.Id, selected.Id)), cancellation);
+        var revised = session.Project.AgentThread!.Turns.Single(turn => turn.Id == original.Id);
+        Assert.Equal(original.Changes.SkipLast(1), revised.Changes.SkipLast(1));
+        var replacement = revised.Changes.Last();
+        Assert.Equal((selected.Id, 2, "Listen to the new join."), (replacement.Id, replacement.ReviewVersion, replacement.Check));
+        var restored = AgentTurns.Undo(session.Project, AgentTurns.PlanUndo(session.Project, original.Id, selected.Id));
+        Assert.Equal(JsonSerializer.Serialize(basis.Edits), JsonSerializer.Serialize(restored.Edits));
+        var kept = AgentTurns.KeepChange(session.Project, original.Id, selected.Id);
+        var keptTurn = kept.AgentThread!.Turns.Single(turn => turn.Id == original.Id);
+        Assert.Equal(original.Changes.SkipLast(1), keptTurn.Changes.SkipLast(1));
+        Assert.Equal(AgentReviewState.Kept, keptTurn.ReviewState(keptTurn.Changes.Last()));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

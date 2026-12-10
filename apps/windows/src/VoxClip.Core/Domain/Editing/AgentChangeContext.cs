@@ -1,0 +1,126 @@
+using System.Globalization;
+using System.Text.Json;
+using VoxClip.Core.Domain.Shared;
+
+namespace VoxClip.Core.Domain.Editing;
+
+/// <summary>Local context for one recorded edit, with text changes marked for review.</summary>
+/// <param name="Before">Earlier text and values.</param>
+/// <param name="After">Current text and values.</param>
+/// <param name="SourceSpan">Source time affected by the change, when available.</param>
+public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment> Before,
+    IReadOnlyList<AgentChangeContext.Segment> After, (double Start, double End)? SourceSpan)
+{
+    /// <summary>How the words or value contributed to the change.</summary>
+    public enum Mark
+    {
+        /// <summary>Unchanged context.</summary>
+        Unchanged,
+        /// <summary>Removed from the earlier version.</summary>
+        Removed,
+        /// <summary>Added in the current version.</summary>
+        Added
+    }
+    /// <summary>One piece of marked comparison text.</summary>
+    /// <param name="Text">Text shown in context.</param>
+    /// <param name="Mark">How the text changed.</param>
+    public sealed record Segment(string Text, Mark Mark);
+    /// <summary>Seconds of playback context on each side of the edit.</summary>
+    public const double PreviewPadding = 1.5;
+
+    /// <summary>Describe the edit using its patch and the local transcript.</summary>
+    public static AgentChangeContext Build(AgentChange change, Project project)
+    {
+        var clock = ProjectClock.Build(project);
+        var words = clock.Words.Where(word => word.Kind != WordKind.Event).ToArray();
+        var byId = words.GroupBy(word => word.Id).ToDictionary(group => group.Key, group => group.First());
+        var before = new List<Segment>();
+        var after = new List<Segment>();
+        (double Start, double End)? span = null;
+
+        foreach (var patch in change.Patch)
+        {
+            var keys = (AgentPatchPath.Tokens(patch.Path) ?? []).Where(token => !token.Member).Select(token => token.Name).ToArray();
+            if (keys.LastOrDefault() is not { } field || field is "activeClipId" or "selected" or "cutEdges") continue;
+            if (field == "cutWordIds")
+            {
+                var old = Ids(patch.Before);
+                var next = Ids(patch.After);
+                var changed = new HashSet<string>(old);
+                changed.SymmetricExceptWith(next);
+                var indices = Enumerable.Range(0, words.Length).Where(index => changed.Contains(words[index].Id)).ToArray();
+                if (indices.Length != 0)
+                {
+                    int? last = null;
+                    var context = indices.SelectMany(index => Enumerable.Range(Math.Max(0, index - 3),
+                        Math.Min(words.Length - 1, index + 3) - Math.Max(0, index - 3) + 1)).Distinct().Order();
+                    foreach (var index in context)
+                    {
+                        if (last is { } previous && index > previous + 1)
+                        {
+                            before.Add(new("…", Mark.Unchanged));
+                            after.Add(new("…", Mark.Unchanged));
+                        }
+                        last = index;
+                        var word = words[index];
+                        var text = WordText(word);
+                        if (!old.Contains(word.Id)) before.Add(new(text, next.Contains(word.Id) ? Mark.Removed : Mark.Unchanged));
+                        if (!next.Contains(word.Id)) after.Add(new(text, old.Contains(word.Id) ? Mark.Added : Mark.Unchanged));
+                        if (changed.Contains(word.Id)) Include(word.Start, word.End);
+                    }
+                    continue;
+                }
+            }
+            if (field == "cutPauseIds")
+            {
+                var old = Ids(patch.Before);
+                var next = Ids(patch.After);
+                foreach (var pause in clock.Pauses(project.Edits.PauseThresholdSeconds).Where(pause => old.Contains(pause.Id) != next.Contains(pause.Id)))
+                    Include(pause.Start, pause.End);
+                Append(old.IsSupersetOf(next) ? "Shortened pause" : "Original pause", next.IsSupersetOf(old) ? "Shortened pause" : "Original pause");
+                continue;
+            }
+            if (keys.Length > 1 && keys[^2] == "corrections" && byId.TryGetValue(field, out var corrected))
+            {
+                Include(corrected.Start, corrected.End);
+                Append(Text(patch.Before) ?? corrected.Text, Text(patch.After) ?? corrected.Text);
+                continue;
+            }
+            var heading = field switch { "startWordId" => "Start", "endWordId" => "End", "@order" => "Order", _ => char.ToUpperInvariant(field[0]) + field[1..] };
+            string Value(JsonElement value) => (field is "startWordId" or "endWordId") && Text(value) is { } id && byId.TryGetValue(id, out var word)
+                ? WordText(word) : Display(value);
+            if (field is "startWordId" or "endWordId")
+                foreach (var id in new[] { Text(patch.Before), Text(patch.After) })
+                    if (id is not null && byId.TryGetValue(id, out var word))
+                    {
+                        var time = field == "startWordId" ? word.Start : word.End;
+                        Include(time, time);
+                    }
+            Append($"{heading}: {Value(patch.Before)}", $"{heading}: {Value(patch.After)}");
+        }
+        return new AgentChangeContext(before, after, span);
+
+        string WordText(TimedWord word) => project.Edits.Corrections.GetValueOrDefault(word.Id) ?? word.Text;
+        void Include(double start, double end) => span = (Math.Min(start, span?.Start ?? start), Math.Max(end, span?.End ?? end));
+        void Append(string old, string next)
+        {
+            before.Add(new(old, Mark.Removed));
+            after.Add(new(next, Mark.Added));
+        }
+    }
+
+    private static string? Text(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static HashSet<string> Ids(JsonElement value) => value.ValueKind == JsonValueKind.Array
+        ? value.EnumerateArray().Select(Text).OfType<string>().ToHashSet(StringComparer.Ordinal) : new(StringComparer.Ordinal);
+
+    private static string Display(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString()!,
+        JsonValueKind.Number => value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture),
+        JsonValueKind.True => "On", JsonValueKind.False => "Off",
+        JsonValueKind.Array => string.Join(" → ", value.EnumerateArray().Select(Display)),
+        JsonValueKind.Object => string.Join(" · ", value.EnumerateObject().Where(field => field.Name is not ("id" or "kind") && field.Value.ValueKind != JsonValueKind.Null)
+            .OrderBy(field => field.Name, StringComparer.Ordinal).Select(field => $"{field.Name}: {Display(field.Value)}")),
+        _ => "None"
+    };
+}

@@ -57,13 +57,17 @@ public sealed partial class AgentChatSession
             var arguments = JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject);
             var timeline = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments) : default;
             if (tool == HarnessTool.ProposeTimeline) AgentAimBounds.Require(run.Turn.Request.Aim, run.Range, snapshot, timeline.Arguments, timeline.Revises);
-            var revision = timeline.Revises;
+            var aim = tool == HarnessTool.ProposeTimeline && turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
+            var revision = aim?.TurnId ?? timeline.Revises;
             var basis = snapshot;
             if (revision is not null)
             {
-                if (snapshot.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.IsPending != true)
+                var original = snapshot.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision);
+                if (aim is not null && ((timeline.Revises is not null && timeline.Revises != revision) || original?.RevisionOf == turn.Id))
+                    throw new HarnessException("Revise only the aimed change once per request.");
+                if (aim is null && original?.IsPending != true)
                     throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
-                basis = AgentTurns.Undo(snapshot, AgentTurns.PlanUndo(snapshot, revision));
+                basis = AgentTurns.Undo(snapshot, AgentTurns.PlanUndo(snapshot, revision, aim?.ChangeId));
                 var existing = basis.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
                 var targets = HarnessTimeline.ReadSeries(timeline.Arguments).Select(intent => intent.Proposal.Target.ClipId).ToHashSet(StringComparer.Ordinal);
                 var removed = snapshot.Edits.Clips.Where(clip => !existing.Contains(clip.Id)).ToArray();
@@ -89,14 +93,19 @@ public sealed partial class AgentChatSession
             var live = Project;
             if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, live))
                 throw new HarnessException("stale: the words changed");
-            if (tool == HarnessTool.ProposeTimeline) AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision);
+            if (tool == HarnessTool.ProposeTimeline)
+            {
+                var currentAim = turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
+                if (currentAim != aim) throw new HarnessException("The aimed change moved. Try the proposal again.");
+                AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision);
+            }
             candidate = live;
             output = result.Fields;
             var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
             if (revision is not null && refusal is not null) throw new HarnessException(refusal);
             var firstOffer = turn.Offers.Count;
             if (result.Proposal is { } wire)
-                (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run);
+                (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run, aim?.ChangeId);
             if (tool == HarnessTool.Offer)
             {
                 var offer = AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", output, candidate);
@@ -248,7 +257,7 @@ public sealed partial class AgentChatSession
     private static string PartKey(int index) => $"part-{index.ToString(CultureInfo.InvariantCulture)}";
 
     private (ClipProject Project, AgentTurn Turn) Apply(HarnessProposal proposal, HarnessResult result, JsonObject fields, ClipProject basis,
-        ClipProject live, AgentTurn turn, string? revision, Run run)
+        ClipProject live, AgentTurn turn, string? revision, Run run, string? replacingChangeId)
     {
         var refused = (fields["refusals"] as JsonArray ?? []).Select(refusal => refusal?["timelineIndex"]?.GetValue<int>()).ToHashSet();
         var labels = fields["labels"] as JsonArray ?? [];
@@ -323,7 +332,7 @@ public sealed partial class AgentChatSession
         if (edited == basis) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
             AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit", ReviewCheck,
-            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou);
+            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou, replacingChangeId);
         if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)
@@ -332,8 +341,10 @@ public sealed partial class AgentChatSession
             turn = turn with { Check = null };
         }
         var changes = revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [];
+        if (replacingChangeId is not null) changes = changes.Where(change => change.Id == replacingChangeId).ToArray();
         fields["changes"] = ChangeList(changes);
-        if (Mode == AgentMode.Claude) return (AgentTurns.Keep(revised, revision), turn);
+        if (Mode == AgentMode.Claude) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision) :
+            AgentTurns.KeepChange(revised, revision, replacingChangeId), turn);
         run.Claims.AddRange(AgentChatMatch.Kinds(changes));
         return (revised, turn);
 

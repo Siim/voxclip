@@ -68,6 +68,14 @@ enum AgentPatchPath {
         return noPosition
     }
 
+    static func sameChange(_ first: AgentPatch, _ second: AgentPatch) -> Bool {
+        if overlaps(first, second) { return true }
+        guard let left = tokens(first.path), let right = tokens(second.path),
+              left.count == right.count, left.dropLast() == right.dropLast(),
+              case .member = left.last, case .member = right.last else { return false }
+        return (first.beforeMissing == true || first.afterMissing == true) && (second.beforeMissing == true || second.afterMissing == true)
+    }
+
     static func overlaps(_ first: AgentPatch, _ second: AgentPatch) -> Bool {
         guard let left = tokens(first.path), let right = tokens(second.path) else { return false }
         if left.starts(with: right) || right.starts(with: left) { return true }
