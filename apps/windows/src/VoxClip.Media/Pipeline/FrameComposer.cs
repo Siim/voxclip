@@ -206,7 +206,7 @@ public sealed class FrameComposer : IFrameComposer
         byte[]? turned = null;
         try
         {
-            var recordingKey = recording?.ContentKey ?? snapshot.PrimaryRecordingKey;
+            var recordingKey = (storySide is null ? recording?.ContentKey : storySide.RecordingKey) ?? snapshot.PrimaryRecordingKey;
             var choice = recordingKey is null ? null : snapshot.RecordingLogChoices.GetValueOrDefault(recordingKey);
             var conversion = renderedVoicePicture ? null : RecordingLogChoice.Resolve(choice, decoded.CameraLogProfile, snapshot.DLogMLut);
             if (conversion is not null)

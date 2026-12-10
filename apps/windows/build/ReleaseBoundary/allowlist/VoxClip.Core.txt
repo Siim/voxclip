@@ -7983,8 +7983,10 @@ member VoxClip.Core.Domain.Editing.EditPlan :: field private sourceIndex
 member VoxClip.Core.Domain.Editing.EditPlan :: field private totalSamples
 member VoxClip.Core.Domain.Editing.EditPlan :: method internal MapTime(double,bool)
 member VoxClip.Core.Domain.Editing.EditPlan :: method internal get_CaptionSeams()
+member VoxClip.Core.Domain.Editing.EditPlan :: method internal get_JoinPartIds()
 member VoxClip.Core.Domain.Editing.EditPlan :: method internal get_RecordingRegions()
 member VoxClip.Core.Domain.Editing.EditPlan :: method internal get_RecordingSeams()
+member VoxClip.Core.Domain.Editing.EditPlan :: method internal set_JoinPartIds(System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.Core.Domain.Editing.EditPlan :: method internal set_RecordingRegions(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.MediaInterval>)
 member VoxClip.Core.Domain.Editing.EditPlan :: method private .ctor(VoxClip.Core.Domain.Editing.EditPlan)
 member VoxClip.Core.Domain.Editing.EditPlan :: method private BuildGainParts(double,long,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.MediaInterval>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.MediaInterval>)
@@ -8900,6 +8902,7 @@ member VoxClip.Core.Domain.Editing.StoryClips :: method internal Validate(VoxCli
 member VoxClip.Core.Domain.Editing.StoryClips :: method internal ValidatePlacement(VoxClip.Core.Domain.Editing.ClipRange,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>)
 member VoxClip.Core.Domain.Editing.StoryClips :: method private .cctor()
 member VoxClip.Core.Domain.Editing.StoryClips :: method private Require(bool,string)
+member VoxClip.Core.Domain.Editing.StoryJoins :: method private PartAt(int,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>,VoxClip.Core.Domain.Editing.EditPlan)
 member VoxClip.Core.Domain.Editing.StoryJoins :: method private Quiet(long,bool,long,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<long,bool>>,double)
 member VoxClip.Core.Domain.Editing.StoryJoins :: method public Resolve(VoxClip.Core.Domain.Editing.ClipRange,VoxClip.Core.Domain.Editing.ProjectClock,VoxClip.Core.Domain.Editing.EditPlan)
 member VoxClip.Core.Domain.Editing.StoryJoins :: method public ResolveAudio(VoxClip.Core.Domain.Editing.ClipRange,VoxClip.Core.Domain.Editing.ProjectClock,VoxClip.Core.Domain.Editing.EditPlan,VoxClip.Core.Domain.Shared.ProjectEdits)

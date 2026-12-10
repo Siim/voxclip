@@ -18,7 +18,7 @@ On macOS, the format description, explicit container metadata, or a decoded fram
 
 On Windows, the decoder forwards a recognized camera profile from the stream and container metadata. The shared `FrameComposer` normalizes a copy before resizing; it doesn't overwrite a decoded frame that preview or export could reuse.
 
-On macOS, each side of a transition uses its own recording's Log conversion before blending. The clip's Look and Amount apply to the blended frame, not separately to its sides.
+On both platforms, each side of a transition uses its own recording's Log conversion before blending. The clip's Look and Amount apply to the blended frame, not separately to its sides.
 
 The recording row's **Shot in Log?** control defaults to **Auto**. Untagged footage stays as filmed unless the creator chooses **Apple Log**, **D-Log M**, or **Use a LUT…**. **None** suppresses even a detected profile. Each project override is saved by recording content key in `extensions.recordingLog` and is one undo step. The row shows the active conversion or explains that D-Log M still needs a LUT.
 

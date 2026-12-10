@@ -152,9 +152,9 @@ internal sealed class RecordingVideo(string primaryPath, bool hardware = true) :
             var beforeTime = (join.Outgoing.EndSample + delta) / rate;
             var afterTime = (join.Incoming.StartSample + delta) / rate;
             return new(join.Kind, (delta + join.HalfLength) / (2 * join.HalfLength),
-                new(Read(before, before?.LocalTime(beforeTime, rate) ?? beforeTime, ct, 1), before?.RotationDegrees,
+                new(Read(before, before?.LocalTime(beforeTime, rate) ?? beforeTime, ct, 1), before?.ContentKey, before?.RotationDegrees,
                     clip.PartReframeAt((join.Outgoing.StartSample + join.Outgoing.EndSample) / (2 * rate))),
-                new(Read(after, after?.LocalTime(afterTime, rate) ?? afterTime, ct, 2), after?.RotationDegrees,
+                new(Read(after, after?.LocalTime(afterTime, rate) ?? afterTime, ct, 2), after?.ContentKey, after?.RotationDegrees,
                     clip.PartReframeAt((join.Incoming.StartSample + join.Incoming.EndSample) / (2 * rate))));
         }
         return null;

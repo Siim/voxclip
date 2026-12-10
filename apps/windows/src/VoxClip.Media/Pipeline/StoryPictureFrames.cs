@@ -4,7 +4,7 @@ using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Media.Pipeline;
 
-internal sealed record StoryPictureSide(PixelBuffer Frame, int? Rotation, ReframeSettings? Reframe);
+internal sealed record StoryPictureSide(PixelBuffer Frame, string? RecordingKey, int? Rotation, ReframeSettings? Reframe);
 
 internal sealed record StoryPictureFrames(JoinTransition Kind, double Progress, StoryPictureSide Outgoing, StoryPictureSide Incoming)
 {
