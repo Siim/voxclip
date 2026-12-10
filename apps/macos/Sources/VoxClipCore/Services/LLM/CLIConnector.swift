@@ -228,6 +228,8 @@ public actor CLIConnector: LLMConnector {
                     let bypass = [environment["no_proxy"] ?? environment["NO_PROXY"], "127.0.0.1"].compactMap { $0 }.joined(separator: ",")
                     environment["NO_PROXY"] = bypass
                     environment["no_proxy"] = bypass
+                    // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
+                    environment["CLAUDE_CODE_PLUGIN_DIRS"] = nil
                 }
                 var processRequest = ProcessRequest(
                 executable: detected.fingerprint.url, arguments: arguments, workingDirectory: directories.cwd,
