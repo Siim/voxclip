@@ -42,7 +42,18 @@ import VoxClipCore
     var proposalFocus: ProposalFocus?
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
-    var draft = ""
+    var draft = "" {
+        didSet {
+            guard draft != oldValue else { return }
+            skillIndex = 0
+            if !draft.hasPrefix("/") { skillsDismissed = false }
+            if draft.hasPrefix("/"), !oldValue.hasPrefix("/") { skillLibrary = loadSkills() }
+        }
+    }
+    private var skillLibrary = SkillLibrary(shipped: [:], creator: [:])
+    private var skillsDismissed = false
+    private var skillIndex = 0
+    private(set) var chosenSkill: ResolvedSkill?
     private(set) var attachments: [AgentTurn.Context] = []
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
     private(set) var focusRevision = 0
@@ -126,7 +137,38 @@ import VoxClipCore
         return turns.isEmpty ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…"
     }
     var draftReason: String? {
-        return disabledReason ?? (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter a message to send." : nil)
+        if let disabledReason { return disabledReason }
+        if skillPickerOpen { return "Choose a skill or enter a message." }
+        return chosenSkill == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter a message to send." : nil
+    }
+
+    private var skillQuery: String? {
+        draft.hasPrefix("/") && !draft.contains(where: \.isNewline) ? String(draft.dropFirst()) : nil
+    }
+    var skillPickerOpen: Bool { skillQuery != nil && !skillsDismissed }
+    var skillMatches: [SkillLibrary.Entry] { skillPickerOpen ? skillLibrary.matching(skillQuery ?? "") : [] }
+    private var enabledSkills: [SkillLibrary.Entry] {
+        let matches = skillMatches
+        return SkillLibrary.Category.allCases.flatMap { category in matches.filter { $0.category == category && $0.resolved != nil } }
+    }
+    var highlightedSkill: SkillLibrary.Entry? { enabledSkills.dropFirst(skillIndex).first }
+
+    func moveSkillHighlight(_ offset: Int) {
+        let count = enabledSkills.count
+        if count > 0 { skillIndex = (skillIndex + offset + count) % count }
+    }
+    func pickHighlightedSkill() { if let entry = highlightedSkill { pickSkill(entry) } }
+    func pickSkill(_ entry: SkillLibrary.Entry) {
+        guard let skill = entry.resolved else { return }
+        chosenSkill = skill
+        draft = ""
+    }
+    func dismissSkills() { skillsDismissed = true }
+    func removeSkill() { chosenSkill = nil }
+
+    private func loadSkills() -> SkillLibrary {
+        guard let shared = editor.app.shared?.root else { return SkillLibrary(shipped: [:], creator: [:]) }
+        return SkillLibrary.load(shared: shared, data: editor.app.locations.root)
     }
     var optionReason: String? {
         if isRunning { return "Stop the running turn to change this setting." }
@@ -227,9 +269,11 @@ import VoxClipCore
         return disabledReason
     }
 
+    @ObservationIgnored private lazy var skillBindings = editor.app.shared.map { SkillLibrary.suggestionBindings(shared: $0.root) } ?? [:]
+
     var chips: [AgentSuggestions.Chip] {
         var chips = AgentSuggestions.chips(state: .init(project: editor.project, lengthSeconds: Int(editor.sourceDuration.rounded()),
-                                                       transcribing: transcription, next: next))
+                                                       transcribing: transcription, next: next), skillBindings: skillBindings)
         if let shapeIdeas {
             let reason = shapeReason(shapeIdeas)
             chips += shapeIdeas.ideas.map { AgentSuggestions.chip($0.id, $0.label, reason: reason) }
@@ -257,7 +301,8 @@ import VoxClipCore
     func useChip(_ chip: AgentSuggestions.Chip) async {
         guard !closed, chipReason(chip) == nil else { return }
         guard let action = AgentSuggestions.WorkspaceAction(rawValue: chip.id) else {
-            await send(chip.prompt)
+            let request = chip.request(using: loadSkills())
+            await send(request.text, skill: request.skill)
             return
         }
         switch action {
@@ -318,8 +363,9 @@ import VoxClipCore
         effectEditRedo = nil
     }
 
-    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = []) async {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], skill: ResolvedSkill? = nil,
+              preserveWhitespace: Bool = false) async {
+        let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         session.reviewLevel = editor.app.agentReviewLevel
         syncProject()
@@ -327,18 +373,22 @@ import VoxClipCore
         notice = nil
         sending += 1
         defer { sending -= 1 }
-        let request = AgentTurn.Request(text: text, context: context)
+        let request = AgentTurn.Request(text: text, context: context, skill: skill)
         if steer { await session.steer(request) }
         else { await session.send(request) }
     }
 
     func submitDraft(steer: Bool = false) async {
         guard !closed, draftReason == nil else { return }
-        let message = draft, context = attachments
+        let skill = chosenSkill
+        let preserveWhitespace = skillQuery != nil
+        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? "" : draft
+        let context = attachments
         draft = ""
+        chosenSkill = nil
         attachments = []
         selectionAttachments = []
-        await send(message, steer: steer, context: context)
+        await send(message, steer: steer && skill == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace)
     }
 
     func focusComposer(includeSelection: Bool) {

@@ -1,7 +1,10 @@
 using System.Text.Json.Nodes;
+using System.Diagnostics;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Process;
+using VoxClip.Tests.Support;
 using Xunit;
 using static VoxClip.Core.Tests.Tracks.WinAi.AiTestSupport;
 
@@ -10,6 +13,157 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class ProcessAndCliTests
 {
+    [Theory]
+    [InlineData("")]
+    [InlineData("staleRead")]
+    [InlineData("noConnection")]
+    [InlineData("partial")]
+    [InlineData("review")]
+    [InlineData("stop")]
+    public async Task ClaudeChatReplaysLiveToolsInOneTurn(string name)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
+        var scenario = name switch
+        {
+            "review" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-review.json"))!,
+            "" or "stop" => fixture,
+            _ => fixture[name]!
+        };
+        var calls = (name is "staleRead" or "review" ? scenario : fixture)["calls"]!.AsArray();
+        var generationCount = 0;
+        using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
+        var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
+        var executable = OperatingSystem.IsWindows() ? "python.exe" : "python3";
+        var python = Assert.IsType<string>((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Where(directory => Path.IsPathFullyQualified(directory.Trim('"')) && !directory.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase))
+            .Select(directory => Path.Combine(directory.Trim('"'), executable)).FirstOrDefault(File.Exists));
+        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", "fake-claude.py");
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        runner.ClaudeTurn = async (command, cancellation) =>
+        {
+            generationCount++;
+            var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
+            var result = await new ProcessRunner().RunAsync(command with
+                { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
+            Assert.True(result.ExitCode == 0, result.StandardError);
+            return result;
+        };
+        var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+        if (name == "review") session.ReviewLevel = AgentReviewLevel.More;
+        var thoughts = new HashSet<string>();
+        if (name == "partial") session.OnChange = () => thoughts.Add(session.Activity.ThoughtSummary);
+        if (name == "staleRead")
+        {
+            var word = project.Transcript!.Words[scenario["cutWordIndex"]!.GetValue<int>()];
+            session.OnChange = () =>
+            {
+                var edits = session.Project.Edits;
+                if (session.Activity.FinishedSteps.Count == scenario["afterStep"]!.GetValue<int>() && !edits.CutWordIds.Contains(word.Id))
+                    session.UpdateProject(session.Project with { Edits = edits with { CutWordIds = [.. edits.CutWordIds, word.Id] } });
+            };
+        }
+        async Task Send(string text)
+        {
+            await session.SendAsync(new(text, []), ct);
+            if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval) await session.RespondAsync(approval.Approval, true, ct);
+        }
+        if (name == "stop")
+        {
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.OnChange = () => { if (session.Activity.ThoughtSummary.Length > 0) ready.TrySetResult(); };
+            var sending = Send("Stop the fixture.");
+            try
+            {
+                await Task.WhenAny(ready.Task, sending).WaitAsync(TimeSpan.FromSeconds(10), ct);
+                Assert.True(File.Exists(childPath), "Claude never launched the fixture child.");
+                using var child = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(childPath, ct), System.Globalization.CultureInfo.InvariantCulture));
+                var elapsed = Stopwatch.StartNew();
+                session.Stop();
+                await sending;
+                await child.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(1), ct);
+                if (OperatingSystem.IsWindows()) Assert.True(elapsed.Elapsed < TimeSpan.FromMilliseconds(1500));
+                Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+                Assert.Equal(AgentTurnState.Stopped, session.Project.AgentThread!.Turns.Last().State);
+            }
+            finally
+            {
+                session.Stop();
+                await sending;
+            }
+            return;
+        }
+        await Send(scenario["message"]!.GetValue<string>());
+        if (name == "noConnection")
+        {
+            Assert.Equal(new AgentChatSession.SessionStatus.Failed(scenario["error"]!.GetValue<string>()), session.Status);
+            Assert.Equal(project, session.Project);
+            return;
+        }
+        var turn = session.Project.AgentThread!.Turns.Last();
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        Assert.Equal(calls.Select(call => call!["tool"]!.GetValue<string>()), turn.Steps.Select(step => step.Tool));
+        Assert.Equal(calls.Select(call => call!["ok"]!.GetValue<bool>()), turn.Steps.Select(step => step.Ok));
+        if (name == "review")
+        {
+            var change = Assert.Single(turn.Changes);
+            Assert.Equal((AgentReviewState.NeedsYou, scenario["check"]!.GetValue<string>(), scenario["version"]!.GetValue<int>()),
+                (turn.ReviewState(change), change.Check, change.ReviewVersion));
+            return;
+        }
+        if (name == "partial")
+        {
+            Assert.All(scenario["visible"]!.AsArray(), line => Assert.Contains(line!.GetValue<string>(), thoughts));
+            return;
+        }
+        if (name == "staleRead")
+        {
+            Assert.Contains("the words changed", turn.Steps[1].Digest);
+            Assert.True(turn.IsPending);
+            return;
+        }
+        Assert.Equal("captions", Assert.Single(turn.Links!).Panel);
+        Assert.Equal(fixture["result"]!["say"]!.GetValue<string>(), turn.Summary);
+        Assert.Equal(1, generationCount);
+        Assert.True(turn.IsPending);
+
+        var replies = calls.Select(call => new JsonObject { ["say"] = "Working on the opening.", ["done"] = false,
+            ["calls"] = new JsonArray(new JsonObject { ["tool"] = call!["tool"]!.DeepClone(), ["args"] = call["args"]!.DeepClone() }) }).ToList();
+        var final = fixture["result"]!.DeepClone().AsObject();
+        final["calls"] = new JsonArray();
+        replies.Add(final);
+        var usage = fixture["stepUsage"]!;
+        var standIn = new LlmUsage(usage["input_tokens"]!.GetValue<long>(), usage["output_tokens"]!.GetValue<long>(),
+            usage["cache_read_input_tokens"]!.GetValue<long>(), usage["cache_creation_input_tokens"]!.GetValue<long>());
+        var step = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replies.Select<JsonObject, ScriptedConnector.Reply>(reply => (_, model, _) =>
+                Task.FromResult(new RawCompletion(null, reply, model, new StopKind.Complete(), standIn, null))).ToArray()), "default");
+        await step.SendAsync(new(fixture["message"]!.GetValue<string>(), []), ct);
+        var stepped = step.Project.AgentThread!.Turns.Last();
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(step.Status);
+        Assert.Equal(turn.Steps.Select(item => (item.Tool, item.Ok)), stepped.Steps.Select(item => (item.Tool, item.Ok)));
+        Assert.Equal(turn.Summary, stepped.Summary);
+        Assert.Equal(turn.Changes.Select(change => change.Label), stepped.Changes.Select(change => change.Label));
+        Assert.Equal(session.Next, step.Next);
+        foreach (var (chat, replay) in new[] { (session, turn), (step, stepped) })
+        {
+            var undone = AgentTurns.Undo(chat.Project, AgentTurns.PlanUndo(chat.Project, replay.Id));
+            Assert.Equal(project.Edits.Clips.Select(clip => clip.Id), undone.Edits.Clips.Select(clip => clip.Id));
+            var metric = Assert.IsType<AgentChatSession.RequestMetrics>(chat.LastRequestMetrics);
+            TestContext.Current.TestOutputHelper!.WriteLine($"agent-chat-benchmark Windows loop={metric.Loop} elapsed_ms={metric.ElapsedMs} replies={metric.Replies} " +
+                $"input_tokens={metric.InputTokens ?? -1} cache_read_tokens={metric.CacheReadTokens ?? -1} cache_write_tokens={metric.CacheWriteTokens ?? -1} " +
+                $"output_tokens={metric.OutputTokens ?? -1} total_tokens={metric.TotalTokens ?? -1}");
+        }
+        Assert.Equal(240, session.LastRequestMetrics?.InputTokens);
+        Assert.Equal((calls.Count + 1) * 300, step.LastRequestMetrics?.InputTokens);
+        Assert.Equal(71, session.LastRequestMetrics?.CacheReadTokens);
+        Assert.Equal(13, session.LastRequestMetrics?.CacheWriteTokens);
+        Assert.Equal(362, session.LastRequestMetrics?.TotalTokens);
+        Assert.Equal(1_900, step.LastRequestMetrics?.TotalTokens);
+    }
+
     [Theory]
     [InlineData(ConnectorId.ClaudeCode)]
     [InlineData(ConnectorId.Codex)]

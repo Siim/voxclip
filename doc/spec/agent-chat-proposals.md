@@ -8,7 +8,9 @@ A checked replacement keeps the prior part in the arrangement checkpoint only wh
 
 A new story's check belongs to its creation row, even when all its parts have checks. In that case the creation checkpoint holds the story's enclosing range; the part rows record the arrangement. A new stretch and its only part are the same change, so only one of them can carry a check.
 
-The v2 chat prompt sends kinds of judgment rather than a quota. Less flags likely mistakes; Balanced also flags taste calls on story and openings; More also flags removals of a sentence or more. Claude mode always uses Less and answers its own questions.
+The v3 chat prompt sends kinds of judgment rather than a quota. Less flags likely mistakes; Balanced also flags taste calls on story and openings; More also flags removals of a sentence or more. Claude mode always uses Less and answers its own questions.
+
+The live Claude Code session and the step loop use the same review guidance and record proposals in the same change rows.
 
 Keeping safe changes is one edit to the thread. It keeps only applied changes without a check, never the rows waiting for a judgment. A creator can keep or undo a flagged row on its own. Undoing a pending turn preserves independently kept rows in that turn, and is unavailable if an overlapping edit cannot be separated from those rows. Overlapping edits in later turns, even kept ones, are listed in the inline Undo confirmation.
 
@@ -25,6 +27,15 @@ Opening a speech-change row seeks to its cut, correction or pause on the current
 A Changes row shows the edited time of its affected speech or timed timeline item, including zoom and overlay effects. If a row affects speech in multiple story parts, it starts at the earliest affected point in playback order, not source order. A row without a time anchor shows “All”.
 
 VoiceOver and Narrator read the row's time, change label, review state, distinct end marker and check reason. When the marker repeats the state, they read it only once.
+
+## Editing skills (macOS and Windows)
+
+Type `/` at the start of the composer to list recipes by category. Filter by
+name or description; use ↑ and ↓ to move, Return to pick, or Esc to close.
+Disabled recipes show why they cannot run. A picked recipe is a removable tag.
+Send the tag on its own or add a message. Bound suggestion chips keep their
+labels and send the same kind of recipe snapshot. Without a recipe, the ordinary
+chat and built-in actions still work. See [ADR-R57](../adr/R57-taste-lives-in-skills.md).
 
 ## Paid offers (macOS and Windows)
 

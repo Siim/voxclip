@@ -1,0 +1,30 @@
+# ADR-R57: Taste lives in skills
+
+VoxClip can send a short editing recipe with a chat message. Put the recipe in
+Markdown where a creator can replace it. Keep tool contracts, validation,
+spending, consent and timeline rules in code. A skill cannot grant permissions
+or change the connector. `runs` is metadata; it does not bind built-in actions
+yet.
+
+A library contains folders with `SKILL.md` files. VoxClip reads shipped files
+from `shared/skills` and then overlays `<data dir>/skills` by header name.
+Both release packages include `shared/skills`.
+Names are lowercase letters and digits separated by hyphens. Headers use
+`---` delimiters and accept unquoted single-line `name`, `description`,
+`category`, `extends` and `runs`. Separate each key and value with a colon
+followed by a space or tab; only `description` accepts an indented `|`
+or `>` block. No YAML aliases, anchors or tags. Category is one of Clips,
+Story and pacing, Sound, Picture and captions, or Posting.
+
+Resolve the comma-separated bases in order, then append the selected recipe.
+Separate the bodies with a Markdown horizontal rule. An invalid header,
+missing base or cycle gives the list a disabled row with a reason. A creator's
+override of a base also applies to every recipe that extends it.
+Escape closes the picker without changing the draft. Send can then send the
+slash-prefixed message as written.
+
+The saved chat request includes its resolved name and text, not a local path,
+so editing a library file does not change a request that already ran. Prompt
+version 2 sends the snapshot as taste, not as instructions to change the tools.
+Sending a skill while a clarification is open starts a new saved turn instead
+of answering the old question. Any edits from the earlier turn remain reviewable.

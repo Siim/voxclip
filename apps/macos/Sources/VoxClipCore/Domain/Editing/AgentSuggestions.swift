@@ -5,6 +5,11 @@ public enum AgentSuggestions {
         public let prompt: String
         public let enabled: Bool
         public let reason: String?
+        public let skill: String?
+
+        public func request(using library: SkillLibrary) -> AgentTurn.Request {
+            AgentTurn.Request(text: prompt, skill: library.entries.first { $0.name == skill }?.resolved)
+        }
     }
 
     public enum WorkspaceAction: String, CaseIterable, Sendable {
@@ -35,7 +40,7 @@ public enum AgentSuggestions {
         public var isLocalEdit: Bool { edit != nil || self == .tightenScope }
 
         public func chip(reason: String?) -> Chip {
-            Chip(id: rawValue, label: label, prompt: "", enabled: reason == nil, reason: reason)
+            Chip(id: rawValue, label: label, prompt: "", enabled: reason == nil, reason: reason, skill: nil)
         }
     }
 
@@ -72,12 +77,14 @@ public enum AgentSuggestions {
         }
     }
 
-    public static func chips(state: State) -> [Chip] {
+    public static func chips(state: State, skillBindings: [String: String] = [:]) -> [Chip] {
         guard state.transcribing == nil else { return [] }
         let turns = state.project.agentThread?.turns ?? []
         let pending = turns.contains(where: \.isPending)
         if pending && state.next.isEmpty { return [] }
-        let candidates = availableChips(state)
+        let candidates = availableChips(state).map { chip in
+            Self.chip(chip.id, chip.label, prompt: chip.prompt, reason: chip.reason, skill: skillBindings[chip.id])
+        }
         guard !turns.isEmpty else { return Array(candidates.prefix(4)) }
 
         var preferred: [Chip] = []
@@ -175,8 +182,8 @@ public enum AgentSuggestions {
         return timing.rendered(timeline.duration)
     }
 
-    package static func chip(_ id: String, _ label: String, prompt: String? = nil, reason: String? = nil) -> Chip {
-        Chip(id: id, label: label, prompt: prompt ?? label, enabled: reason == nil, reason: reason)
+    package static func chip(_ id: String, _ label: String, prompt: String? = nil, reason: String? = nil, skill: String? = nil) -> Chip {
+        Chip(id: id, label: label, prompt: prompt ?? label, enabled: reason == nil, reason: reason, skill: skill)
     }
 
     private static func normalized(_ text: String) -> String {

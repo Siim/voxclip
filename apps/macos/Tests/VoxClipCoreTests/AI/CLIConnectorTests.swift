@@ -1,21 +1,155 @@
 import Foundation
 import Testing
+import VoxClipTestSupport
 @testable import VoxClipCore
+
+func printAgentChatBenchmark(_ metric: AgentChatSession.RequestMetrics) {
+    print("agent-chat-benchmark macOS loop=\(metric.loop) elapsed_ms=\(metric.elapsedMS) replies=\(metric.replies) "
+          + "input_tokens=\(metric.inputTokens ?? -1) cache_read_tokens=\(metric.cacheReadTokens ?? -1) "
+          + "cache_write_tokens=\(metric.cacheWriteTokens ?? -1) output_tokens=\(metric.outputTokens ?? -1) total_tokens=\(metric.totalTokens ?? -1)")
+}
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
+    @Test(arguments: ["", "staleRead", "noConnection", "partial", "review"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
+        let catalog = try cliTestCatalog()
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
+        let replay = if scenario == "review" {
+            try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-review.json"))
+        } else { scenario.isEmpty ? fixture : fixture[ai: scenario] }
+        let calls = (scenario == "staleRead" || scenario == "review" ? replay : fixture)[ai: "calls"].aiArray
+        let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
+        let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
+            var scripted = request
+            scripted.executable = executable
+            return try await FoundationProcessRunner().run(scripted)
+        }
+        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        if scenario == "review" { session.reviewLevel = .more }
+        var thoughts: [String] = []
+        if scenario == "partial" {
+            session.onChange = { [weak session] in
+                if let thought = session?.activity.thoughtSummary { thoughts.append(thought) }
+            }
+        }
+        if scenario == "staleRead" {
+            let word = try #require(project.transcript?.words[replay[ai: "cutWordIndex"].aiInt ?? 0])
+            session.onChange = { [weak session] in
+                guard let session, session.activity.finishedSteps.count == replay[ai: "afterStep"].aiInt,
+                      !session.project.edits.cutWordIds.contains(word.id) else { return }
+                var edited = session.project
+                edited.edits.cutWordIds.append(word.id)
+                session.updateProject(edited)
+            }
+        }
+        await session.send(.init(text: try #require(replay[ai: "message"].aiString)))
+        if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        if scenario == "noConnection" {
+            let error = try #require(replay[ai: "error"].aiString)
+            #expect(session.status == .failed(error))
+            #expect(session.project == project)
+            return
+        }
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(session.status == .finished)
+        #expect(turn.steps.map(\.tool) == calls.compactMap { $0[ai: "tool"].aiString })
+        #expect(turn.steps.map(\.ok) == calls.compactMap { $0[ai: "ok"].aiBool })
+        if scenario == "review" {
+            let change = try #require(turn.changes.first)
+            #expect(turn.reviewState(for: change) == .needsYou && change.check == replay[ai: "check"].aiString
+                    && change.reviewVersion == replay[ai: "version"].aiInt)
+            return
+        }
+        if scenario == "partial" {
+            #expect(replay[ai: "visible"].aiArray.compactMap(\.aiString).allSatisfy(thoughts.contains))
+            return
+        }
+        if scenario == "staleRead" {
+            #expect(turn.steps[1].digest.contains("the words changed"))
+            #expect(turn.isPending)
+            return
+        }
+        #expect(turn.links?.first?.panel == "captions")
+        #expect(turn.summary == fixture[ai: "result"][ai: "say"].aiString)
+        #expect(await process.generationCount == 1)
+        #expect(turn.isPending)
+
+        let standIn = LLMUsage(input: fixture[ai: "stepUsage"][ai: "input_tokens"].aiInt,
+                               output: fixture[ai: "stepUsage"][ai: "output_tokens"].aiInt,
+                               cacheRead: fixture[ai: "stepUsage"][ai: "cache_read_input_tokens"].aiInt,
+                               cacheWrite: fixture[ai: "stepUsage"][ai: "cache_creation_input_tokens"].aiInt)
+        var responses = calls.map { call in JSONValue.object(["say": .string("Working on the opening."), "done": .bool(false),
+            "calls": .array([.object(["tool": call[ai: "tool"], "args": call[ai: "args"]])])]) }
+        var final = try #require(fixture[ai: "result"].aiObject)
+        final["calls"] = .array([])
+        responses.append(.object(final))
+        let step = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(script: responses.map { response in
+                { _, model in .init(object: response, model: model, stop: .complete, usage: standIn) }
+            }), model: "default")
+        await step.send(.init(text: try #require(fixture[ai: "message"].aiString)))
+        let stepped = try #require(step.project.agentThread?.turns.last)
+        #expect(step.status == .finished)
+        #expect(turn.steps.map(\.tool) == stepped.steps.map(\.tool))
+        #expect(turn.steps.map(\.ok) == stepped.steps.map(\.ok))
+        #expect(turn.summary == stepped.summary)
+        #expect(turn.changes.map(\.label) == stepped.changes.map(\.label))
+        #expect(session.next == step.next)
+        for (chat, replay) in [(session, turn), (step, stepped)] {
+            let undo = try AgentTurns.planUndo(chat.project, turnId: replay.id)
+            #expect(try AgentTurns.undo(chat.project, plan: undo).edits.clips == project.edits.clips)
+            let metric = try #require(chat.lastRequestMetrics)
+            printAgentChatBenchmark(metric)
+        }
+        #expect(session.lastRequestMetrics?.inputTokens == 240)
+        #expect(step.lastRequestMetrics?.inputTokens == (calls.count + 1) * 300)
+        #expect(session.lastRequestMetrics?.cacheReadTokens == 71)
+        #expect(session.lastRequestMetrics?.cacheWriteTokens == 13)
+        #expect(session.lastRequestMetrics?.totalTokens == 362)
+        #expect(step.lastRequestMetrics?.totalTokens == 1_900)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor func stopCancelsLiveClaudeProcess() async throws {
+        let catalog = try cliTestCatalog()
+        let shared = try SharedResources.locate()
+        let executable = shared.root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
+        let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
+            var scripted = request
+            scripted.executable = executable
+            return try await FoundationProcessRunner().run(scripted)
+        }
+        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: shared, connector: connector, model: "default")
+        let sending = Task {
+            await session.send(.init(text: "Stop the fixture."))
+            if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while session.activity.thoughtSummary.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!session.activity.thoughtSummary.isEmpty)
+        let stoppedAt = ContinuousClock.now
+        session.stop()
+        await sending.value
+        #expect(stoppedAt.duration(to: .now) < .milliseconds(1500))
+        #expect(session.status == .stopped)
+        #expect(session.project.agentThread?.turns.last?.state == .stopped)
+    }
+
     @Test func cliThoughtsExcludeOutputAndRedactSecrets() {
-        let codex = CLIThoughtStream(connector: .codex)
+        var codex = CLIThoughtStream(connector: .codex)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"reasoning","text":"{\"result\":1}"}}"#.utf8)) == nil)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"command_execution","text":"private arguments"}}"#.utf8)) == nil)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"unknown","text":"private text"}}"#.utf8)) == nil)
         #expect(codex.consume(Data(#"{"type":"item.updated","item":{"type":"reasoning","text":"Checking s"}}"#.utf8)) == nil)
         #expect(codex.consume(Data(#"{"type":"item.updated","item":{"type":"reasoning","text":"k-test-0000"}}"#.utf8)) == nil)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"reasoning","text":"Checking sk-test-0000"}}"#.utf8)) == "Checking [REDACTED]")
-        let claude = CLIThoughtStream(connector: .claudeCode)
+        var claude = CLIThoughtStream(connector: .claudeCode)
         #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}"#.utf8)) == nil)
-        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"#.utf8)) == nil)
-        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"#.utf8)) == nil)
+        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"#.utf8)) == "Checking s")
+        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"#.utf8)) == "Checking [REDACTED]")
         #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_stop","index":1}}"#.utf8)) == nil)
         #expect(claude.consume(Data(#"{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"arg":"private arguments"}},{"type":"unknown","thinking":"private text"}]}}"#.utf8)) == nil)
         #expect(claude.consume(Data(#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Checking sk-test-0000"}]}}"#.utf8)) == "Checking [REDACTED]")

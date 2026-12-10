@@ -20,6 +20,13 @@ claude mcp add --transport stdio --scope local voxclip -- \
 
 Start Claude Code from that folder and check `/mcp`. Use `--scope project` only if you want to save the entry in a shared `.mcp.json`. Don't commit personal project paths.
 
+### Reuse editing skills
+
+VoxClip's creator library (`<data dir>/skills`) uses Claude Code's existing
+`<name>/SKILL.md` folder layout. You can give Claude Code those skill folders
+as-is. If a skill extends other recipes, give it those base folders too;
+VoxClip resolves `extends` when it builds an in-app chat request.
+
 ### Codex
 
 In a trusted workspace, put this in `.codex/config.toml`. Use `~/.codex/config.toml` instead if you want the entry in every workspace. Restart Codex and check `codex mcp list` or `/mcp`.
@@ -169,7 +176,15 @@ Both commands exit `2` for invalid command-line arguments. Close the project in 
 
 ## In-app tool surface
 
+The live host can serve the same MCP protocol on `127.0.0.1` for one chat request ([ADR-R58](adr/R58-live-harness-sessions.md)). The port and bearer secret are generated for that request. The endpoint accepts JSON-RPC over Streamable HTTP, not an external project's path or a request to switch projects. Stdio remains the transport for a separately launched CLI.
+
 Both hosts dispatch through Core's `HarnessTools`. The live host supplies the open project snapshot; the CLI still reads one saved file and is the only host that stages a `.voxclip.proposal.json` sidecar. The CLI's tool list and timeline schema do not change.
+
+A successful session read refreshes the proposal baseline to the snapshot it returned. If the creator changes the words again, proposals are refused until the session rereads the project.
+
+Claude Code must initialize and list VoxClip's tools before it can call them or finish a turn. A reply that skips tool discovery shows “Claude Code couldn't connect to VoxClip's tools. Try again.” inline and does not save a turn.
+
+Stop ends the Claude Code process tree within about one second. On Mac it sends the process group a termination signal and allows half a second before forcibly killing it; Windows closes the process job immediately. Non-interactive process timeouts are unchanged.
 
 - In live `propose_timeline` calls, `label` names the changes on each timeline and `revises` names a pending turn. For a series, put `revises` next to `timelines` and each `label` on its own timeline. New clips have distinct IDs by their original position in the series, even if their edits match. The live reply returns `clipIds` matching the applied proposal and `changes` with their IDs, labels, and affected paths. The CLI refuses `revises` with “Revising is only for the in-app chat.”
 - `check` takes a clip id and optional export shapes or platform names. If no shape is specified, it checks the clip style's shapes or the project's export shape. It returns each finding's rule, severity, text and optional fix. Before completing the turn, the session keeps a current explicit check if it covers the requested targets. Otherwise it rechecks the same clip and keeps the explicit targets alongside any targets named in the request. The final findings appear on the turn card.

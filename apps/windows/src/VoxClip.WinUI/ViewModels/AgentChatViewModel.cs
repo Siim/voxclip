@@ -158,6 +158,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private sealed record ShapeIdea(string Id, string Label);
     private sealed record ShapeIdeas(string NoWordsReason, IReadOnlyList<ShapeIdea> Ideas);
     private static readonly Lazy<ShapeIdeas?> ShapeCatalog = new(LoadShapeIdeas);
+    private static readonly Lazy<IReadOnlyDictionary<string, string>> SkillBindings = new(() =>
+    {
+        try { return SkillLibrary.SuggestionBindings(SharedResources.ResolveRoot()); }
+        catch (VoxClipException) { return new Dictionary<string, string>(); }
+    });
 
     private static ShapeIdeas? LoadShapeIdeas()
     {
@@ -192,7 +197,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (ChipReason(chip) is not null) return;
         if (AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is not { } workspace)
-            await send(new(chip.Prompt, []), false);
+            await send(chip.Request(LoadSkills()), false);
         else if (workspace.IsLocalEdit)
         {
             WorkspaceEditor?.RunWorkspaceEdit(workspace);
@@ -282,7 +287,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             var next = Present(turn, index, turns.Count, turn.Id == bulkTurnId, sameProject ? previous : null);
             return previous is not null && next.SameCard(previous) ? previous : next;
         }).ToArray();
-        var chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next)).ToList();
+        var chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next), SkillBindings.Value).ToList();
         if (ShapeCatalog.Value is { } catalog)
         {
             var reason = ShapeReason(catalog, current);

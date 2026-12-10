@@ -117,6 +117,30 @@ It checks incremental review, actual MP4 exports and sidecar post text, then rec
 
 The DJI fixture in `CardImportTests` reports Mac card ingest timing separately: time to the list, time to the first transcription input, and time to the saved original. It decodes the preview audio but stands in for the recognizer, so it measures ingest rather than speech recognition speed.
 
+## One chat request over the live harness (2026-12-10)
+
+The shared [agent-chat replay](../shared/fixtures/agent-chat/replays/harness-session.json) makes one cut, handles a refused call and links to Captions. Both loops leave the same pending result and can undo the cut. Each replay prints wall time from request to saved outcome, reply count, uncached input, cache reads, cache writes, output, and their token total. Claude reports the cache counts separately. An omitted cache count in a metered reply counts as zero; a missing usage report or input/output count leaves the total unknown (`-1`).
+
+| Loop on either Core | Model replies | Input | Cache read | Cache write | Output | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| Step | 5 | 1,500 | 250 | 50 | 100 | 1,900 |
+| Session | 1 | 240 | 71 | 13 | 38 | 362 |
+
+Token values are scripted stand-ins, not live measurements or savings claims. Both Cores launch the shared fake CLI through their native process runner, so session timings include process startup and loopback overhead. The .NET replay needs Python on PATH and verifies teardown of the fake CLI's child process. A live before/after comparison is still owed.
+
+### Opt-in live comparison on Mac
+
+Sign in to the installed `claude` on a Claude plan first. The smoke sends only a synthetic transcript, uses Haiku for both loops, and counts toward the plan. It never runs in CI. From the repository root:
+
+```bash
+data=$(mktemp -d)
+VOXCLIP_LIVE_TESTS=1 VOXCLIP_LIVE_CLAUDE=1 VOXCLIP_NO_KEYCHAIN=1 \
+  VOXCLIP_DATA_DIR="$data" VOXCLIP_SHARED_DIR="$PWD/shared" \
+  swift test --package-path apps/macos --jobs 4 --filter aiLiveClaudeChatBenchmark
+```
+
+Look for `agent-chat-benchmark` lines for `loop=session` and `loop=step`. The test checks that Claude reads the words and leaves a pending proposal in both runs. Remove the temporary data directory when finished.
+
 ## Side by side
 
 | | Agent (Codex/Opus, no app) | VoxClip today |

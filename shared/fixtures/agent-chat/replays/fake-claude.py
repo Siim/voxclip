@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.request import ProxyHandler, Request, build_opener
+
+fixture = json.loads(Path(__file__).with_name('harness-session.json').read_text())
+args = sys.argv[1:]
+prompt = sys.stdin.read()
+assert 'PROJECT DIGEST' not in prompt
+assert '127.0.0.1' in os.environ['NO_PROXY'].split(',')
+# Without safe mode, a plugin folder from the environment would load its hooks into the session.
+assert 'CLAUDE_CODE_PLUGIN_DIRS' not in os.environ
+assert 'CLAUDE_CODE_USE_COWORK_PLUGINS' not in os.environ
+assert os.environ.get('CLAUDE_CODE_DISABLE_AUTO_MEMORY') == '1'
+assert all(flag in args for flag in fixture['requiredFlags'])
+# Like Claude Code 2.1.341: safe mode turns off --mcp-config servers too.
+assert not any(flag in args for flag in fixture['forbiddenFlags'])
+assert all(args[args.index(flag) + 1] == '' for flag in fixture['disabledValueFlags'])
+assert args[args.index('--output-format') + 1] == 'stream-json'
+assert 'calls' not in json.loads(args[args.index('--json-schema') + 1])['properties']
+servers = json.loads(Path(args[args.index('--mcp-config') + 1]).read_text())['mcpServers']
+assert list(servers) == ['voxclip']
+server = servers['voxclip']
+client = build_opener(ProxyHandler({}))
+
+
+def finish():
+    print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False,
+                      'structured_output': fixture['result'], 'usage': fixture['usage']}), flush=True)
+
+
+if fixture['noConnection']['message'] in prompt:
+    finish()
+    sys.exit(0)
+
+
+def send(method, params):
+    message = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})
+    request = Request(server['url'], message.encode(), {**server['headers'],
+                      'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'})
+    with client.open(request, timeout=4) as response:
+        return json.load(response)['result']
+
+
+send('initialize', {'protocolVersion': '2025-11-25'})
+listed = send('tools/list', {})['tools']
+assert {tool['name'] for tool in listed} == set(fixture['toolNames'])
+# Like Claude Code 2.1.341: one tool whose input schema root isn't an object hides the server's whole tool list.
+assert all(tool['inputSchema'].get('type') == 'object' and not {'oneOf', 'anyOf', 'allOf'} & tool['inputSchema'].keys() for tool in listed)
+assert set(args[args.index('--allowedTools') + 1].split(',')) == {f"mcp__voxclip__{tool['name']}" for tool in listed}
+stop = 'Stop the fixture.' in prompt
+if stop:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
+    if pid_file := os.environ.get('VOXCLIP_FAKE_CHILD_PID_FILE'):
+        Path(pid_file).write_text(str(child.pid))
+if fixture['partial']['message'] in prompt:
+    for event in fixture['partial']['deltas']:
+        print(json.dumps({'type': 'stream_event', 'event': {'type': 'content_block_delta', **event}}), flush=True)
+else:
+    print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'thinking', 'thinking': 'Checking the opening.'}]}}), flush=True)
+if stop:
+    time.sleep(20)
+    sys.exit(1)
+replay = fixture['staleRead'] if fixture['staleRead']['message'] in prompt else fixture
+review = json.loads(Path(__file__).with_name('harness-review.json').read_text())
+if review['message'] in prompt:
+    replay = review
+    if all(guidance in prompt for guidance in review['guidance']):
+        review['calls'][0]['args']['newClip']['check'] = review['check']
+for call in replay['calls']:
+    reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
+    assert (not reply.get('isError', False)) == call['ok']
+finish()

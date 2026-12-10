@@ -5613,6 +5613,22 @@
               "items": {
                 "$ref": "#/$defs/agentContext"
               }
+            },
+            "skill": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "text"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
             }
           }
         },
@@ -5685,6 +5701,9 @@
             "$ref": "#/$defs/agentEvent"
           }
         },
+        "completedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
         "revisionOf": {
           "anyOf": [
             {
@@ -5730,9 +5749,6 @@
               "type": "null"
             }
           ]
-        },
-        "completedAt": {
-          "$ref": "#/$defs/timestamp"
         },
         "proposedClips": {
           "type": "array",

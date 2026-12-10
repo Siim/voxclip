@@ -365,16 +365,9 @@ member VoxClip.Cli.HarnessProject :: method private ReadAsync(string,System.Thre
 member VoxClip.Cli.HarnessProject :: method private ReadJsonAsync(string,System.Threading.CancellationToken)
 member VoxClip.Cli.HarnessProject :: method private StageAsync(System.Text.Json.Nodes.JsonObject,System.Threading.CancellationToken)
 member VoxClip.Cli.HarnessSession :: field private Tools
-member VoxClip.Cli.HarnessSession :: field private Versions
-member VoxClip.Cli.HarnessSession :: field private definitions
-member VoxClip.Cli.HarnessSession :: field private initialized
+member VoxClip.Cli.HarnessSession :: field private rpc
 member VoxClip.Cli.HarnessSession :: method internal RunAsync(System.Threading.CancellationToken)
 member VoxClip.Cli.HarnessSession :: method private .cctor()
-member VoxClip.Cli.HarnessSession :: method private Error(System.Nullable`1<System.Text.Json.JsonElement>,int,string)
-member VoxClip.Cli.HarnessSession :: method private ReceiveAsync(System.ReadOnlyMemory`1<byte>,System.Threading.CancellationToken)
-member VoxClip.Cli.HarnessSession :: method private Reply(System.Text.Json.JsonElement,object)
-member VoxClip.Cli.HarnessSession :: method private String(System.Text.Json.JsonElement,string)
-member VoxClip.Cli.HarnessSession :: method private Text(string)
 member VoxClip.Cli.HarnessSession :: method public .ctor(VoxClip.Cli.HarnessProject,string)
 member VoxClip.Cli.MergeApi :: method internal Construct`1(object[])
 member VoxClip.Cli.MergeApi :: method internal Invoke`1(System.Reflection.MethodBase,object,object[])

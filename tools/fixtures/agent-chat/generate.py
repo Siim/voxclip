@@ -256,6 +256,14 @@ def step(say, *calls, done=True):
 
 
 review_reason = "Listen to whether the opening still makes sense."
+write(replays / "harness-review.json", dict(
+    message="Make an opening cut and flag anything I should listen to.",
+    guidance=["only when a doubt remains", "Check with me — More:"],
+    check=review_reason,
+    version=1,
+    calls=[dict(call("propose_timeline", newClip=dict(kind="stretch", title="Opening cut"),
+                     parts=[dict(startWord=14, endWord=15)], reason="Use the opening."), ok=True)],
+))
 review_step = step("Named the story and cut a word.", call(
     "propose_timeline", clipId="clip-main", reason="Tighten the opening.", title="The paper desk",
     cuts=[dict(startWord=2, endWord=2, kind="other", reason="Shorten the opening.", check=review_reason)]))

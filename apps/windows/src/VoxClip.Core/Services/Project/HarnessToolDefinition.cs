@@ -33,6 +33,27 @@ public static class HarnessToolDefinition
         })]);
     }
 
+    /// <summary>
+    /// The agent definitions as MCP tools. An MCP input schema must be one root object: Claude Code drops a server's whole
+    /// tool list when one schema's root is a bare <c>oneOf</c>. A root <c>oneOf</c> becomes one object holding every branch's
+    /// properties; each call is still validated against the full schema when it is dispatched.
+    /// </summary>
+    internal static JsonArray McpDefinitions(string sharedRoot)
+    {
+        var definitions = AgentDefinitions(sharedRoot);
+        foreach (var definition in definitions.OfType<JsonObject>())
+        {
+            if (definition["inputSchema"] is not JsonObject schema || schema["type"] is not null || schema["oneOf"] is not JsonArray branches) continue;
+            var properties = new JsonObject();
+            foreach (var branch in branches.OfType<JsonObject>())
+                if (branch["properties"] is JsonObject fields)
+                    foreach (var (key, value) in fields)
+                        if (!properties.ContainsKey(key)) properties[key] = value?.DeepClone();
+            definition["inputSchema"] = new JsonObject { ["type"] = "object", ["additionalProperties"] = false, ["properties"] = properties };
+        }
+        return definitions;
+    }
+
     /// <summary>Builds the definition for a harness tool.</summary>
     public static JsonObject Create(string name, HarnessTool tool, string sharedRoot)
     {
