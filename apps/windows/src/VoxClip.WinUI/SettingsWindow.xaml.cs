@@ -122,7 +122,8 @@ public sealed partial class SettingsWindow : Window
         pageGeneration++;
         textCommits.Clear();
         Body.Children.Clear(); notice.IsOpen = false;
-        voiceLabPane = null; skillsPane = null; followModels = null;
+        voiceLabPane = null; followModels = null;
+        skillsPane = null;
         if ((string)item.Tag != "Voice Lab") Body.Children.Add(Ui.Text((string)item.Tag, "TitleTextBlockStyle"));
         Body.Children.Add(notice);
         await Ui.RunAsync(notice, async () =>
