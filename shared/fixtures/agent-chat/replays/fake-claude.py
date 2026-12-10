@@ -8,9 +8,9 @@ import time
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 
-fixture = json.loads(Path(__file__).with_name('harness-session.json').read_text())
+fixture = json.loads(Path(__file__).with_name('harness-session.json').read_text(encoding='utf-8'))
 args = sys.argv[1:]
-prompt = sys.stdin.read()
+prompt = sys.stdin.buffer.read().decode('utf-8')
 assert 'PROJECT DIGEST' not in prompt
 assert '127.0.0.1' in os.environ['NO_PROXY'].split(',')
 # Without safe mode, a plugin folder from the environment would load its hooks into the session.
@@ -23,7 +23,7 @@ assert not any(flag in args for flag in fixture['forbiddenFlags'])
 assert all(args[args.index(flag) + 1] == '' for flag in fixture['disabledValueFlags'])
 assert args[args.index('--output-format') + 1] == 'stream-json'
 assert 'calls' not in json.loads(args[args.index('--json-schema') + 1])['properties']
-servers = json.loads(Path(args[args.index('--mcp-config') + 1]).read_text())['mcpServers']
+servers = json.loads(Path(args[args.index('--mcp-config') + 1]).read_text(encoding='utf-8'))['mcpServers']
 assert list(servers) == ['voxclip']
 server = servers['voxclip']
 client = build_opener(ProxyHandler({}))
@@ -68,7 +68,7 @@ if stop:
     time.sleep(20)
     sys.exit(1)
 replay = fixture['staleRead'] if fixture['staleRead']['message'] in prompt else fixture
-review = json.loads(Path(__file__).with_name('harness-review.json').read_text())
+review = json.loads(Path(__file__).with_name('harness-review.json').read_text(encoding='utf-8'))
 if review['message'] in prompt:
     replay = review
     if all(guidance in prompt for guidance in review['guidance']):
