@@ -2,6 +2,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.LLM;
@@ -80,7 +82,7 @@ public sealed partial class AgentChatView
             ReviewPanel.Children.Add(ReviewHeading("Working", 1));
             var work = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             work.Children.Add(Line("All"));
-            work.Children.Add(Line(running.Progress));
+            work.Children.Add(WorkingReviewLabel(running.Progress));
             work.Children.Add(new ProgressRing { Width = 14, Height = 14, IsActive = true });
             ReviewPanel.Children.Add(work);
         }
@@ -91,6 +93,38 @@ public sealed partial class AgentChatView
         expander.Collapsed += (_, _) => reviewDoneOpen = false;
         ReviewPanel.Children.Add(expander);
         if (focusedId is not null && inboxButtons.TryGetValue(focusedId, out var focus)) focus.Focus(FocusState.Programmatic);
+    }
+
+    private static TextBlock WorkingReviewLabel(string text)
+    {
+        var label = Line(text);
+        Storyboard? shimmer = null;
+        label.Loaded += (_, _) =>
+        {
+            if (!Ui.AnimationsEnabled || label.Foreground is not SolidColorBrush foreground) return;
+            var dim = foreground.Color;
+            dim.A = (byte)(dim.A * .72);
+            var offset = new TranslateTransform { X = -1 };
+            var gradient = new LinearGradientBrush { StartPoint = new(0, .5), EndPoint = new(1, .5), RelativeTransform = offset };
+            gradient.GradientStops.Add(new GradientStop { Offset = .25, Color = dim });
+            gradient.GradientStops.Add(new GradientStop { Offset = .5, Color = foreground.Color });
+            gradient.GradientStops.Add(new GradientStop { Offset = .75, Color = dim });
+            label.Foreground = gradient;
+            var move = new DoubleAnimation { From = -1, To = 1, Duration = new Duration(TimeSpan.FromSeconds(1.7)),
+                EnableDependentAnimation = true, RepeatBehavior = RepeatBehavior.Forever };
+            Storyboard.SetTarget(move, offset);
+            Storyboard.SetTargetProperty(move, "X");
+            shimmer = new Storyboard();
+            shimmer.Children.Add(move);
+            shimmer.Begin();
+        };
+        label.Unloaded += (_, _) =>
+        {
+            shimmer?.Stop();
+            shimmer = null;
+            label.ClearValue(TextBlock.ForegroundProperty);
+        };
+        return label;
     }
 
     private static TextBlock ReviewHeading(string title, int count) => Line($"{title.ToUpperInvariant()} {count}", strong: true);
