@@ -100,7 +100,6 @@ public sealed class AgentChatSessionTests
         var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
         var region = fixture["region"].Deserialize<ClipEffectRect>(JsonSerializerOptions.Web);
         var selected = new ScriptedConnector([Reply("Blurred. The blur holds still.", true, fixture["call"]!.DeepClone())]) { SupportsImages = true };
-        var unchosen = new ScriptedConnector([Reply("Not selected.")]) { SupportsImages = true };
         var session = SyntheticSession(selected);
         var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
         session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(aim.IsSameMark(request.Aim) ? image : null);
@@ -112,7 +111,6 @@ public sealed class AgentChatSessionTests
         Assert.Equal(placed, session.Project.AgentThread!.Turns[^1].Request.Aim!.Seconds);
         Assert.Contains("\"shape\":", selected.Requests[0].Instruction);
         Assert.Same(image, Assert.Single(selected.Requests[0].Images));
-        Assert.Empty(unchosen.Requests);
         Assert.Equal(region, session.Project.ClipEffects.Select(ClipEffect.Parse).First(effect => effect.Kind == "blur").Rect);
 
         var fallback = new ScriptedConnector([Reply("I see the coordinates.")], ConnectorId.Ollama);

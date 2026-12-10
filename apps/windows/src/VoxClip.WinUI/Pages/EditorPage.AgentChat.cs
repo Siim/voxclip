@@ -226,11 +226,9 @@ public sealed partial class EditorPage
                 var key = ChatProviderKey(provider);
                 if (current.Session is null || agentChatProvider != key)
                 {
-                    var connector = App.Services.Connector(provider.Id);
                     (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
-                    current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
-                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers)
-                        { MarkedFrame = (aim, ct) => current.MarkedImageAsync(aim, markComposer, RecaptureMark, ct) }, root);
+                    current.AttachSession(current.NewSession(ViewModel.Project, root, id => App.Services.Connector(id), provider.Id, model,
+                        estimate, owner.ProjectPath, ViewModel.MakeIt.AgentWorkers, markComposer, RecaptureMark), root);
                     agentChatProvider = key;
                 }
             }

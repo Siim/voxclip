@@ -337,6 +337,17 @@ internal sealed partial class AgentChatViewModel
         aimResetNotice = MissingWordsNotice;
     }
 
+    /// <summary>A chat session on the connector the creator chose, looked up among the registered ones. A Send, and any marked
+    /// frame with it, goes only to that connector (ADR-R48).</summary>
+    internal AgentChatSession NewSession(Project project, string root, Func<ConnectorId, ILlmConnector> connectors, ConnectorId chosen,
+        string model, (decimal Minimum, decimal Maximum)? estimate = null, string? projectPath = null, AgentChatWorkers? agentWorkers = null,
+        FrameMarkComposer? marks = null, Func<AgentAim, CancellationToken, Task<LlmImage?>>? recapture = null)
+    {
+        var composer = marks ?? new FrameMarkComposer();
+        return new(project, root, connectors(chosen), model, defaultMode: Mode, estimatedUSD: estimate, projectPath: projectPath,
+            agentWorkers: agentWorkers) { MarkedFrame = (aim, ct) => MarkedImageAsync(aim, composer, recapture, ct) };
+    }
+
     /// <summary>Undo the latest mark; a mark restored from a saved turn has no earlier aim here, so it returns to the clip.</summary>
     internal bool UndoMark(FrameMarkComposer composer)
     {

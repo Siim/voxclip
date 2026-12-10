@@ -23,6 +23,25 @@ namespace VoxClip.Core.Tests;
 public sealed class AgentChatTests
 {
     [Fact]
+    public async Task MarkedFrameGoesOnlyToTheChosenConnector()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        JsonObject Done(string say) => new() { ["say"] = say, ["calls"] = new JsonArray(), ["done"] = true };
+        var chosen = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector([Done("Blurred it.")]) { SupportsImages = true };
+        var unchosen = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector([Done("Not chosen.")], ConnectorId.Codex) { SupportsImages = true };
+        // Both are registered, so a Send that picked the wrong one would reach it.
+        var registered = new Dictionary<ConnectorId, ILlmConnector> { [ConnectorId.ClaudeCode] = chosen, [ConnectorId.Codex] = unchosen };
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, id => registered[id], ConnectorId.ClaudeCode, "fixture",
+            recapture: (_, _) => Task.FromResult<LlmImage?>(image));
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(project.Edits.ActiveClipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        await session.SendAsync(new("Blur this.", [], mark), TestContext.Current.CancellationToken);
+        Assert.Same(image, Assert.Single(Assert.Single(chosen.Requests).Images));
+        Assert.Empty(unchosen.Requests);
+    }
+
+    [Fact]
     public void MarkOverlayFollowsTheViewerMapping()
     {
         var project = Basis();
