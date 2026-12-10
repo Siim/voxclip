@@ -1,0 +1,106 @@
+#pragma warning disable CS1591
+using System.Text.Json.Serialization;
+using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Effects;
+
+namespace VoxClip.Core.Domain.Editing;
+
+[JsonConverter(typeof(AgentEnumConverter<FrameMarkKind>))]
+public enum FrameMarkKind { Box, Arrow, Scribble }
+
+public readonly record struct FrameMarkPoint(double X, double Y);
+
+public sealed record FrameMark(
+    FrameMarkKind Kind,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? X = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Y = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? W = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? H = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? X1 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Y1 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? X2 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Y2 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<FrameMarkPoint>? Points = null)
+{
+    public const double MinimumBoxEdge = 0.01;
+    public const int MaximumPoints = 256;
+
+    public static FrameMark Box(ClipEffectRect rect) => new(FrameMarkKind.Box, rect.X, rect.Y, rect.Width, rect.Height);
+    public static FrameMark Arrow(FrameMarkPoint start, FrameMarkPoint end) =>
+        new(FrameMarkKind.Arrow, X1: start.X, Y1: start.Y, X2: end.X, Y2: end.Y);
+    public static FrameMark Scribble(IReadOnlyList<FrameMarkPoint> points) => new(FrameMarkKind.Scribble, Points: points.ToArray());
+
+    public IReadOnlyList<FrameMarkPoint> Vertices() => Kind switch
+    {
+        FrameMarkKind.Box when X is { } x && Y is { } y && W is { } width && H is { } height && width >= 0 && height >= 0 =>
+            [new(x, y), new(x + width, y + height)],
+        FrameMarkKind.Arrow when X1 is { } startX && Y1 is { } startY && X2 is { } endX && Y2 is { } endY =>
+            [new(startX, startY), new(endX, endY)],
+        FrameMarkKind.Scribble when Points is { Count: >= 2 and <= MaximumPoints } => Points,
+        _ => [],
+    };
+
+    public ClipEffectRect? Region()
+    {
+        var points = Vertices();
+        if (points.Count < 2 || points.Any(point => !(point.X >= 0 && point.X <= 1 && point.Y >= 0 && point.Y <= 1))) return null;
+        var left = points.Min(point => point.X);
+        var top = points.Min(point => point.Y);
+        var width = points.Max(point => point.X) - left;
+        var height = points.Max(point => point.Y) - top;
+        if (Kind == FrameMarkKind.Box)
+            return W >= MinimumBoxEdge && H >= MinimumBoxEdge ? new(left, top, width, height) : null;
+        if (width == 0 && height == 0) return null;
+        width = Math.Max(width, MinimumBoxEdge);
+        height = Math.Max(height, MinimumBoxEdge);
+        return new(Math.Min(left, 1 - width), Math.Min(top, 1 - height), width, height);
+    }
+
+    public IReadOnlyList<IReadOnlyList<FrameMarkPoint>> Strokes()
+    {
+        var line = Vertices();
+        if (line.Count < 2) return [];
+        var start = line[0];
+        var end = line[^1];
+        if (Kind == FrameMarkKind.Box) return [[start, new(end.X, start.Y), end, new(start.X, end.Y), start]];
+        if (Kind == FrameMarkKind.Scribble) return [line];
+        var dx = end.X - start.X;
+        var dy = end.Y - start.Y;
+        var length = Math.Sqrt(dx * dx + dy * dy);
+        if (length == 0) return [];
+        var scale = Math.Min(0.06, length * 0.4) / length;
+        var wingX = dx * scale;
+        var wingY = dy * scale;
+        return [line, [new(end.X - wingX - wingY / 2, end.Y - wingY + wingX / 2), end,
+                       new(end.X - wingX + wingY / 2, end.Y - wingY - wingX / 2)]];
+    }
+
+    public FrameMark Map(ProjectClipControls? controls, ClipEffectRect crop) => Transform(controls, crop, inverse: false);
+    public FrameMark Unmap(ProjectClipControls? controls, ClipEffectRect crop) => Transform(controls, crop, inverse: true);
+
+    private FrameMark Transform(ProjectClipControls? controls, ClipEffectRect crop, bool inverse)
+    {
+        if (crop.Width <= 0 || crop.Height <= 0) return this;
+        var points = Vertices();
+        if (points.Count < 2) return this;
+        if (Kind == FrameMarkKind.Box && X is { } x && Y is { } y && W is { } width && H is { } height)
+        {
+            if (inverse) return Box(controls.UnmapRect(new(crop.X + x * crop.Width, crop.Y + y * crop.Height,
+                width * crop.Width, height * crop.Height)));
+            var rect = controls.MapRect(new(x, y, width, height));
+            return Box(new((rect.X - crop.X) / crop.Width, (rect.Y - crop.Y) / crop.Height, rect.Width / crop.Width, rect.Height / crop.Height));
+        }
+        FrameMarkPoint MapPoint(FrameMarkPoint point)
+        {
+            if (inverse)
+            {
+                var framed = (X: crop.X + point.X * crop.Width, Y: crop.Y + point.Y * crop.Height);
+                var source = controls?.UnmapAnchor(framed.X, framed.Y) ?? framed;
+                return new(source.X, source.Y);
+            }
+            var shown = controls?.MapAnchor(point.X, point.Y) ?? (point.X, point.Y);
+            return new((shown.X - crop.X) / crop.Width, (shown.Y - crop.Y) / crop.Height);
+        }
+        return Kind == FrameMarkKind.Arrow ? Arrow(MapPoint(points[0]), MapPoint(points[1])) : Scribble(points.Select(MapPoint).ToArray());
+    }
+}

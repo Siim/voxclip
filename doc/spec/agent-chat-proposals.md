@@ -34,6 +34,8 @@ Chat saves a single aim with each new turn: the clip, a paused moment, a range o
 
 For a range or words aim, the timeline tool checks every proposal before preparing assets or changing the project. Word-anchored cuts, pause cuts, corrections, rewrites and effects must stay entirely inside the aim. Whole-clip settings and revisions that would undo an earlier turn need a new request with a wider aim.
 
+A mark points at the paused picture without restricting the time span of an edit. It stores a clip-clock time and a box, arrow or scribble in normalized source coordinates, with the origin at top left. The viewer reverses its crop, flip and quarter turns when storing a mark. A box must be at least one percent of the source on each side; arrows and scribbles need distinct points inside the picture. The tag reads **Mark at 0:12 · Clip 1**.
+
 A proposal refused by the aim check records no change row. In Propose mode, a checked edit inside the aim appears under **Needs you** with its reason.
 
 The live Claude Code session and the step loop check the latest aim before preparing a proposal. If the creator steers during preparation, both check it again before saving. A proposal outside the new aim is refused with the new range in the reason. In a live session, the steer's message still queues as a follow-up; its aim applies to the tools in the current session right away.

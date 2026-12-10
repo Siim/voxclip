@@ -62,12 +62,20 @@ def populate(schema):
         'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
         'proposedClips': arr(obj({'id': identifier, 'number': positive, 'title': text}, {'wasKept': boolean})),
         'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
+    unit = {'type': 'number', 'minimum': 0, 'maximum': 1}
+    size = {**unit, 'minimum': 0.01}
+    defs['frameMark'] = {'oneOf': [
+        obj({'kind': choice('box'), 'x': unit, 'y': unit, 'w': size, 'h': size}),
+        obj({'kind': choice('arrow'), 'x1': unit, 'y1': unit, 'x2': unit, 'y2': unit}),
+        obj({'kind': choice('scribble'), 'points': arr(obj({'x': unit, 'y': unit}), minItems=2, maxItems=256)}),
+    ]}
     defs['agentAim'] = {'oneOf': [
         obj({'kind': choice('clip')}, {'clipId': identifier}),
         obj({'kind': choice('moment'), 'seconds': {'type': 'number'}}, {'clipId': identifier}),
         obj({'kind': choice('range'), 'start': {'type': 'number'}, 'end': {'type': 'number'}}, {'clipId': identifier}),
         obj({'kind': choice('words'), 'recordingKey': identifier, 'wordIds': arr(identifier, minItems=1, uniqueItems=True)}),
         obj({'kind': choice('change'), 'turnId': identifier, 'changeId': identifier}),
+        obj({'kind': choice('mark'), 'seconds': {'type': 'number'}, 'shape': ref('frameMark')}, {'clipId': identifier}),
     ]}
     defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel', 'laneItem', 'timeRange')}, {
         'clipId': nullable(text), 'part': nullable(positive), 'sourceKey': nullable(text), 'startWordId': nullable(text),

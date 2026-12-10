@@ -98,6 +98,7 @@ internal sealed class AgentChatPrompt
 [JsonSerializable(typeof(AgentEventKind))]
 [JsonSerializable(typeof(AgentMode))]
 [JsonSerializable(typeof(AgentRequest))]
+[JsonSerializable(typeof(FrameMark))]
 [JsonSerializable(typeof(AgentTurnState))]
 [JsonSerializable(typeof(ClipStyle))]
 [JsonSerializable(typeof(IReadOnlyList<AgentOffer>))]

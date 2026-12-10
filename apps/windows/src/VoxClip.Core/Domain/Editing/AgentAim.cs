@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace VoxClip.Core.Domain.Editing;
 
 [JsonConverter(typeof(AgentEnumConverter<AgentAimKind>))]
-public enum AgentAimKind { Clip, Moment, Range, Words, Change }
+public enum AgentAimKind { Clip, Moment, Range, Words, Change, Mark }
 
 public sealed record AgentAim(
     AgentAimKind Kind,
@@ -16,13 +16,15 @@ public sealed record AgentAim(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecordingKey = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? WordIds = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TurnId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ChangeId = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ChangeId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FrameMark? Shape = null)
 {
     public static AgentAim Clip(string? clipId) => new(AgentAimKind.Clip, ClipId: clipId);
     public static AgentAim Moment(string clipId, double seconds) => new(AgentAimKind.Moment, ClipId: clipId, Seconds: seconds);
     public static AgentAim Range(string clipId, double start, double end) => new(AgentAimKind.Range, ClipId: clipId, Start: start, End: end);
     public static AgentAim Words(string recordingKey, IReadOnlyList<string> wordIds) => new(AgentAimKind.Words, RecordingKey: recordingKey, WordIds: wordIds);
     public static AgentAim Change(string turnId, string changeId) => new(AgentAimKind.Change, TurnId: turnId, ChangeId: changeId);
+    public static AgentAim Mark(string? clipId, double seconds, FrameMark shape) => new(AgentAimKind.Mark, ClipId: clipId, Seconds: seconds, Shape: shape);
 
     public static string Time(double seconds)
     {
@@ -40,6 +42,9 @@ public sealed record AgentAim(
             case AgentAimKind.Moment:
                 return Seconds is { } moment && double.IsFinite(moment) && double.IsFinite(duration) && duration >= 0
                     ? this with { Seconds = Math.Clamp(moment, 0, duration) } : null;
+            case AgentAimKind.Mark:
+                return Shape?.Region() is not null && Seconds is { } frame && double.IsFinite(frame) && double.IsFinite(duration) && duration > 0
+                    ? this with { Seconds = Math.Clamp(frame, 0, duration) } : null;
             case AgentAimKind.Range:
                 if (Start is not { } start || End is not { } end || !double.IsFinite(start) || !double.IsFinite(end) ||
                     !double.IsFinite(duration) || duration < 0 || !double.IsFinite(frameRate) || frameRate <= 0 ||
@@ -59,6 +64,7 @@ public sealed record AgentAim(
     public string? Label(string? clip = null, string words = "", string? change = null) => Kind switch
     {
         AgentAimKind.Moment => $"{Time(Seconds ?? 0)} · paused",
+        AgentAimKind.Mark => $"Mark at {Time(Seconds ?? 0)} · {clip ?? "Project"}",
         AgentAimKind.Range => $"{Span(Start ?? 0, End ?? 0)} · {clip ?? "Project"}",
         AgentAimKind.Words => WordLabel(words, WordIds?.Count ?? 0),
         AgentAimKind.Change => change ?? "Change",

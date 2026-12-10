@@ -5,6 +5,34 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func sharedMarkMapping() throws {
+        struct Vector: Decodable {
+            let rotation: Int
+            let flipped: Bool
+            let crop: ClipEffect.Rect
+            let marks: [FrameMark]
+        }
+        let vectors = try JSONDecoder().decode([Vector].self, from: FixtureLoader.data("fixtures/agent-chat/mark-mapping.json"))
+        for vector in vectors {
+            let controls = ProjectClipControls(clipId: "c1", flipHorizontal: vector.flipped, rotationDegrees: vector.rotation)
+            for mark in vector.marks {
+                let source = mark.unmapped(controls: controls, crop: vector.crop)
+                #expect(source.region != nil)
+                let shown = source.mapped(controls: controls, crop: vector.crop)
+                #expect(shown.vertices.count == mark.vertices.count)
+                for (actual, expected) in zip(shown.vertices, mark.vertices) {
+                    #expect(abs(actual.x - expected.x) < 1e-9)
+                    #expect(abs(actual.y - expected.y) < 1e-9)
+                }
+            }
+        }
+        let mark = vectors[7].marks[1]
+        let controls = ProjectClipControls(clipId: "c1", rotationDegrees: 90)
+        let source = mark.unmapped(controls: controls, crop: .init(x: 0.2, y: 0, width: 0.5, height: 1))
+        #expect(abs(source.vertices[0].x - 0.26) < 1e-9)
+        #expect(abs(source.vertices[0].y - 0.675) < 1e-9)
+    }
+
     @Test func sharedAimValidationAndLabels() throws {
         struct Vector: Decodable {
             let aim: AgentAim
@@ -15,7 +43,9 @@ import VoxClipTestSupport
             let words: String?
             let change: String?
         }
-        let vectors = try JSONDecoder().decode([Vector].self, from: FixtureLoader.data("fixtures/agent-chat/aim-cases.json"))
+        let vectors = try ["aim-cases", "mark-cases"].flatMap { fixture in
+            try JSONDecoder().decode([Vector].self, from: FixtureLoader.data("fixtures/agent-chat/\(fixture).json"))
+        }
         for vector in vectors {
             let aim = vector.aim.normalized(duration: vector.duration, frameRate: 30)
             #expect((aim != nil) == vector.valid)

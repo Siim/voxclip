@@ -18,6 +18,34 @@ def write(path, value):
         path.write_text(text)
 
 
+def mark_case(shape, label=None):
+    return dict(aim=dict(kind="mark", clipId="c1", seconds=12.4, shape=shape), duration=20,
+                clip="Clip 1", valid=label is not None, label=label)
+
+
+write(ROOT / "agent-chat/mark-cases.json", [
+    mark_case(dict(kind="box", x=0.25, y=0.25, w=0.5, h=0.5), "Mark at 0:12 · Clip 1"),
+    mark_case(dict(kind="arrow", x1=0.25, y1=0.25, x2=0.3, y2=0.75), "Mark at 0:12 · Clip 1"),
+    mark_case(dict(kind="scribble", points=[dict(x=0.2, y=0.2), dict(x=0.5, y=0.75)]), "Mark at 0:12 · Clip 1"),
+    mark_case(dict(kind="box", x=0.25, y=0.25, w=0.001, h=0.4)),
+    mark_case(dict(kind="box", x=0.95, y=0.25, w=0.25, h=0.5)),
+    mark_case(dict(kind="arrow", x1=0.25, y1=0.25, x2=0.25, y2=0.25)),
+    mark_case(dict(kind="scribble", points=[])),
+    mark_case(dict(kind="scribble", points=[dict(x=-0.1, y=0.2), dict(x=0.5, y=0.75)])),
+])
+
+write(ROOT / "agent-chat/mark-mapping.json", [
+    dict(rotation=rotation, flipped=flipped, crop=crop, marks=[
+        dict(kind="box", x=0.25, y=0.25, w=0.5, h=0.35),
+        dict(kind="arrow", x1=0.25, y1=0.26, x2=0.3, y2=0.75),
+        dict(kind="scribble", points=[dict(x=0.2, y=0.2), dict(x=0.5, y=0.75), dict(x=0.29, y=0.47)]),
+    ])
+    for rotation in (0, 90, 180, 270) for flipped in (False, True)
+    for crop in (dict(x=0, y=0, width=1, height=1), dict(x=0.2, y=0, width=0.5, height=1),
+                 dict(x=0, y=0.15, width=1, height=0.55))
+])
+
+
 reference = json.loads((ROOT / "recordings/reference-recordings.voxclip").read_text())
 take_cases = {case["id"]: case["recordings"] for case in
               json.loads((ROOT / "recordings/take-match-cases.json").read_text())["cases"]}

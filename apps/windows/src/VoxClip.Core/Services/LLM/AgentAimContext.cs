@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
@@ -19,8 +20,13 @@ internal static class AgentAimContext
     {
         var result = new JsonObject { ["kind"] = aim.Kind.ToString().ToLowerInvariant() };
         if (aim.ClipId is { } clipId) result["clipId"] = clipId;
-        if (aim.Kind == AgentAimKind.Moment && aim.Seconds is { } seconds)
+        if (aim.Kind is AgentAimKind.Moment or AgentAimKind.Mark && aim.Seconds is { } seconds)
             result["seconds"] = Math.Clamp(seconds, 0, Timeline(project, aim.ClipId)?.Duration ?? 0);
+        if (aim.Kind == AgentAimKind.Mark && aim.Shape is { } shape && shape.Region() is { } region)
+        {
+            result["shape"] = JsonSerializer.SerializeToNode(shape, AgentChatJsonContext.Default.FrameMark);
+            result["region"] = new JsonObject { ["x"] = region.X, ["y"] = region.Y, ["width"] = region.Width, ["height"] = region.Height };
+        }
         if (aim.Kind is AgentAimKind.Range or AgentAimKind.Words)
         {
             var clock = ProjectClock.Build(project);

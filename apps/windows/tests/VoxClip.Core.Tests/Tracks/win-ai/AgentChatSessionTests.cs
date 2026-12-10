@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
@@ -16,10 +17,41 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class AgentChatSessionTests
 {
     [Fact]
+    public void SharedMarkMapping()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/mark-mapping.json"))!.AsArray();
+        foreach (var row in fixture.OfType<JsonObject>())
+        {
+            var controls = new ProjectClipControls("c1", 1, null, ClipLook.Original, 0, 0, 0, false,
+                row["flipped"]!.GetValue<bool>(), row["rotation"]!.GetValue<int>());
+            var crop = row["crop"].Deserialize<ClipEffectRect>(JsonSerializerOptions.Web);
+            foreach (var item in row["marks"]!.AsArray())
+            {
+                var mark = item.Deserialize<FrameMark>(JsonSerializerOptions.Web)!;
+                var source = mark.Unmap(controls, crop);
+                Assert.NotNull(source.Region());
+                var shown = source.Map(controls, crop);
+                Assert.Equal(mark.Vertices().Count, shown.Vertices().Count);
+                foreach (var (actual, expected) in shown.Vertices().Zip(mark.Vertices()))
+                {
+                    Assert.Equal(expected.X, actual.X, 9);
+                    Assert.Equal(expected.Y, actual.Y, 9);
+                }
+            }
+        }
+        var arrow = FrameMark.Arrow(new(0.25, 0.26), new(0.3, 0.75));
+        var turned = new ProjectClipControls("c1", 1, null, ClipLook.Original, 0, 0, 0, false, false, 90);
+        var start = arrow.Unmap(turned, new(0.2, 0, 0.5, 1)).Vertices()[0];
+        Assert.Equal(0.26, start.X, 9);
+        Assert.Equal(0.675, start.Y, 9);
+    }
+
+    [Fact]
     public void SharedAimValidationAndLabels()
     {
-        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/aim-cases.json"))!.AsArray();
-        foreach (var row in fixture.OfType<JsonObject>())
+        var fixture = new[] { "aim-cases", "mark-cases" }.SelectMany(name =>
+            JsonNode.Parse(FixtureLoader.ReadText($"fixtures/agent-chat/{name}.json"))!.AsArray().OfType<JsonObject>());
+        foreach (var row in fixture)
         {
             var aim = row["aim"].Deserialize<AgentAim>(JsonSerializerOptions.Web)!;
             var normalized = aim.Normalized(row["duration"]!.GetValue<double>(), 30);

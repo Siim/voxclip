@@ -145,6 +145,7 @@ import VoxClipMedia
     var placeholder: String {
         switch currentAim.kind {
         case .moment: return "Ask about this moment…"
+        case .mark: return "Ask about this mark…"
         case .range: return "Ask about this range…"
         case .words: return "Say this more simply…"
         case .change: return "Ask about this change…"
@@ -435,7 +436,7 @@ import VoxClipMedia
 
     func aimLabel(_ aim: AgentAim) -> String? {
         switch aim.kind {
-        case .range:
+        case .range, .mark:
             return aim.label(clip: aim.clipId.flatMap(editor.clipNumber).map { "Clip \($0)" })
         case .words:
             let ids = Set(aim.wordIds ?? [])

@@ -115,6 +115,7 @@ import VoxClipCore
     private func aimTag(_ label: String) -> some View {
         let icon = switch chat.currentAim.kind {
         case .moment: "clock"
+        case .mark: "rectangle.dashed"
         case .range: "arrow.left.and.right"
         case .words: "quote.opening"
         case .change: "scope"

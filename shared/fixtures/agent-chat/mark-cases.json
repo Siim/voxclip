@@ -1,0 +1,155 @@
+[
+  {
+    "aim": {
+      "kind": "mark",
+      "clipId": "c1",
+      "seconds": 12.4,
+      "shape": {
+        "kind": "box",
+        "x": 0.25,
+        "y": 0.25,
+        "w": 0.5,
+        "h": 0.5
+      }
+    },
+    "duration": 20,
+    "clip": "Clip 1",
+    "valid": true,
+    "label": "Mark at 0:12 · Clip 1"
+  },
+  {
+    "aim": {
+      "kind": "mark",
+      "clipId": "c1",
+      "seconds": 12.4,
+      "shape": {
+        "kind": "arrow",
+        "x1": 0.25,
+        "y1": 0.25,
+        "x2": 0.3,
+        "y2": 0.75
+      }
+    },
+    "duration": 20,
+    "clip": "Clip 1",
+    "valid": true,
+    "label": "Mark at 0:12 · Clip 1"
+  },
+  {
+    "aim": {
+      "kind": "mark",
+      "clipId": "c1",
+      "seconds": 12.4,
+      "shape": {
+        "kind": "scribble",
+        "points": [
+          {
+            "x": 0.2,
+            "y": 0.2
+          },
+          {
+            "x": 0.5,
+            "y": 0.75
+          }
+        ]
+      }
+    },
+    "duration": 20,
+    "clip": "Clip 1",
+    "valid": true,
+    "label": "Mark at 0:12 · Clip 1"
+  },
+  {
+    "aim": {
+      "kind": "mark",
+      "clipId": "c1",
+      "seconds": 12.4,
+      "shape": {
+        "kind": "box",
+        "x": 0.25,
+        "y": 0.25,
+        "w": 0.001,
+        "h": 0.4
+      }
+    },
+    "duration": 20,
+    "clip": "Clip 1",
+    "valid": false,
+    "label": null
+  },
+  {
+    "aim": {
+      "kind": "mark",
+      "clipId": "c1",
+      "seconds": 12.4,
+      "shape": {
+        "kind": "box",
+        "x": 0.95,
+        "y": 0.25,
+        "w": 0.25,
+        "h": 0.5
+      }
+    },
+    "duration": 20,
+    "clip": "Clip 1",
+    "valid": false,
+    "label": null
+  },
+  {
+    "aim": {
+      "kind": "mark",
+      "clipId": "c1",
+      "seconds": 12.4,
+      "shape": {
+        "kind": "arrow",
+        "x1": 0.25,
+        "y1": 0.25,
+        "x2": 0.25,
+        "y2": 0.25
+      }
+    },
+    "duration": 20,
+    "clip": "Clip 1",
+    "valid": false,
+    "label": null
+  },
+  {
+    "aim": {
+      "kind": "mark",
+      "clipId": "c1",
+      "seconds": 12.4,
+      "shape": {
+        "kind": "scribble",
+        "points": []
+      }
+    },
+    "duration": 20,
+    "clip": "Clip 1",
+    "valid": false,
+    "label": null
+  },
+  {
+    "aim": {
+      "kind": "mark",
+      "clipId": "c1",
+      "seconds": 12.4,
+      "shape": {
+        "kind": "scribble",
+        "points": [
+          {
+            "x": -0.1,
+            "y": 0.2
+          },
+          {
+            "x": 0.5,
+            "y": 0.75
+          }
+        ]
+      }
+    },
+    "duration": 20,
+    "clip": "Clip 1",
+    "valid": false,
+    "label": null
+  }
+]
