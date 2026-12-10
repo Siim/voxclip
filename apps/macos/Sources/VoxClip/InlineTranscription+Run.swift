@@ -302,7 +302,7 @@ extension EditorModel {
         }) else { return }
         claudeMode.cancelFindContinuation()
         if !preserveFind { findTask?.cancel(); sendConfirmation.cancel() }
-        fallbackNote = nil; findSkillNotices = []; focusedSuggestion = nil; proposal = nil
+        fallbackNote = nil; focusedSuggestion = nil; proposal = nil
         selectedWordIDs = []; selectedPauseIDs = []; correctionID = nil; correctionText = ""
         commitConfirmedTranscript(transcript, name: "Transcribe video")
         // The whole video's frames are looked at now, while Find Clips runs (ADR-R48); nothing waits for them.

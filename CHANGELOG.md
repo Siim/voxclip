@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Recipe fallback notices stay with the clips they affected, even after a retry or revision.
 - Claude mode uses your chosen recipe even when it starts from clips you already found.
 - Choose the recipes Claude mode and Make it postable use in Settings › Clips; chat’s shape chips show which skill they run.
 - Transitions keep each recording's camera color instead of flashing flat Log footage.

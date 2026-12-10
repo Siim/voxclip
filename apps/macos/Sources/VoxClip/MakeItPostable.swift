@@ -302,6 +302,16 @@ struct MakeItRow: Identifiable, Equatable {
     }
 }
 
+@MainActor @Observable final class SkillRunNotices {
+    private(set) var byName: [String: String] = [:]
+
+    var lines: [String] { byName.keys.sorted().compactMap { byName[$0] } }
+
+    func merge(_ notices: [String: String]) {
+        for (name, text) in notices where byName[name] == nil { byName[name] = text }
+    }
+}
+
 /// One clip's run, from the click to the review.
 @MainActor @Observable final class MakeItRun {
     enum Phase: Equatable {
@@ -316,7 +326,8 @@ struct MakeItRow: Identifiable, Equatable {
     var phase = Phase.planning
     /// Progress lines, newest last: "Reading the clip…", "Cutting 6 fillers…", "Voicing 2 fixes…", "Picking music…".
     var lines: [String] = []
-    var skillNotices: [String] = []
+    let notices: SkillRunNotices
+    var skillNotices: [String] { notices.lines }
     var plan: ClipAutopilotPlan?
     var seriesColourPending = false
     var rows: [MakeItRow] = []
@@ -361,8 +372,10 @@ struct MakeItRow: Identifiable, Equatable {
     let videoBudget: MakeItBudget?
     private var reserved: Decimal = 0
 
-    init(clipID: String, cap: Decimal?, budget: MakeItBudget? = nil, videoBudget: MakeItBudget? = nil) {
+    init(clipID: String, cap: Decimal?, budget: MakeItBudget? = nil, videoBudget: MakeItBudget? = nil,
+         notices: SkillRunNotices = SkillRunNotices()) {
         self.clipID = clipID; self.cap = cap; self.budget = budget; self.videoBudget = videoBudget
+        self.notices = notices
     }
 
     var running: Bool { phase == .planning || phase == .applying || revisionInFlight }
@@ -567,7 +580,8 @@ extension EditorModel {
         findClips(storyCount: count, postAfterFind: true)
     }
 
-    func makeTopPostable(_ count: Int, budget: MakeItBudget?, clock: ClaudeModeClock? = nil, only clipIDs: Set<String>? = nil) {
+    func makeTopPostable(_ count: Int, budget: MakeItBudget?, clock: ClaudeModeClock? = nil, only clipIDs: Set<String>? = nil,
+                         notices: SkillRunNotices = SkillRunNotices()) {
         let chosen = makeTopEligibleClips.filter { clipIDs?.contains($0.id) ?? true }
         let ranked = chosen.prefix(count).compactMap { clip -> (id: String, span: ClosedRange<Int>, moment: ClipAutopilotMoment)? in
             guard let lower = index(clip.startWordId), let upper = index(clip.endWordId), lower <= upper else { return nil }
@@ -581,7 +595,7 @@ extension EditorModel {
             moment.missingFromTake = found?.notInTake
             return (clip.id, lower...upper, moment)
         }
-        launchPostableSeries(ranked, budget: budget, clock: clock, storyFirst: false)
+        launchPostableSeries(ranked, budget: budget, clock: clock, storyFirst: false, notices: notices)
     }
 
     func makeStoryRequest(_ transcript: Transcript, findNote: String? = nil, claudeRun: Bool = false) -> ClipAutopilotRequest {
@@ -599,9 +613,10 @@ extension EditorModel {
         return name.isEmpty ? nil : name
     }
 
-    func makeStoryPostable(_ story: [MakeItSeriesMoment], budget: MakeItBudget? = nil, clock: ClaudeModeClock? = nil) {
+    func makeStoryPostable(_ story: [MakeItSeriesMoment], budget: MakeItBudget? = nil, clock: ClaudeModeClock? = nil,
+                           notices: SkillRunNotices = SkillRunNotices()) {
         launchPostableSeries(story.filter { canMakeItPostable($0.id) }.map { ($0.id, $0.moment.startWord...$0.moment.endWord, $0.moment) }, budget: budget,
-                             clock: clock, storyFirst: true)
+                             clock: clock, storyFirst: true, notices: notices)
     }
 
     func makeItMusicSummary(_ clipIDs: [String]) -> String {
@@ -616,11 +631,11 @@ extension EditorModel {
     }
 
     private func launchPostableSeries(_ ranked: [(id: String, span: ClosedRange<Int>, moment: ClipAutopilotMoment)],
-                                      budget: MakeItBudget?, clock: ClaudeModeClock?, storyFirst: Bool) {
+                                      budget: MakeItBudget?, clock: ClaudeModeClock?, storyFirst: Bool, notices: SkillRunNotices) {
         guard !ranked.isEmpty, makeIt.active == nil, capabilities.ai, capabilities.edit, let transcript = project.transcript else { return }
         makeIt.setSeries(ranked.map(\.id), budget: budget)
         let runs = ranked.map { MakeItRun(clipID: $0.id, cap: budget?.cap ?? makeItCap(clipID: $0.id), budget: budget,
-                                         videoBudget: budget == nil ? videoSpendBudget : nil) }
+                                         videoBudget: budget == nil ? videoSpendBudget : nil, notices: notices) }
         for run in runs.reversed() { makeIt.insert(run); run.line("Waiting for Claude…") }
         onShowMakeIt?()
         var request = makeStoryRequest(transcript, claudeRun: clock != nil)
@@ -860,7 +875,7 @@ extension EditorModel {
         { event in
             Task { @MainActor in
                 switch event {
-                case .skillNotice(let notice): for run in runs { run.skillNotices.append(notice) }
+                case .skillNotice(let notice): runs.first?.notices.merge([notice.name: notice.text])
                 case .pickingMoments: runs.first?.line("Finding the best moments…")
                 case .picked(let moments): runs.first?.line("Picked \(moments.count) \(moments.count == 1 ? "moment" : "moments")…")
                 case .planning(let clip, let total):
@@ -1050,7 +1065,7 @@ extension EditorModel {
                 run.revisionError = "Claude couldn't revise this proposal. Nothing was changed."
                 return
             }
-            let next = MakeItRun(clipID: run.clipID, cap: run.cap, budget: run.budget, videoBudget: run.videoBudget)
+            let next = MakeItRun(clipID: run.clipID, cap: run.cap, budget: run.budget, videoBudget: run.videoBudget, notices: run.notices)
             next.task = run.task
             next.spent = run.spent
             next.paidMusic = saved
@@ -2211,12 +2226,15 @@ extension EditorModel {
                                                           confirmation: sendConfirmation, verb: "Make it postable") else { throw CancellationError() }
         }
         let catalog = LLMCatalog(document: try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("catalog/llm-providers.json"))))
-        let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
+        let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared,
+                                           data: app.locations.root)
         // The signed-in CLIs run one process per connector: two more lanes plan a series' clips three at once.
         let lanes: [any LLMConnector] = cardPlanConnector == nil && [ConnectorID.claudeCode, .codex].contains(connector.id)
             ? [app.connector(provider.id), app.connector(provider.id)] : []
         var described = request
         described.footageDescriptions = try await makeItFootageDescriptions(request.footageSources)
-        return try await service.plan(described, connector: connector, model: model, lanes: lanes, frames: frames, progress: progress).series
+        let result = try await service.plan(described, connector: connector, model: model, lanes: lanes, frames: frames, progress: progress)
+        for (name, text) in result.skillNotices { progress(.skillNotice(.init(name: name, text: text))) }
+        return result.series
     }
 }

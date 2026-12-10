@@ -256,7 +256,7 @@ import Testing
             let service = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: library)
             let stub = AutopilotStub(replies: [vector.momentsReply], context: budget.contextTokens)
             let notices = SkillNoticeLog()
-            _ = try await service.pickMoments(input, connector: stub, model: "fixture-style", skillNotice: { await notices.add($0) })
+            _ = try await service.pickMoments(input, connector: stub, model: "fixture-style", skillNotice: { await notices.add($0.text) })
             let block = try #require(await stub.requests.first?.cachedBlock)
             if size == budget.fitsBytes {
                 #expect(block.contains(body))
@@ -286,7 +286,7 @@ import Testing
         let stub = AutopilotStub(replies: [try Self.sendable(Self.reply("valid-clip")).aiCompact()])
         let notices = Mutex<[String]>([])
         _ = try await service.plan(input, connector: stub, model: "fixture-style", progress: { event in
-            if case .skillNotice(let text) = event { notices.withLock { $0.append(text) } }
+            if case .skillNotice(let notice) = event { notices.withLock { $0.append(notice.text) } }
         })
         #expect(notices.withLock { $0 } == vector.plannerNotices)
     }

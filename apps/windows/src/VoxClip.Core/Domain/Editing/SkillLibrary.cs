@@ -20,7 +20,11 @@ public sealed partial class SkillLibrary
     public const string LookChoices = "Look choices";
     public const string BRollChoices = "B-roll choices";
     public static IReadOnlyList<string> Runs { get; } = Array.AsReadOnly(new[] { ClaudeMode, FindClips, ShowreelShape, SingleStretchShape, MakeItPostable, LookChoices, BRollChoices });
-    public sealed record Binding(ResolvedSkill Skill, string? Notice);
+    public sealed record FallbackNotice(string Name, string Text);
+    public sealed record Binding(ResolvedSkill Skill, string? Notice)
+    {
+        internal FallbackNotice? Fallback => Notice is { } text ? new(Skill.Name, text) : null;
+    }
     public static IReadOnlyList<string> Categories { get; } = Array.AsReadOnly(new[] { "Clips", "Story and pacing", "Sound", "Picture and captions", "Posting" });
     public sealed record Entry(string Name, string Description, string Category, string? Runs, ResolvedSkill? Resolved, string? Reason);
     private sealed record Source(string Name, string Description, string Category, string? Runs, string[] Bases, string Body, bool Valid);

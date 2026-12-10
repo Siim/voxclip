@@ -20,7 +20,7 @@ public sealed record ClipFinderRequest(IReadOnlyList<TimedWord> Words, IReadOnly
 public sealed record ClipFinderProgress(string Stage, double? Fraction, int Window, int WindowCount)
 {
     /// <summary>A bound recipe was replaced by the shipped recipe.</summary>
-    public string? SkillNotice { get; init; }
+    public SkillLibrary.FallbackNotice? SkillNotice { get; init; }
 }
 /// <summary>Cancelable clip pipeline; architecture §7.2 and AI §11.</summary>
 public interface IClipFinder
@@ -193,8 +193,10 @@ public sealed class ClipFinder : IClipFinder
         var answeringModel = fallbackModel ?? model;
         var resultModel = answeringModel.EnumerateRunes().Count() is > 0 and <= 128 ? answeringModel : input.Model;
         if (!input.DryRun) LastUsedFallback = fallbackModel is not null;
-        return new(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, LlmCatalog.WireId(input.Connector), resultModel, input.Preset, instructions.Length == 0 ? null : instructions, input.Language,
+        var found = new AiResult(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, LlmCatalog.WireId(input.Connector), resultModel, input.Preset,
+            instructions.Length == 0 ? null : instructions, input.Language,
             Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(prompts.SentenceBlock(entries, lines, lines)))), clips);
+        return prompts.SkillNotice is { } fallback ? found with { SkillNotices = found.SkillNotices.Add(fallback.Name, fallback.Text) } : found;
     }
 
     internal static RawClip[] ReadCandidates(JsonObject reply, IReadOnlyList<NumberedLine> lines) => reply["clips"]!.AsArray().OfType<JsonObject>().Select(clip =>

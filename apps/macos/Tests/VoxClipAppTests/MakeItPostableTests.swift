@@ -565,6 +565,33 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(fixture.calls.all.filter { $0.hasPrefix("fetch") } == ["fetch eleven-1"])
     }
 
+    @Test func revisionsKeepOneNoticeThroughFailuresAndSuccess() async throws {
+        let fixture = try fixture(plan: Self.plan(music: false, rewrite: false))
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let first = try await run(fixture)
+        let text = "Using the shipped skill looks because your skill is unavailable."
+        fixture.editor.makeIt.services?.plan = { _, _, _, progress in
+            progress(.skillNotice(.init(name: "looks", text: text)))
+            throw LLMError.cliFailed("Synthetic failure")
+        }
+        for _ in 0..<2 {
+            fixture.editor.reviseCreativeProposal(first, instruction: "Change the title")
+            await first.task?.value
+            #expect(first.revisionError != nil)
+            #expect(first.skillNotices == [text])
+        }
+        fixture.editor.makeIt.services?.plan = { request, _, _, _ in
+            var revised = try #require(request.revision?.plan)
+            revised.title = "A revised title"
+            return ClipAutopilotSeries(plans: [revised])
+        }
+        fixture.editor.reviseCreativeProposal(first, instruction: "Change the title")
+        await first.task?.value
+        let revised = try #require(fixture.editor.makeIt.run(for: first.clipID))
+        #expect(revised !== first)
+        #expect(revised.skillNotices == [text])
+    }
+
     @Test(arguments: [true, false]) func undoThenChangeReusesPaidMusicAndKeepsTheOriginalCap(reuseByID: Bool) async throws {
         let fixture = try fixture(plan: Self.plan(rewrite: false), candidates: [Self.generated("0.001")])
         defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }

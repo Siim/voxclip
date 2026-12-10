@@ -9,6 +9,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
 using Xunit;
 using static VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests;
@@ -713,10 +714,10 @@ public sealed class ClaudeModeTests
         var find = File.ReadAllText(Path.Combine(app, "Controls", "FindClipsJob.cs"));
         var retry = find[find.IndexOf("internal Task RetryAsync()", StringComparison.Ordinal)..
             find.IndexOf("internal event EventHandler<Task>? Started", StringComparison.Ordinal)];
-        Assert.Contains("RunStoryPostableAsync(retry.Count, retry.Target)", retry);
+        Assert.Contains("RunStoryPostableAsync(retry.Count, retry.Target, retrying: true)", retry);
         Assert.Contains("(count, postableAnchor)", find);
-        Assert.Contains("await StartStory(count, target)", find);
-        Assert.Contains("model.MakeStoryPostable(story)", find);
+        Assert.Contains("await StartStory(count, target, retrying: retrying)", find);
+        Assert.Contains("model.MakeStoryPostable(story, notices: findNotices)", find);
     }
 
     [Fact]
@@ -730,7 +731,7 @@ public sealed class ClaudeModeTests
         Assert.Contains("Long take: finding clips in parts", selection);
         Assert.Contains("authorize = _ => Task.FromResult(Current())", selection);
         Assert.Contains("story?.Invoke(null, added)", find);
-        Assert.Contains("model.MakeFoundClipsPostable(count, fallbackClipIds)", find);
+        Assert.Contains("model.MakeFoundClipsPostable(count, fallbackClipIds, findNotices)", find);
     }
 
     [Theory]
@@ -790,13 +791,48 @@ public sealed class ClaudeModeTests
         Assert.True(planned.Start > 9, "Only this run's new suggestion should be planned.");
     }
 
+    [Fact]
+    public async Task AutomaticStretchDiscoveryKeepsItsNoticeOnTheResult()
+    {
+        var (editor, _, stub) = Video();
+        stub.Series = request => new([Plan(request.Moments[0].StartWord, request.Moments[0].EndWord)], [], []);
+        var transcript = editor.Project.Transcript!;
+        var folder = Path.Combine(Path.GetTempPath(), "voxclip-stretch-" + Guid.NewGuid().ToString("N"));
+        var overridePath = Path.Combine(folder, "skills", "showreel");
+        Directory.CreateDirectory(overridePath);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(overridePath, "SKILL.md"), "Invalid override", TestContext.Current.CancellationToken);
+            var catalog = LlmCatalog.Load(Root);
+            var service = new ClipAutopilotService(new LlmRunner(new WindowedFindConnector(), catalog, new Redactor()), catalog, Root,
+                DataLocations.Resolve(folder, folder, testing: true));
+            var connector = new ScriptedConnector([JsonNode.Parse("""
+                {"clips":[{"parts":[{"startWord":10,"endWord":40}],"title":"Lanterns","kind":"stretch","score":9,"idea":"One thought",
+                "verdict":"post","captionStyle":"karaoke","captionReason":"","scoreReason":"","not_in_take":""}]}
+                """)]);
+            var discovery = await service.PickMomentsAsync(editor.MakeStoryRequest(transcript, claudeRun: true), connector,
+                "synthetic", TestContext.Current.CancellationToken);
+            Assert.True(discovery.Result.Series.Moments.Count == 1, string.Join("; ", discovery.Result.Series.Repairs.Select(repair => repair.Detail)));
+            Assert.Equal("stretch", discovery.Result.Series.Moments[0].Kind);
+            var story = editor.InstallStoryMoments(discovery.Result, 1, "claude-code", discovery.InputSha256, editor.ClaudeMode.Notices);
+            editor.ClaudeModeFindStarted(Task.FromResult<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)>((story, null)));
+            await editor.ClaudeMode.WaitAsync();
+            await editor.MakeIt.WaitForSeriesAsync();
+            var run = Assert.IsType<MakeItRun>(editor.MakeIt.Run(Assert.Single(story).Id));
+            Assert.Equal("Using the shipped skill showreel because your skill is unavailable.", Assert.Single(run.SkillNotices));
+            Assert.Contains(editor.ClaudeModeSteps, step => step.Id == "skill-showreel");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     [Theory]
-    [InlineData(null, false)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    public async Task ChecksAndRepairsClaudeStory(bool? repaired, bool showreel)
+    [InlineData(null, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    public async Task ChecksAndRepairsClaudeStory(bool? repaired, bool showreel, bool stretchFirst)
     {
         var (editor, _, _) = Video();
         var vector = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "fixtures", "autopilot", "listen-through-repair.json")))!;
@@ -817,7 +853,7 @@ public sealed class ClaudeModeTests
              "postText":"Synthetic post","questions":[],"frames":{"blur":[],"cover":{"id":"","reason":""}}}
             """)!;
         if (repaired.HasValue) moment["parts"] = vector["initialParts"]!.DeepClone();
-        reply["parts"] = moment["parts"]!.DeepClone();
+        reply["parts"] = stretchFirst ? new JsonArray(moment["parts"]![0]!.DeepClone()) : moment["parts"]!.DeepClone();
         var revised = reply.DeepClone();
         var shape = showreel ? "showreel" : "story";
         var expectedParts = vector[showreel ? "showreelParts" : "repairedParts"]!.AsArray();
@@ -829,12 +865,35 @@ public sealed class ClaudeModeTests
             revised["music"] = vector["showreelMusic"]!.DeepClone();
         }
         var selection = new JsonObject { ["clips"] = new JsonArray(moment) };
-        var connector = new ScriptedConnector(repaired.HasValue
+        var connector = new ScriptedConnector(stretchFirst ? [reply, vector["failure"], revised, vector["pass"]] : repaired.HasValue
             ? new JsonNode?[] { selection, reply, vector["failure"], revised, vector[repaired.Value ? "pass" : "failure"] }
             : new JsonNode?[] { selection, reply, vector["pass"] });
         var catalog = LlmCatalog.Load(Root);
-        var service = new ClipAutopilotService(new LlmRunner(new WindowedFindConnector(), catalog, new Redactor()), catalog, Root);
-        var result = await service.PlanAsync(editor.MakeStoryRequest(transcript), connector, "synthetic", ct: TestContext.Current.CancellationToken);
+        ClipAutopilotResult result;
+        var request = editor.MakeStoryRequest(transcript);
+        var folder = Path.Combine(Path.GetTempPath(), "voxclip-repair-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            if (stretchFirst)
+            {
+                var overridePath = Path.Combine(folder, "skills", "showreel");
+                Directory.CreateDirectory(overridePath);
+                await File.WriteAllTextAsync(Path.Combine(overridePath, "SKILL.md"), "Invalid override", TestContext.Current.CancellationToken);
+                request = request with { Mode = new ClipAutopilotMode.Clip(new(0, 7)) };
+            }
+            var service = new ClipAutopilotService(new LlmRunner(new WindowedFindConnector(), catalog, new Redactor()), catalog, Root,
+                stretchFirst ? DataLocations.Resolve(folder, folder, testing: true) : null);
+            result = await service.PlanAsync(request, connector, "synthetic", ct: TestContext.Current.CancellationToken);
+        }
+        finally { if (stretchFirst) Directory.Delete(folder, recursive: true); }
+
+        if (stretchFirst)
+        {
+            Assert.Equal(new[] { "clip_autopilot_plan", "clip_listen_through", "clip_autopilot_plan", "clip_listen_through" },
+                connector.Requests.Select(send => send.SchemaName));
+            Assert.Equal("Using the shipped skill showreel because your skill is unavailable.", result.SkillNotices["showreel"]);
+            return;
+        }
 
         Assert.True(result.Series.Plans.Count == 1, string.Join("; ", result.Series.Repairs.Select(repair => repair.Detail)));
         var plan = result.Series.Plans[0];

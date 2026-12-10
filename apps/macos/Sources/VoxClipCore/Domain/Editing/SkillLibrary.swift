@@ -21,6 +21,13 @@ public struct SkillLibrary: Sendable {
     public struct Binding: Sendable, Equatable {
         public let skill: ResolvedSkill
         public let notice: String?
+        var fallbackNotice: FallbackNotice? { notice.map { FallbackNotice(name: skill.name, text: $0) } }
+    }
+
+    public struct FallbackNotice: Sendable, Equatable {
+        public let name: String
+        public let text: String
+        package init(name: String, text: String) { self.name = name; self.text = text }
     }
 
     public enum Category: String, CaseIterable, Sendable {

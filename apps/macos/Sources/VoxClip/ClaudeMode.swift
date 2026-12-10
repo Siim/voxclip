@@ -63,6 +63,7 @@ enum ClaudeModeFindOutcome {
     /// How many moments Find Clips offered.
     var found = 0
     var budget: MakeItBudget?
+    var notices = SkillRunNotices()
     /// The run's stage times from the video's open (transcribe, find, then each clip's plan and apply), logged when it ends.
     @ObservationIgnored var clock: ClaudeModeClock?
     /// The run's queue, from the start to the last clip.
@@ -159,6 +160,7 @@ extension EditorModel {
     func armClaudeMode() {
         guard claudeMode.phase == .idle, capabilities.writable else { return }
         claudeMode.armed = true
+        claudeMode.notices = SkillRunNotices()
         claudeMode.approvedThinTranscript = nil
         claudeMode.clock = document.importClock ?? ClaudeModeClock()
         claudeMode.clock?.end(.ingest)
@@ -391,8 +393,8 @@ extension EditorModel {
         claudeMode.budget = budget
         let clock = claudeMode.clock ?? ClaudeModeClock()
         claudeMode.clock = clock
-        if let story { makeStoryPostable(story, budget: budget, clock: clock) }
-        else { makeTopPostable(clipsAutopilot.count, budget: budget, clock: clock, only: clipIDs) }
+        if let story { makeStoryPostable(story, budget: budget, clock: clock, notices: claudeMode.notices) }
+        else { makeTopPostable(clipsAutopilot.count, budget: budget, clock: clock, only: clipIDs, notices: claudeMode.notices) }
         claudeMode.clipIDs = makeIt.series
         guard !claudeMode.clipIDs.isEmpty else { claudeMode.phase = .blocked(.findAgain("Claude couldn't start on these clips.")); return }
         claudeMode.phase = .running
@@ -486,6 +488,9 @@ extension EditorModel {
             steps.append(ClaudeStep(id: "found", state: .now, text: findProgressLine))
         } else if claudeMode.found > 0 {
             steps.append(ClaudeStep(id: "found", state: .done, text: "Found the best moments", detail: "\(claudeMode.found) · top \(claudeMode.clipIDs.count) kept"))
+        }
+        for (name, text) in claudeMode.notices.byName.sorted(by: { $0.key < $1.key }) {
+            steps.append(ClaudeStep(id: "skill-\(name)", state: .note, text: text))
         }
         for (index, run) in claudeModeRuns.enumerated() {
             let number = index + 1

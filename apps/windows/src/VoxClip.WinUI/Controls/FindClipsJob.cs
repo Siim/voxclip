@@ -31,6 +31,7 @@ internal sealed class FindClipsJob
     private readonly TextBlock footnote = Ui.Text("", "HelperText");
     private readonly TextBlock problem = Ui.Text("", "HelperText");
     private readonly TextBlock skillNotice = Ui.Text("", "HelperText");
+    private SkillRunNotices findNotices = new();
     private readonly Button find = new() { Content = "Find clips", HorizontalAlignment = HorizontalAlignment.Right };
     private readonly ProgressRing busy = new() { Width = 16, Height = 16, Visibility = Visibility.Collapsed };
     private ProviderEntry? entry;
@@ -151,23 +152,23 @@ internal sealed class FindClipsJob
     }
 
     /// <summary>Run the last search again from the callout's Retry.</summary>
-    internal Task RetryAsync() => retryStoryPostable is { } retry ? RunStoryPostableAsync(retry.Count, retry.Target)
-        : retryClaudeStory is { } count ? StartStory(count) : Start();
+    internal Task RetryAsync() => retryStoryPostable is { } retry ? RunStoryPostableAsync(retry.Count, retry.Target, retrying: true)
+        : retryClaudeStory is { } count ? StartStory(count, retrying: true) : Start(retrying: true);
     /// <summary>A find began: Claude mode goes on once this task has ended (design §6.7), never inside it.</summary>
     internal event EventHandler<Task>? Started;
-    private Task Start(bool allowThinTranscript = false)
+    private Task Start(bool allowThinTranscript = false, bool retrying = false)
     {
         if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null) return Task.CompletedTask;
-        if (!allowThinTranscript && ShowThinTranscript(() => Start(allowThinTranscript: true))) return Task.CompletedTask;
+        if (!allowThinTranscript && ShowThinTranscript(() => Start(allowThinTranscript: true, retrying: retrying))) return Task.CompletedTask;
         FailureKind = null;
         NeedsApproval = false;
-        var task = FindAsync();
+        var task = FindAsync(retrying: retrying);
         Started?.Invoke(this, task);
         return task;
     }
 
     private Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)> StartStory(
-        int count, FrameworkElement? postableAnchor = null, bool allowThinTranscript = false)
+        int count, FrameworkElement? postableAnchor = null, bool allowThinTranscript = false, bool retrying = false)
     {
         (IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds) selection = ([], null);
         if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null)
@@ -175,7 +176,7 @@ internal sealed class FindClipsJob
         if (postableAnchor is null)
         {
             if (!allowThinTranscript && !model.ClaudeModeAllowsThinTranscript &&
-                ShowThinTranscript(() => StartStory(count, allowThinTranscript: true))) return Task.FromResult(selection);
+                ShowThinTranscript(() => StartStory(count, allowThinTranscript: true, retrying: retrying))) return Task.FromResult(selection);
             if (allowThinTranscript) model.AllowThinTranscriptForClaudeMode();
         }
         retryStoryPostable = postableAnchor is null ? null : (count, postableAnchor);
@@ -186,7 +187,7 @@ internal sealed class FindClipsJob
         NeedsApproval = false;
         async Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)> PickAsync()
         {
-            await FindAsync(count, (story, fallbackClipIds) => selection = (story, fallbackClipIds), postableAnchor is not null);
+            await FindAsync(count, (story, fallbackClipIds) => selection = (story, fallbackClipIds), postableAnchor is not null, retrying);
             return selection;
         }
         var task = PickAsync();
@@ -201,14 +202,14 @@ internal sealed class FindClipsJob
         return true;
     }
 
-    private async Task RunStoryPostableAsync(int count, FrameworkElement target, bool allowThinTranscript = false)
+    private async Task RunStoryPostableAsync(int count, FrameworkElement target, bool allowThinTranscript = false, bool retrying = false)
     {
         anchor = target;
-        if (!allowThinTranscript && ShowThinTranscript(() => RunStoryPostableAsync(count, target, allowThinTranscript: true))) return;
-        var (story, fallbackClipIds) = await StartStory(count, target);
+        if (!allowThinTranscript && ShowThinTranscript(() => RunStoryPostableAsync(count, target, allowThinTranscript: true, retrying: retrying))) return;
+        var (story, fallbackClipIds) = await StartStory(count, target, retrying: retrying);
         if (retired || model.IsLeaving || ct.IsCancellationRequested) return;
-        if (fallbackClipIds is { Count: > 0 }) model.MakeFoundClipsPostable(count, fallbackClipIds);
-        else if (story is not null) model.MakeStoryPostable(story);
+        if (fallbackClipIds is { Count: > 0 }) model.MakeFoundClipsPostable(count, fallbackClipIds, findNotices);
+        else if (story is not null) model.MakeStoryPostable(story, notices: findNotices);
     }
 
     /// <summary>What the last find said when it failed; null otherwise.</summary>
@@ -275,7 +276,8 @@ internal sealed class FindClipsJob
 #endif
 
     private async Task FindAsync(int? storyCount = null,
-        Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?, IReadOnlyList<string>?>? story = null, bool postable = false)
+        Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?, IReadOnlyList<string>?>? story = null, bool postable = false,
+        bool retrying = false)
     {
         if (storyCount is null)
         {
@@ -306,7 +308,9 @@ internal sealed class FindClipsJob
                 Show(ClipCallouts.NoConnector);
                 return;
             }
-            await FindWithAsync(chosen, storyCount, story, postable);
+            var notices = storyCount is not null && !postable ? model.ClaudeMode.Notices : retrying ? findNotices : new SkillRunNotices();
+            findNotices = notices;
+            await FindWithAsync(chosen, storyCount, story, postable, notices);
         }
         finally { starting = false; }
     }
@@ -319,7 +323,7 @@ internal sealed class FindClipsJob
     }
 
     private async Task FindWithAsync(ProviderEntry chosen, int? storyCount,
-        Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?, IReadOnlyList<string>?>? story, bool postable)
+        Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?, IReadOnlyList<string>?>? story, bool postable, SkillRunNotices notices)
     {
         Func<CancellationToken, Task<bool>> authorize;
         if (model.State is not { } state || model.IsReadOnly) return;
@@ -332,8 +336,6 @@ internal sealed class FindClipsJob
         var instruction = storyCount is null ? EditorViewModel.NormalizeFindClipsNote(instructions.Text) : null;
         var discoveryRun = storyCount is not null && !postable ? SkillLibrary.ClaudeMode : SkillLibrary.FindClips;
         var discoverySkill = discoveryRun == SkillLibrary.ClaudeMode ? model.ClipsAutopilot.ClaudeSkill : null;
-        skillNotice.Text = "";
-        skillNotice.Visibility = Visibility.Collapsed;
         LlmConnector? requestConnector = null;
         CliSignIn? requestSignIn = null;
         bool Current() => !retired && !model.IsLeaving && !model.IsReadOnly && ReferenceEquals(captured, model.Project) &&
@@ -341,12 +343,18 @@ internal sealed class FindClipsJob
             App.Services.Get("llm.model." + chosen.WireId, chosen.DefaultModel) == chosenModel &&
             App.Services.Get("llm.baseUrl." + chosen.WireId, "") == address &&
             (!chosen.Cli || requestConnector is not null && RewriteSession.SignIn(requestConnector.CliDetection) == requestSignIn);
-        void ReportSkillNotice(string notice) => skillNotice.DispatcherQueue.TryEnqueue(() =>
+        void RenderSkillNotices()
         {
-            if (retired || presentation != presentationRevision || skillNotice.Text.Split('\n').Contains(notice, StringComparer.Ordinal)) return;
-            skillNotice.Text = skillNotice.Text.Length == 0 ? notice : skillNotice.Text + "\n" + notice;
-            skillNotice.Visibility = Visibility.Visible;
-        });
+            if (retired || presentation != presentationRevision || !ReferenceEquals(findNotices, notices)) return;
+            skillNotice.Text = string.Join("\n", notices.Snapshot.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Value));
+            skillNotice.Visibility = skillNotice.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        void ReportSkillNotice(SkillLibrary.FallbackNotice notice)
+        {
+            notices.Merge(notice.Name, notice.Text);
+            skillNotice.DispatcherQueue.TryEnqueue(RenderSkillNotices);
+        }
+        RenderSkillNotices();
         try
         {
             var selectedConnector = App.Services.Connector(chosen.Id);
@@ -396,8 +404,8 @@ internal sealed class FindClipsJob
                     search.Token.ThrowIfCancellationRequested();
                     if (!Current()) return;
                     var moments = selection.Result.Series.Moments;
-                    var picked = model.InstallStoryMoments(storyCount is { } count ? moments.Take(count).ToArray() : moments, chosen.WireId,
-                        selection.Result.Model, selection.InputSha256);
+                    var picked = model.InstallStoryMoments(selection.Result, storyCount, chosen.WireId, selection.InputSha256, notices);
+                    RenderSkillNotices();
                     NoneFound = picked.Count == 0 ? ClipAnnouncements.NoResults : null;
                     Announcement?.Invoke(this, ClipAnnouncements.Found(picked.Count, NoneFound));
                     if (picked.Count > 0) Found?.Invoke(this, picked[0].Id);
@@ -426,10 +434,12 @@ internal sealed class FindClipsJob
                 NeedsApproval = !search.IsCancellationRequested;
                 return;
             }
+            notices.Merge(result.SkillNotices);
+            RenderSkillNotices();
             // None found reads the prompt file's message (design §13), under Suggested.
             var noneFound = result.Clips.Count == 0 ? await ProviderCatalog.ClipMessageAsync("noResults", search.Token) ?? ClipAnnouncements.NoResults : null;
             if (!Current()) return;
-            var added = model.AddAiResult(result);
+            var added = model.AddAiResult(result with { SkillNotices = result.SkillNotices.Clear() });
             NoneFound = noneFound;
             Announcement?.Invoke(this, ClipAnnouncements.Found(result.Clips.Count, NoneFound));
             if (added.Count > 0) Found?.Invoke(this, added[0]);

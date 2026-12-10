@@ -126,7 +126,8 @@ extension ClipFinder {
     }
 
     func execute(_ request: ClipFinderRequest, connector: any LLMConnector, model: String,
-                 deadline: ContinuousClock.Instant?, skillNotice: (@Sendable (String) async -> Void)?) async throws -> (ProjectAIResult, ContinuousClock.Instant, Int) {
+                 deadline: ContinuousClock.Instant?, skillNotice: (@Sendable (SkillLibrary.FallbackNotice) async -> Void)?) async throws
+        -> (ProjectAIResult, ContinuousClock.Instant, Int, [String: String]) {
         guard !active else { throw LLMError.unavailable(reason: "Clip finder is already running.") }
         active = true
         lastRun = nil
@@ -213,7 +214,8 @@ extension ClipFinder {
             Self.projectClip(clip, words: request.transcript.words, verdict: verdicts[position])
         })
         lastRun = ClipFinderRunSummary(model: result.model, usedFallback: fallback, droppedItems: dropped, inputSHA256: result.inputSha256, windowCount: windows.count)
-        return (result, deadline, context)
+        let notices = builder.skillNotice.map { [$0.name: $0.text] } ?? [:]
+        return (result, deadline, context, notices)
     }
 
     private static func projectClip(_ clip: ClipSuggestion, words: [TimedWord], verdict: ClipListenThroughVerdict?) -> ProjectAIClip {

@@ -85,6 +85,7 @@ public sealed class MakeItPostableTests
         internal List<MakeItRewriteRequest> Voiced { get; } = [];
         internal Func<ClipAutopilotRequest, ClipAutopilotSeries> Series { get; set; } = _ => new([Plan()], [], []);
         internal bool StreamReadyPlans { get; set; }
+        internal Func<IProgress<ClipAutopilotProgress>, Task>? ExerciseNotices { get; set; }
         internal Func<MakeItRewriteRequest, MakeItRewriteOutcome> Voice { get; set; } = _ => new(new MakeItRewriteResult.NeedsYou("Rewrite is waiting for you."));
         internal TaskCompletionSource? Gate { get; set; }
         internal bool VoiceReady { get; set; }
@@ -107,6 +108,7 @@ public sealed class MakeItPostableTests
             async (request, progress, frames, ct) =>
             {
                 Requests.Add(request);
+                if (ExerciseNotices is { } exercise) await exercise(progress);
                 FrameSources.Add(frames);
                 if (frames is not null && Ai is { } ai)
                 {
@@ -144,6 +146,28 @@ public sealed class MakeItPostableTests
         var run = editor.MakeIt.Run(clip)!;
         await run.Task!;
         return run;
+    }
+
+    [Fact]
+    public async Task NoticeRenderingUsesASnapshotWhileThePlannerReports()
+    {
+        var editor = Editor();
+        var stub = new Stub
+        {
+            ExerciseNotices = async progress =>
+            {
+                progress.Report(new ClipAutopilotProgress.SkillNotice(new("looks", "Using the shipped look.")));
+                var active = Assert.IsType<MakeItRun>(editor.MakeIt.Run("c1"));
+                using var render = active.SkillNotices.GetEnumerator();
+                Assert.True(render.MoveNext());
+                await Task.Run(() => progress.Report(new ClipAutopilotProgress.SkillNotice(new("post-text", "Using the shipped post copy."))),
+                    TestContext.Current.CancellationToken);
+                Assert.False(render.MoveNext());
+            }
+        };
+        var run = await RunAsync(editor, stub);
+        Assert.Equal(MakeItPhase.Ready, run.Phase);
+        Assert.Equal(["Using the shipped look.", "Using the shipped post copy."], run.SkillNotices);
     }
 
     [Fact]

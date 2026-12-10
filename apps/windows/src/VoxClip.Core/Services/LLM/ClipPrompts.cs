@@ -13,7 +13,7 @@ internal sealed class ClipPrompts(LlmCatalog catalog, string skillRun = SkillLib
     private readonly Lazy<SkillLibrary.Binding?> binding = new(() => SkillLibrary.ForRequests(catalog.SharedRoot)
         .Bind(skillRun, preferredSkill, contextTokens, catalog.Estimate));
     private string Taste => binding.Value is { } bound ? "\n\n" + bound.Skill.TasteBlock() : "";
-    internal string? SkillNotice => binding.Value?.Notice;
+    internal SkillLibrary.FallbackNotice? SkillNotice => binding.Value?.Fallback;
     internal JsonObject Clips { get; } = catalog.ReadAsset("prompts/clip-finder.json");
     internal JsonObject Tighten { get; } = catalog.ReadAsset("prompts/ai-tighten.json");
     internal static string PresetId(ClipPreset preset) => preset == ClipPreset.BestTakes ? "bestTakes" : preset.ToString().ToLowerInvariant();

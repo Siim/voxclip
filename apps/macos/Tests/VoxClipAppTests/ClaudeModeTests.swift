@@ -352,6 +352,14 @@ private final class ClaudeCalls: Sendable {
 
     @Test(arguments: [true, false], [true, false])
     func listenThroughRepairsAStitchOnce(repaired: Bool, showreel: Bool) async throws {
+        try await checkListenThroughRepair(repaired: repaired, showreel: showreel, stretchFirst: false)
+    }
+
+    @Test func listenThroughRepairReportsNewShapeFallback() async throws {
+        try await checkListenThroughRepair(repaired: true, showreel: true, stretchFirst: true)
+    }
+
+    private func checkListenThroughRepair(repaired: Bool, showreel: Bool, stretchFirst: Bool) async throws {
         let shared = try SharedResources.locate()
         let catalog = try LLMCatalog(shared: shared)
         let fixture = try Data(contentsOf: shared.root.appendingPathComponent("fixtures/autopilot/listen-through-repair.json"))
@@ -362,7 +370,8 @@ private final class ClaudeCalls: Sendable {
         func json(_ value: Any) throws -> String {
             String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
         }
-        let initial = StoryDropConnector.reply(try parts("initialParts"), title: "Lanterns", kind: "story", score: 9)
+        let initial = StoryDropConnector.reply(stretchFirst ? [0...7] : try parts("initialParts"), title: "Lanterns",
+                                               kind: stretchFirst ? "stretch" : "story", score: 9)
         let shape = showreel ? "showreel" : "story"
         let partsKey = showreel ? "showreelParts" : "repairedParts"
         let revised = StoryDropConnector.reply(try parts(partsKey), title: "Lanterns", kind: shape, score: 9)
@@ -372,7 +381,8 @@ private final class ClaudeCalls: Sendable {
             revisedPlan["music"] = try #require(vector["showreelMusic"])
         }
         let failure = try #require(vector["failure"] as? [String: Any])
-        let connector = StoryDropConnector(scripted: [try json(["clips": [initial]]), try json(StoryDropConnector.plan(initial)),
+        let discovery = stretchFirst ? [] : [try json(["clips": [initial]])]
+        let connector = StoryDropConnector(scripted: discovery + [try json(StoryDropConnector.plan(initial)),
             try json(failure), try json(revisedPlan), try json(#require(vector[repaired ? "pass" : "failure"]))])
         let project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
         var transcript = try #require(project.transcript)
@@ -381,9 +391,21 @@ private final class ClaudeCalls: Sendable {
         }
         transcript.durationSeconds = Double(transcript.words.count)
         let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: RedactingLogger(homeDirectory: NSHomeDirectory()))
-        let result = try await ClipAutopilotService(runner: runner, shared: shared).plan(.init(transcript: transcript, mode: .series(nil)),
-            connector: connector, model: "fixture")
+        let shipped = try String(contentsOf: shared.root.appending(path: "skills/showreel/SKILL.md"), encoding: .utf8)
+        let skills = SkillLibrary(shipped: ["showreel": shipped], creator: ["showreel": "Invalid override"])
+        let service = ClipAutopilotService(runner: runner, shared: shared, skills: stretchFirst ? skills : nil)
+        let notices = Mutex<[String]>([])
+        let result = try await service.plan(.init(transcript: transcript, mode: stretchFirst ? .clip(0...7) : .series(nil)),
+                                            connector: connector, model: "fixture", progress: { event in
+            if case .skillNotice(let notice) = event { notices.withLock { $0.append(notice.text) } }
+        })
         let requests = await connector.requests
+        if stretchFirst {
+            #expect(requests.map(\.schemaName) == ["clip_autopilot_plan", "clip_listen_through", "clip_autopilot_plan", "clip_listen_through"])
+            #expect(notices.withLock { $0 } == ["Using the shipped skill showreel because your skill is unavailable."])
+            #expect(result.skillNotices == ["showreel": "Using the shipped skill showreel because your skill is unavailable."])
+            return
+        }
         #expect(requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through", "clip_autopilot_plan", "clip_listen_through"])
         let plan = try #require(result.series.plans.first)
         let repairedParts = try parts(partsKey)
@@ -440,11 +462,25 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: false, rateLimited: false, manualNote: pasted, expectedNote: expected)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))
+    func confirmedDraftKeepsDiscoveryNotices() async throws {
+        try await checkStoryFirst(automatic: true, rateLimited: false, draftChange: false, brokenShowreel: true)
+    }
+
     private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false,
                                  olderSuggestion: Bool = false, includeFragment: Bool = false,
-                                 draftChange: Bool? = nil, manualNote: String? = nil, expectedNote: String? = nil) async throws {
+                                 draftChange: Bool? = nil, manualNote: String? = nil, expectedNote: String? = nil,
+                                 brokenShowreel: Bool = false) async throws {
         _ = NSApplication.shared
-        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let root = FileManager.default.temporaryDirectory.appending(path: "voxclip-stretch-" + UUID().uuidString)
+        defer { if brokenShowreel { try? FileManager.default.removeItem(at: root) } }
+        let locations = brokenShowreel ? DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]) : nil
+        if brokenShowreel {
+            let folder = root.appending(path: "skills/showreel")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try "Invalid override".write(to: folder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        }
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: locations)
         app.loadCatalogue()
         #expect(app.set(ClipsMode.key, .string(ClipsMode.claude.rawValue)))
         #expect(app.set("llm.connector", .string("claude-code")))
@@ -477,7 +513,11 @@ private final class ClaudeCalls: Sendable {
                                              title: clip.title, origin: .ai, aiResultId: "old-result", aiClipIndex: 0, selected: false)]
         }
         let windows = longTake ? [0...79, 80...159].map { ClipRequestBuilder.lineRange(of: $0, words: transcript.words) } : []
-        let stub = StoryDropConnector(failSelection: retrySelection, windowClips: windows, includeFragment: includeFragment)
+        let stretch = StoryDropConnector.reply(StoryDropConnector.stretch, title: "Stretch", kind: "stretch", score: 8)
+        let scripted = try brokenShowreel ? [["clips": [stretch]], StoryDropConnector.plan(stretch), ["problems": []]].map {
+            String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self)
+        } : nil
+        let stub = StoryDropConnector(failSelection: retrySelection, windowClips: windows, includeFragment: includeFragment, scripted: scripted)
         let runner = StoryDropCLIRunner()
         let connector: any LLMConnector = rateLimited
             ? CLIConnector(id: .claudeCode, runner: runner, catalog: try LLMCatalog(shared: shared), log: app.log,
@@ -553,6 +593,14 @@ private final class ClaudeCalls: Sendable {
         await editor.claudeMode.afterFind?.value
         await editor.makeIt.waitForQueue()
         let names = rateLimited ? await runner.schemas : await stub.requests.map(\.schemaName)
+        if brokenShowreel {
+            #expect(names == ["clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through"])
+            let notice = "Using the shipped skill showreel because your skill is unavailable."
+            #expect(editor.findSkillNotices == [notice])
+            let clipID = try #require(editor.makeIt.series.first)
+            #expect(editor.makeIt.run(for: clipID)?.skillNotices == [notice])
+            return
+        }
         if longTake {
             #expect(names.filter { $0 == "clips" }.count > 1)
             #expect(names.allSatisfy { $0 == "clips" || $0 == "clip_listen_through" })

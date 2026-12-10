@@ -467,7 +467,7 @@ public sealed class ClipAutopilotTests
             var stub = Stub((string)vector["momentsReply"]!);
             stub.ContextTokens = (int)budget["contextTokens"]!;
             var notices = new List<string>();
-            await data.Service().PickMomentsAsync(input, stub, "fixture-style", TestContext.Current.CancellationToken, notices.Add);
+            await data.Service().PickMomentsAsync(input, stub, "fixture-style", TestContext.Current.CancellationToken, notice => notices.Add(notice.Text));
             var block = Assert.Single(stub.Requests).CachedBlock;
             if (size == fits)
             {
@@ -496,7 +496,7 @@ public sealed class ClipAutopilotTests
         };
         var notices = new List<string>();
         await data.Service().PlanAsync(input, Stub(Sendable(Reply("valid-clip")).ToJsonString()), "fixture-style",
-            progress: update => { if (update is ClipAutopilotProgress.SkillNotice notice) notices.Add(notice.Text); }, ct: TestContext.Current.CancellationToken);
+            progress: update => { if (update is ClipAutopilotProgress.SkillNotice notice) notices.Add(notice.Notice.Text); }, ct: TestContext.Current.CancellationToken);
         Assert.Equal(vector["plannerNotices"]!.AsArray().Select(value => (string)value!), notices);
     }
 

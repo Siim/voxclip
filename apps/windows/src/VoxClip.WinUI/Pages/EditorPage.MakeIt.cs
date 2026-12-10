@@ -298,7 +298,9 @@ public sealed partial class EditorPage
         // Each clip's frames, from the whole video's pass, as its plan is sent (none without faces).
         var source = frames?.Invoke(FrameAi(chosen, connector, MakeItBilling(chosen, connector)));
         var described = request with { FootageDescriptions = await MakeItFootageDescriptionsAsync(request.FootageSources, ct) };
-        return (await service.PlanAsync(described, connector, model, lanes, progress.Report, ct, source)).Series;
+        var result = await service.PlanAsync(described, connector, model, lanes, progress.Report, ct, source);
+        foreach (var (name, text) in result.SkillNotices) progress.Report(new ClipAutopilotProgress.SkillNotice(new(name, text)));
+        return result.Series;
     }
 
     private async Task<IReadOnlyDictionary<string, string>> MakeItFootageDescriptionsAsync(IReadOnlyList<MediaReference> sources, CancellationToken ct)
