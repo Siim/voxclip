@@ -281,6 +281,10 @@ public sealed partial class EditorViewModel
     /// cap shown on the button; the run never spends past it.</summary>
     public bool MakeItPostable(string clipId) => MakeItPostable(clipId, beginsGroup: true);
 
+    internal bool RetryMakeItPostable(MakeItRun run) =>
+        run.Phase == MakeItPhase.Failed && ReferenceEquals(MakeIt.Run(run.ClipId), run) &&
+        StartMakeIt(run.ClipId, beginsGroup: true, notices: run.Notices) is not null;
+
     /// <summary>Starts a run. <paramref name="beginsGroup"/> false continues the undo group the caller opened (the tone row's Change,
     /// which took the clip's decisions back first), so the whole change is one step.</summary>
     internal bool MakeItPostable(string clipId, bool beginsGroup) => StartMakeIt(clipId, beginsGroup) is not null;
@@ -309,12 +313,12 @@ public sealed partial class EditorViewModel
         return run.Spent > 0 ? new(run.PurchasedAssetId ?? run.ClipId, run.Spent) : null;
     }
 
-    private MakeItRun? StartMakeIt(string clipId, bool beginsGroup, MakeItBudget? approved = null)
+    private MakeItRun? StartMakeIt(string clipId, bool beginsGroup, MakeItBudget? approved = null, SkillRunNotices? notices = null)
     {
         if (!CanMakeItPostable(clipId) || MakeIt.Services is not { } services) return null;
         // Build the run before holding the project, so a setup failure can never leave the leave guard held.
         var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved,
-            videoBudget: approved is null ? VideoSpendBudget : null) { ChatApproved = approved is not null };
+            videoBudget: approved is null ? VideoSpendBudget : null) { ChatApproved = approved is not null, Notices = notices ?? new() };
         var hold = TryHoldProjectWork();
         if (hold is null) return null;
         run.Task = PerformAndSaveMakeItAsync(hold, () =>

@@ -551,12 +551,20 @@ extension EditorModel {
     /// the cap shown on the button; the run never spends past it.
     func makeItPostable(_ clipID: String) { launchMakeIt(clipID, beginsGroup: true) }
 
+    /// Try Again after a failed run continues the same run, so it keeps the run's notice set.
+    func retryMakeItPostable(_ run: MakeItRun) {
+        guard case .failed = run.phase, makeIt.run(for: run.clipID) === run, canMakeItPostable(run.clipID) else { return }
+        makeIt.forget(run.clipID)
+        launchMakeIt(run.clipID, beginsGroup: true, notices: run.notices)
+    }
+
     /// Starts a run. `beginsGroup` false continues the undo group the caller opened (the tone row's "Change tone", which
     /// took the clip's decisions back first), so the whole change is one step.
-    func launchMakeIt(_ clipID: String, beginsGroup: Bool, approvedCap: Decimal? = nil, completion: (@MainActor (MakeItRun) -> Void)? = nil) {
+    func launchMakeIt(_ clipID: String, beginsGroup: Bool, approvedCap: Decimal? = nil, notices: SkillRunNotices = SkillRunNotices(),
+                      completion: (@MainActor (MakeItRun) -> Void)? = nil) {
         guard canMakeItPostable(clipID) else { if !beginsGroup { endUndoGroup() }; return }
         let cap = approvedCap ?? makeItCap(clipID: clipID)
-        let run = MakeItRun(clipID: clipID, cap: cap, videoBudget: approvedCap == nil ? videoSpendBudget : nil)
+        let run = MakeItRun(clipID: clipID, cap: cap, videoBudget: approvedCap == nil ? videoSpendBudget : nil, notices: notices)
         makeIt.insert(run)
         if beginsGroup { beginUndoGroup("Make it postable") }
         if isSuggestion(clipID) { _ = keepForRowAction(clipID) }

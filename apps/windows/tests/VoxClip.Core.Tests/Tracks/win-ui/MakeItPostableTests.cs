@@ -171,6 +171,44 @@ public sealed class MakeItPostableTests
     }
 
     [Fact]
+    public async Task TryAgainAfterFailedRunKeepsNoticesWhileANewRunClearsThem()
+    {
+        const string notice = "Using the shipped skill looks because your skill is unavailable.";
+        var editor = Editor();
+        var stub = new Stub
+        {
+            ExerciseNotices = progress =>
+            {
+                progress.Report(new ClipAutopilotProgress.SkillNotice(new("looks", notice)));
+                return Task.CompletedTask;
+            },
+            Series = _ => throw LlmErrors.Create(LlmErrorKind.Timeout, "Transient failure")
+        };
+        var failed = await RunAsync(editor, stub);
+        Assert.Equal(MakeItPhase.Failed, failed.Phase);
+        Assert.Equal([notice], failed.SkillNotices);
+
+        stub.ExerciseNotices = null;
+        stub.Series = _ => new([Plan()], [], []);
+        Assert.True(editor.RetryMakeItPostable(failed));
+        var retried = Assert.IsType<MakeItRun>(editor.MakeIt.Run("c1"));
+        await retried.Task!;
+        Assert.NotSame(failed, retried);
+        Assert.Equal(MakeItPhase.Ready, retried.Phase);
+        Assert.Equal([notice], retried.SkillNotices);
+
+        Assert.True(editor.MakeItPostable("c1"));
+        var fresh = Assert.IsType<MakeItRun>(editor.MakeIt.Run("c1"));
+        await fresh.Task!;
+        Assert.NotSame(retried, fresh);
+        Assert.Equal(MakeItPhase.Ready, fresh.Phase);
+        Assert.Empty(fresh.SkillNotices);
+
+        var panel = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI", "Controls", "MakeItPanel.cs"));
+        Assert.Contains("Editor.RetryMakeItPostable(run)", panel, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task OneClickAppliesEveryKindOfDecisionAndListsItInTheReview()
     {
         var editor = Editor();

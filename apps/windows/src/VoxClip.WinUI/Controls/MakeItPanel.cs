@@ -56,7 +56,7 @@ internal sealed class MakeItPanel : InlineEditorJob
     {
         if (Run is not { } run) return;
         if (run.Running) { Editor.StopMakeIt(); return; }
-        if (run.Phase == MakeItPhase.Failed) { Editor.MakeItPostable(run.ClipId); return; }
+        if (run.Phase == MakeItPhase.Failed) { Editor.RetryMakeItPostable(run); return; }
         _ = Editor.MakeItExportAsync(run);
     }
 

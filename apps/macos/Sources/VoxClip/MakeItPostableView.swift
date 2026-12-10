@@ -144,7 +144,7 @@ import VoxClipCore
                     Button("Stop") { model.stopMakeIt() }.disabled(run.cancelled)
                         .columnLayoutEvidence("makeIt.stop", text: "Stop")
                 } else if case .failed = run.phase {
-                    Button("Try Again") { model.makeIt.forget(run.clipID); model.makeItPostable(run.clipID) }
+                    Button("Try Again") { model.retryMakeItPostable(run) }
                         .buttonStyle(.borderedProminent).disabled(!model.canMakeItPostable(run.clipID))
                         .help(model.makeItRecordingReason(run.clipID) ?? "")
                         .columnLayoutEvidence("makeIt.tryAgain", text: "Try Again")

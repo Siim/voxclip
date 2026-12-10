@@ -691,6 +691,36 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(revised.skillNotices == [text])
     }
 
+    @Test func tryAgainAfterFailedRunKeepsNoticesWhileANewRunClearsThem() async throws {
+        let fixture = try fixture(plan: Self.plan(music: false, rewrite: false))
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let notice = "Using the shipped skill looks because your skill is unavailable."
+        fixture.editor.makeIt.services?.plan = { _, _, _, progress in
+            progress(.skillNotice(.init(name: "looks", text: notice)))
+            throw LLMError.cliFailed("Transient failure")
+        }
+        fixture.editor.makeItPostable("clip-main")
+        let failed = try #require(fixture.editor.makeIt.run(for: "clip-main"))
+        await failed.task?.value
+        if case .failed = failed.phase {} else { Issue.record("Expected first attempt to fail") }
+        #expect(failed.skillNotices == [notice])
+
+        fixture.editor.makeIt.services?.plan = { _, _, _, _ in ClipAutopilotSeries(plans: [Self.plan(music: false, rewrite: false)]) }
+        fixture.editor.retryMakeItPostable(failed)
+        let retried = try #require(fixture.editor.makeIt.run(for: "clip-main"))
+        await retried.task?.value
+        #expect(retried !== failed)
+        #expect(retried.phase == .ready)
+        #expect(retried.skillNotices == [notice])
+
+        fixture.editor.makeItPostable("clip-main")
+        let fresh = try #require(fixture.editor.makeIt.run(for: "clip-main"))
+        await fresh.task?.value
+        #expect(fresh !== retried)
+        #expect(fresh.phase == .ready)
+        #expect(fresh.skillNotices.isEmpty)
+    }
+
     @Test(arguments: [true, false]) func undoThenChangeReusesPaidMusicAndKeepsTheOriginalCap(reuseByID: Bool) async throws {
         let fixture = try fixture(plan: Self.plan(rewrite: false), candidates: [Self.generated("0.001")])
         defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
