@@ -1314,12 +1314,13 @@ member VoxClip.App.Controls.ShellTextFocus :: method internal get_OwnsCompositio
 member VoxClip.App.Controls.ShellTextFocus :: method private FocusChanged(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Controls.ShellTextFocus :: method public Dispose()
 member VoxClip.App.Controls.SkillsSettingsPane :: field private model
+member VoxClip.App.Controls.SkillsSettingsPane :: field private preferenceError
 member VoxClip.App.Controls.SkillsSettingsPane :: field private rows
 member VoxClip.App.Controls.SkillsSettingsPane :: field private search
 member VoxClip.App.Controls.SkillsSettingsPane :: method internal .ctor(VoxClip.App.ViewModels.SkillsSettingsModel)
-member VoxClip.App.Controls.SkillsSettingsPane :: method internal Refresh()
+member VoxClip.App.Controls.SkillsSettingsPane :: method internal Refresh(bool)
 member VoxClip.App.Controls.SkillsSettingsPane :: method private Button(string,System.Action)
-member VoxClip.App.Controls.SkillsSettingsPane :: method private Editor(VoxClip.Core.Domain.Editing.SkillLibrary+Entry)
+member VoxClip.App.Controls.SkillsSettingsPane :: method private Editor(VoxClip.Core.Domain.Editing.SkillLibrary+Entry,bool)
 member VoxClip.App.Controls.SkillsSettingsPane :: method private Error(string)
 member VoxClip.App.Controls.SkillsSettingsPane :: method private Row(VoxClip.Core.Domain.Editing.SkillLibrary+Entry)
 member VoxClip.App.Controls.StoryPartStyle :: field private Colors
@@ -3906,6 +3907,7 @@ member VoxClip.App.SettingsWindow :: method internal ShowCreateVoice(VoxClip.App
 member VoxClip.App.SettingsWindow :: method internal ShowSection(string)
 member VoxClip.App.SettingsWindow :: method internal ShowSkillDraft(string)
 member VoxClip.App.SettingsWindow :: method internal TrackTextField(Microsoft.UI.Xaml.Controls.TextBox,System.Func`1<System.Threading.Tasks.Task`1<bool>>)
+member VoxClip.App.SettingsWindow :: method private .cctor()
 member VoxClip.App.SettingsWindow :: method private AboutAsync()
 member VoxClip.App.SettingsWindow :: method private AddMusicFolderSetting()
 member VoxClip.App.SettingsWindow :: method private AddSetting(Microsoft.UI.Xaml.FrameworkElement)
@@ -4399,7 +4401,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private LiveClipCard(
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadShapeIdeas()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadSkills()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadStepLabels(string)
-member VoxClip.App.ViewModels.AgentChatViewModel :: method private OpenDraftAsync(VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared,bool,System.Threading.CancellationToken)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private OpenDraftAsync(VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared,bool,System.Threading.CancellationToken,VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Parts(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Present(VoxClip.Core.Domain.Editing.AgentTurn,int,int,bool,VoxClip.App.ViewModels.AgentChatTurnRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private PresentOffer(VoxClip.Core.Domain.Editing.AgentOffer)
@@ -4411,6 +4413,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private SessionChange
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShapeReason(VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdeas,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShownRect(VoxClip.Core.Domain.Effects.ClipEffect,double)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SkillDraftRow(VoxClip.Core.Domain.Editing.AgentTurn)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private SkillReasonFor(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SpokenDollars(System.Decimal)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SpokenTime(long)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private StepCount(int)
@@ -10803,18 +10806,27 @@ member VoxClip.App.ViewModels.SidebarRow :: method public set_StripState(VoxClip
 member VoxClip.App.ViewModels.SidebarRow :: method public set_Title(string)
 member VoxClip.App.ViewModels.SidebarRow :: method public set_ToolTip(string)
 member VoxClip.App.ViewModels.SidebarRow :: method public set_WordIndex(int)
+member VoxClip.App.ViewModels.SkillsSettingsModel :: field private drafts
+member VoxClip.App.ViewModels.SkillsSettingsModel :: field private edits
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal CloseEditor()
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal DateLabel(System.Nullable`1<System.DateTime>)
+member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal DiscardCurrentDraft()
+member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal DiscardDraft(System.Guid)
+member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal DiscardEdit(string)
+member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal IsUnsaved(string)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal Load(VoxClip.Core.Services.Settings.SkillEditorStore)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal Open(string)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal OpenDraft(string)
+member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal ReopenDraft(System.Guid)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal Reset()
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal Restore(int)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal RowState(VoxClip.Core.Domain.Editing.SkillLibrary+Entry)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal Save()
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal SetPreference(VoxClip.Core.Domain.Editing.SkillLibrary+Entry,VoxClip.Core.Domain.Editing.SkillLibrary+Preference)
+member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal get_Drafts()
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal get_Entry()
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal get_Error()
+member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal get_HasUnsaved()
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal get_IsEditing()
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal get_Library()
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal get_LibraryChanged()
@@ -10827,6 +10839,8 @@ member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal get_Version
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal set_LibraryChanged(System.Action)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal set_Markdown(string)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal set_Search(string)
+member VoxClip.App.ViewModels.SkillsSettingsModel :: method private ClearEditor()
+member VoxClip.App.ViewModels.SkillsSettingsModel :: method private ParkDraft()
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method private Perform(System.Action)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method private Refresh(VoxClip.Core.Services.Settings.SkillEditorStore)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method private set_Error(string)
@@ -10836,6 +10850,22 @@ member VoxClip.App.ViewModels.SkillsSettingsModel :: method private set_Selected
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method private set_Store(VoxClip.Core.Services.Settings.SkillEditorStore)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method private set_Versions(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Settings.SkillEditorStore+Version>)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method public .ctor()
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method internal get_Title()
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method private .ctor(VoxClip.App.ViewModels.SkillsSettingsModel+Draft)
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method private get_EqualityContract()
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public .ctor(System.Guid,string)
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public Deconstruct(System.Guid&,string&)
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public Equals(VoxClip.App.ViewModels.SkillsSettingsModel+Draft)
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public Equals(object)
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public GetHashCode()
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public ToString()
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public get_Id()
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public get_Markdown()
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public op_Equality(VoxClip.App.ViewModels.SkillsSettingsModel+Draft,VoxClip.App.ViewModels.SkillsSettingsModel+Draft)
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public op_Inequality(VoxClip.App.ViewModels.SkillsSettingsModel+Draft,VoxClip.App.ViewModels.SkillsSettingsModel+Draft)
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public set_Id(System.Guid)
+member VoxClip.App.ViewModels.SkillsSettingsModel+Draft :: method public set_Markdown(string)
 member VoxClip.App.ViewModels.StoryVoiceActions :: method private .ctor(VoxClip.App.ViewModels.StoryVoiceActions)
 member VoxClip.App.ViewModels.StoryVoiceActions :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.StoryVoiceActions :: method private get_EqualityContract()
@@ -13126,6 +13156,7 @@ type VoxClip.App.ViewModels.SidebarCallout
 type VoxClip.App.ViewModels.SidebarKind
 type VoxClip.App.ViewModels.SidebarRow
 type VoxClip.App.ViewModels.SkillsSettingsModel
+type VoxClip.App.ViewModels.SkillsSettingsModel+Draft
 type VoxClip.App.ViewModels.StoryVoiceActions
 type VoxClip.App.ViewModels.StringExtensions
 type VoxClip.App.ViewModels.StuckTakeReason

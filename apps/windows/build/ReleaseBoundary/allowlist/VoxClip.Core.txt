@@ -20361,11 +20361,15 @@ member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public
 member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable,VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable)
 member VoxClip.Core.Services.LLM.AgentSkillDraft :: method public CanDraft(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentSkillDraft :: method public PrepareAsync(VoxClip.Core.Domain.Editing.AgentTurn,string,VoxClip.Core.Services.LLM.ILlmConnector,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: field private sent
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: method internal MarkSent()
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: method public .ctor()
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: method public get_WasSent()
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private connector
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private model
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private request
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method internal .ctor(VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.LlmRequest,System.Nullable`1<System.Decimal>)
-member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public SendAsync(bool,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public SendAsync(bool,System.Threading.CancellationToken,VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch)
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public get_MaximumUsd()
 member VoxClip.Core.Services.LLM.AskClaudeResult :: method private .ctor(VoxClip.Core.Services.LLM.AskClaudeResult)
 member VoxClip.Core.Services.LLM.AskClaudeResult :: method private PrintMembers(System.Text.StringBuilder)
@@ -21472,11 +21476,13 @@ member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_ClaudeBudgetU
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_ExactSingleSend()
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_HarnessConnection()
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_OnThought()
+member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_SkillDraftDispatch()
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_AgentChatKeyApproved(bool)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_ClaudeBudgetUsd(System.Nullable`1<System.Decimal>)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_ExactSingleSend(bool)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_HarnessConnection(VoxClip.Core.Services.Project.HarnessConnection)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_OnThought(System.Func`2<string,System.Threading.Tasks.ValueTask>)
+member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_SkillDraftDispatch(VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch)
 member VoxClip.Core.Services.LLM.LlmRequest :: method private .ctor(VoxClip.Core.Services.LLM.LlmRequest)
 member VoxClip.Core.Services.LLM.LlmRequest :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.LlmRequest :: method private get_EqualityContract()
@@ -22097,8 +22103,10 @@ member VoxClip.Core.Services.Process.ProcessProgress :: method public set_Standa
 member VoxClip.Core.Services.Process.ProcessProgress :: method public set_StandardOutputBytes(long)
 member VoxClip.Core.Services.Process.ProcessRequest :: method internal get_CaptureTimeoutOutput()
 member VoxClip.Core.Services.Process.ProcessRequest :: method internal get_OnOutputLine()
+member VoxClip.Core.Services.Process.ProcessRequest :: method internal get_SkillDraftDispatch()
 member VoxClip.Core.Services.Process.ProcessRequest :: method internal set_CaptureTimeoutOutput(bool)
 member VoxClip.Core.Services.Process.ProcessRequest :: method internal set_OnOutputLine(System.Func`2<System.ReadOnlyMemory`1<byte>,System.Threading.Tasks.ValueTask>)
+member VoxClip.Core.Services.Process.ProcessRequest :: method internal set_SkillDraftDispatch(VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch)
 member VoxClip.Core.Services.Process.ProcessRequest :: method private .ctor(VoxClip.Core.Services.Process.ProcessRequest)
 member VoxClip.Core.Services.Process.ProcessRequest :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.Process.ProcessRequest :: method private get_EqualityContract()
@@ -22938,10 +22946,12 @@ member VoxClip.Core.Services.Settings.SkillEditorStore :: field private Retained
 member VoxClip.Core.Services.Settings.SkillEditorStore :: field public Template
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method internal ReadPreferences(string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private CheckLinks(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private FinalPath(string,int)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Folder(string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Modified(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private RemoveVersion(string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private TryDelete(string)
-member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Update(string,string,System.Action)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Update(string,string,System.Nullable`1<System.DateTime>,System.Action)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private VersionFiles(string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Write(string,string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private get_Root()
@@ -25461,6 +25471,7 @@ type VoxClip.Core.Services.LLM.AgentOffers+Result+OverCap
 type VoxClip.Core.Services.LLM.AgentOffers+Result+PriceChanged
 type VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable
 type VoxClip.Core.Services.LLM.AgentSkillDraft
+type VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch
 type VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared
 type VoxClip.Core.Services.LLM.AskClaudeResult
 type VoxClip.Core.Services.LLM.AskClaudeService
