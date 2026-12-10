@@ -128,6 +128,19 @@ The shared [agent-chat replay](../shared/fixtures/agent-chat/replays/harness-ses
 
 Token values are scripted stand-ins, not live measurements or savings claims. Both Cores launch the shared fake CLI through their native process runner, so session timings include process startup and loopback overhead. The .NET replay needs Python on PATH and verifies teardown of the fake CLI's child process. A live before/after comparison is still owed.
 
+### Opt-in live comparison on Mac
+
+Sign in to the installed `claude` on a Claude plan first. The smoke sends only a synthetic transcript, uses Haiku for both loops, and counts toward the plan. It never runs in CI. From the repository root:
+
+```bash
+data=$(mktemp -d)
+VOXCLIP_LIVE_TESTS=1 VOXCLIP_LIVE_CLAUDE=1 VOXCLIP_NO_KEYCHAIN=1 \
+  VOXCLIP_DATA_DIR="$data" VOXCLIP_SHARED_DIR="$PWD/shared" \
+  swift test --package-path apps/macos --jobs 4 --filter aiLiveClaudeChatBenchmark
+```
+
+Look for `agent-chat-benchmark` lines for `loop=session` and `loop=step`. The test checks that Claude reads the words and leaves a pending proposal in both runs. Remove the temporary data directory when finished.
+
 ## Side by side
 
 | | Agent (Codex/Opus, no app) | VoxClip today |
