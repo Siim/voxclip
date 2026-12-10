@@ -20,7 +20,9 @@ class SkillBoundaryTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
             header = '---\nname: film-opening\ndescription: Begin with the stakes.\ncategory: Clips\n---\n'
             skill.write_text(header + 'Open with a complete thought.', encoding='utf-8')
-            catalog.write_text(json.dumps({'connectors': [{'id': 'ExampleCo', 'models': [{'id': 'sample-model'}]}]}))
+            catalog.write_text(json.dumps({'connectors': [{
+                'id': 'ExampleCo', 'models': [{'id': 'sample-model'}], 'retiredModels': ['former-model'],
+            }]}))
             source.write_text('let folder = "skills"\n', encoding='utf-8')
 
             def check():
@@ -28,10 +30,10 @@ class SkillBoundaryTests(unittest.TestCase):
 
             self.assertEqual(check().returncode, 0)
             source.write_text('let skill = "film-opening"\n', encoding='utf-8')
-            skill.write_text(header + 'Use EXAMPLECO and sample-model.', encoding='utf-8')
+            skill.write_text(header + 'Use EXAMPLECO, sample-model and former-model.', encoding='utf-8')
             result = check()
             self.assertNotEqual(result.returncode, 0)
-            for text in ('composer.swift', 'film-opening', 'exampleco', 'sample-model'):
+            for text in ('composer.swift', 'film-opening', 'exampleco', 'sample-model', 'former-model'):
                 self.assertIn(text, result.stdout.casefold())
 
 

@@ -49,6 +49,7 @@ def catalog_names(root):
                 if isinstance(value := item.get(key), str):
                     yield value.split(' (')[0].casefold()
             yield from values(item.get('models', []))
+            yield from (model.casefold() for model in item.get('retiredModels', []) if isinstance(model, str))
             yield from values(item.get('retiredModels', []))
 
     terms = set()
