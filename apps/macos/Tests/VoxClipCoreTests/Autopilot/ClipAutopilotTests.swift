@@ -223,6 +223,20 @@ import Testing
         #expect(plan.cachedBlock?.contains(vector.expectedChoice) == true)
     }
 
+    @Test func fixedShapesCarryHookAndPayoff() async throws {
+        struct Vector: Decodable { let shapeGuidance: String }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/request.json")
+        let shared = try Self.shared()
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: .load(shared: shared.root, data: nil))
+        var input = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .clip(2...26))
+        for kind in [ClipProposal.NewClip.Kind.stretch, .showreel] {
+            input.selectedKind = kind
+            let plan = try await service.request(input, connector: .claudeCode)
+            #expect(plan.cachedBlock?.contains(vector.shapeGuidance) == true)
+            #expect(!plan.system.contains(vector.shapeGuidance))
+        }
+    }
+
     @Test func tasteLivesInBoundRequests() async throws {
         struct Vector: Decodable {
             let choice: String

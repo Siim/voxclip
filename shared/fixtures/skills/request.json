@@ -3,6 +3,7 @@
   "recipe": "---\nname: my-recipe\ndescription: A different opening.\ncategory: Clips\nruns: Claude mode\n---\nBegin with the quiet reveal, then show what led to it.",
   "expectedChoice": "The creator's skill for this request: my-recipe\nBegin with the quiet reveal, then show what led to it.",
   "existingStretch": [2, 26],
+  "shapeGuidance": "Hook in the first 2 seconds with a claim, number, question or tension, not a greeting or warm-up. Keep one idea that stands alone and end on its payoff, not mid-thought or on a filler.",
   "outlineReply": "{\"throughLines\":[],\"beats\":[]}",
   "momentsReply": "{\"clips\":[]}",
   "moved": {

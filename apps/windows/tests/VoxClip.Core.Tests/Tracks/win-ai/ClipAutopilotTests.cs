@@ -430,6 +430,20 @@ public sealed class ClipAutopilotTests
         Assert.Contains((string)vector["expectedChoice"]!, plan.CachedBlock);
     }
 
+    [Theory]
+    [InlineData("stretch")]
+    [InlineData("showreel")]
+    public void FixedShapesCarryHookAndPayoff(string kind)
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var guidance = (string)vector["shapeGuidance"]!;
+        var service = Service(SkillLibrary.Load(Root, null));
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(2, 26))) { SelectedKind = kind };
+        var plan = service.Request(input, ConnectorId.ClaudeCode);
+        Assert.Contains(guidance, plan.CachedBlock);
+        Assert.DoesNotContain(guidance, plan.System);
+    }
+
     [Fact]
     public async Task TasteLivesInBoundRequests()
     {
