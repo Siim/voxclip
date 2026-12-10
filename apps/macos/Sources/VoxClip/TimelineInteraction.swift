@@ -44,6 +44,7 @@ import VoxClipCore
         let collapseOnClick: Bool
     }
     private var drag: Drag?
+    private var markerPress: (change: String, origin: NSPoint)?
     private var selectionBeforeDrag: DragSelection?
     private var itemCommand: TimelineEdit?
     private var heldSnapKey = false
@@ -67,6 +68,7 @@ import VoxClipCore
 
     func cancel(keepingAudioSelection: Bool = false) {
         drag = nil; context = nil; selection = nil; itemCommand = nil; pointer = nil; heldSnapKey = false
+        markerPress = nil
         selectionBeforeDrag = nil
         audioRangePreview = nil
         if !keepingAudioSelection { audioSelection = nil }
@@ -137,10 +139,6 @@ import VoxClipCore
         clearKeyframeFocus()
         let point = canvas.convert(event.locationInWindow, from: nil)
         guard point.x >= canvas.headerWidth, point.y >= 0, point.y < canvas.bounds.height - 10 else { return }
-        if event.modifierFlags.isDisjoint(with: [.control, .shift, .command, .option]), let change = canvas.agentChange(at: point) {
-            model.agentChat.openTimelineChange(change)
-            return
-        }
         if point.y >= canvas.rulerRow.y, point.y < canvas.rulerRow.maxY,
            event.modifierFlags.contains(.shift), !event.modifierFlags.contains(.control) {
             model.agentChat.insertTimelineTime(time(point).clamped(to: canvas.content.displayRange))
@@ -214,6 +212,15 @@ import VoxClipCore
         } else {
             beginRange(at: point)
         }
+        if event.clickCount == 1, event.modifierFlags.isDisjoint(with: [.control, .shift, .command, .option]),
+           let change = canvas.agentChange(at: point) {
+            switch drag {
+            case .item(let item)?:
+                if case .move = item.gesture { markerPress = (change, point) }
+            case .trim?, .overview?: break
+            default: markerPress = (change, point)
+            }
+        }
         canvas.apply()
     }
     /// A press on the tracks: the selection goes, the playhead moves there, and a drag selects from there.
@@ -229,6 +236,7 @@ import VoxClipCore
     func mouseDragged(_ event: NSEvent) {
         reconcile()
         let point = canvas.convert(event.locationInWindow, from: nil)
+        cancelMarkerDrag(at: point)
         switch drag {
         case .item(let transaction)?:
             pointer = point; pointerFlags = event.modifierFlags
@@ -285,6 +293,14 @@ import VoxClipCore
     }
     func mouseUp(_ event: NSEvent) {
         reconcile()
+        let point = canvas.convert(event.locationInWindow, from: nil)
+        cancelMarkerDrag(at: point)
+        if let press = markerPress, canvas.agentChange(at: point) == press.change {
+            cancel(keepingAudioSelection: true)
+            model.agentChat.openTimelineChange(press.change)
+            canvas.apply()
+            return
+        }
         // Take the final position too, even if AppKit coalesced the last drag event.
         if active { mouseDragged(event) }
         let ended = drag
@@ -319,6 +335,12 @@ import VoxClipCore
             canvas.renderContent(keepingZoom: true)
         } else { canvas.renderContent() }
         canvas.followPlayhead()
+    }
+
+    private func cancelMarkerDrag(at point: NSPoint) {
+        if let press = markerPress, hypot(point.x - press.origin.x, point.y - press.origin.y) >= 3 {
+            markerPress = nil
+        }
     }
 
     private func previewItem(_ transaction: ItemDrag, at point: NSPoint) {

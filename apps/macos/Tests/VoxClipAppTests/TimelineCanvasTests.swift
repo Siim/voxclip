@@ -895,7 +895,7 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(after.start > before.start && model.project.clipEffects == fixture.clipEffects)
     }
 
-    @Test func undoingPendingTitleClearsItsCachedLiveLayout() throws {
+    private func pendingTitle() throws -> (Project, ClipEffect, AgentChange) {
         let original = try ContextDemoProject.upgradeToV4(project())
         var proposed = original
         let title = ClipEffect(id: "pending-title", clipId: original.edits.activeClipId, kind: .title,
@@ -905,6 +905,40 @@ private actor TimelineTestSettings: SettingsStore {
         proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(timeIntervalSince1970: 1_700_000_000), request: .init(text: "Add a title"),
                                                connector: "Claude", model: "test", state: .pending, changes: [change]),
                                          in: proposed, threadId: "thread")
+        return (proposed, title, change)
+    }
+
+    @Test(arguments: ["click", "outside", "move", "handle", "trim"]) func timelineMarkerLeavesTheGestureInCharge(_ gesture: String) throws {
+        let (project, title, change) = try pendingTitle()
+        let model = editor(try app(), project: project)
+        let (canvas, window) = windowed(model)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        model.timelineSnapping = false
+        let fragment = try #require(canvas.itemFragments.first { $0.display.item.id == .effect(title.id) })
+        let atHandle = gesture == "trim" || gesture == "handle"
+        let press = NSPoint(x: atHandle ? fragment.rect.minX + 1 : fragment.rect.midX, y: fragment.rect.midY)
+        #expect(canvas.agentChange(at: press) == change.id)
+        #expect((fragment.edge(at: press) != nil) == atHandle)
+        let release = switch gesture {
+        case "trim", "move": NSPoint(x: press.x + canvas.viewport.ptPerSecond / 4, y: press.y)
+        case "outside": NSPoint(x: fragment.rect.maxX + 8, y: press.y)
+        default: press
+        }
+        canvas.mouseDown(with: try mouse(.leftMouseDown, press, in: canvas))
+        #expect(model.agentChat.openChange == nil)
+        if gesture == "trim" || gesture == "move" {
+            canvas.mouseDragged(with: try mouse(.leftMouseDragged, release, in: canvas))
+        }
+        canvas.mouseUp(with: try mouse(.leftMouseUp, release, in: canvas))
+        #expect(model.agentChat.openChange?.change.id == (gesture == "click" ? change.id : nil))
+        let edited = try #require(model.project.clipEffects.first { $0.id == title.id })
+        let moved = gesture == "move" || gesture == "outside"
+        #expect((edited.start > title.start) == (moved || gesture == "trim"))
+        #expect((edited.end > title.end) == moved)
+    }
+
+    @Test func undoingPendingTitleClearsItsCachedLiveLayout() throws {
+        let (proposed, title, change) = try pendingTitle()
         let model = editor(try app(), project: proposed)
         let (canvas, window) = windowed(model)
         defer { canvas.tearDown(); window.close(); model.close() }
