@@ -41,11 +41,13 @@ internal sealed partial class AgentChatViewModel
     internal event EventHandler<AgentChatAnnouncement>? Announced;
     private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
     internal AgentAim? Aim { get; private set; }
+    internal Action? UndoPictureMark { get; set; }
     internal AgentAim CurrentAim => Aim ?? AgentAim.Clip(project().Edits.ActiveClipId);
     internal IReadOnlyList<AgentContext> Attachments => attachments;
     internal string Placeholder => CurrentAim.Kind switch
     {
         AgentAimKind.Moment => "Ask about this moment…",
+        AgentAimKind.Mark => "Ask about this mark…",
         AgentAimKind.Range => "Ask about this range…",
         AgentAimKind.Words => "Say this more simply…",
         AgentAimKind.Change => "Ask about this change…",
@@ -329,7 +331,7 @@ internal sealed partial class AgentChatViewModel
 
     internal string? AimLabel(AgentAim aim) => aim.Kind switch
     {
-        AgentAimKind.Range => aim.Label(clip: AimClipLabel(aim.ClipId)),
+        AgentAimKind.Range or AgentAimKind.Mark => aim.Label(clip: AimClipLabel(aim.ClipId)),
         AgentAimKind.Words => aim.Label(words: AimedWords(aim)),
         AgentAimKind.Change => aim.Label(change: Turns.FirstOrDefault(row => row.Turn.Id == aim.TurnId)?.Turn.Changes
             .FirstOrDefault(change => change.Id == aim.ChangeId)?.Label),

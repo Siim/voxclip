@@ -54,6 +54,7 @@ public sealed partial class EditorPage
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
         ViewModel.MakeItWorkerActivityChanged += (_, snapshot) => DispatcherQueue.TryEnqueue(() => chat.UpdateWorkerActivity(snapshot));
         ViewModel.OpenAskClaudeInChat = AskInChat;
+        chat.UndoPictureMark = () => { if (markComposer.Undo(chat.Aim) is { } entry) chat.SetAim(entry.Previous); };
         chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
         ChatHost.Content = chatView;
@@ -63,6 +64,7 @@ public sealed partial class EditorPage
         chat.Changed += (_, _) =>
         {
             Timeline.SetChatAim(chat.CurrentAim);
+            UpdateMarkTools(preview?.Position.IsPlaying);
             Timeline.SetWorkingClips(chat.ActiveWorkerClipIds);
             RefreshProposalBar();
         };
@@ -97,14 +99,15 @@ public sealed partial class EditorPage
         ? chatProviders.FirstOrDefault(entry => entry.Id == selected)?.WireId ?? ""
         : App.Services.Get("llm.connector", "");
     private ProviderEntry? ChatProvider => chatProviders.FirstOrDefault(entry => entry.WireId == ChatSelection);
-    private static bool SupportsChat(ProviderEntry provider) => provider.Id is ConnectorId.ClaudeCode or ConnectorId.Codex or ConnectorId.Anthropic or ConnectorId.OpenAI;
+    private static bool SupportsChat(ProviderEntry provider) => provider.Id is ConnectorId.ClaudeCode or ConnectorId.Codex or ConnectorId.Anthropic or ConnectorId.OpenAI or ConnectorId.Ollama or ConnectorId.LmStudio;
     private string ChatModel(ProviderEntry provider) => App.Services.Get("llm.model." + provider.WireId, provider.DefaultModel);
-    private string ChatProviderKey(ProviderEntry provider) => string.Join('\n', provider.WireId, ChatModel(provider), App.Services.Get("llm.cliPath." + provider.WireId, ""));
+    private string ChatProviderKey(ProviderEntry provider) => string.Join('\n', provider.WireId, ChatModel(provider),
+        App.Services.Get("llm.cliPath." + provider.WireId, ""), App.Services.Get("llm.baseUrl." + provider.WireId, ""));
 
     private string? ChatConnectorReason()
     {
         if (ChatProvider is { } provider && !SupportsChat(provider))
-            return $"The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Find Clips still uses {ChatModel(provider)}.";
+            return $"Choose a chat connector in {SettingsSections.ProviderSettingsPath}. Find Clips still uses {ChatModel(provider)}.";
         return chatAvailability is { } availability ? AgentChatViewModel.ConnectorReason(availability, agentChat?.Provider) : null;
     }
 
@@ -226,7 +229,8 @@ public sealed partial class EditorPage
                     var connector = App.Services.Connector(provider.Id);
                     (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
                     current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
-                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers), root);
+                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers)
+                        { MarkedFrame = (aim, _) => Task.FromResult(markComposer.Image(aim)) }, root);
                     agentChatProvider = key;
                 }
             }
@@ -326,6 +330,7 @@ public sealed partial class EditorPage
         PreviewAskClaude.IsEnabled = reason is null;
         ToolTipService.SetToolTip(PreviewAskClaude, reason ?? "Ask Claude about this moment");
         AutomationProperties.SetHelpText(PreviewAskClaude, reason ?? "");
+        UpdateMarkTools(playing);
     }
 
     private void AimAtTimelineSelection()

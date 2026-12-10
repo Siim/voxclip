@@ -22,6 +22,33 @@ namespace VoxClip.Core.Tests;
 public sealed class AgentChatTests
 {
     [Fact]
+    public void PictureMarkPausesMovesResizesAndClearsInComposer()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        Assert.True(FrameMarkComposer.ShowsTool(false, true));
+        Assert.False(FrameMarkComposer.ShowsTool(true, true));
+        Assert.False(FrameMarkComposer.ShowsTool(false, false));
+        var moved = FrameMarkComposer.Nudge(FrameMarkComposer.KeyboardBox, 0.02, 0, resize: false);
+        var resized = FrameMarkComposer.Nudge(moved, 0.02, 0, resize: true);
+        var source = resized.Region()!.Value;
+        Assert.Equal(0.395, source.X, 9);
+        Assert.Equal(0.27, source.Width, 9);
+        var clip = project.Edits.ActiveClipId;
+        var mark = AgentAim.Mark(clip, 12, resized);
+        var previous = new AgentAim(AgentAimKind.Moment, ClipId: clip, Seconds: 12);
+        var composer = new FrameMarkComposer();
+        composer.Remember(new(mark, previous, resized, new("Mark", "image/jpeg", [], 320, 180)));
+        chat.SetAim(mark);
+        Assert.StartsWith("Mark at 0:12 · ", chat.AimLabel(chat.CurrentAim));
+        chat.SetAim(composer.Undo(chat.Aim)!.Previous);
+        Assert.Equal(previous, chat.CurrentAim);
+        chat.SetAim(mark);
+        chat.SetAim(null);
+        Assert.Equal(AgentAimKind.Clip, chat.CurrentAim.Kind);
+    }
+
+    [Fact]
     public void ChangesViewKeepsItsSelectionAndKeepsOnlySafeRows()
     {
         var fixture = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/pending-turn.voxclip"));

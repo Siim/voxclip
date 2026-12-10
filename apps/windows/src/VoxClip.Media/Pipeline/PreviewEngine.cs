@@ -5,8 +5,12 @@ using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Media;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Media.Frames;
 using VoxClip.Media.Audio;
 using VoxClip.Media.Ffmpeg;
 using VoxClip.Media.VoiceLab;
@@ -396,6 +400,26 @@ public sealed class PreviewEngine : IPreviewEngine
     /// <summary>A Picture still of the paused frame (looks spec §7): the source frame under the playhead read exactly, as a seek reads
     /// it, then composed as the export composes it into a new buffer at the output size. The playhead, the prefetch and the presented
     /// frames stay as they are.</summary>
+    /// <summary>Store a mark in source coordinates and prepare its small local attachment from the paused render.</summary>
+    public async Task<(AgentAim Aim, LlmImage Image)?> MarkPictureAsync(string? clipId, double seconds, FrameMark shown, CancellationToken ct)
+    {
+        (AgentAim, LlmImage)? result = null;
+        await Invoke(() =>
+        {
+            if (playing || Position.EditedTime != seconds) return;
+            ClipEffectRect? crop = null;
+            ProjectClipControls? controls = null;
+            var still = Still(new(false, null) { MarkGeometry = (framing, window) => { controls = framing; crop = window; } }, ct);
+            if (crop is not { } validCrop) return;
+            var shape = shown.Unmap(controls, validCrop);
+            if (shape.Region() is null) return;
+            var jpeg = FrameJpeg.Encode(still, 320, FrameJpeg.Quality, shown);
+            if (FrameJpeg.Size(jpeg) is not { } size) return;
+            result = (AgentAim.Mark(clipId, seconds, shape), new($"Marked frame at {AgentAim.Time(seconds)}", "image/jpeg", jpeg, size.Width, size.Height));
+        }, ct).ConfigureAwait(false);
+        return result;
+    }
+
     private PixelBuffer Still(FrameStill request, CancellationToken ct)
     {
         RequireSnapshot();

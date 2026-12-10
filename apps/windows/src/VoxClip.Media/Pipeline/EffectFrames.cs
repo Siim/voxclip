@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using SkiaSharp;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Media.Frames;
@@ -124,8 +125,9 @@ internal sealed class EffectFrames : IDisposable
         using var surface = SKSurface.Create(new SKImageInfo(frame.Width, frame.Height, SKColorType.Bgra8888, SKAlphaType.Premul), (IntPtr)pin.Pointer, frame.Stride)
             ?? throw new InvalidOperationException("Could not wrap the effect frame.");
         var canvas = surface.Canvas;
-        foreach (var effect in active)
+        foreach (var item in active)
         {
+            var effect = item;
             ct.ThrowIfCancellationRequested();
             var opacity = effect.OpacityAt(time);
             if (opacity <= 0) continue;
@@ -141,7 +143,7 @@ internal sealed class EffectFrames : IDisposable
                 var fraction = end > start ? Math.Clamp((outputTime - start) / (end - start), 0, 1) : 1;
                 WithOpacity(canvas, opacity, target => DrawProgress(target, fraction, effect.Position ?? "bottom", frame.Width, frame.Height));
             }
-            else if (OverlayFor(effect, frame.Width, frame.Height) is { } overlay)
+            else if (OverlayFor(Positioned(effect, crop, controls, motionCrop), frame.Width, frame.Height) is { } overlay)
             {
                 using var paint = new SKPaint { Color = SKColors.White.WithAlpha((byte)Math.Round(Math.Clamp(opacity, 0, 1) * 255)) };
                 var (scale, down) = effect.OverlayPoseAt(time);
@@ -155,6 +157,11 @@ internal sealed class EffectFrames : IDisposable
         }
         canvas.Flush();
     }
+
+    private static ClipEffect Positioned(ClipEffect effect, ClipEffectRect? crop, ProjectClipControls? controls, ClipEffectRect? motion) =>
+        effect.Kind is "title" or "lowerThird" && effect.Rect is { } region && crop is { } window &&
+        FrameMark.RenderedRegion(region, controls, window, motion) is { } shown
+            ? effect with { Position = FrameMark.TitlePosition(shown) } : effect;
 
     private bool DrawMotionTemplate(SKCanvas canvas, ClipEffect effect, int width, int height, double time, double opacity,
         ClipEffectRect? crop, ClipEffectRect? face, ClipEffectRect? motionCrop, ClipEffectRect? caption)
