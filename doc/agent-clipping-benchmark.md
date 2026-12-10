@@ -139,7 +139,7 @@ VOXCLIP_LIVE_TESTS=1 VOXCLIP_LIVE_CLAUDE=1 VOXCLIP_NO_KEYCHAIN=1 \
   swift test --package-path apps/macos --jobs 4 --filter aiLiveClaudeChatBenchmark
 ```
 
-Look for `agent-chat-benchmark` lines for `loop=session` and `loop=step`. The test checks that Claude reads the words and leaves a pending proposal in both runs. Remove the temporary data directory when finished.
+Look for `agent-chat-benchmark` lines for `loop=session` and `loop=step`. Both live lines name the connector (`claude-code` or `codex`), even for the step loop. The test checks that the connector reads the words and leaves a pending proposal in both runs. Remove the temporary data directory when finished.
 
 ## Side by side
 
