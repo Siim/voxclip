@@ -115,7 +115,8 @@ public actor HTTPConnector: LLMConnector {
     public func supportsImages() async -> Bool { catalog.supportsImages(for: id) }
 
     public func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
-        if request.feature == .agentChat, !request.agentChatKeyApproved {
+        if request.feature == .agentChat, !request.agentChatKeyApproved,
+           !(request.exactSingleSend && [.ollama, .lmstudio].contains(id)) {
             throw LLMError.unavailable(reason: "Approve the API key before sending an agent chat request.")
         }
         try catalog.validateKeylessAuth(for: id)

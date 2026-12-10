@@ -5,6 +5,7 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 using VoxClip.Tests.Support;
 using Xunit;
 
@@ -13,6 +14,47 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class AgentChatSessionTests
 {
+    [Fact]
+    public async Task PreparesAnUnsavedSkillFromAFinishedTurn()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/save-as-skill.json"))!;
+        string Text(string key) => replay[key]!.GetValue<string>();
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(new RawCompletion(null, Reply(Text("reply")), model, new StopKind.Complete(), null, null)),
+            (request, model, _) =>
+            {
+                Assert.Contains(Text("message"), request.Instruction);
+                Assert.DoesNotContain(Text("message"), request.System);
+                return Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("recipe") }, model, new StopKind.Complete(), null, null));
+            },
+            (_, model, _) => Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("invalid") }, model, new StopKind.Complete(), null, null))
+        });
+        var session = SyntheticSession(connector);
+        await session.SendAsync(new(Text("message"), []), Cancellation);
+        var turn = session.Project.AgentThread!.Turns[^1];
+        var data = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var store = new SkillEditorStore(FixtureLoader.SharedRoot, data);
+        var prepared = await AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, Cancellation);
+        Assert.Null(prepared.MaximumUsd);
+        Assert.Equal(Text("recipe"), await prepared.SendAsync(false, Cancellation));
+        Assert.False(Directory.Exists(data));
+        Assert.Equal("trim-quiet-tail", store.Validate(Text("recipe"), creating: true));
+        await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => prepared.SendAsync(false, Cancellation));
+        Assert.Equal(turn, session.Project.AgentThread.Turns[^1]);
+
+        var billed = new ScriptedConnector(new ScriptedConnector.Reply[] { (request, model, _) =>
+        {
+            Assert.True(request.AgentChatKeyApproved && request.ExactSingleSend);
+            return Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("recipe") }, model, new StopKind.Complete(), null, null));
+        } }, authMethod: "api_key");
+        var quote = await AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, billed, Cancellation);
+        Assert.True(quote.MaximumUsd > 0);
+        await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => quote.SendAsync(false, Cancellation));
+        Assert.Empty(billed.Requests);
+        Assert.Equal(Text("recipe"), await quote.SendAsync(true, Cancellation));
+    }
+
     [Fact]
     public async Task ASkillSentWhileWaitingStartsASavedTurn()
     {

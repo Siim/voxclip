@@ -147,7 +147,7 @@ public actor CLIConnector: LLMConnector {
         let configuration = try configuration()
         let detected = try await detect(configuration, refresh: false)
         let redirects = id == .codex && request.feature != .test
-        let canRedirect = redirects && request.allowsCodexModelRedirect
+        let canRedirect = redirects && request.allowsCodexModelRedirect && !request.exactSingleSend
         let effectiveModel = canRedirect && request.feature != .voiceRewrite ? modelRedirects[model] ?? model : model
         do {
             return try await sendOnce(request, model: effectiveModel, detected: detected, configuration: configuration)
@@ -618,7 +618,7 @@ public actor CLIConnector: LLMConnector {
                          "--tools", "", "--no-session-persistence"]
         if model != "default" { arguments += ["--model", model] }
         // A Voice Lab rewrite is billed for the quoted model only, so it never names a fallback (ai.md §12.8).
-        if request.feature != .voiceRewrite, detected.flags.contains("--fallback-model"),
+        if request.feature != .voiceRewrite, !request.exactSingleSend, detected.flags.contains("--fallback-model"),
            let fallback = configuration["fallbackOrder"]?.cliStrings.first(where: { $0 != model }) {
             arguments += ["--fallback-model", fallback]
         }

@@ -236,7 +236,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 if (images.Count > 0) stdin = ClaudeImageMessage(text, images);
                 args.AddRange(new[] { "--json-schema", request.Schema.ToJsonString(LlmRuntime.CompactJson), "--system-prompt", request.System, "--tools", "", "--no-session-persistence" });
                 if (model != "default") args.AddRange(new[] { "--model", model });
-                if (request.Feature != LlmFeature.VoiceRewrite && catalog.Fallback(id, model) is { } fallback && Supports(detection.Help, "--fallback-model")) args.AddRange(new[] { "--fallback-model", fallback });
+                if (request.Feature != LlmFeature.VoiceRewrite && !request.ExactSingleSend && catalog.Fallback(id, model) is { } fallback && Supports(detection.Help, "--fallback-model")) args.AddRange(new[] { "--fallback-model", fallback });
                 if (Supports(detection.Help, "--effort") && EffortLevel.Resolve(request.Effort, catalog.EffortLevels(id)) is { } claudeEffort) args.AddRange(new[] { "--effort", claudeEffort.Wire() });
                 // Safe mode also disables --mcp-config servers, so a live session relies on empty setting sources and the
                 // strict MCP config instead (ADR-R58).

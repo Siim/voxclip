@@ -141,7 +141,8 @@ public sealed partial class LlmConnector
         if (ct.IsCancellationRequested) throw Error(LlmErrorKind.Cancelled, model, request.Feature);
         EnsureAvailable(model, request.Feature);
         if (cli is not null) return await cli.SendAsync(request, model, ct).ConfigureAwait(false);
-        if (request.Feature == LlmFeature.AgentChat && !request.AgentChatKeyApproved)
+        if (request.Feature == LlmFeature.AgentChat && !request.AgentChatKeyApproved &&
+            !(request.ExactSingleSend && Id is (ConnectorId.Ollama or ConnectorId.LmStudio)))
             throw Error(LlmErrorKind.Unavailable, model, request.Feature, detail: "Approve the API key before sending an agent chat request.");
         if (Id == ConnectorId.AppleFoundation) throw Error(LlmErrorKind.Unavailable, model, request.Feature, detail: "Apple Intelligence is available only on macOS.");
         try
@@ -183,7 +184,7 @@ public sealed partial class LlmConnector
             if (structured) output["format"] = new JsonObject { ["type"] = "json_schema", ["schema"] = schema };
             var body = new JsonObject { ["model"] = model, ["max_tokens"] = maxOut, ["system"] = request.System,
                 ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = content }), ["output_config"] = output };
-            if (request.Feature != LlmFeature.VoiceRewrite && UsesBeta(model)) body["fallbacks"] = "default";
+            if (request.Feature != LlmFeature.VoiceRewrite && !request.ExactSingleSend && UsesBeta(model)) body["fallbacks"] = "default";
             return body;
         }
         if (Id == ConnectorId.OpenAI)
@@ -280,7 +281,7 @@ public sealed partial class LlmConnector
     {
         var feature = canonical?.Feature ?? LlmFeature.Test;
         EnsureAvailable(model, feature);
-        var attempts = catalog.Data["policy"]!["retry"]!["attempts"]!.GetValue<int>();
+        var attempts = canonical?.ExactSingleSend == true ? 1 : catalog.Data["policy"]!["retry"]!["attempts"]!.GetValue<int>();
         for (var attempt = 0; ; attempt++)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);

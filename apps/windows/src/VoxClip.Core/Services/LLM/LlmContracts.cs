@@ -97,6 +97,7 @@ public sealed record LlmRequest(LlmFeature Feature, string System, string? Cache
     string SchemaName, JsonObject Schema, int MaxOutputTokens, Effort? Effort, TimeSpan Timeout, string? Language, string Tag)
 {
     internal bool AgentChatKeyApproved { get; init; }
+    internal bool ExactSingleSend { get; init; }
     internal HarnessConnection? HarnessConnection { get; init; }
     internal Func<string, ValueTask>? OnThought { get; init; }
     /// <summary>Small frames for a connector that takes images (ai.md §19.3). A connector whose catalogue entry has no
