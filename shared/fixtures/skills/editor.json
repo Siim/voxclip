@@ -1,0 +1,12 @@
+{
+  "shipped": "---\nname: sample-recipe\ndescription: A sample recipe\ncategory: Clips\nruns: sample-action\n---\nShipped beats.\n",
+  "own": "---\nname: a-draft\ndescription: An invented recipe\ncategory: Sound\n---\nStart with silence.\n",
+  "preferences": {
+    "sample-recipe": { "enabled": false, "starred": false },
+    "a-draft": { "enabled": true, "starred": true }
+  },
+  "saves": 23,
+  "retained": 20,
+  "fallback": "Using the shipped sample-recipe; yours is off",
+  "invalid": "---\nname: a-draft\ndescription: Invented\ncategory: Unknown\n---\nA beat.\n"
+}

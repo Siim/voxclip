@@ -1,0 +1,7 @@
+# Skill library
+
+[R57](../adr/R57-taste-lives-in-skills.md) defines the recipe format and request snapshot.
+
+- The editor writes `<data dir>/skills/<name>/SKILL.md`. Editing a shipped recipe makes a local override. A new recipe must have a unique name. An invalid header or inheritance chain cannot be saved.
+- Saving archives the previous text in `versions/<n>.md` beside the creator's recipe. Keep the 20 newest archives. Restoring saves the archived text as the new current recipe. Reset archives the override, removes it, and reopens the shipped text. Reset is available even after the first archived version rotates out.
+- `skills/preferences.json` holds preferences by header name, according to `shared/schemas/skill-preferences.schema.json`. Absent preferences mean on and not starred. Turning a skill off removes it from `/` and prevents it from being used by suggestions. Stars sort ahead of the other `/` results. A skill explicitly bound to an action can fall back to the shipped recipe with “Using the shipped [name]; yours is off”. Binding actions is separate from the editor.

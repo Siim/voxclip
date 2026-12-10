@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
+using System.Text.Json;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Services.Settings;
 using VoxClip.Tests.Support;
 using Xunit;
 
@@ -7,6 +9,49 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 
 public sealed class SkillLibraryTests
 {
+    [Fact]
+    public void EditsLibraryWithoutTouchingShippedSkills()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;
+        string Text(string key) => vector[key]!.GetValue<string>();
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var shared = Path.Combine(root.FullName, "shared");
+            var data = Path.Combine(root.FullName, "data");
+            var folder = Directory.CreateDirectory(Path.Combine(shared, "skills", "sample-recipe"));
+            var file = Path.Combine(folder.FullName, "SKILL.md");
+            File.WriteAllText(file, Text("shipped"));
+            var store = new SkillEditorStore(shared, data);
+            Assert.Throws<SkillEditorStore.EditException>(() => store.Save(Text("invalid")));
+            store.Save(Text("own"));
+            var saves = vector["saves"]!.GetValue<int>();
+            var retained = vector["retained"]!.GetValue<int>();
+            for (var revision = 1; revision <= saves; revision++) store.Save(Text("shipped") + $"Beat {revision}.\n");
+            var versions = store.History("sample-recipe");
+            Assert.Equal(Enumerable.Range(saves - retained + 1, retained).Reverse(), versions.Select(version => version.Number));
+            store.Restore("sample-recipe", versions[^1].Number);
+            Assert.Equal(saves + 1, store.History("sample-recipe")[0].Number);
+            Assert.Equal(versions[^1].Markdown, store.Library().Entries.Single(entry => entry.Name == "sample-recipe").Markdown);
+
+            store.SetPreference("sample-recipe", new(true, true));
+            Assert.Equal("sample-recipe", store.Library().Matching("")[0].Name);
+            var preferences = vector["preferences"]!.Deserialize<Dictionary<string, SkillLibrary.Preference>>()!;
+            foreach (var (name, value) in preferences) store.SetPreference(name, value);
+            using var payload = JsonDocument.Parse(File.ReadAllText(Path.Combine(data, "skills", "preferences.json")));
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(payload.RootElement.GetRawText()), vector["preferences"]));
+            var disabled = store.Library();
+            Assert.Equal(new[] { "a-draft" }, disabled.Matching("").Select(entry => entry.Name));
+            Assert.Equal(Text("fallback"), disabled.BoundSkill("sample-action")?.Notice);
+            Assert.Equal("Shipped beats.", disabled.BoundSkill("sample-action")?.Skill.Text);
+            store.Reset("sample-recipe");
+            Assert.Equal(retained, store.History("sample-recipe").Count);
+            Assert.False(store.Library().Entries.Single(entry => entry.Name == "sample-recipe").IsOverride);
+            Assert.Equal(Text("shipped"), File.ReadAllText(file));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Fact]
     public void ResolvesTheEffectiveLibrary()
     {

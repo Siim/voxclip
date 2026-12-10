@@ -1,6 +1,9 @@
 #pragma warning disable CS1591
 using System.Text.RegularExpressions;
 using System.Text.Json.Nodes;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.Core.Domain.Editing;
 
@@ -9,12 +12,29 @@ public sealed record ResolvedSkill(string Name, string Text);
 public sealed partial class SkillLibrary
 {
     public static IReadOnlyList<string> Categories { get; } = Array.AsReadOnly(new[] { "Clips", "Story and pacing", "Sound", "Picture and captions", "Posting" });
-    public sealed record Entry(string Name, string Description, string Category, string? Runs, ResolvedSkill? Resolved, string? Reason);
+    public sealed record Preference(
+        [property: JsonPropertyName("enabled"), JsonRequired] bool Enabled = true,
+        [property: JsonPropertyName("starred"), JsonRequired] bool Starred = false);
+    public sealed record BoundRecipe(ResolvedSkill Skill, string? Notice);
+    public sealed record Entry(string Name, string Description, string Category, string? Runs, ResolvedSkill? Resolved,
+        string? Reason, string Markdown, IReadOnlyList<string> Bases, bool HasShipped, bool IsOverride, Preference Preference)
+    {
+        internal string Folder { get; init; } = Name;
+    }
     private sealed record Source(string Name, string Description, string Category, string? Runs, string[] Bases, string Body, bool Valid);
     private sealed record Resolution(string? Text, string? Reason, HashSet<string>? Cycle = null);
     public IReadOnlyList<Entry> Entries { get; }
 
-    public static SkillLibrary Load(string shared, string data) => new(Read(Path.Combine(shared, "skills")), Read(Path.Combine(data, "skills")));
+    private readonly IReadOnlyDictionary<string, string> shipped;
+
+    public static SkillLibrary Load(string shared, string data)
+    {
+        var root = Path.Combine(data, "skills");
+        Dictionary<string, Preference>? preferences;
+        try { preferences = SkillEditorStore.ReadPreferences(Path.Combine(root, "preferences.json")); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { preferences = null; }
+        return new(Read(Path.Combine(shared, "skills")), Read(root), preferences);
+    }
 
     public static IReadOnlyDictionary<string, string> SuggestionBindings(string shared)
     {
@@ -32,14 +52,23 @@ public sealed partial class SkillLibrary
         return bindings;
     }
 
-    public SkillLibrary(IReadOnlyDictionary<string, string> shipped, IReadOnlyDictionary<string, string> creator)
+    public SkillLibrary(IReadOnlyDictionary<string, string> shipped, IReadOnlyDictionary<string, string> creator,
+        IReadOnlyDictionary<string, Preference>? preferences = null)
     {
+        this.shipped = shipped;
         var sources = new Dictionary<string, Source>(StringComparer.Ordinal);
-        foreach (var (folder, markdown) in shipped.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                     .Concat(creator.OrderBy(pair => pair.Key, StringComparer.Ordinal)))
+        var files = new Dictionary<string, (string Folder, string Markdown)>(StringComparer.Ordinal);
+        var shippedNames = new HashSet<string>(StringComparer.Ordinal);
+        var creatorNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (library, names) in new[] { (shipped, shippedNames), (creator, creatorNames) })
         {
-            var source = Parse(folder, markdown);
-            sources[source.Name] = source;
+            foreach (var (folder, markdown) in library.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                var source = Parse(folder, markdown);
+                sources[source.Name] = source;
+                files[source.Name] = (folder, markdown);
+                names.Add(source.Name);
+            }
         }
 
         var resolved = new Dictionary<string, Resolution>(StringComparer.Ordinal);
@@ -71,14 +100,35 @@ public sealed partial class SkillLibrary
         Entries = sources.Values.OrderBy(source => source.Name, StringComparer.Ordinal).Select(source =>
         {
             var result = Resolve(source.Name, []);
+            var file = files[source.Name];
             return new Entry(source.Name, source.Description, source.Category, source.Runs,
-                result.Text is { } text ? new(source.Name, text) : null, result.Reason);
+                result.Text is { } text ? new(source.Name, text) : null, result.Reason, file.Markdown, source.Bases,
+                shippedNames.Contains(source.Name), creatorNames.Contains(source.Name),
+                preferences?.GetValueOrDefault(source.Name) ?? new()) { Folder = file.Folder };
         }).ToArray();
     }
 
-    public IReadOnlyList<Entry> Matching(string query) => Entries.Where(entry =>
+    public IReadOnlyList<Entry> Matching(string query) => Search(query).Where(entry => entry.Preference.Enabled)
+        .OrderByDescending(entry => entry.Preference.Starred).ToArray();
+
+    public IReadOnlyList<Entry> Search(string query) => Entries.Where(entry =>
         entry.Name.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) ||
         entry.Description.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+
+    public ResolvedSkill? EnabledSkill(string name) => Entries.FirstOrDefault(entry => entry.Name == name && entry.Preference.Enabled)?.Resolved;
+
+    public BoundRecipe? BoundSkill(string action) => Entries.FirstOrDefault(entry => entry.Runs == action) is { } entry
+        ? BoundSkillNamed(entry.Name) : null;
+
+    public BoundRecipe? BoundSkillNamed(string name)
+    {
+        if (Entries.FirstOrDefault(entry => entry.Name == name) is not { } entry) return null;
+        if (entry.Preference.Enabled) return entry.Resolved is { } selected ? new(selected, null) : null;
+        return new SkillLibrary(shipped, new Dictionary<string, string>()).EnabledSkill(name) is { } fallback
+            ? new(fallback, $"Using the shipped {name}; yours is off") : null;
+    }
+
+    public static string? DraftName(string markdown) => Parse("", markdown) is { Valid: true } source ? source.Name : null;
 
     private static Source Parse(string folder, string markdown)
     {
@@ -118,7 +168,7 @@ public sealed partial class SkillLibrary
             valid && named && categorized && description.Length > 0 && body.Length > 0 && bases.All(SkillName().IsMatch));
     }
 
-    private static Dictionary<string, string> Read(string root)
+    internal static Dictionary<string, string> Read(string root)
     {
         var sources = new Dictionary<string, string>(StringComparer.Ordinal);
         try
@@ -140,4 +190,6 @@ public sealed partial class SkillLibrary
 
     [GeneratedRegex("^[a-z0-9]+(?:-[a-z0-9]+)*\\z", RegexOptions.CultureInvariant)]
     private static partial Regex SkillName();
+
+    internal static bool IsSkillName(string name) => SkillName().IsMatch(name);
 }

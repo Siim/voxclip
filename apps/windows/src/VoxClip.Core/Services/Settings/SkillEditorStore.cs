@@ -1,0 +1,178 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using VoxClip.Core.Domain.Editing;
+
+namespace VoxClip.Core.Services.Settings;
+
+#pragma warning disable CS1591
+public sealed class SkillEditorStore(string shared, string data)
+{
+    public sealed record Version(int Number, string Markdown, DateTime? Modified);
+    public sealed class EditException(string message) : IOException(message);
+
+    public const string Template = """
+        ---
+        name: my-skill
+        description: Describe what this skill does
+        category: Clips
+        ---
+        Write the recipe here.
+        """;
+
+    private const int Retained = 20;
+    private string Root => Path.Combine(data, "skills");
+    private string ShippedRoot => Path.Combine(shared, "skills");
+
+    public SkillLibrary Library() => SkillLibrary.Load(shared, data);
+
+    public DateTime? Modified(SkillLibrary.Entry entry) => Modified(Path.Combine(entry.IsOverride ? Root : ShippedRoot, entry.Folder, "SKILL.md"));
+
+    public IReadOnlyList<Version> History(string name) => VersionFiles(name)
+        .Select(item => new Version(item.Number, File.ReadAllText(item.File), Modified(item.File))).ToArray();
+
+    public string Validate(string markdown, string? editing = null, bool creating = false)
+    {
+        var name = SkillLibrary.DraftName(markdown) ?? throw new EditException("This skill has an invalid header.");
+        if (editing is not null && editing != name) throw new EditException("Keep the name of the skill you’re editing.");
+        var shipped = SkillLibrary.Read(ShippedRoot);
+        var creator = SkillLibrary.Read(Root);
+        var existing = new SkillLibrary(shipped, creator).Entries.FirstOrDefault(entry => entry.Name == name);
+        if (existing is not null)
+        {
+            if (creating) throw new EditException("A skill with this name already exists.");
+            if (existing.IsOverride && existing.Folder != name)
+                throw new EditException("The skill folder must match its name before it can be edited.");
+        }
+        creator[name] = markdown;
+        var draft = new SkillLibrary(shipped, creator).Entries.FirstOrDefault(entry => entry.Name == name);
+        if (draft?.Reason is { } reason) throw new EditException(reason);
+        return name;
+    }
+
+    public string Save(string markdown, string? editing = null, bool creating = false)
+    {
+        var name = Validate(markdown, editing, creating);
+        var file = Path.Combine(Folder(name), "SKILL.md");
+        CheckLinks(file);
+        var previous = Library().Entries.FirstOrDefault(entry => entry.Name == name)?.Markdown;
+        Update(name, previous, () => Write(file, markdown));
+        return name;
+    }
+
+    public void Restore(string name, int version)
+    {
+        var archived = History(name).FirstOrDefault(entry => entry.Number == version)
+            ?? throw new EditException("This version is no longer available.");
+        Save(archived.Markdown, name);
+    }
+
+    public void Reset(string name)
+    {
+        if (Library().Entries.FirstOrDefault(entry => entry.Name == name) is not { HasShipped: true, IsOverride: true } entry) return;
+        if (entry.Folder != name) throw new EditException("The skill folder must match its name before it can be edited.");
+        var file = Path.Combine(Folder(name), "SKILL.md");
+        CheckLinks(file);
+        Update(name, entry.Markdown, () => File.Delete(file));
+    }
+
+    public void SetPreference(string name, SkillLibrary.Preference preference)
+    {
+        if (!Library().Entries.Any(entry => entry.Name == name)) throw new EditException("This skill is no longer available.");
+        var file = Path.Combine(Root, "preferences.json");
+        CheckLinks(file);
+        var preferences = ReadPreferences(file);
+        if (preference == new SkillLibrary.Preference()) preferences.Remove(name);
+        else preferences[name] = preference;
+        var sorted = preferences.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToDictionary(pair => pair.Key, pair => pair.Value);
+        Write(file, JsonSerializer.Serialize(sorted, SkillPreferencesJsonContext.Default.DictionaryStringPreference));
+    }
+
+    internal static Dictionary<string, SkillLibrary.Preference> ReadPreferences(string file)
+    {
+        try
+        {
+            if ((File.GetAttributes(file) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new EditException("Invalid skill preferences file.");
+            var preferences = JsonSerializer.Deserialize(File.ReadAllText(file), SkillPreferencesJsonContext.Default.DictionaryStringPreference);
+            if (preferences is null || preferences.Values.Any(value => value is null)) throw new JsonException("Invalid skill preferences file.");
+            return preferences;
+        }
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
+    }
+
+    private static DateTime? Modified(string file) => File.Exists(file) ? File.GetLastWriteTimeUtc(file) : null;
+
+    private string Folder(string name) => SkillLibrary.IsSkillName(name)
+        ? Path.Combine(Root, name) : throw new EditException("This skill has an invalid name.");
+
+    private (int Number, string File)[] VersionFiles(string name)
+    {
+        var directory = Path.Combine(Folder(name), "versions");
+        CheckLinks(directory);
+        if (!Directory.Exists(directory)) return [];
+        var files = new List<(int Number, string File)>();
+        foreach (var file in Directory.EnumerateFiles(directory, "*.md"))
+        {
+            if (int.TryParse(Path.GetFileNameWithoutExtension(file), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+                && number is > 0 and < int.MaxValue && Path.GetFileName(file) == $"{number}.md"
+                && !File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint)) files.Add((number, file));
+        }
+        return files.OrderByDescending(item => item.Number).ToArray();
+    }
+
+    private void CheckLinks(string file)
+    {
+        var compare = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (string.Equals(Path.GetFullPath(Root), Path.GetFullPath(ShippedRoot), compare))
+            throw new EditException("The creator library must not be the shipped skills folder.");
+        var parent = Path.GetFullPath(data);
+        for (var item = Path.GetFullPath(file); ; item = Path.GetDirectoryName(item)!)
+        {
+            try
+            {
+                if (File.GetAttributes(item).HasFlag(FileAttributes.ReparsePoint))
+                    throw new EditException("The skills editor cannot follow symbolic links.");
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+            if (string.Equals(item, parent, compare)) break;
+        }
+    }
+
+    private void Update(string name, string? previous, Action write)
+    {
+        if (previous is null) { write(); return; }
+        var versions = VersionFiles(name);
+        var archived = Path.Combine(Folder(name), "versions", $"{versions.FirstOrDefault().Number + 1}.md");
+        CheckLinks(archived);
+        Write(archived, previous);
+        try { write(); }
+        catch { TryDelete(archived); throw; }
+        foreach (var (_, file) in versions.Skip(Retained - 1)) TryDelete(file);
+    }
+
+    private static void Write(string file, string text)
+    {
+        var directory = Directory.CreateDirectory(Path.GetDirectoryName(file)!).FullName;
+        var temporary = Path.Combine(directory, $".{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(temporary, text);
+            File.Move(temporary, file, overwrite: true);
+        }
+        finally { TryDelete(temporary); }
+    }
+
+    private static void TryDelete(string file)
+    {
+        try { File.Delete(file); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(Dictionary<string, SkillLibrary.Preference>))]
+internal sealed partial class SkillPreferencesJsonContext : JsonSerializerContext;

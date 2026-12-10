@@ -28,3 +28,6 @@ so editing a library file does not change a request that already ran. Prompt
 version 2 sends the snapshot as taste, not as instructions to change the tools.
 Sending a skill while a clarification is open starts a new saved turn instead
 of answering the old question. Any edits from the earlier turn remain reviewable.
+
+Settings edits the creator library, never the shipped files. See the [skill
+library spec](../spec/skills.md) for preferences, history, and fallback rules.
