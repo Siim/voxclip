@@ -6,6 +6,7 @@ using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using Windows.System;
@@ -29,6 +30,7 @@ internal sealed class FindClipsJob
     private readonly TextBox instructions = new() { Header = "Anything specific? (optional)", TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock footnote = Ui.Text("", "HelperText");
     private readonly TextBlock problem = Ui.Text("", "HelperText");
+    private readonly TextBlock skillNotice = Ui.Text("", "HelperText");
     private readonly Button find = new() { Content = "Find clips", HorizontalAlignment = HorizontalAlignment.Right };
     private readonly ProgressRing busy = new() { Width = 16, Height = 16, Visibility = Visibility.Collapsed };
     private ProviderEntry? entry;
@@ -73,7 +75,8 @@ internal sealed class FindClipsJob
         problem.Foreground = Ui.ThemeBrush(problem, "VcStatusWarningBrush");
         problem.Visibility = Visibility.Collapsed;
         find.Click += (_, _) => _ = Start();
-        foreach (var child in new UIElement[] { title, line, instructions, footnote, problem, busy, find, confirmation }) body.Children.Add(child);
+        foreach (var child in new UIElement[] { title, line, instructions, footnote, skillNotice, problem, busy, find, confirmation }) body.Children.Add(child);
+        skillNotice.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>The connector line while a search runs: "{connector} · reading {m:ss} of transcript"; null otherwise.</summary>
@@ -327,6 +330,10 @@ internal sealed class FindClipsJob
         var address = App.Services.Get("llm.baseUrl." + chosen.WireId, "");
         var selectedPreset = storyCount is null && compareVersions ? ClipPreset.BestTakes : ClipPreset.Best;
         var instruction = storyCount is null ? EditorViewModel.NormalizeFindClipsNote(instructions.Text) : null;
+        var discoveryRun = storyCount is not null && !postable ? SkillLibrary.ClaudeMode : SkillLibrary.FindClips;
+        var discoverySkill = discoveryRun == SkillLibrary.ClaudeMode ? model.ClipsAutopilot.ClaudeSkill : null;
+        skillNotice.Text = EditorViewModel.ClipSkillNotice(discoveryRun, discoverySkill) ?? "";
+        skillNotice.Visibility = skillNotice.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         LlmConnector? requestConnector = null;
         CliSignIn? requestSignIn = null;
         bool Current() => !retired && !model.IsLeaving && !model.IsReadOnly && ReferenceEquals(captured, model.Project) &&
@@ -378,7 +385,8 @@ internal sealed class FindClipsJob
                 var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root);
                 try
                 {
-                    var selection = await service.PickMomentsAsync(model.MakeStoryRequest(state.Transcript, instruction), requestConnector!, chosenModel, search.Token);
+                    var selection = await service.PickMomentsAsync(model.MakeStoryRequest(state.Transcript, instruction,
+                        claudeRun: storyCount is not null && !postable), requestConnector!, chosenModel, search.Token);
                     search.Token.ThrowIfCancellationRequested();
                     if (!Current()) return;
                     var moments = selection.Result.Series.Moments;
@@ -400,7 +408,10 @@ internal sealed class FindClipsJob
             }
             var request = new ClipFinderRequest(state.Transcript.Words, state.Corrections, state.CutWordIds, selectedPreset,
                 instruction, state.Transcript.Language, chosen.Id, chosenModel,
-                Recordings: selectedPreset == ClipPreset.BestTakes && state.ProjectClock is { } clock ? RecordingProposalContext.Create(clock) : null);
+                Recordings: selectedPreset == ClipPreset.BestTakes && state.ProjectClock is { } clock ? RecordingProposalContext.Create(clock) : null)
+            {
+                SkillRun = discoveryRun, PreferredSkill = discoverySkill
+            };
             var result = await ConnectorPreflight.FindAsync(App.Services.ClipFinder, request, authorize, search.Token);
             if (!Current()) return;
             if (result is null)

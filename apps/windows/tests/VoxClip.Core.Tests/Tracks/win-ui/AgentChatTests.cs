@@ -201,16 +201,20 @@ public sealed class AgentChatTests
         chat.Refresh();
         var chips = chat.Chips.Where(chip => chip.Id.StartsWith("shape-", StringComparison.Ordinal)).ToArray();
         Assert.Equal(ideas.Select(idea => idea!["id"]!.GetValue<string>()), chips.Select(chip => chip.Id));
-        Assert.Equal(ideas.Select(idea => idea!["label"]!.GetValue<string>()), chips.Select(chip => chip.Label));
+        Assert.Equal("Story · story-clip", Assert.Single(chips, chip => chip.Id == "shape-story").Label);
+        Assert.Equal("Showreel · showreel", Assert.Single(chips, chip => chip.Id == "shape-showreel").Label);
+        Assert.Equal("Single stretch · single-stretch", Assert.Single(chips, chip => chip.Id == "shape-single").Label);
         Assert.All(chips, chip => { Assert.False(chip.Enabled); Assert.Equal(sendReason, chip.Reason); });
 
         sendReason = null;
         chat.Refresh();
         var story = Assert.Single(chat.Chips, chip => chip.Id == "shape-story");
         Assert.True(story.Enabled);
-        string? sent = null;
-        await chat.UseChipAsync(story, (request, _) => { sent = request.Text; return Task.CompletedTask; });
-        Assert.Equal(story.Label, sent);
+        AgentRequest? sent = null;
+        await chat.UseChipAsync(story, (request, _) => { sent = request; return Task.CompletedTask; });
+        Assert.Equal("Make a story from the whole take", sent?.Text);
+        Assert.Equal("story-clip", sent?.Skill?.Name);
+        Assert.Contains("Use a transition only where time or place changes between parts.", sent?.Skill?.Text);
 
         project = project with { Transcript = project.Transcript! with { Words = [] } };
         chat.Refresh();

@@ -155,7 +155,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return WorkspaceJobReason is { } reason ? reason(action) : "This action isn't available here.";
     }
 
-    private sealed record ShapeIdea(string Id, string Label);
+    private sealed record ShapeIdea(string Id, string Label, string? Prompt, string? Runs);
     private sealed record ShapeIdeas(string NoWordsReason, IReadOnlyList<ShapeIdea> Ideas);
     private static readonly Lazy<ShapeIdeas?> ShapeCatalog = new(LoadShapeIdeas);
     private static readonly Lazy<IReadOnlyDictionary<string, string>> SkillBindings = new(() =>
@@ -172,7 +172,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             if (JsonNode.Parse(File.ReadAllText(path)) is not JsonObject catalog ||
                 catalog["noWordsReason"] is not JsonValue reason || catalog["ideas"] is not JsonArray ideas) return null;
             return new(reason.GetValue<string>(), ideas.OfType<JsonObject>().Select(idea =>
-                new ShapeIdea(idea["id"]!.GetValue<string>(), idea["label"]!.GetValue<string>())).ToArray());
+                new ShapeIdea(idea["id"]!.GetValue<string>(), idea["label"]!.GetValue<string>(),
+                    (string?)idea["prompt"], (string?)idea["runs"])).ToArray());
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or VoxClipException) { return null; }
     }
@@ -196,7 +197,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal async Task UseChipAsync(AgentSuggestions.Chip chip, Func<AgentRequest, bool, Task> send)
     {
         if (ChipReason(chip) is not null) return;
-        if (AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is not { } workspace)
+        if (ShapeCatalog.Value?.Ideas.FirstOrDefault(idea => idea.Id == chip.Id)?.Runs is { } runName)
+        {
+            var binding = LoadSkills().Bind(runName);
+            await send(new(chip.Prompt, [], binding?.Skill), false);
+            if (binding?.Notice is { } fallback) { localNotice = new(fallback); Refresh(); }
+        }
+        else if (AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is not { } workspace)
             await send(chip.Request(LoadSkills()), false);
         else if (workspace.IsLocalEdit)
         {
@@ -291,7 +298,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (ShapeCatalog.Value is { } catalog)
         {
             var reason = ShapeReason(catalog, current);
-            chips.AddRange(catalog.Ideas.Select(idea => new AgentSuggestions.Chip(idea.Id, idea.Label, idea.Label, reason is null, reason)));
+            var library = LoadSkills();
+            chips.AddRange(catalog.Ideas.Select(idea =>
+            {
+                var skill = idea.Runs is { } run ? library.Bind(run)?.Skill : null;
+                return new AgentSuggestions.Chip(idea.Id, skill is null ? idea.Label : $"{idea.Label} · {skill.Name}",
+                    idea.Prompt ?? idea.Label, reason is null, reason, skill?.Name);
+            }));
         }
         foreach (var action in AgentSuggestions.WorkspaceActions)
         {

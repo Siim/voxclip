@@ -319,6 +319,23 @@ public sealed class ClaudeModeTests
     }
 
     [Fact]
+    public void SavedClipSkillsReachTheirActionsWithoutAnotherQuestion()
+    {
+        var (editor, claude, _) = Video();
+        claude.Settings = claude.Settings with { ClaudeSkill = "my-discovery", PostSkill = "my-post" };
+        var transcript = Assert.IsType<Transcript>(editor.Project.Transcript);
+        var request = editor.MakeStoryRequest(transcript, claudeRun: true);
+        Assert.Equal(SkillLibrary.ClaudeMode, request.DiscoveryRun);
+        Assert.Equal("my-discovery", request.DiscoverySkill);
+        Assert.Null(editor.MakeStoryRequest(transcript).DiscoverySkill);
+        Assert.Equal("my-post", request.PostSkill);
+        var settings = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI", "SettingsWindow.xaml.cs");
+        var source = File.ReadAllText(settings);
+        Assert.Contains("AddClipSkillChoice(\"Claude mode skill\"", source);
+        Assert.Contains("AddClipSkillChoice(\"Make it postable skill\"", source);
+    }
+
+    [Fact]
     public async Task ThinTranscriptWarnsAndContinuationFindsClipsOnce()
     {
         var (editor, claude, _) = Video(new Claude { Scores = [] });

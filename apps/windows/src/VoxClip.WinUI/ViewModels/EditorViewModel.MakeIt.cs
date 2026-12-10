@@ -380,12 +380,25 @@ public sealed partial class EditorViewModel
         return trimmed[..length];
     }
 
-    internal ClipAutopilotRequest MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript transcript, string? findNote = null) =>
+    internal ClipAutopilotRequest MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript transcript, string? findNote = null, bool claudeRun = false) =>
         new(transcript, EditsForStoryTranscript(transcript), new ClipAutopilotMode.Series(null))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = findNote is null ? MakeItNoteText() : NormalizeFindClipsNote(findNote), Tone = MakeItPlannerTone(),
-            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments
+            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments,
+            DiscoveryRun = claudeRun ? SkillLibrary.ClaudeMode : SkillLibrary.FindClips,
+            DiscoverySkill = claudeRun ? ClipsAutopilot.ClaudeSkill : null, PostSkill = ClipsAutopilot.PostSkill
         };
+
+    internal static string? ClipSkillNotice(string run, string? preferred)
+    {
+        try
+        {
+            var data = TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR"))
+                ? null : DataLocations.Resolve().Root;
+            return SkillLibrary.Load(SharedResources.ResolveRoot(), data).Bind(run, preferred)?.Notice;
+        }
+        catch (VoxClipException) { return null; }
+    }
 
     internal IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> InstallStoryMoments(IReadOnlyList<ClipAutopilotMoment> moments,
         string provider, string model, string digest)
@@ -429,11 +442,12 @@ public sealed partial class EditorViewModel
             MakeItShown?.Invoke(this, EventArgs.Empty);
             MakeItNotify();
             var offerTracks = MakeItStyle.Music || ranked.Any(item => item.Moment.Kind == "showreel");
-            var request = MakeStoryRequest(transcript) with
+            var request = MakeStoryRequest(transcript, claudeRun: clock is not null) with
             {
                 Mode = storyFirst ? new ClipAutopilotMode.Series(null) : new ClipAutopilotMode.Clips(spans),
                 Moments = ranked.Select(item => item.Moment).ToArray()
             };
+            if (ClipSkillNotice(SkillLibrary.MakeItPostable, request.PostSkill) is { } notice) runs[0].Line(notice);
             return PerformSeriesAsync(runs, spans, request, services, clock, project, offerTracks);
         });
         foreach (var run in runs) run.Task = task;
@@ -717,6 +731,7 @@ public sealed partial class EditorViewModel
             run.Line("Reading the clip…");
             MakeItNotify();
             if (MakeItRequest(run.ClipId) is not { } request) { Fail(run, "This clip has no words to plan."); return; }
+            if (ClipSkillNotice(SkillLibrary.MakeItPostable, request.PostSkill) is { } notice) run.Line(notice);
             ClipAutopilotSeries series;
             try { series = await services.Plan(request, Progress([run]), MakeItFrameSource([run.ClipId]), run.Cancellation.Token); }
             catch (Exception exception) when (Cancelled(exception)) { run.Phase = MakeItPhase.Stopped; return; }
@@ -772,7 +787,9 @@ public sealed partial class EditorViewModel
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments,
-            SelectedParts = MakeItParts(clip, transcript.Words), SelectedKind = clip.Kind == StoryClipKind.Showreel ? "showreel" : null
+            SelectedParts = MakeItParts(clip, transcript.Words),
+            SelectedKind = clip.Kind == StoryClipKind.Showreel ? "showreel" : clip.Kind == StoryClipKind.Story ? "story" : null,
+            PostSkill = ClipsAutopilot.PostSkill
         };
     }
 
