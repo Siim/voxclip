@@ -13,6 +13,10 @@ public struct CubeLUT: Sendable {
     private let maximum: SIMD3<Double>
     private let entries: [SIMD3<Double>]
 
+    public var dimension: Int { size }
+    public var domainMinimum: SIMD3<Double> { minimum }
+    public var domainMaximum: SIMD3<Double> { maximum }
+
     public static func parse(_ text: String) throws -> Self {
         let body = text.first == "\u{FEFF}" ? String(text.dropFirst()) : text
         let normalized = body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")

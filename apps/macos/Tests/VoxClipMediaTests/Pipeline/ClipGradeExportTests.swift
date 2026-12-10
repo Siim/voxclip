@@ -19,6 +19,24 @@ private let gradeClipRoot: URL = {
 /// 70% with the reference task's edits, a Fix, a vignette and grain; frames are read where the exporter reads them, before
 /// the encoder.
 @Suite(.serialized, .offlineFixtures) struct ClipGradeExportTests {
+    @Test func importedLookMixesTheLibraryTableTowardIdentity() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("synthetic.cube")
+        try Data("LUT_1D_SIZE 2\n0 0 0\n0 1 1\n".utf8).write(to: source)
+        let library = ImportedLUTLibrary(dataDirectory: directory)
+        let entry = try library.importFile(at: source)
+        try FileManager.default.removeItem(at: source)
+        let recipe = ClipGradeRecipe(look: .original, adjustments: nil, grade: .init(preset: entry.id, amount: 50))
+        let input = CIImage(color: CIColor(red: 0.8, green: 0.5, blue: 0.1))
+        let output = try ClipPicture.grade(input, recipe: recipe, library: library)
+        let samples = Self.floats(output)
+        #expect(abs(samples[0] - 0.4) < 0.012)
+        #expect(abs(samples[1] - 0.5) < 0.012)
+        #expect(abs(samples[2] - 0.1) < 0.012)
+    }
+
     @Test func taggedAppleLogPassesThroughTheCompositorBeforeLooks() throws {
         let shades: [UInt8] = [38, 53, 124, 177]
         var buffer: CVPixelBuffer?

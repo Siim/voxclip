@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-public struct ImportedLUTLibrary: Sendable {
+public struct ImportedLUTLibrary: Sendable, Hashable {
     public struct Entry: Equatable, Sendable {
         public let id: String
         public let label: String
