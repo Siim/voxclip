@@ -128,7 +128,7 @@ import Testing
 
     @Test func promptFileFillsItsLimitsAndKeepsBothStagesInStep() throws {
         let prompt = try ClipAutopilotPrompt(shared: Self.shared())
-        #expect(prompt.promptVersion == 20)
+        #expect(prompt.promptVersion == 21)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(!system.contains("{") && !system.contains("}"))
             #expect(system.contains("Length: 20 to 45 seconds after cuts. Up to 60 s only when the idea cannot land in less"))
@@ -400,7 +400,7 @@ import Testing
                                                                  mode: .clip(0...29)), connector: stub, model: "fixture")
         let plan = try #require(result.plan)
         #expect(plan.rewrites.count == 1 && plan.cuts.count == 2)
-        #expect(result.promptVersion == 20 && result.promptSHA256.count == 64)
+        #expect(result.promptVersion == 21 && result.promptSHA256.count == 64)
         let sent = await stub.requests.filter { $0.schemaName == "clip_autopilot_plan" }
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.effort == .xhigh && $0.feature == .clipAutopilot })
@@ -523,7 +523,7 @@ import Testing
         let version12 = current.components(separatedBy: "\n").filter { line in
             !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":") && !line.hasPrefix("  \"outlineThreshold\":")
                 && !line.hasPrefix("    \"graphics\":") && line != "      \"graphics\","
-        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 20", with: "\"promptVersion\": 12")
+        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 21", with: "\"promptVersion\": 12")
             .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
             .replacingOccurrences(of: storyFirstRules.replacingOccurrences(of: "\n", with: "\\n"), with: "")
             .replacingOccurrences(of: pacingRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")

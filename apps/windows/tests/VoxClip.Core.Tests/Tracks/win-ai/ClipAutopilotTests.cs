@@ -342,7 +342,7 @@ public sealed class ClipAutopilotTests
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(20, prompt.PromptVersion);
+        Assert.Equal(21, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -1205,7 +1205,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((20, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((21, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count(request => request.SchemaName == "clip_autopilot_plan"));
         Assert.All(stub.Requests.Where(request => request.SchemaName == "clip_autopilot_plan"), request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -1292,7 +1292,7 @@ public sealed class ClipAutopilotTests
                 !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)
                 && !line.StartsWith("  \"outlineThreshold\":", StringComparison.Ordinal)
                 && !line.StartsWith("    \"graphics\":", StringComparison.Ordinal) && line != "      \"graphics\","))
-                .Replace("\"promptVersion\": 20", "\"promptVersion\": 12", StringComparison.Ordinal)
+                .Replace("\"promptVersion\": 21", "\"promptVersion\": 12", StringComparison.Ordinal)
                 .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
                 .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
                 .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
