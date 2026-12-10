@@ -123,7 +123,7 @@ struct CLIConnectorTests {
         #expect(session.project.agentThread?.turns.last?.state == .stopped)
     }
 
-    @Test(arguments: ["error", "revision"]) @MainActor func codexRetainsThePendingCut(scenario: String) async throws {
+    @Test(arguments: ["error", "modelUnavailable", "revision"]) @MainActor func codexRetainsThePendingCut(scenario: String) async throws {
         let catalog = try cliTestCatalog()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
         let replay = fixture[ai: "codex"][ai: scenario]
@@ -137,8 +137,10 @@ struct CLIConnectorTests {
         let original = try #require(session.project.agentThread?.turns.last)
         let clip = try #require(session.project.edits.clips.first { $0.title == "Opening cut" })
         #expect(original.isPending)
-        if scenario == "error" {
-            #expect(session.status == .failed("The chat step failed. The project and paid output are intact."))
+        if scenario != "revision" {
+            let expected: AgentChatSession.Status = scenario == "modelUnavailable" ? .modelUnavailable("default")
+                : .failed("The chat step failed. The project and paid output are intact.")
+            #expect(session.status == expected)
             #expect(original.steps.count == replay[ai: "afterCalls"].aiInt)
             #expect(await process.generationCount == 1)
             return

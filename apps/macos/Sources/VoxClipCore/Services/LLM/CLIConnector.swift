@@ -153,7 +153,7 @@ public actor CLIConnector: LLMConnector {
             return try await sendOnce(request, model: effectiveModel, detected: detected, configuration: configuration)
         } catch let LLMError.modelNotFound(missing) where redirects {
             missingModels.insert(missing)
-            guard canRedirect, effectiveModel == model, modelRedirects[model] == nil,
+            guard request.harnessConnection == nil, canRedirect, effectiveModel == model, modelRedirects[model] == nil,
                   let fallback = catalog.fallback(for: id, model: model, excluding: missingModels) else {
                 throw LLMError.modelNotFound(missing)
             }

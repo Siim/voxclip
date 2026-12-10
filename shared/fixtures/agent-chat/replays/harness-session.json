@@ -37,6 +37,7 @@
     "visible": ["Checking the opening. [REDACTED]"],
     "usage": {"input_tokens": 240, "cached_input_tokens": 71, "output_tokens": 38},
     "error": {"message": "Interrupt the opening after proposing it.", "afterCalls": 3},
+    "modelUnavailable": {"message": "Lose the selected model after proposing the opening.", "afterCalls": 3},
     "revision": {"message": "Use the other opening instead.", "startWord": 15, "say": "Changed the opening."}
   },
   "stepUsage": {"input_tokens": 300, "output_tokens": 20, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 10},
