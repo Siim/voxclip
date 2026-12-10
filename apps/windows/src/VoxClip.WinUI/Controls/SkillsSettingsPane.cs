@@ -76,8 +76,13 @@ internal sealed class SkillsSettingsPane : UserControl
     private Grid Row(SkillLibrary.Entry entry)
     {
         var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new(1, GridUnitType.Star) });
-        for (var index = 0; index < 3; index++) row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var toggle = new ToggleSwitch { IsOn = entry.Preference.Enabled, OnContent = "", OffContent = "", MinWidth = 0 };
+        AutomationProperties.SetName(toggle, $"Enable {entry.Name}");
+        row.Children.Add(toggle);
         var info = new StackPanel { Spacing = 2 };
         var title = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
         info.Children.Add(title);
@@ -89,17 +94,14 @@ internal sealed class SkillsSettingsPane : UserControl
             Refresh(focusEditor: model.IsEditing);
         };
         AutomationProperties.SetAutomationId(open, $"Settings.Skills.{entry.Name}");
+        Grid.SetColumn(open, 1);
         row.Children.Add(open);
-        var time = new TextBlock { Text = SkillsSettingsModel.DateLabel(model.Store?.Modified(entry)), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(time, 1);
-        row.Children.Add(time);
         var star = new Button();
         Grid.SetColumn(star, 2);
         row.Children.Add(star);
-        var toggle = new ToggleSwitch { IsOn = entry.Preference.Enabled, OnContent = "", OffContent = "", MinWidth = 0 };
-        AutomationProperties.SetName(toggle, $"Enable {entry.Name}");
-        Grid.SetColumn(toggle, 3);
-        row.Children.Add(toggle);
+        var time = new TextBlock { Text = SkillsSettingsModel.DateLabel(model.Store?.Modified(entry)), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(time, 3);
+        row.Children.Add(time);
         var current = entry;
         var updating = false;
         void UpdatePreference(Control control, SkillLibrary.Preference preference)

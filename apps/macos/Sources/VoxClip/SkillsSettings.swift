@@ -198,6 +198,12 @@ import VoxClipCore
         let availability = entry.preference.enabled ? version : "\(version) · off"
         let state = model.isUnsaved(entry.name) ? "\(availability) · Unsaved" : availability
         return HStack(spacing: 10) {
+            Toggle("Enable \(entry.name)", isOn: Binding(get: { entry.preference.enabled }, set: { enabled in
+                model.setPreference(entry, enabled: enabled, starred: entry.preference.starred)
+            }))
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .labelsHidden()
             Button {
                 if model.selected == entry.name { model.closeEditor() } else { model.open(entry.name) }
             } label: {
@@ -211,7 +217,6 @@ import VoxClipCore
             .buttonStyle(.plain)
             .accessibilityLabel("\(entry.name), \(state), \(entry.description)")
             .accessibilityIdentifier("voxclip.settings.skills.\(entry.name)")
-            Text(model.dateLabel(model.store?.modified(entry))).font(.caption).foregroundStyle(.secondary)
             Button {
                 model.setPreference(entry, enabled: entry.preference.enabled, starred: !entry.preference.starred)
             } label: {
@@ -219,12 +224,7 @@ import VoxClipCore
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(entry.preference.starred ? "Unstar \(entry.name)" : "Star \(entry.name)")
-            Toggle("Enable \(entry.name)", isOn: Binding(get: { entry.preference.enabled }, set: { enabled in
-                model.setPreference(entry, enabled: enabled, starred: entry.preference.starred)
-            }))
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .labelsHidden()
+            Text(model.dateLabel(model.store?.modified(entry))).font(.caption).foregroundStyle(.secondary)
         }
     }
 

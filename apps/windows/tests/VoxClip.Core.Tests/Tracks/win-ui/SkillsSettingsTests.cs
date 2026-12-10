@@ -8,6 +8,30 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 public sealed class SkillsSettingsTests
 {
     [Fact]
+    public void SkillRowsPutTheSwitchFirstAndTimeLast()
+    {
+        var repo = Path.Combine(VoxClip.Tests.Support.FixtureLoader.SharedRoot, "..");
+        var mac = File.ReadAllText(Path.Combine(repo, "apps/macos/Sources/VoxClip/SkillsSettings.swift"));
+        var windows = File.ReadAllText(Path.Combine(repo, "apps/windows/src/VoxClip.WinUI/Controls/SkillsSettingsPane.cs"));
+        AssertOrder(mac, "Toggle(\"Enable", "Text(entry.name)", "\"star.fill\"", "Text(model.dateLabel(model.store?.modified(entry)))");
+        AssertOrder(windows, "row.Children.Add(toggle)", "row.Children.Add(open)", "row.Children.Add(star)", "row.Children.Add(time)");
+        Assert.Contains("Grid.SetColumn(open, 1)", windows);
+        Assert.Contains("Grid.SetColumn(star, 2)", windows);
+        Assert.Contains("Grid.SetColumn(time, 3)", windows);
+
+        static void AssertOrder(string source, params string[] labels)
+        {
+            var previous = -1;
+            foreach (var label in labels)
+            {
+                var index = source.IndexOf(label, StringComparison.Ordinal);
+                Assert.True(index > previous, $"{label} is missing or out of order.");
+                previous = index;
+            }
+        }
+    }
+
+    [Fact]
     public void PreferenceHandlersKeepTheFocusedControlsInTheRow()
     {
         var source = File.ReadAllText(Path.Combine(VoxClip.Tests.Support.FixtureLoader.SharedRoot, "..",
