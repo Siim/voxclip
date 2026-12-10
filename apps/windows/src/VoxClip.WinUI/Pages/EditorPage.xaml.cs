@@ -165,6 +165,7 @@ public sealed partial class EditorPage : Page
             if (args.PropertyName == nameof(EditorViewModel.IsReadOnly)) { UpdateAiTag(); SizeStage(); }
             if (args.PropertyName == nameof(EditorViewModel.Project))
             {
+                if (noteStage is not null) RefreshRecordingNoteRows();
                 if (!demo && recordingMediaInput != ViewModel.Project.Media) RefreshRecordingMedia();
                 if (waveformMedia is not null && waveformMedia != ViewModel.Project.Media) RequestWaveform();
             }
@@ -1274,6 +1275,13 @@ public sealed partial class EditorPage : Page
 
     private void InstallAccelerators()
     {
+        var leaveNotes = new KeyboardAccelerator { Key = VirtualKey.Escape, ScopeOwner = EditorRoot };
+        leaveNotes.Invoked += (_, args) =>
+        {
+            if (ViewModel.NotesMode is null) return;
+            CloseRecordingNotes(); args.Handled = true;
+        };
+        EditorRoot.KeyboardAccelerators.Add(leaveNotes);
         shortcuts[ShortcutPolicy.ChatFocusGesture] = FocusChatFromShortcut;
         shortcuts[ShortcutPolicy.ChatModeGesture] = () => RevealChat(mode: true);
         shortcuts[ShortcutPolicy.ChatToggleGesture] = () => ShowChatColumn(!ChatOn);
@@ -1552,6 +1560,7 @@ public sealed partial class EditorPage : Page
     {
         if (disposed) return;
         disposed = true; autosave?.Cancel();
+        CloseRecordingNotes();
         harnessTimer?.Stop();
         // Work still reading the entry, such as a waveform load, holds its own lease.
         cacheLease?.Dispose();

@@ -60,6 +60,7 @@
                 <controls:ClipBar.SecondaryCommands>
                     <AppBarButton x:Name="FixCutEdgesCommand" Label="Fix cut edges" IsEnabled="False" Click="FixCutEdgesClicked"/>
                     <AppBarButton Label="Show or hide timeline" Click="TimelineClicked" KeyboardAcceleratorTextOverride="Ctrl+J"/>
+                    <AppBarButton Label="Take notes on this recording" Click="NotesClicked"/>
                     <AppBarButton x:Name="MakeClipCommand" Label="Make clip" KeyboardAcceleratorTextOverride="Ctrl+Alt+K" IsEnabled="False" Click="MakeClipClicked"/>
                     <AppBarButton x:Name="RewriteCommand" Label="Rewrite…" KeyboardAcceleratorTextOverride="Ctrl+R" IsEnabled="False" Visibility="Collapsed" Click="RewriteClicked"/>
                     <AppBarButton Label="Cut selection" KeyboardAcceleratorTextOverride="Delete" Click="CutSelectionClicked"/>

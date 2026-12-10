@@ -328,6 +328,7 @@ public sealed partial class EditorPage
                 () => _ = OpenExportTargetAsync(ViewModel.State?.ActiveClipId, startPending: true), ViewModel.ExportBlocked(demo, MediaPath is null || media is null, ViewModel.State?.ActiveClipId)),
             Command("view.cuts", ShowCuts.IsChecked == true ? "Hide cuts" : "Show cuts", "Ctrl+Alt+C", () => ViewModel.HasTranscript, ToggleShellCuts),
             Command("view.timeline", TimelineShown ? "Hide timeline" : "Show timeline", "Ctrl+J", () => true, ToggleShellTimeline),
+            Command("view.notes", "Take notes on this recording", "", () => !demo && ViewModel.NotesEntryReason is null, () => OpenRecordingNotes(), ViewModel.NotesEntryReason),
             Command("view.viewer", Viewer.IsChecked == true ? "Hide viewer" : "Show viewer", "Ctrl+Shift+I", () => true, () => SetViewerVisible(Viewer.IsChecked != true)),
             Command("view.find", "Find transcript words", "Ctrl+F", () => ViewModel.HasTranscript, () => FindClicked(this, new())),
             // Picture (looks spec §3.9): the tab, and Compare as a toggle (the backslash key holds it).

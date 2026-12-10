@@ -1,0 +1,37 @@
+#if WIN_UI_TESTS
+using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinUi;
+
+public sealed class RecordingNotesModeTests
+{
+    [Fact]
+    public void NotesModeKeepsAndEditsSourceLocalNotes()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var editor = new EditorViewModel(project);
+        var recording = project.Media.AdditionalSources![0];
+        Assert.True(editor.OpenNotesMode(recording.ContentKey));
+        Assert.Equal("Spoken notes need an on-device engine", EditorViewModel.SpokenNoteReason("elevenlabs"));
+        editor.NotesMode!.Seek(0.75);
+        var note = Assert.IsType<RecordingNote>(editor.SaveRecordingNote("The lantern payoff."));
+        Assert.Equal((recording.ContentKey, 0.75), (note.RecordingKey, note.Seconds));
+        Assert.True(editor.UpdateRecordingNote(note.Id, "Use the lantern payoff."));
+        Assert.Equal("Use the lantern payoff.", Assert.Single(editor.CurrentRecordingNotes).Text);
+        Assert.True(editor.RemoveRecordingNote(note.Id));
+        Assert.Empty(editor.CurrentRecordingNotes);
+        editor.Undo();
+        Assert.Equal(note.Id, Assert.Single(editor.CurrentRecordingNotes).Id);
+        Assert.Contains("Use the lantern payoff.", editor.MakeStoryRequest(project.Transcript!).RecordingNotesBlock);
+        Assert.Equal("At 0:00 in DJI_0010.MOV: Use the lantern payoff.", editor.EditRecordingNoteNow(note.Id));
+        Assert.Null(editor.NotesMode);
+        Assert.Empty(editor.Project.Notes!);
+        Assert.True(editor.OpenNotesMode(recording.ContentKey));
+        editor.CloseNotesMode();
+        Assert.Null(editor.NotesMode);
+    }
+}
+#endif
