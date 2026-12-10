@@ -81,6 +81,8 @@ Agent chat (including Claude mode), Make it postable, and Find clips carry saved
 
 Each request includes at most 500 characters of text per note and 4,000 characters in the whole notes block. The notes closest to the requested time range or transcript window come first; ties keep project order. If notes do not fit, the block ends with `and N more notes`.
 
+Find Clips counts each window's rendered notes before sending. If ranking produces a larger block than the plan allowed for, it repacks the transcript with the larger reserve.
+
 Each note includes its `recordingKey` and `offsetSeconds` on the take clock. Add that offset to a source-local time to find the corresponding point in the combined transcript. An unattached recording has a null offset.
 
 Listen Through carries the same bounded notes section as data when it checks a proposed clip in Find Clips or Make it postable.

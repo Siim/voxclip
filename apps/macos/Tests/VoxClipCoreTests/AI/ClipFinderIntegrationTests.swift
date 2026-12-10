@@ -214,6 +214,36 @@ func replayRecordingNotes() throws -> RecordingNotes.RequestContext {
     #expect(sent.cachedBlock?.contains("<recording_notes>") == false)
 }
 
+@Test func aiFinderFitsRankedNotesIntoEachWindow() async throws {
+    let fixture = try FixtureLoader.decode(JSONValue.self, at: "fixtures/projects/recording-notes.json")[ai: "windowBudget"]
+    let context = try #require(fixture[ai: "context"].aiInt)
+    let wordCount = try #require(fixture[ai: "wordCount"].aiInt)
+    let lateSeconds = try #require(fixture[ai: "lateSeconds"].aiDouble)
+    let notesPerGroup = try #require(fixture[ai: "notesPerGroup"].aiInt)
+    let textLength = try #require(fixture[ai: "textLength"].aiInt)
+    let early = try #require(fixture[ai: "earlyCharacter"].aiString)
+    let late = try #require(fixture[ai: "lateCharacter"].aiString)
+    var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+    let key = project.media.source.contentKey
+    project.notes = [(0.0, early), (lateSeconds, late)].flatMap { seconds, character in
+        (0..<notesPerGroup).map { index in
+            RecordingNote(id: "\(character)\(index)", recordingKey: key, seconds: seconds,
+                          text: String(repeating: character, count: textLength), spoken: false, createdAt: project.createdAt)
+        }
+    }
+    var request = try aiIntegrationRequest(count: wordCount)
+    request.recordingNotes = .init(project)
+    let (finder, builder) = try aiIntegrationSetup()
+    let connector = AIIntegrationConnector(id: .ollama, context: context)
+    let sent = try await finder.prepare(request, connector: connector, model: "fixture")
+    #expect(sent.contains { $0.cachedBlock?.contains(late) == true })
+    for window in sent {
+        let cost = builder.tokenPolicy.estimate(window.system) + builder.tokenPolicy.estimate(aiUserContent(window))
+            + builder.tokenPolicy.estimate(try window.schema.aiCompact()) + window.maxOutputTokens
+        #expect(cost <= context)
+    }
+}
+
 @Test("Custom Finder keeps the requested playback order and drops an invented quote")
 func aiFinderStory() async throws {
     let (finder, _) = try aiIntegrationSetup()

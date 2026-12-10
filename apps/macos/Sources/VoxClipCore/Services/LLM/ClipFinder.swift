@@ -88,7 +88,7 @@ extension ClipFinder {
             let words = builder.clipWords(request.transcript, corrections: request.corrections)
             let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
             let windows = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: contextTokens,
-                maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, notesBlock: request.notesBlock())
+                maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, recordingNotes: request.recordingNotes)
             return RepairPlanning(builder: builder, words: words, lines: try formatTranscript(words).lines, windows: windows)
         }
         for (position, entry) in entries.enumerated() {
@@ -113,7 +113,7 @@ extension ClipFinder {
         let context = try await catalog.resolvedContextTokens(connector: connector, model: model)
         let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
         try Task.checkCancellation()
-        let estimated = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context, maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, notesBlock: request.notesBlock())
+        let estimated = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context, maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, recordingNotes: request.recordingNotes)
         let windows = try await confirmWindows(estimated, words: words, builder: builder, request: request, connector: connector, context: context, cap: cap)
         return windows.enumerated().map { index, window in
             builder.request(words: words, window: window, preset: request.preset, instruction: request.instruction, windowIndex: index, windowCount: windows.count, timeout: catalog.timeout(for: connector.id, feature: .clipFinder), language: request.transcript.language, recordings: request.recordings, notesBlock: request.notesBlock(for: window))
@@ -136,7 +136,7 @@ extension ClipFinder {
         let context = try await catalog.resolvedContextTokens(connector: connector, model: model)
         let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
         try Task.checkCancellation()
-        let estimated = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context, maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, notesBlock: request.notesBlock())
+        let estimated = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context, maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, recordingNotes: request.recordingNotes)
         var windows = try await confirmWindows(estimated, words: words, builder: builder, request: request, connector: connector, context: context, cap: cap)
         var candidates: [ClipCandidate] = []
         var lastTopicEnd: Int?
@@ -157,7 +157,7 @@ extension ClipFinder {
                 let end = window.lines.last!.lastIndex
                 shrunk.insert(start)
                 let smallerContext = context - Int(ceil(Double(window.tokenBudget) / builder.tokenPolicy.safetyFactor * 0.2))
-                let smaller = try builder.windows(words: Array(words[start...end]), preset: request.preset, instruction: request.instruction, contextTokens: smallerContext, maxOutputTokensCap: cap, notesBlock: request.notesBlock())
+                let smaller = try builder.windows(words: Array(words[start...end]), preset: request.preset, instruction: request.instruction, contextTokens: smallerContext, maxOutputTokensCap: cap, recordingNotes: request.recordingNotes)
                 guard smaller.count > 1 else { throw LLMError.contextTooLong }
                 for item in smaller { if let first = item.lines.first { shrunk.insert(first.firstIndex) } }
                 windows.replaceSubrange(index...index, with: smaller)

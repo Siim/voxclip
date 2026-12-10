@@ -29,6 +29,35 @@ public sealed class PipelineTests
     }
 
     [Fact]
+    public async Task FindClipsFitsRankedNotesIntoEachWindow()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!["windowBudget"]!;
+        var context = fixture["context"]!.GetValue<int>();
+        var wordCount = fixture["wordCount"]!.GetValue<int>();
+        var lateSeconds = fixture["lateSeconds"]!.GetValue<double>();
+        var early = fixture["earlyCharacter"]!.GetValue<string>();
+        var late = fixture["lateCharacter"]!.GetValue<string>();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var notes = new[] { (0.0, early), (lateSeconds, late) }.SelectMany(group =>
+            Enumerable.Range(0, fixture["notesPerGroup"]!.GetValue<int>()).Select(index => new RecordingNote(
+                $"{group.Item2}{index}", project.Media.Source.ContentKey, group.Item1,
+                string.Concat(Enumerable.Repeat(group.Item2, fixture["textLength"]!.GetValue<int>())), false, project.CreatedAt))).ToArray();
+        var words = Words(wordCount).Select((word, index) => word with { Text = $"w{index}" + (index % 15 == 14 ? "." : ""),
+            Start = index * .3, End = index * .3 + .25 }).ToArray();
+        var connector = new ScriptedConnector(ConnectorId.Ollama, (_, model, _) =>
+            Task.FromResult(new RawCompletion("""{"clips":[]}""", null, model, new StopKind.Complete(), null, null))) { ContextTokens = context };
+        var catalog = Catalog();
+        var finder = new ClipFinder(catalog, new MemoryKeys(), new Redactor(), _ => connector);
+        var input = Input() with { Words = words, Connector = ConnectorId.Ollama, Model = "fixture",
+            Notes = new(project with { Notes = notes }) };
+        await finder.FindClipsAsync(input, null, TestContext.Current.CancellationToken);
+        Assert.Contains(connector.Requests, request => request.CachedBlock?.Contains(late, StringComparison.Ordinal) == true);
+        Assert.All(connector.Requests, request => Assert.InRange(catalog.Estimate(request.System)
+            + catalog.Estimate(request.CachedBlock + "\n\n" + request.Instruction) + catalog.Estimate(request.Schema.ToJsonString())
+            + request.MaxOutputTokens, 1, context));
+    }
+
+    [Fact]
     public async Task FindClipsKeepsOriginalWhenRepairOverlapsAnotherSuggestion()
     {
         var words = Words(105).Select((word, index) => word with { Text = $"w{index}" + (index % 15 == 14 ? "." : ""),

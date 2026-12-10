@@ -98,7 +98,7 @@ public sealed class ClipFinder : IClipFinder
         var plan = prompts.Plan(lines, ClipPrompts.PresetId(input.Preset), instructions, input.Words[^1].End, context, catalog.Cap(input.Connector, 16000),
             localServer: input.Connector is ConnectorId.Ollama or ConnectorId.LmStudio, model: input.Model,
             takesBlock: input.Preset == ClipPreset.BestTakes ? ClipPrompts.RecordingBlock(input.Recordings, lines) : null,
-            notesBlock: input.NotesBlock());
+            notes: input.Notes);
         var windows = plan.Windows;
         var candidates = new List<RawClip>();
         var dryRequests = new List<LlmRequest>();

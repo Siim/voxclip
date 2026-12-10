@@ -329,9 +329,7 @@ public struct ClipFinderRequest: Codable, Sendable, Equatable {
     public var recordingNotes: RecordingNotes.RequestContext?
 
     public func notesBlock(for window: ClipWindow? = nil) -> String {
-        guard let recordingNotes else { return "" }
-        guard let first = window?.lines.first, let last = window?.lines.last else { return recordingNotes.block() }
-        return recordingNotes.block(near: first.start...max(first.start, last.end))
+        recordingNotes?.block(from: window?.lines.first, through: window?.lines.last) ?? ""
     }
 
     /// Creates an explicit value without I/O or generated identifiers.

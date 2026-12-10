@@ -434,7 +434,7 @@ struct FindClips: AsyncParsableCommand {
                 let words = builder.clipWords(clipRequest.transcript, corrections: clipRequest.corrections)
                 let context = try catalog.resolvedContextTokens(for: id, model: selectedModel)
                 let windows = try builder.windows(words: words, preset: clipRequest.preset, instruction: clipRequest.instruction, contextTokens: context,
-                    localServer: id == .ollama || id == .lmstudio, recordings: clipRequest.recordings, notesBlock: clipRequest.notesBlock())
+                    localServer: id == .ollama || id == .lmstudio, recordings: clipRequest.recordings, recordingNotes: clipRequest.recordingNotes)
                 let requests: [JSONValue] = windows.enumerated().map { index, window in
                     let request = builder.request(words: words, window: window, preset: clipRequest.preset, instruction: clipRequest.instruction,
                         windowIndex: index, windowCount: windows.count, timeout: catalog.timeout(for: id, feature: .clipFinder),
