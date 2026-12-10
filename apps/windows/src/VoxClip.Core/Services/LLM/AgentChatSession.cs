@@ -52,9 +52,9 @@ public sealed partial class AgentChatSession
     private HarnessHttp? activeHarness;
     private CancellationTokenSource? harnessCancellation;
     internal sealed record RequestMetrics(string Loop, long ElapsedMs, int Replies, long? InputTokens, long? OutputTokens,
-        long? CacheReadTokens, long? CacheWriteTokens)
+        long? CacheReadTokens, long? CacheWriteTokens, bool InputIncludesCache)
     {
-        internal long? TotalTokens => InputTokens + OutputTokens + CacheReadTokens + CacheWriteTokens;
+        internal long? TotalTokens => InputTokens + OutputTokens + (InputIncludesCache ? 0 : CacheReadTokens + CacheWriteTokens);
     }
     internal RequestMetrics? LastRequestMetrics { get; private set; }
     private ImmutableArray<AgentChatActivity.FinishedStep> finishedSteps = [];
@@ -85,8 +85,9 @@ public sealed partial class AgentChatSession
     private bool stopping;
     private Run? suspended;
 
-    private sealed class Run(AgentTurn turn)
+    private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range)
     {
+        public AgentAimBounds.Range? Range { get; set; } = range;
         internal AgentTurn Turn = turn;
         internal (ClipProject Project, string ClipId, IReadOnlyList<string> Targets)? Checked;
         internal JsonArray Results { get; } = [];
@@ -230,10 +231,11 @@ public sealed partial class AgentChatSession
                 }
                 if (ct.IsCancellationRequested) break;
                 var request = queue.Dequeue();
+                request = request with { Aim = request.Aim ?? AgentAim.Clip(OpenClipId) };
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
-                await ExecuteAsync(new(turn), ct);
+                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)), ct);
             }
         }
         finally { active = false; }
@@ -241,7 +243,8 @@ public sealed partial class AgentChatSession
 
     private async Task ExecuteAsync(Run run, CancellationToken ct)
     {
-        var harness = connector.Id == ConnectorId.ClaudeCode && connector is LlmConnector;
+        var harness = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex && connector is LlmConnector;
+        var harnessName = connector.Id == ConnectorId.Codex ? "Codex" : "Claude Code";
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var usage = new List<LlmUsage?>();
         LastRequestMetrics = null;
@@ -262,6 +265,7 @@ public sealed partial class AgentChatSession
             {
                 if (stopping || ct.IsCancellationRequested) break;
                 if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
+                Retarget(run);
                 foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
                 steering.Clear();
                 SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
@@ -302,6 +306,7 @@ public sealed partial class AgentChatSession
                     finally { FinishActivityStep(); }
                 }
                 if (stopping || ct.IsCancellationRequested) break;
+                Retarget(run);
                 if (reply.Question is { } question && !run.Asked && Mode != AgentMode.Claude)
                 {
                     run.Asked = true;
@@ -310,7 +315,7 @@ public sealed partial class AgentChatSession
                 }
                 if (!reply.Done)
                 {
-                    if (harness) throw AgentChatPrompt.Invalid("The Claude Code session did not finish its turn.");
+                    if (harness) throw AgentChatPrompt.Invalid($"The {harnessName} session did not finish its turn.");
                     continue;
                 }
                 if (!harness && steering.Count > 0 && index < stepBudget) continue;
@@ -349,11 +354,11 @@ public sealed partial class AgentChatSession
         }
         catch (HarnessToolDiscoveryException) when (!stopping && !ct.IsCancellationRequested)
         {
-            SetStatus(new SessionStatus.Failed("Claude Code couldn't connect to VoxClip's tools. Try again."));
+            SetStatus(new SessionStatus.Failed($"{harnessName} couldn't connect to VoxClip's tools. Try again."));
         }
         catch (Exception error)
         {
-            var outcome = stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error);
+            var outcome = stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error, run.Turn);
             try { Finish(run, outcome, resumable: outcome is not SessionStatus.Stopped); }
             catch (Exception) { SetStatus(new SessionStatus.Failed("Couldn't save the chat turn. The project and paid output are intact.")); }
         }
@@ -366,7 +371,8 @@ public sealed partial class AgentChatSession
             }
             LastRequestMetrics = new(harness ? "session" : "step", stopwatch.ElapsedMilliseconds, usage.Count,
                 Total(item => item.Input), Total(item => item.Output),
-                Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true));
+                Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true),
+                InputIncludesCache: connector.Id == ConnectorId.Codex);
             if (steering.Count > 0) queue = new(steering.Concat(queue));
             steering.Clear();
         }
@@ -390,8 +396,8 @@ public sealed partial class AgentChatSession
         harnessCancellation = cancellation;
         try
         {
-            var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id),
-                JsonSerializer.SerializeToNode(run.Turn.Request with { Skill = null }, Wire.AgentRequest)!, run.Steering);
+            var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id), AimContext(run), run.Steering,
+                ReviewLevel, Mode == AgentMode.Claude);
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
@@ -508,10 +514,14 @@ public sealed partial class AgentChatSession
         }
     }
 
-    private SessionStatus Failure(Exception error) => (error as LlmException)?.Error.Kind switch
+    private SessionStatus Failure(Exception error, AgentTurn turn) => (error as LlmException)?.Error.Kind switch
     {
         LlmErrorKind.ModelNotFound => new SessionStatus.ModelUnavailable(((LlmException)error).Error.Model ?? model),
-        LlmErrorKind.InvalidOutput => new SessionStatus.Failed("Claude's reply couldn't be read. What's done is pending."),
+        LlmErrorKind.InvalidOutput => new SessionStatus.Failed(connector.Id == ConnectorId.Codex
+            ? "Codex's reply couldn't be read. What's done is pending." : "Claude's reply couldn't be read. What's done is pending."),
+        LlmErrorKind.Network or LlmErrorKind.Timeout or LlmErrorKind.CliNetworkUnreachable
+            when turn.WasKept != true && turn.Changes.Any(change => change.State == AgentChangeState.Applied) =>
+                new SessionStatus.Failed($"Couldn't reach {LlmCatalog.WireId(connector.Id)}. Your proposal is waiting for review."),
         LlmErrorKind.Network or LlmErrorKind.Timeout => new SessionStatus.Failed($"Couldn't reach {LlmCatalog.WireId(connector.Id)}. Nothing changed in this step."),
         LlmErrorKind.Cancelled => new SessionStatus.Stopped(),
         _ => new SessionStatus.Failed("The chat step failed. The project and paid output are intact.")
@@ -608,10 +618,24 @@ public sealed partial class AgentChatSession
 
     private static void AppendCheck(Run run, string line) => run.Turn = run.Turn with { Check = new(false, [.. run.Turn.Check?.Lines ?? [], line]) };
 
+    private void Retarget(Run run, bool publish = true)
+    {
+        if (steering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } aim || aim == run.Turn.Request.Aim) return;
+        run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
+        run.Range = AgentAimBounds.ResolveRange(aim, Project);
+        if (publish) Save(run.Turn);
+    }
+
+    private JsonNode AimContext(Run run) =>
+        run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(OpenClipId), Project);
+
+    public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
+
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request, run.Results, run.Steering, run.Feedback);
+        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request,
+            AimContext(run), run.Results, run.Steering, run.Feedback, ReviewLevel, Mode == AgentMode.Claude);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
-            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v2") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
+            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }
 }

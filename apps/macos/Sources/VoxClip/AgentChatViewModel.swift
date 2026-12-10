@@ -2,9 +2,13 @@ import AppKit
 import Foundation
 import Observation
 import VoxClipCore
+import VoxClipMedia
 
 @MainActor @Observable final class AgentChatViewModel {
     static let runningEditReason = "Stop the running turn to change this proposal."
+
+    enum ReviewTab: Hashable { case chat, changes }
+    var reviewTab: ReviewTab = .chat
 
     enum Steps: String, CaseIterable {
         case show = "Show", hideSuccessful = "Hide successful", hide = "Hide"
@@ -39,6 +43,15 @@ import VoxClipCore
     var proposalFocus: ProposalFocus?
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
+    private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
+    var aim: AgentAim? {
+        didSet {
+            if aim != oldValue, notice == Self.missingWordsNotice { notice = nil }
+        }
+    }
+    var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
+    var draftSelection: NSRange?
+    private(set) var timeInsertionRevision = 0
     var draft = "" {
         didSet {
             guard draft != oldValue else { return }
@@ -135,6 +148,13 @@ import VoxClipCore
 
     var providers: [ProviderChoice] { editor.app.providers.filter(Self.supports) }
     var placeholder: String {
+        switch currentAim.kind {
+        case .moment: return "Ask about this moment…"
+        case .range: return "Ask about this range…"
+        case .words: return "Say this more simply…"
+        case .change: return "Ask about this change…"
+        case .clip: break
+        }
         if isRunning { return "Queue a follow-up…" }
         return turns.isEmpty ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…"
     }
@@ -452,8 +472,16 @@ import VoxClipCore
     }
 
     func syncProject() {
+        validateWordAim()
         session?.updateProject(editor.project)
         if effectAdjustment != nil && adjustingEffectCard == nil { endEffectAdjustment() }
+    }
+
+    private func validateWordAim() {
+        guard let aim, aim.kind == .words else { return }
+        if let available = editor.chatWordAim(aim.wordIds ?? []), available.recordingKey == aim.recordingKey { return }
+        self.aim = nil
+        notice = Self.missingWordsNotice
     }
 
     func resetOnReload() {
@@ -470,12 +498,13 @@ import VoxClipCore
               preserveWhitespace: Bool = false) async {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
+        session.reviewLevel = editor.app.agentReviewLevel
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
-        notice = nil
+        if notice != Self.missingWordsNotice { notice = nil }
         sending += 1
         defer { sending -= 1 }
-        let request = AgentTurn.Request(text: text, context: context, skill: skill)
+        let request = AgentTurn.Request(text: text, context: context, aim: currentAim, skill: skill)
         if steer { await session.steer(request) }
         else { await session.send(request) }
     }
@@ -491,6 +520,7 @@ import VoxClipCore
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? "" : draft
         let context = attachments
         draft = ""
+        draftSelection = nil
         chosenSkill = nil
         attachments = []
         selectionAttachments = []
@@ -502,6 +532,29 @@ import VoxClipCore
             attachSelection(selectionContexts(), adding: true)
         }
         focusRevision += 1
+    }
+
+    func insertTimelineTime(_ seconds: Double) {
+        let text = AgentAim.time(seconds)
+        let selection = draftSelection.flatMap { Range($0, in: draft) } ?? draft.endIndex..<draft.endIndex
+        let offset = selection.lowerBound.utf16Offset(in: draft)
+        draft.replaceSubrange(selection, with: text)
+        draftSelection = NSRange(location: offset + text.utf16.count, length: 0)
+        timeInsertionRevision += 1
+    }
+
+    func aimLabel(_ aim: AgentAim) -> String? {
+        switch aim.kind {
+        case .range:
+            return aim.label(clip: aim.clipId.flatMap(editor.clipNumber).map { "Clip \($0)" })
+        case .words:
+            let ids = Set(aim.wordIds ?? [])
+            let text = editor.words.filter { ids.contains($0.id) }.map { editor.project.edits.corrections[$0.id] ?? $0.text }.joined(separator: " ")
+            return aim.label(words: text)
+        case .change:
+            return aim.label(change: turns.first(where: { $0.id == aim.turnId })?.changes.first(where: { $0.id == aim.changeId })?.label)
+        case .clip, .moment: return aim.label()
+        }
     }
 
     private func selectionContexts() -> [AgentTurn.Context] {
@@ -527,21 +580,9 @@ import VoxClipCore
             }
         }
         if let range = editor.askClaudeTimeRange ?? editor.timelineAskClaudeTimeRange {
-            return [timeContext(range, clipId: clipId, clock: clock)]
+            if let rangeAim = editor.chatRangeAim(range, clipID: clipId) { aim = rangeAim }
         }
-        let words = editor.selectedIDs
-        guard let first = words.first, let last = words.last else { return [] }
-        return [.init(kind: .words, clipId: clipId, sourceKey: clock.region(of: first)?.key,
-                      startWordId: first, endWordId: last)]
-    }
-
-    func timeContext(_ range: ClosedRange<Double>, clipId: String?, clock: ProjectClock) -> AgentTurn.Context {
-        let rate = Double(clock.sampleRate)
-        let region = clock.regions.first {
-            range.lowerBound * rate >= Double($0.offsetSamples) && range.upperBound * rate <= Double($0.endSample)
-        }
-        return .init(kind: .timeRange, clipId: clipId, sourceKey: region?.key,
-                     startSeconds: range.lowerBound, endSeconds: range.upperBound)
+        return []
     }
 
     private func partContext(in clipId: String, part: ClipPart, index: Int, clock: ProjectClock) -> AgentTurn.Context {
@@ -660,9 +701,13 @@ import VoxClipCore
         do {
             let connector = editor.app.connector(provider.id)
             let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
+            let projectURL = editor.document.fileURL
             let session = try AgentChatSession(project: editor.project, shared: shared, connector: connector,
                 model: model, effort: provider.decisionEffort ?? .high, defaultMode: mode,
-                estimatedUSD: estimate, projectURL: editor.document.fileURL, agentWorkers: editor.makeIt.agentWorkers)
+                estimatedUSD: estimate, projectURL: projectURL,
+                check: { project, clipID, names in
+                    await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
+                }, agentWorkers: editor.makeIt.agentWorkers)
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")
@@ -724,6 +769,17 @@ import VoxClipCore
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
+    func keepSafeReviewRows() {
+        let count = safeReviewRows.count
+        if change("Keep safe changes", AgentTurns.keepSafe) { editor.announce("You kept \(count) changes.") }
+    }
+
+    func keepReviewRow(_ row: ReviewRow) {
+        if change("Keep chat change", { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
+            editor.announce("You kept \(row.change.label).")
+        }
+    }
+
     func redo(_ id: String, change changeID: String) {
         change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
     }
@@ -880,7 +936,8 @@ import VoxClipCore
     }
 
     func askAgain(for turn: AgentTurn, in shell: WorkspaceShell) {
-        if !turn.request.context.isEmpty { attachSelection(turn.request.context, adding: false) }
+        aim = turn.request.aim
+        validateWordAim()
         shell.focusChat(for: editor, includeSelection: false)
     }
 
@@ -940,12 +997,21 @@ import VoxClipCore
         return project.edits.clips.first { $0.id == id }
     }
 
-    private func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
+    func affectedSpeech(for change: AgentChange) -> [(source: Double, wordID: String?)] {
         let wordIDs = change.changedIDs(at: "/edits/cutWordIds").union(change.changedCorrectionIDs)
         let pauseIDs = change.changedIDs(at: "/edits/cutPauseIds")
-        let wordTimes = wordIDs.compactMap(editor.index).map { editor.words[$0].start }
-        let pauseTimes = editor.pauses.filter { pauseIDs.contains($0.id) }.map(\.start)
-        var candidates = (wordTimes + pauseTimes).map(timeline.mapTime)
+        let wordAnchors: [(Double, String?)] = wordIDs.compactMap(editor.index).sorted().map { index in
+            (editor.words[index].start, editor.words[index].id)
+        }
+        let pauseAnchors: [(Double, String?)] = editor.pauses.filter { pauseIDs.contains($0.id) }.map { pause in
+            let index = pause.afterIndex + 1
+            return (pause.start, editor.words.indices.contains(index) ? editor.words[index].id : nil)
+        }
+        return wordAnchors + pauseAnchors
+    }
+
+    func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
+        var candidates = affectedSpeech(for: change).map { timeline.mapTime($0.source) }
         if let plan = editor.plan {
             let scope = editor.itemEditScope
             let project = editor.project

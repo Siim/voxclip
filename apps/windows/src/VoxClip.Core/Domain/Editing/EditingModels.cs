@@ -28,10 +28,31 @@ public enum StoryClipKind
     [JsonStringEnumMemberName("showreel")] Showreel
 }
 
+/// <summary>Picture transition into a story part. A missing value is a cut.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<JoinTransition>))]
+public enum JoinTransition
+{
+    /// <summary>A plain cut, omitted from saved projects.</summary>
+    [JsonStringEnumMemberName("cut")] Cut,
+    /// <summary>Blend directly into the next part.</summary>
+    [JsonStringEnumMemberName("dissolve")] Dissolve,
+    /// <summary>Fade through black.</summary>
+    [JsonStringEnumMemberName("dipBlack")] DipBlack,
+    /// <summary>Fade through white.</summary>
+    [JsonStringEnumMemberName("dipWhite")] DipWhite,
+    /// <summary>Push the outgoing picture aside.</summary>
+    [JsonStringEnumMemberName("push")] Push,
+    /// <summary>Accelerate the push around the join.</summary>
+    [JsonStringEnumMemberName("whip")] Whip
+}
+
 /// <summary>One inclusive source range in play order, with stable identity and optional face reframe.</summary>
 public sealed record ClipPart(string Id, string StartWordId, string EndWordId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReframeSettings? Reframe = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TakeReason = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TakeReason = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JoinTransition? Transition = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? TransitionSeconds = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? AudioOffsetSeconds = null);
 
 /// <summary>One inclusive range in a persisted AI suggestion.</summary>
 public sealed record ClipWordRange(string StartWordId, string EndWordId,
@@ -169,6 +190,7 @@ public sealed record EditPlan(double SampleRate, long TotalSamples, IReadOnlyLis
 
     /// <summary>Output sample at the start of each nonempty part after the first.</summary>
     [JsonIgnore] public IReadOnlyList<long> PartSeams { get; init; } = [];
+    internal IReadOnlyList<string?> JoinPartIds { get; init; } = [];
     private readonly IReadOnlyList<MediaInterval>? recordingRegions;
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal IReadOnlyList<MediaInterval>? RecordingRegions { get => recordingRegions; init { recordingRegions = value; RebuildDerived(); } }
@@ -250,7 +272,10 @@ public sealed record EditPlan(double SampleRate, long TotalSamples, IReadOnlyLis
         return null;
     }
     /// <summary>Sample-exact gain shared by preview/export; architecture §5.3.</summary>
-    public double JoinGain(long sample)
+    public double JoinGain(long sample) => JoinGain(sample, null);
+
+    /// <summary>Gain after omitting the fades at seams replaced by audio crossfades.</summary>
+    public double JoinGain(long sample, IReadOnlySet<long>? replacingSeams)
     {
         if (sample < 0 || sample >= OutputSamples) return 1;
         var lower = 0;
@@ -266,8 +291,8 @@ public sealed record EditPlan(double SampleRate, long TotalSamples, IReadOnlyLis
         var relative = sample - part.Start;
         var length = part.End - part.Start;
         var gain = 1.0;
-        if (relative < part.FadeIn) gain = gain * relative / part.FadeIn;
-        if (length - 1 - relative < part.FadeOut) gain = gain * (length - 1 - relative) / part.FadeOut;
+        if (relative < part.FadeIn && replacingSeams?.Contains(part.Start) != true) gain = gain * relative / part.FadeIn;
+        if (length - 1 - relative < part.FadeOut && replacingSeams?.Contains(part.End) != true) gain = gain * (length - 1 - relative) / part.FadeOut;
         return (float)gain;
     }
 }

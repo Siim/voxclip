@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Diagnostics;
 using VoxClip.Core.Domain.Editing;
@@ -14,7 +15,7 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class ProcessAndCliTests
 {
     [Fact]
-    public async Task PaidWindowsProcessCannotRunIfItsJobRejectsIt()
+    public async Task PaidWindowsProcessChargesOnlyAfterLaunch()
     {
         if (!OperatingSystem.IsWindows()) return;
         var root = Directory.CreateTempSubdirectory();
@@ -24,14 +25,14 @@ public sealed class ProcessAndCliTests
             var refused = new AgentSkillDraft.Dispatch();
             var request = new ProcessRequest(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
                 ["/d", "/c", "echo started>started.txt"], root.FullName, null, TimeSpan.FromSeconds(10)) { SkillDraftDispatch = refused };
-            var refusal = new IOException("Scripted refusal to attach the job.");
-            var rejected = new ProcessRunner((_, _) => throw refusal);
-            Assert.Same(refusal, await Assert.ThrowsAsync<IOException>(() => rejected.RunAsync(request, null, CancellationToken.None)));
+            var runner = new ProcessRunner();
+            var missing = request with { Executable = Path.Combine(root.FullName, "missing.exe") };
+            await Assert.ThrowsAsync<IOException>(() => runner.RunAsync(missing, null, CancellationToken.None));
             Assert.False(refused.WasSent);
             Assert.False(File.Exists(marker));
 
             var started = new AgentSkillDraft.Dispatch();
-            var result = await new ProcessRunner().RunAsync(request with { SkillDraftDispatch = started }, null, CancellationToken.None);
+            var result = await runner.RunAsync(request with { SkillDraftDispatch = started }, null, CancellationToken.None);
             Assert.Equal(0, result.ExitCode);
             Assert.True(started.WasSent);
             Assert.Equal("started", File.ReadAllText(marker).Trim());
@@ -40,38 +41,68 @@ public sealed class ProcessAndCliTests
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("staleRead")]
-    [InlineData("noConnection")]
-    [InlineData("partial")]
-    [InlineData("stop")]
-    public async Task ClaudeChatReplaysLiveToolsInOneTurn(string name)
+    [InlineData(ConnectorId.ClaudeCode, "")]
+    [InlineData(ConnectorId.ClaudeCode, "staleRead")]
+    [InlineData(ConnectorId.ClaudeCode, "noConnection")]
+    [InlineData(ConnectorId.ClaudeCode, "partial")]
+    [InlineData(ConnectorId.ClaudeCode, "rangeAim")]
+    [InlineData(ConnectorId.ClaudeCode, "review")]
+    [InlineData(ConnectorId.ClaudeCode, "aimReview")]
+    [InlineData(ConnectorId.ClaudeCode, "stop")]
+    [InlineData(ConnectorId.Codex, "")]
+    [InlineData(ConnectorId.Codex, "staleRead")]
+    [InlineData(ConnectorId.Codex, "noConnection")]
+    [InlineData(ConnectorId.Codex, "partial")]
+    [InlineData(ConnectorId.Codex, "stop")]
+    [InlineData(ConnectorId.Codex, "error")]
+    [InlineData(ConnectorId.Codex, "network")]
+    [InlineData(ConnectorId.Codex, "timeout")]
+    [InlineData(ConnectorId.Codex, "modelUnavailable")]
+    [InlineData(ConnectorId.Codex, "revision")]
+    public async Task ChatReplaysLiveToolsInOneTurn(ConnectorId id, string name)
     {
         var ct = TestContext.Current.CancellationToken;
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
-        var scenario = name is "" or "stop" ? fixture : fixture[name]!;
-        var calls = (name == "staleRead" ? scenario : fixture)["calls"]!.AsArray();
+        var codex = fixture["codex"]!;
+        var expectsFailure = name is "noConnection" or "error" or "network" or "timeout" or "modelUnavailable";
+        var scenario = name switch
+        {
+            "rangeAim" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-range-aim.json"))!,
+            "review" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-review.json"))!,
+            "aimReview" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-aim-review.json"))!,
+            "" or "stop" or "revision" => fixture,
+            "error" or "network" or "timeout" or "modelUnavailable" => codex[name]!,
+            _ => fixture[name]!
+        };
+        var calls = (scenario["calls"] ?? fixture["calls"])!.AsArray();
+        var aim = scenario["aim"]?.Deserialize<AgentAim>(JsonSerializerOptions.Web);
+        var initialAim = scenario["initialAim"]?.Deserialize<AgentAim>(JsonSerializerOptions.Web);
+        Func<Task>? steerOnce = null;
+        string? replayError = null;
         var generationCount = 0;
-        using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
+        using var runner = new FixtureProcessRunner(id, Catalog(), new());
         var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
-        var executable = OperatingSystem.IsWindows() ? "python.exe" : "python3";
-        var python = Assert.IsType<string>((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
-            .Where(directory => Path.IsPathFullyQualified(directory.Trim('"')) && !directory.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase))
-            .Select(directory => Path.Combine(directory.Trim('"'), executable)).FirstOrDefault(File.Exists));
-        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", "fake-claude.py");
+        var python = PythonPath();
+        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", id == ConnectorId.Codex ? "fake-codex.py" : "fake-claude.py");
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
-        runner.ClaudeTurn = async (command, cancellation) =>
+        runner.Generate = async (command, cancellation) =>
         {
             generationCount++;
+            if (generationCount == 1 && steerOnce is not null) await steerOnce();
             var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
             var result = await new ProcessRunner().RunAsync(command with
                 { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
-            Assert.True(result.ExitCode == 0, result.StandardError);
+            if (result.ExitCode == scenario["exitCode"]?.GetValue<int>())
+                throw new CliProcessTimeoutException(result.StandardOutput, result.StandardError);
+            if (result.ExitCode != 0 && !expectsFailure) replayError = result.StandardError;
+            else if (result.ExitCode != 0 && result.StandardError.Length > 0) TestContext.Current.TestOutputHelper!.WriteLine(result.StandardError);
             return result;
         };
-        var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
+        var connector = new LlmConnector(id, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+        if (aim is not null) steerOnce = () => session.SteerAsync(new(scenario["message"]!.GetValue<string>(), [], aim), ct);
+        if (scenario["check"] is not null) session.ReviewLevel = AgentReviewLevel.More;
         var thoughts = new HashSet<string>();
         if (name == "partial") session.OnChange = () => thoughts.Add(session.Activity.ThoughtSummary);
         if (name == "staleRead")
@@ -86,7 +117,7 @@ public sealed class ProcessAndCliTests
         }
         async Task Send(string text)
         {
-            await session.SendAsync(new(text, []), ct);
+            await session.SendAsync(new(text, [], initialAim), ct);
             if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval) await session.RespondAsync(approval.Approval, true, ct);
         }
         if (name == "stop")
@@ -97,7 +128,7 @@ public sealed class ProcessAndCliTests
             try
             {
                 await Task.WhenAny(ready.Task, sending).WaitAsync(TimeSpan.FromSeconds(10), ct);
-                Assert.True(File.Exists(childPath), "Claude never launched the fixture child.");
+                Assert.True(File.Exists(childPath), "The fake connector never launched the fixture child.");
                 using var child = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(childPath, ct), System.Globalization.CultureInfo.InvariantCulture));
                 var elapsed = Stopwatch.StartNew();
                 session.Stop();
@@ -115,19 +146,59 @@ public sealed class ProcessAndCliTests
             return;
         }
         await Send(scenario["message"]!.GetValue<string>());
+        Assert.True(replayError is null, replayError);
         if (name == "noConnection")
         {
-            Assert.Equal(new AgentChatSession.SessionStatus.Failed(scenario["error"]!.GetValue<string>()), session.Status);
+            Assert.Equal(new AgentChatSession.SessionStatus.Failed((id == ConnectorId.Codex ? codex[name]! : scenario)["error"]!.GetValue<string>()), session.Status);
             Assert.Equal(project, session.Project);
             return;
         }
-        var turn = session.Project.AgentThread!.Turns.Last();
+        Assert.True(session.Project.AgentThread is not null, $"Status {session.Status}, generations {generationCount}");
+        var turn = aim is null ? session.Project.AgentThread.Turns.Last() : session.Project.AgentThread.Turns.First();
+        if (name is "error" or "network" or "timeout" or "modelUnavailable")
+        {
+            AgentChatSession.SessionStatus expected = name switch
+            {
+                "modelUnavailable" => new AgentChatSession.SessionStatus.ModelUnavailable("default"),
+                "network" or "timeout" => new AgentChatSession.SessionStatus.Failed(codex["interruptedProposalStatus"]!.GetValue<string>()),
+                _ => new AgentChatSession.SessionStatus.Failed("The chat step failed. The project and paid output are intact.")
+            };
+            Assert.Equal(expected, session.Status);
+            Assert.True(turn.IsPending);
+            Assert.Single(session.Project.Edits.Clips, clip => clip.Title == "Opening cut");
+            Assert.Equal(scenario["afterCalls"]!.GetValue<int>(), turn.Steps.Count);
+            Assert.Equal(1, generationCount);
+            return;
+        }
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
         Assert.Equal(calls.Select(call => call!["tool"]!.GetValue<string>()), turn.Steps.Select(step => step.Tool));
         Assert.Equal(calls.Select(call => call!["ok"]!.GetValue<bool>()), turn.Steps.Select(step => step.Ok));
+        if (aim is not null)
+        {
+            Assert.Equal(aim, turn.Request.Aim);
+            Assert.Equal(scenario["refusal"]!.GetValue<string>(), JsonNode.Parse(turn.Steps.Last().Digest)!["refusal"]!.GetValue<string>());
+            Assert.Empty(turn.Changes);
+            Assert.Equal(project.Edits.Clips.Count, session.Project.Edits.Clips.Count);
+            return;
+        }
+        if (name == "aimReview")
+        {
+            Assert.Equal(initialAim, turn.Request.Aim);
+            Assert.Contains(scenario["refusal"]!.GetValue<string>(), turn.Steps[0].Digest);
+            Assert.DoesNotContain("w17", session.Project.Edits.CutWordIds);
+            Assert.Contains("w11", session.Project.Edits.CutWordIds);
+        }
+        if (scenario["check"] is { } check)
+        {
+            var change = Assert.Single(turn.Changes);
+            Assert.Equal((AgentReviewState.NeedsYou, check.GetValue<string>(), scenario["version"]!.GetValue<int>()),
+                (turn.ReviewState(change), change.Check, change.ReviewVersion));
+            return;
+        }
         if (name == "partial")
         {
-            Assert.All(scenario["visible"]!.AsArray(), line => Assert.Contains(line!.GetValue<string>(), thoughts));
+            Assert.All((id == ConnectorId.Codex ? codex : scenario)["visible"]!.AsArray(), line => Assert.Contains(line!.GetValue<string>(), thoughts));
+            Assert.Equal(calls.Select(call => call!["tool"]!.GetValue<string>()), session.Activity.FinishedSteps.Select(step => step.Step.LabelKey));
             return;
         }
         if (name == "staleRead")
@@ -140,6 +211,23 @@ public sealed class ProcessAndCliTests
         Assert.Equal(fixture["result"]!["say"]!.GetValue<string>(), turn.Summary);
         Assert.Equal(1, generationCount);
         Assert.True(turn.IsPending);
+        if (name == "revision")
+        {
+            var revision = codex[name]!;
+            var clip = Assert.Single(session.Project.Edits.Clips, clip => clip.Title == "Opening cut");
+            var workers = new List<AgentChatActivity.Worker>();
+            session.OnChange = () => workers.AddRange(session.Activity.Workers);
+            await Send(revision["message"]!.GetValue<string>());
+            Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+            var thread = session.Project.AgentThread!;
+            Assert.Equal(revision["say"]!.GetValue<string>(), thread.Turns.Last().Summary);
+            Assert.Equal(turn.Id, Assert.Single(thread.Turns, item => item.IsPending).Id);
+            var revised = Assert.Single(session.Project.Edits.Clips, item => item.Id == clip.Id);
+            Assert.Equal(project.Transcript!.Words[revision["startWord"]!.GetValue<int>()].Id, revised.StartWordId);
+            Assert.Contains(workers, worker => worker.State == AgentChatActivity.WorkerState.Applying);
+            Assert.Equal(2, generationCount);
+            return;
+        }
 
         var replies = calls.Select(call => new JsonObject { ["say"] = "Working on the opening.", ["done"] = false,
             ["calls"] = new JsonArray(new JsonObject { ["tool"] = call!["tool"]!.DeepClone(), ["args"] = call["args"]!.DeepClone() }) }).ToList();
@@ -164,15 +252,15 @@ public sealed class ProcessAndCliTests
             var undone = AgentTurns.Undo(chat.Project, AgentTurns.PlanUndo(chat.Project, replay.Id));
             Assert.Equal(project.Edits.Clips.Select(clip => clip.Id), undone.Edits.Clips.Select(clip => clip.Id));
             var metric = Assert.IsType<AgentChatSession.RequestMetrics>(chat.LastRequestMetrics);
-            TestContext.Current.TestOutputHelper!.WriteLine($"agent-chat-benchmark Windows loop={metric.Loop} elapsed_ms={metric.ElapsedMs} replies={metric.Replies} " +
+            TestContext.Current.TestOutputHelper!.WriteLine($"agent-chat-benchmark Windows connector={id} loop={metric.Loop} elapsed_ms={metric.ElapsedMs} replies={metric.Replies} " +
                 $"input_tokens={metric.InputTokens ?? -1} cache_read_tokens={metric.CacheReadTokens ?? -1} cache_write_tokens={metric.CacheWriteTokens ?? -1} " +
                 $"output_tokens={metric.OutputTokens ?? -1} total_tokens={metric.TotalTokens ?? -1}");
         }
         Assert.Equal(240, session.LastRequestMetrics?.InputTokens);
         Assert.Equal((calls.Count + 1) * 300, step.LastRequestMetrics?.InputTokens);
         Assert.Equal(71, session.LastRequestMetrics?.CacheReadTokens);
-        Assert.Equal(13, session.LastRequestMetrics?.CacheWriteTokens);
-        Assert.Equal(362, session.LastRequestMetrics?.TotalTokens);
+        Assert.Equal(id == ConnectorId.Codex ? 0 : 13, session.LastRequestMetrics?.CacheWriteTokens);
+        Assert.Equal(id == ConnectorId.Codex ? 278 : 362, session.LastRequestMetrics?.TotalTokens);
         Assert.Equal(1_900, step.LastRequestMetrics?.TotalTokens);
     }
 
@@ -635,6 +723,118 @@ public sealed class ProcessAndCliTests
             Assert.True(string.IsNullOrWhiteSpace(status.StandardOutput) || status.StandardOutput.TrimStart().StartsWith('Z'), "Grandchild is still running after tree termination.");
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public async Task WindowsStopKillsGrandchildSpawnedAtLaunch()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Windows Job Object verification requires Windows.");
+        var ct = TestContext.Current.CancellationToken;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var spawned = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var command = new ProcessRequest(PythonPath(), ["-c", """
+            import subprocess, sys
+            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print(child.pid, flush=True)
+            child.wait()
+            """], Path.GetTempPath(), null, TimeSpan.FromSeconds(15))
+        {
+            OnOutputLine = line =>
+            {
+                if (int.TryParse(line.Span, out var pid)) spawned.TrySetResult(pid);
+                return ValueTask.CompletedTask;
+            }
+        };
+        var running = new ProcessRunner().RunAsync(command, null, cancellation.Token);
+        System.Diagnostics.Process? grandchild = null;
+        try
+        {
+            grandchild = System.Diagnostics.Process.GetProcessById(await spawned.Task.WaitAsync(TimeSpan.FromSeconds(10), ct));
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+            await grandchild.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            if (grandchild is not null)
+            {
+                try { if (!grandchild.HasExited) grandchild.Kill(); }
+                finally { grandchild.Dispose(); }
+            }
+            try { await running; } catch (OperationCanceledException) { }
+        }
+    }
+
+    [Fact]
+    public async Task WindowsStopDrainsPipesWhileUnrelatedProcessKeepsRunning()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Windows handle inheritance verification requires Windows.");
+        var ct = TestContext.Current.CancellationToken;
+        var python = PythonPath();
+        var preparing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseLaunch = new ManualResetEventSlim();
+        string[] idleScript = ["-I", "-S", "-c", "import time; time.sleep(20)"];
+        var arguments = new GatedArguments(idleScript, () =>
+        {
+            preparing.SetResult();
+            if (!releaseLaunch.Wait(TimeSpan.FromSeconds(10), ct)) throw new TimeoutException("The concurrent launch did not finish setup.");
+        });
+        var request = new ProcessRequest(python, arguments, Path.GetTempPath(), null, TimeSpan.FromSeconds(15));
+        var startInfo = new ProcessStartInfo(python) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        foreach (var argument in idleScript) startInfo.ArgumentList.Add(argument);
+        using var unrelated = new System.Diagnostics.Process { StartInfo = startInfo };
+        var launch = Task.Run(() => ProcessRunner.StartChild(request), ct);
+        var started = false;
+        try
+        {
+            await preparing.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            started = unrelated.Start();
+            Assert.True(started);
+            releaseLaunch.Set();
+            var child = await launch;
+            var stdout = child.Output.ReadAsync(new byte[1], CancellationToken.None).AsTask();
+            var stderr = child.Error.ReadAsync(new byte[1], CancellationToken.None).AsTask();
+            await child.StopAsync();
+            Assert.Equal(new[] { 0, 0 }, await Task.WhenAll(stdout, stderr).WaitAsync(TimeSpan.FromSeconds(1), ct));
+            Assert.False(unrelated.HasExited);
+        }
+        finally
+        {
+            releaseLaunch.Set();
+            try
+            {
+                if (started && !unrelated.HasExited)
+                {
+                    unrelated.Kill(entireProcessTree: true);
+                    await unrelated.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+                }
+            }
+            finally { using var child = await launch; }
+        }
+    }
+
+    private sealed class GatedArguments(string[] arguments, Action onEnumerate) : IReadOnlyList<string>
+    {
+        public int Count => arguments.Length;
+        public string this[int index] => arguments[index];
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            onEnumerate();
+            return ((IEnumerable<string>)arguments).GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static string PythonPath()
+    {
+        var executable = OperatingSystem.IsWindows() ? "python.exe" : "python3";
+        return Assert.IsType<string>((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Where(directory => Path.IsPathFullyQualified(directory.Trim('"')) && !directory.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase))
+            .Select(directory => Path.Combine(directory.Trim('"'), executable)).FirstOrDefault(File.Exists));
     }
 
     [Theory]

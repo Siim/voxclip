@@ -13,20 +13,13 @@ public sealed partial class ProcessRunner
         "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"
     };
 
-    private readonly Action<SafeFileHandle, IntPtr> attachPaidWindowsJob;
-
-    /// <summary>Creates a runner that isolates each Windows child in a process job.</summary>
-    public ProcessRunner() : this(NativeWindows.AttachJob) { }
-
-    internal ProcessRunner(Action<SafeFileHandle, IntPtr> attachPaidWindowsJob) => this.attachPaidWindowsJob = attachPaidWindowsJob;
-
-    private async Task<ProcessResult> RunCoreAsync(ProcessRequest request, IProgress<ProcessProgress>? progress, CancellationToken ct)
+    private static async Task<ProcessResult> RunCoreAsync(ProcessRequest request, IProgress<ProcessProgress>? progress, CancellationToken ct)
     {
         Validate(request, ct);
         var stopwatch = Stopwatch.StartNew();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(request.Timeout);
-        using var child = OperatingSystem.IsMacOS() ? Child.StartMac(request) : Child.StartManaged(request, deadline.Token, attachPaidWindowsJob);
+        using var child = StartChild(request);
         request.SkillDraftDispatch?.MarkSent();
         using var drain = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         long stdoutBytes = 0;
@@ -71,6 +64,9 @@ public sealed partial class ProcessRunner
             throw;
         }
     }
+
+    internal static Child StartChild(ProcessRequest request) => OperatingSystem.IsWindows() ? NativeWindows.Start(request)
+        : OperatingSystem.IsMacOS() ? Child.StartMac(request) : Child.StartManaged(request);
 
     private static void Validate(ProcessRequest request, CancellationToken ct)
     {
@@ -129,14 +125,15 @@ public sealed partial class ProcessRunner
         return (Encoding.UTF8.GetString(saved.GetBuffer(), 0, (int)saved.Length), count > limit);
     }
 
-    private sealed class Child(Stream input, Stream output, Stream error, int pid, System.Diagnostics.Process? managed, SafeFileHandle? job) : IDisposable
+    internal sealed class Child(Stream input, Stream output, Stream error, int pid, System.Diagnostics.Process? managed,
+        SafeFileHandle? windowsProcess = null, SafeFileHandle? job = null) : IDisposable
     {
         private readonly object stopGate = new();
         private Task? stopping;
         internal Stream Input { get; } = input;
         internal Stream Output { get; } = output;
         internal Stream Error { get; } = error;
-        internal static Child StartManaged(ProcessRequest request, CancellationToken ct = default, Action<SafeFileHandle, IntPtr>? attachPaidJob = null)
+        internal static Child StartManaged(ProcessRequest request)
         {
             var start = new ProcessStartInfo(request.Executable)
             {
@@ -147,20 +144,16 @@ public sealed partial class ProcessRunner
             foreach (var argument in request.Arguments) start.ArgumentList.Add(argument);
             foreach (var pair in request.Environment ?? new Dictionary<string, string?>())
                 if (pair.Value is null) start.Environment.Remove(pair.Key); else start.Environment[pair.Key] = pair.Value;
-            if (OperatingSystem.IsWindows() && request.SkillDraftDispatch is not null)
-                return WindowsLaunch.Start(start, attachPaidJob ?? NativeWindows.AttachJob, ct);
             var process = new System.Diagnostics.Process { StartInfo = start };
-            SafeFileHandle? job = OperatingSystem.IsWindows() ? NativeWindows.CreateJob() : null;
             try
             {
                 if (!process.Start()) throw new IOException("Could not start the process.");
-                if (job is not null) NativeWindows.AttachJob(job, process.Handle);
-                return new(process.StandardInput.BaseStream, process.StandardOutput.BaseStream, process.StandardError.BaseStream, process.Id, process, job);
+                return new(process.StandardInput.BaseStream, process.StandardOutput.BaseStream, process.StandardError.BaseStream, process.Id, process);
             }
             catch (Exception exception)
             {
                 try { if (!process.HasExited) process.Kill(true); } catch (InvalidOperationException) { }
-                job?.Dispose(); process.Dispose();
+                process.Dispose();
                 if (exception is System.ComponentModel.Win32Exception or UnauthorizedAccessException) throw new IOException("Could not start the process.");
                 throw;
             }
@@ -247,6 +240,7 @@ public sealed partial class ProcessRunner
 
         internal async Task<int> WaitAsync()
         {
+            if (windowsProcess is not null) return await NativeWindows.WaitAsync(windowsProcess).ConfigureAwait(false);
             if (managed is not null) { await managed.WaitForExitAsync().ConfigureAwait(false); return managed.ExitCode; }
             while (true)
             {
@@ -261,10 +255,10 @@ public sealed partial class ProcessRunner
 
         private async Task StopCoreAsync()
         {
+            if (job is not null) { job.Dispose(); return; }
             if (managed is not null)
             {
-                if (job is not null) job.Dispose();
-                else try { managed.Kill(true); } catch (InvalidOperationException) { }
+                try { managed.Kill(true); } catch (InvalidOperationException) { }
                 return;
             }
             NativeMac.kill(-pid, 15);
@@ -273,7 +267,11 @@ public sealed partial class ProcessRunner
             NativeMac.kill(-pid, 9);
         }
 
-        public void Dispose() { if (managed is null) NativeMac.kill(-pid, 9); job?.Dispose(); Input.Dispose(); Output.Dispose(); Error.Dispose(); managed?.Dispose(); }
+        public void Dispose()
+        {
+            if (managed is null && windowsProcess is null) NativeMac.kill(-pid, 9);
+            job?.Dispose(); windowsProcess?.Dispose(); Input.Dispose(); Output.Dispose(); Error.Dispose(); managed?.Dispose();
+        }
     }
 
     private sealed class MacOutputStream(SafeFileHandle handle) : Stream
@@ -331,7 +329,7 @@ public sealed partial class ProcessRunner
         [DllImport(Library)] internal static extern int posix_spawnp(out int pid, [MarshalAs(UnmanagedType.LPUTF8Str)] string executable, IntPtr actions, IntPtr attributes, IntPtr argv, IntPtr environment);
     }
 
-    private static class NativeWindows
+    private static partial class NativeWindows
     {
         [StructLayout(LayoutKind.Sequential)] private struct BasicLimits
         {
@@ -352,12 +350,7 @@ public sealed partial class ProcessRunner
             { job.Dispose(); throw new IOException("Could not isolate the process job."); }
             return job;
         }
-        internal static void AttachJob(SafeFileHandle job, IntPtr process)
-        {
-            if (!AssignProcessToJobObject(job, process)) throw new IOException("Could not isolate the process job.");
-        }
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateJobObjectW(IntPtr security, string? name);
         [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetInformationJobObject(SafeFileHandle job, int informationClass, ref ExtendedLimits limits, uint size);
-        [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
     }
 }

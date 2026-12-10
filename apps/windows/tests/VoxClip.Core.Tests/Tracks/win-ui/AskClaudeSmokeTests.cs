@@ -12,7 +12,7 @@ using static VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests;
 namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 /// <summary>The Windows chat effects smoke, a headless twin of Mac <c>S-ask-bleep-blur</c> and <c>S-ask-overlay</c>: the user selects words,
-/// clicks ✦ Ask Claude to focus Agent Chat with them attached, sends a message, and reviews, adjusts, undoes and redoes effect cards inline.
+/// clicks ✦ Ask Claude to aim Agent Chat at those words, sends a message, and reviews, adjusts, undoes and redoes effect cards inline.
 /// A scripted Claude Code connector answers through <see cref="AgentChatSession"/>; nothing is paid or sent anywhere.</summary>
 public sealed class AskClaudeSmokeTests
 {
@@ -47,15 +47,15 @@ public sealed class AskClaudeSmokeTests
             var beforeEffects = editor.Project.ClipEffects.Count;
             var beforeZooms = editor.Project.MotionCues.Count;
 
-            // 1. Select words inside clip c1, then click ✦ Ask Claude -> attaches context and focuses Chat.
+            // 1. Select words inside clip c1, then click ✦ Ask Claude to aim and focus Chat.
             editor.SetScope("c1");
             editor.Select(first);
             editor.Select(last, extend: true);
             var opened = editor.OpenAskClaudeOnSelection();
             Record($"select words {first}–{last}, click [✦ Ask Claude]",
                 ("A1", opened && FocusCalls == 1, $"chat focused ({FocusCalls})"),
-                ("A2", chat.Attachments.Count == 1 && chat.Attachments[0].Kind == AgentContextKind.Words && chat.Attachments[0].StartWordId == editor.Words[first].Id,
-                    $"attachments: {string.Join(", ", chat.Attachments.Select(item => item.Kind))}"),
+                ("A2", chat.CurrentAim.Kind == AgentAimKind.Words && chat.CurrentAim.WordIds?.FirstOrDefault() == editor.Words[first].Id,
+                    $"aim: {chat.CurrentAim.Kind}"),
                 ("A3", fake.Requests.Count == 0, "nothing is sent before Send"));
 
             // 2. Send the instruction in Chat.
@@ -126,8 +126,7 @@ public sealed class AskClaudeSmokeTests
         var smoke = new Smoke(editor, chat, fake);
         editor.OpenAskClaudeInChat = selection =>
         {
-            if (chat.ContextFor(selection) is not { } context) return false;
-            chat.AttachSelection([context], adding: false);
+            if (!chat.PointAt(selection)) return false;
             smoke.FocusCalls++;
             return true;
         };

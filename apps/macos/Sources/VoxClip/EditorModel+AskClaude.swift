@@ -15,28 +15,56 @@ extension EditorModel {
         return AskClaudeSelection(scope: .words(first...last), clipID: activeClip?.id)
     }
 
-    /// Attaches `selection` to the chat composer and focuses Chat (no separate panel, no pop-up).
-    func openAskClaude(_ selection: AskClaudeSelection, addingToChat: Bool? = nil) {
-        let clock = ProjectClock.build(project)
-        let context: AgentTurn.Context
-        if case .time(let range) = selection.scope {
-            guard range.lowerBound.isFinite, range.upperBound.isFinite, range.lowerBound >= 0,
-                  range.upperBound - range.lowerBound >= 0.1 else { return }
-            context = agentChat.timeContext(range, clipId: selection.clipID, clock: clock)
-        } else if let scope = try? AskClaudeScope.resolve(selection, in: project), scope.isClip, let id = scope.clipID {
-            context = .init(kind: .clip, clipId: id)
-        } else if case .words(let span) = selection.scope, let words = project.transcript?.words,
-                  words.indices.contains(span.lowerBound), words.indices.contains(span.upperBound) {
-            let first = words[span.lowerBound].id
-            context = .init(kind: .words, clipId: selection.clipID, sourceKey: clock.region(of: first)?.key,
-                            startWordId: first, endWordId: words[span.upperBound].id)
-        } else { return }
-        agentChat.attachSelection([context], adding: addingToChat ?? NSEvent.modifierFlags.contains(.shift))
+    var askClaudeWordSelectionReason: String? {
+        let ids = selectedIDs
+        return ids.count > 1 && chatWordAim(ids) == nil ? "Select words from one recording" : nil
+    }
+
+    func openAskClaude(_ selection: AskClaudeSelection) {
+        guard let aim = chatAim(for: selection) else { return }
+        openAskClaude(aim: aim)
+    }
+
+    private func openAskClaude(aim: AgentAim) {
+        agentChat.aim = aim
         app.shell.focusChat(for: self, includeSelection: false)
     }
 
+    private func chatAim(for selection: AskClaudeSelection) -> AgentAim? {
+        switch selection.scope {
+        case .clip(let id): return project.edits.clips.contains { $0.id == id } ? .clip(id) : nil
+        case .time(let range): return chatRangeAim(range, clipID: selection.clipID)
+        case .words(let span):
+            let words = ProjectClock.build(project).words
+            guard words.indices.contains(span.lowerBound), words.indices.contains(span.upperBound) else { return nil }
+            return chatWordAim(words[span].map(\.id))
+        }
+    }
+
+    func chatWordAim(_ ids: [String]) -> AgentAim? {
+        let clock = ProjectClock.build(project)
+        guard let first = ids.first, let key = clock.region(of: first)?.key,
+              ids.allSatisfy({ clock.region(of: $0)?.key == key }) else { return nil }
+        return .words(key, ids: ids)
+    }
+
+    func chatRangeAim(_ range: ClosedRange<Double>, clipID: String?) -> AgentAim? {
+        guard range.lowerBound.isFinite, range.upperBound.isFinite,
+              let timeline = try? RenderCallerInputs.timeline(project: project, clipID: clipID) else { return nil }
+        let start = timeline.mapTime(max(0, range.lowerBound))
+        let end = timeline.mapEndTime(max(0, range.upperBound))
+        return AgentAim.range(clipID, start: start, end: end).normalized(duration: timeline.duration, frameRate: timelineFrameRate, sampleRate: timeline.sampleRate)
+    }
+
     func openAskClaudeOnSelection() {
-        if let selection = askClaudeWordSelection { openAskClaude(selection) }
+        guard askClaudeWordSelectionReason == nil, let aim = chatWordAim(selectedIDs) else { return }
+        openAskClaude(aim: aim)
+    }
+
+    func openAskClaudeAtViewer() {
+        guard canAskClaude, !isPlaying else { return }
+        agentChat.aim = .moment(renderedActiveClipID, seconds: min(duration, max(0, playhead)))
+        app.shell.focusChat(for: self, includeSelection: false)
     }
 
     func openAskClaude(clip id: String) {

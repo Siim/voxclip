@@ -19,6 +19,31 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 public sealed class EditingFixtureTests
 {
     [Fact]
+    public void JoinWireRoundTripsAndChecksBounds()
+    {
+        var vectors = JsonNode.Parse(FixtureLoader.ReadText("fixtures/story-clips/join-wire.json"))!.AsArray();
+        var source = FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip");
+        string[] joinKeys = ["transition", "transitionSeconds", "audioOffsetSeconds"];
+        foreach (var vector in vectors)
+        {
+            var fields = vector!["fields"]!.AsObject();
+            var input = JsonNode.Parse(source)!;
+            var part = input["edits"]!["clips"]![0]!["parts"]![1]!.AsObject();
+            foreach (var field in fields) part[field.Key] = field.Value?.DeepClone();
+            if (!vector["valid"]!.GetValue<bool>())
+            {
+                Assert.ThrowsAny<Exception>(() => ProjectSerialization.Deserialize(input.ToJsonString()));
+                continue;
+            }
+            var project = ProjectSerialization.Deserialize(input.ToJsonString());
+            var saved = JsonNode.Parse(ProjectSerialization.Serialize(project))!;
+            var savedPart = saved["edits"]!["clips"]![0]!["parts"]![1]!.AsObject();
+            foreach (var key in joinKeys) Assert.True(JsonNode.DeepEquals(fields[key], savedPart[key]), key);
+            Assert.Equal(5, saved["schemaVersion"]!.GetValue<int>());
+        }
+    }
+
+    [Fact]
     public void StoryOpeningStartsInPlaybackOrder()
     {
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"));

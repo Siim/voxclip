@@ -5,6 +5,7 @@ import VoxClipCore
     @Bindable var chat: AgentChatViewModel
     @FocusState private var focused: Bool
     @State private var menu: Options?
+    @State private var selection: TextSelection?
 
     private enum Options { case mode, agent }
 
@@ -12,10 +13,23 @@ import VoxClipCore
         VStack(alignment: .leading, spacing: 5) {
             if focused && chat.skillPickerOpen { skillList }
             else if let query = mention, !matches(query).isEmpty { mentionList(query) }
-            if let skill = chat.chosenSkill { skillTag(skill) }
             if !chat.attachments.isEmpty { attachedContexts }
             HStack(alignment: .top, spacing: 8) {
-                field
+                VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if chat.chosenSkill != nil || chat.aimLabel(chat.currentAim) != nil {
+                            HStack(spacing: 4) {
+                                if let label = chat.aimLabel(chat.currentAim) { aimTag(label) }
+                                if let skill = chat.chosenSkill { skillTag(skill) }
+                            }
+                        }
+                        field
+                    }
+                    .padding(6)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                    Text("⇧-click the timeline to drop a time into the message")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 if chat.isRunning {
                     Button("Stop") { chat.stop() }.controlSize(.small)
                         .help("Stop at the next safe point")
@@ -54,15 +68,27 @@ import VoxClipCore
     }
 
     private var field: some View {
-        TextField(chat.placeholder, text: $chat.draft, axis: .vertical)
+        TextField(chat.placeholder, text: $chat.draft, selection: $selection, axis: .vertical)
             .font(.callout)
             .lineLimit(1...6)
             .textFieldStyle(.plain)
-            .padding(6)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
             .focused($focused)
             .disabled(chat.disabledReason != nil)
             .accessibilityIdentifier("voxclip.chat.composer")
+            .onChange(of: selection) { _, value in
+                let draft = chat.draft
+                if let value, case .selection(let range) = value.indices,
+                   range.lowerBound >= draft.startIndex, range.upperBound <= draft.endIndex,
+                   let lower = range.lowerBound.samePosition(in: draft.utf16), let upper = range.upperBound.samePosition(in: draft.utf16) {
+                    chat.draftSelection = NSRange(location: draft.utf16.distance(from: draft.utf16.startIndex, to: lower),
+                                                  length: draft.utf16.distance(from: lower, to: upper))
+                }
+            }
+            .onChange(of: chat.timeInsertionRevision) {
+                if let span = chat.draftSelection, let range = Range(span, in: chat.draft) {
+                    selection = TextSelection(insertionPoint: range.lowerBound)
+                }
+            }
             .onKeyPress(.upArrow) {
                 guard chat.skillPickerOpen else { return .ignored }
                 chat.moveSkillHighlight(-1)
@@ -85,6 +111,33 @@ import VoxClipCore
                 chat.stop()
                 return .handled
             }
+    }
+
+    private func aimTag(_ label: String) -> some View {
+        let icon = switch chat.currentAim.kind {
+        case .moment: "clock"
+        case .range: "arrow.left.and.right"
+        case .words: "quote.opening"
+        case .change: "scope"
+        case .clip: "film"
+        }
+        return Button {
+            chat.aim = nil
+            focused = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                Text(label).lineLimit(1)
+                Image(systemName: "xmark").font(.caption2.weight(.semibold))
+            }
+            .font(.caption)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .foregroundStyle(DesignValues.color("tint.text"))
+            .background(DesignValues.color("tint.wash"), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Clear aim: \(label)")
+        .accessibilityIdentifier("voxclip.chat.aim")
     }
 
     private var skillList: some View {

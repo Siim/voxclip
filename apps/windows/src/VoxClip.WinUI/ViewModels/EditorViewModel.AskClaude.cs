@@ -45,21 +45,26 @@ public sealed partial class EditorViewModel
     public AskClaudeSelection? AskClaudeWordSelection =>
         HasSelection ? new(new AskClaudeSelection.Scope.Words(SelectionStart, SelectionEnd), state?.ActiveClipId) : null;
 
+    internal string? AskClaudeWordSelectionReason => HasSeveralRecordings && HasSelection &&
+        RecordingOf(SelectionStart)?.Key != RecordingOf(SelectionEnd)?.Key ? "Select words from one recording" : null;
+
     /// <summary>Attaches <paramref name="selection"/> to the chat composer and focuses Chat (no separate panel, no pop-up).</summary>
     public bool OpenAskClaude(AskClaudeSelection selection) => CanAskClaude && OpenAskClaudeInChat?.Invoke(selection) == true;
 
     /// <summary>The selection flyout's ✦ Ask Claude.</summary>
-    public bool OpenAskClaudeOnSelection() => AskClaudeWordSelection is { } selection && OpenAskClaude(selection);
+    public bool OpenAskClaudeOnSelection() => AskClaudeWordSelectionReason is null &&
+        AskClaudeWordSelection is { } selection && OpenAskClaude(selection);
     /// <summary>A clip row's ⋯ "Ask Claude…": the whole clip.</summary>
     public bool OpenAskClaudeOnClip(string clipId) => OpenAskClaude(new(new AskClaudeSelection.Scope.Clip(clipId), clipId));
     /// <summary>The timeline toolbar's ✦ Ask Claude on the dragged range.</summary>
     public bool OpenAskClaudeOnTimeRange() =>
         AskClaudeTimeRange is { } range && OpenAskClaude(new(new AskClaudeSelection.Scope.Time(range.Start, range.End), state?.ActiveClipId));
 
-    /// <summary>A drag across empty timeline time marks a range (at least 0.1 s); null clears it.</summary>
+    /// <summary>A drag across empty timeline time marks a range of at least one frame; null clears it.</summary>
     public void SetAskClaudeTimeRange((double Start, double End)? range)
     {
-        AskClaudeTimeRange = range is { } value && value.End - value.Start >= 0.1 ? (Math.Max(0, value.Start), value.End) : null;
+        AskClaudeTimeRange = range is { } value && double.IsFinite(value.Start) && double.IsFinite(value.End) &&
+            value.End - Math.Max(0, value.Start) + 1e-9 >= 1 / TimelineFrameRate ? (Math.Max(0, value.Start), value.End) : null;
         AskClaudeNotify();
     }
 

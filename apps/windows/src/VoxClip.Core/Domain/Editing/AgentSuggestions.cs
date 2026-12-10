@@ -12,7 +12,7 @@ public static class AgentSuggestions
     public sealed record Chip(string Id, string Label, string Prompt, bool Enabled, string? Reason,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Skill = null)
     {
-        public AgentRequest Request(SkillLibrary library) => new(Prompt, [], Skill is { } name ? library.EnabledSkill(name) : null);
+        public AgentRequest Request(SkillLibrary library) => new(Prompt, [], Skill: Skill is { } name ? library.EnabledSkill(name) : null);
     }
 
     public sealed record WorkspaceAction(string Id, string Label, EditOperation? Edit = null)

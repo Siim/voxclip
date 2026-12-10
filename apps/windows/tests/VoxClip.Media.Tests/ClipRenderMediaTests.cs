@@ -21,6 +21,208 @@ namespace VoxClip.Media.Tests;
 /// synthetic frames. The Mac's decisions come from shared/fixtures/clip-render and its goldens from shared/fixtures/media/effects.</summary>
 public sealed class ClipRenderMediaTests(ITestOutputHelper output)
 {
+    [Fact]
+    public void StoryJoinPictureVectorsUseTheSharedMotionAndPixelValues()
+    {
+        using var vectors = FixtureLoader.ReadJson("fixtures/clip-render/story-join-pictures.json");
+        var fixture = vectors.RootElement;
+        PixelBuffer Frame(string key) => new(fixture.GetProperty(key).EnumerateArray()
+            .SelectMany(pixel => new[] { pixel.GetByte(), pixel.GetByte(), pixel.GetByte(), (byte)255 }).ToArray(), 4, 1, 16);
+        foreach (var vector in fixture.GetProperty("cases").EnumerateArray())
+        {
+            var kind = Enum.Parse<JoinTransition>(vector.GetProperty("kind").GetString()!, ignoreCase: true);
+            var progress = vector.GetProperty("progress").GetDouble();
+            if (vector.TryGetProperty("offsetFraction", out var offset))
+                Assert.Equal(offset.GetDouble(), StoryPictureFrames.Offset(kind, progress), 9);
+            var first = Frame("outgoing");
+            StoryPictureFrames.Composite(first, Frame("incoming"), kind, progress);
+            Assert.Equal(vector.GetProperty("pixels").EnumerateArray().Select(pixel => pixel.GetByte()),
+                first.Pixels.ToArray().Where((_, index) => index % 4 == 0));
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void StoryAudioJoinVectorsUseTheSharedQuietHandles(int index)
+    {
+        var (join, plan, sample) = StoryAudioCase(index);
+        Assert.Equal(1, join.Gains(sample, plan.SampleRate).Handle);
+        var crossing = join.Offset < 0 ? join.Start : join.End - 1;
+        var (original, handle) = join.Gains(crossing, plan.SampleRate);
+        Assert.InRange(original * original + handle * handle, 0.99999f, 1.00001f);
+        Assert.InRange(handle, 0, 0.01f);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [Trait("Category", "RequiresFFmpeg")]
+    public async Task StoryAudioMovesOnlyTheAudioInTheSharedReader(int index)
+    {
+        await NativeTest.RequireAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var (join, plan, sample) = StoryAudioCase(index);
+        var source = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "media", "counter-1080p.mp4");
+        var media = await new FfmpegMediaProbe().ProbeAsync(source, ct);
+        var snapshot = new ComposeSnapshot(media, plan, null, new(new(320, 180), 30, 500_000));
+        var joined = snapshot with { Clip = new(null, null) { StoryAudioJoins = [join] } };
+        using var plainReader = RenderedAudioReader.Open(snapshot, (int)plan.SampleRate, ct: ct);
+        using var joinedReader = RenderedAudioReader.Open(joined, (int)plan.SampleRate, ct: ct);
+        var plain = Left(plainReader);
+        var shifted = Left(joinedReader);
+        Assert.Equal(plan.OutputSamples, shifted.LongLength);
+        Assert.Equal(plain[1000], shifted[1000]);
+        Assert.NotEqual(plain[(int)sample], shifted[(int)sample]);
+    }
+
+    private static (StoryJoins.Audio Join, EditPlan Plan, long Sample) StoryAudioCase(int index)
+    {
+        using var fixture = FixtureLoader.ReadJson("fixtures/clip-render/story-join-audio.json");
+        var root = fixture.RootElement;
+        var item = root.GetProperty("cases")[index];
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"));
+        var story = Assert.Single(project.Edits.Clips);
+        story = story with { Parts = [story.PlayParts[0], story.PlayParts[1] with { AudioOffsetSeconds = item.GetProperty("request").GetDouble() }] };
+        var plan = StoryAudioPlan(root);
+        var join = Assert.Single(StoryJoins.ResolveAudio(story, ProjectClock.Build(project), plan, project.Edits));
+        Assert.Equal(item.GetProperty("offset").GetInt64(), join.Offset);
+        var handle = item.GetProperty("handle");
+        Assert.Equal(new MediaInterval(handle[0].GetInt64(), handle[1].GetInt64()), join.Handle);
+        return (join, plan, item.GetProperty("sample").GetInt64());
+    }
+
+    private static EditPlan StoryAudioPlan(JsonElement root) => new(root.GetProperty("rate").GetDouble(), 336_000, [],
+        root.GetProperty("kept").EnumerateArray().Select(range => new MediaInterval(range[0].GetInt64(), range[1].GetInt64())).ToArray(),
+        0, []) { PartSeams = [root.GetProperty("seam").GetInt64()] };
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("Category", "RequiresFFmpeg")]
+    public async Task StoryAudioHandlesNeverPlayTheCutWord(bool jCut)
+    {
+        await NativeTest.RequireAsync();
+        var ct = TestContext.Current.CancellationToken;
+        using var fixture = FixtureLoader.ReadJson("fixtures/clip-render/story-join-audio.json");
+        var plan = StoryAudioPlan(fixture.RootElement);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"));
+        var story = Assert.Single(project.Edits.Clips);
+        story = story with { Parts = [story.PlayParts[0], story.PlayParts[1] with { AudioOffsetSeconds = jCut ? -.1 : .1 }] };
+        var transcript = project.Transcript!;
+        var cutWord = jCut
+            ? transcript.Words[0] with { Id = "removed", Text = "Removed", Start = .14, End = .21 }
+            : transcript.Words.Single(word => word.Id == "w8");
+        if (jCut) project = project with { Transcript = transcript with { Words = [cutWord, .. transcript.Words] } };
+        var edits = project.Edits with { CutWordIds = [cutWord.Id] };
+        var join = Assert.Single(StoryJoins.ResolveAudio(story, ProjectClock.Build(project), plan, edits));
+        const int quietHz = 600;
+        const int removedHz = 1600;
+        var directory = Directory.CreateTempSubdirectory("voxclip-story-tones-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "source.wav");
+            var samples = new float[plan.TotalSamples];
+            for (var index = 0; index < samples.Length; index++)
+            {
+                var time = index / (double)Rate;
+                if (time >= cutWord.Start && time < cutWord.End)
+                    samples[index] = (float)(.6 * Math.Sin(Math.Tau * removedHz * time));
+                else if (jCut ? time >= .21 && time < .24 : time >= 3.63 && time < 3.65)
+                    samples[index] = (float)(.4 * Math.Sin(Math.Tau * quietHz * time));
+            }
+            using (var wave = new WaveWriter(path, Rate, 1, floating: true)) wave.Write(samples);
+            var media = await new FfmpegMediaProbe().ProbeAsync(path, ct);
+            var snapshot = new ComposeSnapshot(media, plan, null, new(new(320, 180), 30, 500_000))
+                { Clip = new(null, null) { StoryAudioJoins = [join] } };
+            using var reader = RenderedAudioReader.Open(snapshot, Rate, ct: ct);
+            var output = Left(reader);
+            var count = Rate / 10;
+            var start = (int)join.Seam - (jCut ? count : 0);
+            double Amplitude(int frequency)
+            {
+                double sine = 0, cosine = 0;
+                for (var index = 0; index < count; index++)
+                {
+                    var phase = Math.Tau * frequency * index / Rate;
+                    sine += output[start + index] * Math.Sin(phase);
+                    cosine += output[start + index] * Math.Cos(phase);
+                }
+                return 2 * double.Hypot(sine, cosine) / count;
+            }
+            Assert.True(Amplitude(quietHz) > .02, "The safe handle should be audible");
+            Assert.True(Amplitude(removedHz) < .002, "The cut word's tone leaked into the join");
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    [Trait("Category", "RequiresFFmpeg")]
+    public async Task StoryDissolveUsesHandlesInPreview()
+    {
+        await NativeTest.RequireAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"));
+        var story = Assert.Single(project.Edits.Clips);
+        var source = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "media", "counter-1080p.mp4");
+        var media = await new FfmpegMediaProbe().ProbeAsync(source, ct);
+        var plan = RenderCallerInputs.PlacementPlan(project, story.Id);
+        var seam = Assert.Single(plan.PartSeams) / plan.SampleRate;
+        var plain = new ComposeSnapshot(media, plan, null, new(new(320, 180), 30, 500_000))
+            { Clip = ClipRenderInput.Resolve(project, story.Id, FixtureLoader.SharedRoot, FixtureLoader.SharedRoot) };
+        var withJoin = story with { Parts = [story.PlayParts[0], story.PlayParts[1] with { Transition = JoinTransition.Dissolve, TransitionSeconds = 1 }] };
+        var edited = project with { Edits = project.Edits with { Clips = [withJoin] } };
+        var snapshot = plain with { Clip = ClipRenderInput.Resolve(edited, story.Id, FixtureLoader.SharedRoot, FixtureLoader.SharedRoot) };
+        async Task<byte[]> Picture(ComposeSnapshot input)
+        {
+            await using var preview = new PreviewEngine();
+            await preview.LoadAsync(input, null, ct);
+            await preview.SeekAsync(seam, true, ct);
+            return (await preview.StillAsync(new(story.Id, 1, null, ClipLook.Original, 0, 0, 0, false, false, 0), ct)).Pixels.ToArray();
+        }
+        var cut = await Picture(plain);
+        var joined = await Picture(snapshot);
+        Assert.False(cut.SequenceEqual(joined));
+    }
+
+    [Fact]
+    [Trait("Category", "RequiresFFmpeg")]
+    public async Task StoryDissolveKeepsBothPartsCropsThroughTheirHandles()
+    {
+        await NativeTest.RequireAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"));
+        var story = Assert.Single(project.Edits.Clips);
+        story = story with { Parts = [
+            story.PlayParts[0] with { Reframe = new(ReframeSettings.FaceMode, CenterX: .12, CenterY: .5) },
+            story.PlayParts[1] with { Reframe = new(ReframeSettings.FaceMode, CenterX: .88, CenterY: .5), Transition = JoinTransition.Dissolve }
+        ] };
+        project = project with { Edits = project.Edits with { Clips = [story] } };
+        var source = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "media", "counter-1080p.mp4");
+        var media = await new FfmpegMediaProbe().ProbeAsync(source, ct);
+        var plan = RenderCallerInputs.PlacementPlan(project, story.Id);
+        var clip = ClipRenderInput.Resolve(project, story.Id, FixtureLoader.SharedRoot, FixtureLoader.SharedRoot)!;
+        var join = Assert.Single(clip.StoryPictureJoins);
+        var seam = join.Seam / plan.SampleRate;
+        var half = join.HalfLength / plan.SampleRate;
+        var render = new ComposeSnapshot(media, plan, null, new(new(90, 160), 30, 500_000)) { Clip = clip };
+        var handleCrops = clip.PartReframes.Select(part =>
+            (new TimeRange(part.Source.Start - half, part.Source.End + half), part.Reframe)).ToArray();
+        async Task<byte[]> Picture(ComposeSnapshot snapshot, double time)
+        {
+            await using var preview = new PreviewEngine();
+            await preview.LoadAsync(snapshot, null, ct);
+            await preview.SeekAsync(time, true, ct);
+            return (await preview.StillAsync(new(story.Id, 1, null, ClipLook.Original, 0, 0, 0, false, false, 0), ct)).Pixels.ToArray();
+        }
+        foreach (var time in new[] { seam - half / 2, seam + half / 2 })
+        {
+            var expected = await Picture(render with { Clip = clip with { PartReframes = handleCrops } }, time);
+            var actual = await Picture(render, time);
+            Assert.True(expected.SequenceEqual(actual), $"Handle crop changed at {time:F3}s");
+        }
+    }
+
     [Theory]
     [InlineData(6)]
     [InlineData(60)]

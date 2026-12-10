@@ -1,0 +1,46 @@
+{
+  "message": "Keep the opening edit inside the aim.",
+  "aim": {
+    "kind": "range",
+    "clipId": "clip-2f1c",
+    "start": 0.1,
+    "end": 0.5
+  },
+  "initialAim": {
+    "kind": "range",
+    "clipId": "clip-2f1c",
+    "start": 1.0,
+    "end": 2.0
+  },
+  "calls": [
+    {
+      "tool": "read_clips",
+      "args": {},
+      "ok": true
+    },
+    {
+      "tool": "propose_timeline",
+      "args": {
+        "newClip": {
+          "kind": "stretch",
+          "title": "Opening cut"
+        },
+        "parts": [
+          {
+            "startWord": 14,
+            "endWord": 15
+          }
+        ],
+        "reason": "Use the opening."
+      },
+      "ok": false
+    }
+  ],
+  "refusal": "Outside what the creator pointed at (0:00–0:00). Change only inside it, or ask.",
+  "result": {
+    "say": "No changes to review.",
+    "done": true,
+    "question": null,
+    "next": []
+  }
+}

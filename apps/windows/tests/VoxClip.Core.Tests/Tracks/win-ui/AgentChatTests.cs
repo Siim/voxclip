@@ -92,6 +92,94 @@ public sealed class AgentChatTests
         Assert.Single(connector.Requests);
     }
 
+    [Fact]
+    public void ChangesViewKeepsItsSelectionAndKeepsOnlySafeRows()
+    {
+        var fixture = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/pending-turn.voxclip"));
+        var project = fixture with { AgentThread = null };
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        Assert.False(chat.ShowChanges);
+        Assert.Empty(chat.ReviewRows);
+        chat.ShowChanges = true;
+
+        var thread = fixture.AgentThread!;
+        var turn = Assert.Single(thread.Turns);
+        var safe = Assert.Single(turn.Changes);
+        var flagged = safe with { Id = "flagged", Check = "Listen for a rough join.", Review = AgentReviewState.NeedsYou };
+        project = fixture with { AgentThread = thread with { Turns = [turn with { Changes = [safe, flagged] }] } };
+        Assert.True(chat.ShowChanges);
+        var row = Assert.Single(chat.ReviewRows, row => row.State == AgentReviewState.NeedsYou);
+        AgentProposalChange? revealed = null;
+        chat.ReviewRequested += (entry, _) => revealed = entry;
+        chat.OpenReviewRow(row);
+        Assert.Equal(flagged.Id, revealed?.Change.Id);
+        chat.KeepSafeReviewRows();
+        Assert.Equal([AgentReviewState.Kept, AgentReviewState.NeedsYou], chat.ReviewRows.Select(row => row.State));
+    }
+
+    [Fact]
+    public void ChangesConfirmationUsesTheDisplayedUndoPlan()
+    {
+        var basis = TimelineBasis("full");
+        var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
+        var (editor, chat) = OpenReview(basis, proposed);
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "first hand edit")));
+        var displayed = chat.UndoAction("turn", "change");
+        Assert.True(displayed.Confirmed);
+        var plan = Assert.IsType<AgentTurns.UndoPlan>(displayed.Plan);
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "second hand edit")));
+
+        chat.UndoReviewed(plan);
+
+        Assert.Equal("second hand edit", editor.Project.Edits.Corrections["w3"]);
+        Assert.Equal("The affected changes have changed. Review them again before undoing.", chat.Notice?.Text);
+        var inbox = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.Inbox.cs"));
+        Assert.Contains("reviewUndoConfirmation = undo", inbox);
+        Assert.Contains("model.UndoReviewed(plan)", inbox);
+    }
+
+    [Theory]
+    [InlineData("cut", "0:02")]
+    [InlineData("title", "0:01")]
+    [InlineData("zoom", "0:01")]
+    public void ChangesRowsShowTheEditedTimeOfTheirRevealAnchor(string kind, string expected)
+    {
+        var basis = TimelineBasis("full");
+        basis = basis with { Edits = basis.Edits with { CutWordIds = ["w2", "w3"] } };
+        var changed = kind switch
+        {
+            "cut" => basis with { Edits = basis.Edits with { CutWordIds = ["w2", "w3", "w7"] } },
+            "title" => basis with { ClipEffects = TimelineBasis(kind).ClipEffects },
+            _ => basis with { MotionCues = TimelineBasis(kind).MotionCues },
+        };
+        var (_, chat) = OpenReview(basis, changed);
+
+        Assert.Equal(expected, chat.ReviewRowDetails(Assert.Single(chat.ReviewRows)).Time);
+    }
+
+    [Fact]
+    public void ChangesRowsUseTheFirstCutInStoryPlaybackOrder()
+    {
+        var basis = TimelineBasis("story");
+        var clip = Assert.Single(basis.Edits.Clips);
+        basis = basis with { Edits = basis.Edits with { Clips = [clip with { Parts = clip.PlayParts.Reverse().ToArray() }] } };
+        var changed = basis with { Edits = basis.Edits with { CutWordIds = ["w4", "w11"] } };
+        var (_, chat) = OpenReview(basis, changed);
+
+        Assert.Equal("0:01", chat.ReviewRowDetails(Assert.Single(chat.ReviewRows)).Time);
+    }
+
+    [Fact]
+    public void ChangesRowsAnnounceStateSeparatelyFromTheMarker()
+    {
+        var change = new AgentChange("zoom", "Move closer", "Zoom", AgentChangeState.Applied, []);
+        var applied = new AgentChatViewModel.ReviewRow(new(Turn(), change), AgentReviewState.Applied);
+        Assert.Equal("0:02, Move closer, Applied, Zoom", applied.AccessibilityName("0:02", "Zoom"));
+
+        var waiting = new AgentChatViewModel.ReviewRow(new(Turn(), change with { Check = "Check the framing." }), AgentReviewState.NeedsYou);
+        Assert.Equal("0:02, Move closer, Needs you, Zoom, Check the framing.", waiting.AccessibilityName("0:02", "Zoom"));
+    }
+
     private sealed class ChipControl(AgentSuggestions.Chip chip)
     {
         internal AgentSuggestions.Chip Chip { get; set; } = chip;
@@ -656,10 +744,9 @@ public sealed class AgentChatTests
         var (editor, _) = AskClaudeAppTests.Open();
         var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false);
         var focusCalls = 0;
-        var adding = false;
         editor.OpenAskClaudeInChat = selection =>
         {
-            chat.AttachSelection([Assert.IsType<AgentContext>(chat.ContextFor(selection))], adding);
+            Assert.True(chat.PointAt(selection));
             focusCalls++;
             return true;
         };
@@ -668,17 +755,16 @@ public sealed class AgentChatTests
         editor.Select(10);
         editor.Select(13, extend: true);
         Assert.True(editor.OpenAskClaudeOnSelection());
-        Assert.Equal(editor.Words[10].Id, chat.Attachments[1].StartWordId);
-        Assert.Equal(editor.Words[13].Id, chat.Attachments[1].EndWordId);
+        Assert.Equal(editor.Words[10].Id, chat.CurrentAim.WordIds!.First());
+        Assert.Equal(editor.Words[13].Id, chat.CurrentAim.WordIds!.Last());
 
         editor.SetAskClaudeTimeRange((3.125, 3.875));
         Assert.True(editor.OpenAskClaudeOnTimeRange());
-        Assert.Equal(AgentContextKind.TimeRange, chat.Attachments[1].Kind);
-        Assert.Equal(3.125, chat.Attachments[1].StartSeconds);
-        Assert.Equal(3.875, chat.Attachments[1].EndSeconds);
-        adding = true;
+        Assert.Equal(AgentAimKind.Range, chat.CurrentAim.Kind);
+        Assert.Equal("Ask about this range…", chat.Placeholder);
         Assert.True(editor.OpenAskClaudeOnClip("c1"));
-        Assert.Equal([AgentContextKind.Panel, AgentContextKind.TimeRange, AgentContextKind.Clip], chat.Attachments.Select(item => item.Kind));
+        Assert.Equal(AgentAim.Clip("c1"), chat.CurrentAim);
+        Assert.Equal(manual, Assert.Single(chat.Attachments));
         Assert.Equal(3, focusCalls);
         Assert.Empty(chat.Turns);
     }
@@ -2049,7 +2135,7 @@ public sealed class AgentChatTests
         var focusCalls = 0;
         editor.OpenAskClaudeInChat = selection =>
         {
-            chat.AttachSelection([Assert.IsType<AgentContext>(chat.ContextFor(selection))], false);
+            Assert.True(chat.PointAt(selection));
             focusCalls++;
             return true;
         };
@@ -2057,12 +2143,15 @@ public sealed class AgentChatTests
         editor.Select(10);
         editor.Select(12, extend: true);
         Assert.True(editor.OpenAskClaudeOnSelection());
-        Assert.Equal(editor.Words[10].Id, chat.Attachments[^1].StartWordId);
-        editor.SetAskClaudeTimeRange((2.0, 2.5));
+        Assert.Equal(editor.Words[10].Id, chat.CurrentAim.WordIds!.First());
+        var activeClip = editor.Project.Edits.Clips[0];
+        var firstClipWord = editor.Words.First(word => word.Id == activeClip.StartWordId);
+        var lastClipWord = editor.Words.First(word => word.Id == activeClip.EndWordId);
+        editor.SetAskClaudeTimeRange((firstClipWord.Start, lastClipWord.End));
         Assert.True(editor.OpenAskClaudeOnTimeRange());
-        Assert.Equal(AgentContextKind.TimeRange, chat.Attachments[^1].Kind);
+        Assert.Equal(AgentAimKind.Range, chat.CurrentAim.Kind);
         Assert.True(editor.OpenAskClaudeOnClip(editor.Project.Edits.Clips[0].Id));
-        Assert.Equal(AgentContextKind.Clip, chat.Attachments[^1].Kind);
+        Assert.Equal(AgentAimKind.Clip, chat.CurrentAim.Kind);
         Assert.Equal(3, focusCalls);
     }
 

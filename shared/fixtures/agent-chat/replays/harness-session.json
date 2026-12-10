@@ -30,6 +30,19 @@
     ]
   },
   "usage": {"input_tokens": 240, "output_tokens": 38, "cache_read_input_tokens": 71, "cache_creation_input_tokens": 13},
+  "codex": {
+    "requiredFlags": ["--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--sandbox", "--cd", "--output-schema", "--output-last-message"],
+    "configs": {"web_search": "\"disabled\"", "approval_policy": "\"never\""},
+    "noConnection": {"error": "Codex couldn't connect to VoxClip's tools. Try again."},
+    "visible": ["Checking the opening. [REDACTED]"],
+    "usage": {"input_tokens": 240, "cached_input_tokens": 71, "output_tokens": 38},
+    "error": {"message": "Interrupt the opening after proposing it.", "afterCalls": 3},
+    "network": {"message": "Lose the connection after proposing the opening.", "afterCalls": 3, "transportError": "Connection refused"},
+    "timeout": {"message": "Time out after proposing the opening.", "afterCalls": 3, "exitCode": 124},
+    "interruptedProposalStatus": "Couldn't reach codex. Your proposal is waiting for review.",
+    "modelUnavailable": {"message": "Lose the selected model after proposing the opening.", "afterCalls": 3},
+    "revision": {"message": "Use the other opening instead.", "startWord": 15, "say": "Changed the opening."}
+  },
   "stepUsage": {"input_tokens": 300, "output_tokens": 20, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 10},
   "toolNames": ["read_transcript", "read_clips", "read_takes", "read_decisions", "read_frames", "propose_timeline", "check", "find_music", "offer", "point_to"],
   "requiredFlags": ["--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"],

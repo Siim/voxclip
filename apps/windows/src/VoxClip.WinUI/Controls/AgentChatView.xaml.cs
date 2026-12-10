@@ -59,6 +59,7 @@ public sealed partial class AgentChatView : UserControl
         RefreshComposer();
         RefreshWorkingActivity();
         RefreshSuggestions();
+        RefreshReviewInbox();
         var stickToBottom = ThreadScroll.ScrollableHeight - ThreadScroll.VerticalOffset < 24;
         ShowStepsItem.IsChecked = model.Steps == AgentChatSteps.Show;
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
@@ -201,12 +202,7 @@ public sealed partial class AgentChatView : UserControl
                 RenderTurn(panel, row);
                 break;
             case AgentChatSession.Question question:
-                panel.Children.Add(Line(question.Text, strong: true));
-                for (var index = 0; index < question.Answers.Count; index++)
-                {
-                    var answer = question.Answers[index];
-                    panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.SendReason, () => _ = send(new(answer, []), false)));
-                }
+                RenderReviewQuestion(panel, question, false);
                 break;
             case AgentChatNotice notice:
                 panel.Children.Add(Line(notice.Text));
@@ -263,6 +259,8 @@ public sealed partial class AgentChatView : UserControl
         {
             var user = Ui.Stack(3);
             user.Children.Add(Line(turn.Request.Text));
+            if (turn.Request.Aim is { } aim && model.AimLabel(aim) is { } aimLabel)
+                user.Children.Add(Line($"about {aimLabel}", small: true));
             foreach (var item in turn.Request.Context) user.Children.Add(Line(model.AttachmentLabel(item), small: true));
             body.Children.Add(new Border { Child = user, Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush"),
                 CornerRadius = new(8), Padding = new(10, 6, 10, 6), Margin = new(24, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Right });

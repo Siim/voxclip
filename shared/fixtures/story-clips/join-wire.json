@@ -1,0 +1,79 @@
+[
+  {
+    "fields": {},
+    "valid": true
+  },
+  {
+    "fields": {
+      "transition": "dissolve"
+    },
+    "valid": true
+  },
+  {
+    "fields": {
+      "transition": "dipBlack",
+      "transitionSeconds": 0.2,
+      "audioOffsetSeconds": -1
+    },
+    "valid": true
+  },
+  {
+    "fields": {
+      "transition": "dipWhite",
+      "transitionSeconds": 1,
+      "audioOffsetSeconds": 1
+    },
+    "valid": true
+  },
+  {
+    "fields": {
+      "transition": "push",
+      "transitionSeconds": 0.4
+    },
+    "valid": true
+  },
+  {
+    "fields": {
+      "transition": "whip"
+    },
+    "valid": true
+  },
+  {
+    "fields": {
+      "audioOffsetSeconds": -0.5
+    },
+    "valid": true
+  },
+  {
+    "fields": {
+      "transition": "fade"
+    },
+    "valid": false
+  },
+  {
+    "fields": {
+      "transition": "dissolve",
+      "transitionSeconds": 0.19
+    },
+    "valid": false
+  },
+  {
+    "fields": {
+      "transition": "whip",
+      "transitionSeconds": 1.01
+    },
+    "valid": false
+  },
+  {
+    "fields": {
+      "audioOffsetSeconds": -1.01
+    },
+    "valid": false
+  },
+  {
+    "fields": {
+      "audioOffsetSeconds": 1.01
+    },
+    "valid": false
+  }
+]

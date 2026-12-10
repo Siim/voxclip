@@ -45,7 +45,8 @@ extension SettingsDocument {
         "export.fileNamePattern": .string("{project}-{clip}-{aspect}"), "export.openFolderAfter": .bool(false), "update.autoCheck": .bool(true),
         "update.lastCheckAt": .null, "update.latestVersion": .null, "update.htmlURL": .null, "llm.connector": .string(""),
         "llm.cliPath.claude-code": .string(""), "llm.cliPath.codex": .string(""), "llm.clips.snapToLines": .bool(true),
-        "llm.clips.lastPreset": .string("best"), "llm.tighten.strength": .string("normal"), "voiceLab.enabled": .bool(false),
+        "llm.clips.lastPreset": .string("best"), "llm.tighten.strength": .string("normal"), "llm.reviewLevel": .string("balanced"),
+        "voiceLab.enabled": .bool(false),
         "voiceLab.labelPosition": .string("top-right"), "voiceLab.c2pa": .bool(true), "voiceLab.betaNoticeAccepted": .bool(false),
         ClipsMode.countKey: .number(Double(ClipsMode.defaultCount)), ClipsMode.capKey: .number(Double(ClipsMode.defaultCapUSD))
     ]
@@ -70,6 +71,7 @@ extension SettingsDocument {
             "transcription.engineMode": ["local", "apple", "elevenlabs", "ask"], "transcription.elevenlabs.region": ["default", "us", "eu", "in", "sg"],
             "export.defaultAspect": ["source", "16:9", "9:16", "1:1"], "export.quality": ["standard", "high"],
             "llm.clips.lastPreset": ["best", "hooks", "topics", "quotes", "custom"], "llm.tighten.strength": ["light", "normal", "strong"],
+            "llm.reviewLevel": AgentReviewLevel.allCases.map(\.rawValue),
             ClipsMode.key: ClipsMode.allCases.map(\.rawValue)
         ].merging(Self.layoutChoices) { current, _ in current }
         for (key, value) in values {

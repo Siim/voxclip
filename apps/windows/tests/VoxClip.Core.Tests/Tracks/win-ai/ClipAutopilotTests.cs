@@ -223,9 +223,18 @@ public sealed class ClipAutopilotTests
             Words = words, Recordings = recordings, KeepsOfferedShape = vector["offered"] is not null,
             OfferedParts = vector["offered"]?.AsArray().Select(item => Range(item)).Select(part => new ClipProposal.Part(part.Start, part.End)).ToArray(),
         };
-        var plan = ClipAutopilotValidator.Plan(vector["reply"], context);
+        var reply = vector["reply"]!.DeepClone();
+        var hasJoin = vector["id"]?.GetValue<string>() == "complete-story";
+        if (hasJoin)
+        {
+            reply["parts"]![1]!["transition"] = "dipBlack";
+            reply["parts"]![1]!["transitionSeconds"] = .6;
+            reply["parts"]![1]!["audioOffsetSeconds"] = -.2;
+        }
+        var plan = ClipAutopilotValidator.Plan(reply, context);
         var kept = vector["kept"]!.AsArray().Select(Range).ToArray();
         Assert.Equal(kept, plan?.Parts.Select(part => new WordSpan(part.StartWord, part.EndWord)).ToArray() ?? []);
+        if (hasJoin) Assert.Equal((JoinTransition.DipBlack, .6, -.2), (plan!.Parts[1].Transition, plan.Parts[1].TransitionSeconds, plan.Parts[1].AudioOffsetSeconds));
         if (vector["dropped"]?.GetValue<string>() is { } field)
             Assert.Contains(plan!.Repairs, repair => repair.Field == field && repair.Dropped);
     }
@@ -333,7 +342,7 @@ public sealed class ClipAutopilotTests
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(20, prompt.PromptVersion);
+        Assert.Equal(21, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -1196,7 +1205,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((20, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((21, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count(request => request.SchemaName == "clip_autopilot_plan"));
         Assert.All(stub.Requests.Where(request => request.SchemaName == "clip_autopilot_plan"), request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -1278,11 +1287,12 @@ public sealed class ClipAutopilotTests
             const string placementRule = "Leave template.position empty for face-safe placement of counters, kinetic captions and logo stings, or set it to top, center or bottom to override. Leave it empty for titleCard. With any other effect use empty name, text and position and zero from/to.";
             const string legacyTemplateRule = "With any other effect use empty name and text and zero from/to.";
             const string hookLimit = "hook: the on-screen text for the first 2 seconds, at most ";
+            const string joinRule = "\n- On the later part, use transition and transitionSeconds only when time or place changes, use audioOffsetSeconds only to smooth a join (negative for a J cut, positive for an L cut), and leave a plain cut between parts from the same moment.";
             var version12 = string.Join('\n', sourcePrompt.Split('\n').Where(line =>
                 !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)
                 && !line.StartsWith("  \"outlineThreshold\":", StringComparison.Ordinal)
                 && !line.StartsWith("    \"graphics\":", StringComparison.Ordinal) && line != "      \"graphics\","))
-                .Replace("\"promptVersion\": 20", "\"promptVersion\": 12", StringComparison.Ordinal)
+                .Replace("\"promptVersion\": 21", "\"promptVersion\": 12", StringComparison.Ordinal)
                 .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
                 .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
                 .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
@@ -1290,6 +1300,9 @@ public sealed class ClipAutopilotTests
                 .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
                 .Replace("[\"name\", \"text\", \"from\", \"to\", \"position\"]", "[\"name\", \"text\", \"from\", \"to\"]", StringComparison.Ordinal)
                 .Replace(",\n              \"position\": {\"type\": \"string\", \"enum\": [\"\", \"top\", \"center\", \"bottom\"]}", "", StringComparison.Ordinal);
+            version12 = version12.Replace(joinRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal);
+            version12 = System.Text.RegularExpressions.Regex.Replace(version12,
+                """,\n +"transition": [^\n]+\n +"transitionSeconds": [^\n]+\n +"audioOffsetSeconds": [^\n]+""", "");
             File.WriteAllText(path, version12);
             Assert.Equal("e4389159e11d5b47d5d3dd553dea12bc85637f8a493248d904641c89ec3b8ab3", ClipAutopilotPrompt.Load(temporary.FullName).Sha256);
             var catalog = AiTestSupport.Catalog();
@@ -1306,10 +1319,14 @@ public sealed class ClipAutopilotTests
                 if (mode is ClipAutopilotMode.Clip) Assert.Contains(partMinimumRule, after.System, StringComparison.Ordinal);
                 var legacySystem = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal).Replace(pacingRule, "", StringComparison.Ordinal)
                     .Replace(partMinimumRule, "", StringComparison.Ordinal)
+                    .Replace(joinRule, "", StringComparison.Ordinal)
                     .Replace(graphics + "\n\n", "", StringComparison.Ordinal)
                     .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
                     .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal);
                 var legacySchema = after.Schema.DeepClone().AsObject();
+                var partSchema = legacySchema["properties"]?["clips"]?["items"] ?? legacySchema;
+                var partFields = partSchema["properties"]!["parts"]!["items"]!["properties"]!.AsObject();
+                foreach (var field in new[] { "transition", "transitionSeconds", "audioOffsetSeconds" }) partFields.Remove(field);
                 if (legacySchema["properties"]?["effects"]?["items"]?["properties"]?["template"] is { } template)
                 {
                     template["properties"]!.AsObject().Remove("position");

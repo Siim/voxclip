@@ -214,7 +214,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
             var detection = detected!;
             if (request.ClaudeBudgetUsd is not null && (id != ConnectorId.ClaudeCode || !Supports(detection.Help, "--max-budget-usd")))
                 throw Failure(LlmErrorKind.CliTooOld, model, request.Feature);
-            if (request.HarnessConnection is not null)
+            if (id == ConnectorId.ClaudeCode && request.HarnessConnection is not null)
             {
                 string[] required = ["--mcp-config", "--allowedTools", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--verbose"];
                 var missing = required.Where(flag => !Supports(detection.Help, flag)).ToArray();
@@ -224,6 +224,9 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
             var schemaFile = Path.Combine(workspace.Io, "schema.json");
             var outputFile = Path.Combine(workspace.Io, "last.json");
             var args = new List<string>();
+            var harnessBearerVariable = id == ConnectorId.Codex && request.HarnessConnection is not null
+                ? $"VOXCLIP_HARNESS_BEARER_{Guid.NewGuid():N}"
+                : null;
             var images = SendableImages(request, detection);
             var text = LlmConnector.UserContent(request);
             var stdin = text;
@@ -265,7 +268,10 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 // or the catalog's levels when model/list reported none (AI §6.9).
                 IEnumerable<string> supported = model == "default" ? defaultEfforts ?? (IEnumerable<string>)catalog.EffortLevels(id) : efforts.GetValueOrDefault(model) ?? [];
                 if (EffortLevel.Resolve(request.Effort, supported) is { } codexEffort) args.AddRange(new[] { "-c", "model_reasoning_effort=" + Toml(codexEffort.Wire()) });
-                args.AddRange(new[] { "-c", "web_search=\"disabled\"", "-c", "approval_policy=\"never\"", "-c", "mcp_servers={}", "-c", "developer_instructions=" + Toml(request.System) });
+                var servers = request.HarnessConnection is { } connection && harnessBearerVariable is not null
+                    ? $"{{voxclip={{url={Toml(connection.Url.AbsoluteUri)},bearer_token_env_var={Toml(harnessBearerVariable)},default_tools_approval_mode=\"approve\"}}}}"
+                    : "{}";
+                args.AddRange(new[] { "-c", "web_search=\"disabled\"", "-c", "approval_policy=\"never\"", "-c", "mcp_servers=" + servers, "-c", "developer_instructions=" + Toml(request.System) });
                 foreach (var feature in Strings(settings["disableFeatures"]).Where(detection.Features.Contains)) args.AddRange(new[] { "--disable", feature });
                 // ai.md §19.3: `--image` takes one or more files; a flag follows the last one, so none is read as the prompt.
                 if (images.Count > 0)
@@ -280,18 +286,22 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
             stopwatch.Restart();
             var thoughtStream = streamsThought && request.OnThought is not null ? new CliThoughtStream(id) : null;
             var environment = await EnvironmentAsync(ct).ConfigureAwait(false);
-            if (request.HarnessConnection is not null)
+            if (request.HarnessConnection is { } harnessConnection)
             {
                 var inherited = Environment.GetEnvironmentVariable("no_proxy") ?? Environment.GetEnvironmentVariable("NO_PROXY");
                 var bypass = string.IsNullOrEmpty(inherited) ? "127.0.0.1" : $"{inherited},127.0.0.1";
                 var overrides = environment?.ToDictionary(pair => pair.Key, pair => pair.Value) ?? new();
                 overrides["NO_PROXY"] = bypass;
                 if (!OperatingSystem.IsWindows()) overrides["no_proxy"] = bypass;
-                // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
-                overrides["CLAUDE_CODE_PLUGIN_DIRS"] = null;
-                overrides["CLAUDE_CODE_USE_COWORK_PLUGINS"] = null;
-                // Memory paths from the environment are honoured even with empty setting sources.
-                overrides["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1";
+                if (harnessBearerVariable is not null) overrides[harnessBearerVariable] = harnessConnection.Secret;
+                else
+                {
+                    // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
+                    overrides["CLAUDE_CODE_PLUGIN_DIRS"] = null;
+                    overrides["CLAUDE_CODE_USE_COWORK_PLUGINS"] = null;
+                    // Memory paths from the environment are honoured even with empty setting sources.
+                    overrides["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1";
+                }
                 environment = overrides;
             }
             var result = await processes.RunAsync(new(detection.Executable, detection.Prefix.Concat(args).ToArray(), workspace.Cwd,
@@ -492,6 +502,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
         try { onDiagnostic(redactor.Redact(message)); }
         catch (Exception) { }
     }
+
 
     internal static string Toml(string value)
     {

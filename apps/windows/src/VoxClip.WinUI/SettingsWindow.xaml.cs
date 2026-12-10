@@ -417,6 +417,12 @@ public sealed partial class SettingsWindow : Window
     private async Task ProvidersAsync()
     {
         var generation = pageGeneration;
+        string[] levels = ["less", "balanced", "more"];
+        var review = Ui.Choice("Check with me", ["Less", "Balanced", "More"]);
+        var reviewIndex = Array.IndexOf(levels, App.Services.Get("llm.reviewLevel", "balanced"));
+        review.SelectedIndex = reviewIndex < 0 ? 1 : reviewIndex;
+        review.SelectionChanged += (_, _) => { if (review.SelectedIndex >= 0) Save("llm.reviewLevel", levels[review.SelectedIndex]); };
+        Body.Children.Add(review);
         Body.Children.Add(Ui.Text("Keys are encrypted for your Windows account using DPAPI. Saved keys are never shown and never stored in settings or logs.", "HelperText"));
         var entries = await ProviderCatalog.ReadAsync(lifetime.Token);
         if (generation != pageGeneration) return;

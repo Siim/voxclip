@@ -11,8 +11,7 @@ internal sealed record TimelinePartSeam(double Position, double TakeTime, int Pa
     internal int Width => Stroke;
     private string Time => UsesLocalClock ? EditorViewModel.RecordingTime(TakeTime) : EditorViewModel.Duration(TakeTime);
     internal string Label => Recording is { } label ? $"→ {label} {Time}" : $"{(Backward ? "↶" : "↷")} {Time}";
-    internal string Description => $"Seam to part {PartNumber}, " + (Recording is { } label ? $"recording {label} at " : $"jumps {(Backward ? "back" : "ahead")} to ") +
-        $"{Time}, fades over 5 ms";
+    internal string Description => $"Join into part {PartNumber}, " + (Recording is { } label ? $"recording {label} at " : $"jumps {(Backward ? "back" : "ahead")} to ") + Time;
 }
 internal sealed record RecordingOverviewRow(ProjectClock.Region Recording, double Duration, IReadOnlyList<TimelinePartBand> Parts);
 internal sealed record TimelineSeek(double Source, double? Edited, double? ShowCutsPosition = null);

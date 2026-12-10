@@ -168,7 +168,7 @@ public sealed class EditorLayoutTests
         Assert.Null(buttons[1].Attribute("Style"));
         Assert.Equal("{ThemeResource SubtleButtonStyle}", (string?)buttons[0].Attribute("Style"));
         Assert.Equal("{ThemeResource SubtleButtonStyle}", (string?)buttons[2].Attribute("Style"));
-        Assert.Equal(["AiModified", "TransportTime"], children[1].Elements().Select(element => (string?)element.Attribute(xaml + "Name")));
+        Assert.Equal(["PreviewAskClaude", "AiModified", "TransportTime"], children[1].Elements().Select(element => (string?)element.Attribute(xaml + "Name")));
         Assert.Equal("Right", (string?)children[1].Attribute("HorizontalAlignment"));
     }
 

@@ -91,6 +91,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private Project? presentedProject;
     private AgentRequest? lastRequest;
     private AgentChatNotice? localNotice;
+    private bool showAimResetNotice;
     private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
     private bool buying;
     private bool purchasing;
@@ -198,7 +199,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (ChipReason(chip) is not null) return;
         if (AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is not { } workspace)
-            await send(chip.Request(LoadSkills()), false);
+            await send(chip.Request(LoadSkills()) with { Aim = CurrentAim }, false);
         else if (workspace.IsLocalEdit)
         {
             WorkspaceEditor?.RunWorkspaceEdit(workspace);
@@ -245,6 +246,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         var current = project();
         if (ReferenceEquals(current, presentedProject)) return;
+        ValidateWordAim();
         if (effectRedo is { } redo && !SameProjectIgnoringScope(current, redo.From)) effectRedo = null;
         session?.UpdateProject(current);
         Refresh();
@@ -302,7 +304,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             else chips.Add(chip);
         }
         Chips = chips;
-        Notice = localNotice ?? (session?.Status switch
+        AgentChatNotice? sessionNotice = session?.Status switch
         {
             Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
@@ -311,7 +313,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             Status.ModelUnavailable failure => new($"{failure.Model} isn't available. Pick another in the agent menu. Your project and paid output are intact.", "AI Settings…"),
             null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
             _ => null,
-        });
+        };
+        Notice = localNotice ?? sessionNotice ?? (showAimResetNotice ? new(MissingWordsNotice) : null);
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -469,16 +472,23 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    internal Task SendAsync(string text, CancellationToken ct = default) => SendAsync(new AgentRequest(text, []), ct: ct);
+    internal Task SendAsync(string text, CancellationToken ct = default)
+    {
+        ValidateWordAim();
+        return SendAsync(new AgentRequest(text, [], CurrentAim), ct: ct);
+    }
 
     internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
     {
-        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
+        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text) ||
+            (dispatching && !IsRunning)) return Task.CompletedTask;
+        current.ReviewLevel = ReadReviewLevel();
         request = request with { Text = request.Text.Trim() };
         localNotice = null;
+        showAimResetNotice = false;
         if (dispatching)
         {
-            if (!IsRunning) return Task.CompletedTask;
+            Refresh();
             Announced?.Invoke(this, new("Message queued.", "chat.message"));
             return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct);
         }
@@ -623,7 +633,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     private static string UndoReason(AgentTurnException error) => error.Error switch
     {
-        AgentTurnError.Unavailable => AgentTurns.PrunedReason,
+        AgentTurnError.Unavailable => error.Message == error.Error.ToString() ? AgentTurns.PrunedReason : error.Message,
         AgentTurnError.ConfirmationRequired or AgentTurnError.Conflict =>
             string.IsNullOrEmpty(error.Message) || error.Message == error.Error.ToString()
                 ? "A later edit changed the same part of the project. Review the affected change before undoing it."
