@@ -119,16 +119,14 @@ The DJI fixture in `CardImportTests` reports Mac card ingest timing separately: 
 
 ## One chat request over the live harness (2026-12-10)
 
-The shared [agent-chat replay](../shared/fixtures/agent-chat/replays/harness-session.json) makes one cut, handles a refused call and links to Captions. Both loops leave the same pending result and can undo the cut. Each replay prints wall time from the start of the request to its saved outcome, reply count, input tokens and output tokens. Missing provider counts remain unknown rather than being estimated.
+The shared [agent-chat replay](../shared/fixtures/agent-chat/replays/harness-session.json) makes one cut, handles a refused call and links to Captions. Both loops leave the same pending result and can undo the cut. Each replay prints wall time from request to saved outcome, reply count, uncached input, cache reads, cache writes, output, and their token total. Claude reports the cache counts separately. An omitted cache count in a metered reply counts as zero; a missing usage report or input/output count leaves the total unknown (`-1`).
 
-| Core on the Mac test host | Loop | Elapsed per request | Model replies | Input tokens | Output tokens |
-|---|---|---:|---:|---:|---:|
-| Swift | Step | 66 ms | 5 | 1,500 | 100 |
-| Swift | Session | 421 ms | 1 | 240 | 38 |
-| .NET | Step | 32 ms | 5 | 1,500 | 100 |
-| .NET | Session | 84 ms | 1 | 240 | 38 |
+| Loop on either Core | Model replies | Input | Cache read | Cache write | Output | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| Step | 5 | 1,500 | 250 | 50 | 100 | 1,900 |
+| Session | 1 | 240 | 71 | 13 | 38 | 362 |
 
-Token values are scripted stand-ins, not live measurements or savings claims. Both Cores launch the shared fake CLI through their native process runner, so session timings include process startup and loopback overhead. The .NET replay needs Python on PATH and verifies teardown of the fake CLI's child process. The older .NET timings in the table used an in-process runner and omit process startup. A live before/after comparison on the same fixture is still owed.
+Token values are scripted stand-ins, not live measurements or savings claims. Both Cores launch the shared fake CLI through their native process runner, so session timings include process startup and loopback overhead. The .NET replay needs Python on PATH and verifies teardown of the fake CLI's child process. A live before/after comparison is still owed.
 
 ## Side by side
 

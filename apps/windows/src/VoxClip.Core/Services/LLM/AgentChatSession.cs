@@ -51,7 +51,11 @@ public sealed partial class AgentChatSession
     private object? thoughtAttempt;
     private HarnessHttp? activeHarness;
     private CancellationTokenSource? harnessCancellation;
-    internal sealed record RequestMetrics(string Loop, long ElapsedMs, int Replies, long? InputTokens, long? OutputTokens);
+    internal sealed record RequestMetrics(string Loop, long ElapsedMs, int Replies, long? InputTokens, long? OutputTokens,
+        long? CacheReadTokens, long? CacheWriteTokens)
+    {
+        internal long? TotalTokens => InputTokens + OutputTokens + CacheReadTokens + CacheWriteTokens;
+    }
     internal RequestMetrics? LastRequestMetrics { get; private set; }
     private ImmutableArray<AgentChatActivity.FinishedStep> finishedSteps = [];
     public IReadOnlyList<string> Next { get; private set; } = [];
@@ -345,9 +349,14 @@ public sealed partial class AgentChatSession
         }
         finally
         {
-            long? Total(Func<LlmUsage?, long?> field) => usage.Count > 0 && usage.All(item => field(item).HasValue) ? usage.Sum(field) : null;
+            long? Total(Func<LlmUsage, long?> field, bool missingAsZero = false)
+            {
+                var values = usage.Select(item => item is null ? null : field(item) ?? (missingAsZero ? 0L : (long?)null)).ToArray();
+                return values.Length > 0 && values.All(value => value.HasValue) ? values.Sum() : null;
+            }
             LastRequestMetrics = new(harness ? "session" : "step", stopwatch.ElapsedMilliseconds, usage.Count,
-                Total(item => item?.Input), Total(item => item?.Output));
+                Total(item => item.Input), Total(item => item.Output),
+                Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true));
             if (steering.Count > 0) queue = new(steering.Concat(queue));
             steering.Clear();
         }

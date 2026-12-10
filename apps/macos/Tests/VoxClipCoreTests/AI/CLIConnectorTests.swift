@@ -3,6 +3,12 @@ import Testing
 import VoxClipTestSupport
 @testable import VoxClipCore
 
+func printAgentChatBenchmark(_ metric: AgentChatSession.RequestMetrics) {
+    print("agent-chat-benchmark macOS loop=\(metric.loop) elapsed_ms=\(metric.elapsedMS) replies=\(metric.replies) "
+          + "input_tokens=\(metric.inputTokens ?? -1) cache_read_tokens=\(metric.cacheReadTokens ?? -1) "
+          + "cache_write_tokens=\(metric.cacheWriteTokens ?? -1) output_tokens=\(metric.outputTokens ?? -1) total_tokens=\(metric.totalTokens ?? -1)")
+}
+
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
     @Test(arguments: ["", "staleRead", "noConnection", "partial"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
@@ -62,7 +68,9 @@ struct CLIConnectorTests {
         #expect(turn.isPending)
 
         let standIn = LLMUsage(input: fixture[ai: "stepUsage"][ai: "input_tokens"].aiInt,
-                               output: fixture[ai: "stepUsage"][ai: "output_tokens"].aiInt)
+                               output: fixture[ai: "stepUsage"][ai: "output_tokens"].aiInt,
+                               cacheRead: fixture[ai: "stepUsage"][ai: "cache_read_input_tokens"].aiInt,
+                               cacheWrite: fixture[ai: "stepUsage"][ai: "cache_creation_input_tokens"].aiInt)
         var responses = calls.map { call in JSONValue.object(["say": .string("Working on the opening."), "done": .bool(false),
             "calls": .array([.object(["tool": call[ai: "tool"], "args": call[ai: "args"]])])]) }
         var final = try #require(fixture[ai: "result"].aiObject)
@@ -84,10 +92,14 @@ struct CLIConnectorTests {
             let undo = try AgentTurns.planUndo(chat.project, turnId: replay.id)
             #expect(try AgentTurns.undo(chat.project, plan: undo).edits.clips == project.edits.clips)
             let metric = try #require(chat.lastRequestMetrics)
-            print("agent-chat-benchmark macOS loop=\(metric.loop) elapsed_ms=\(metric.elapsedMS) replies=\(metric.replies) input_tokens=\(metric.inputTokens ?? -1) output_tokens=\(metric.outputTokens ?? -1)")
+            printAgentChatBenchmark(metric)
         }
         #expect(session.lastRequestMetrics?.inputTokens == 240)
         #expect(step.lastRequestMetrics?.inputTokens == (calls.count + 1) * 300)
+        #expect(session.lastRequestMetrics?.cacheReadTokens == 71)
+        #expect(session.lastRequestMetrics?.cacheWriteTokens == 13)
+        #expect(session.lastRequestMetrics?.totalTokens == 362)
+        #expect(step.lastRequestMetrics?.totalTokens == 1_900)
     }
 
     @Test(.timeLimit(.minutes(1))) @MainActor func stopCancelsLiveClaudeProcess() async throws {

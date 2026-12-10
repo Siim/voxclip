@@ -53,6 +53,12 @@ import Foundation
         let replies: Int
         let inputTokens: Int?
         let outputTokens: Int?
+        let cacheReadTokens: Int?
+        let cacheWriteTokens: Int?
+        var totalTokens: Int? {
+            guard let inputTokens, let outputTokens, let cacheReadTokens, let cacheWriteTokens else { return nil }
+            return inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
+        }
     }
     private(set) var lastRequestMetrics: RequestMetrics?
     public private(set) var next: [String] = []
@@ -212,12 +218,14 @@ import Foundation
         var usage: [LLMUsage?] = []
         lastRequestMetrics = nil
         defer {
-            func total(_ key: KeyPath<LLMUsage, Int?>) -> Int? {
-                let values = usage.compactMap { $0?[keyPath: key] }
+            func total(_ key: KeyPath<LLMUsage, Int?>, missingAsZero: Bool = false) -> Int? {
+                let values = usage.compactMap { item in item.flatMap { $0[keyPath: key] ?? (missingAsZero ? 0 : nil) } }
                 return !values.isEmpty && values.count == usage.count ? values.reduce(0, +) : nil
             }
             lastRequestMetrics = .init(loop: harness ? "session" : "step", elapsedMS: Int(aiDurationSeconds(started.duration(to: .now)) * 1000),
-                                       replies: usage.count, inputTokens: total(\.input), outputTokens: total(\.output))
+                                       replies: usage.count, inputTokens: total(\.input), outputTokens: total(\.output),
+                                       cacheReadTokens: total(\.cacheRead, missingAsZero: true),
+                                       cacheWriteTokens: total(\.cacheWrite, missingAsZero: true))
             if !steering.isEmpty { queue.insert(contentsOf: steering, at: 0) }
             steering.removeAll()
         }

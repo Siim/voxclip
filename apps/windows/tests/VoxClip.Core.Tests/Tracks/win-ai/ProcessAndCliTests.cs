@@ -120,7 +120,9 @@ public sealed class ProcessAndCliTests
         var final = fixture["result"]!.DeepClone().AsObject();
         final["calls"] = new JsonArray();
         replies.Add(final);
-        var standIn = new LlmUsage(fixture["stepUsage"]!["input_tokens"]!.GetValue<long>(), fixture["stepUsage"]!["output_tokens"]!.GetValue<long>(), null, null);
+        var usage = fixture["stepUsage"]!;
+        var standIn = new LlmUsage(usage["input_tokens"]!.GetValue<long>(), usage["output_tokens"]!.GetValue<long>(),
+            usage["cache_read_input_tokens"]!.GetValue<long>(), usage["cache_creation_input_tokens"]!.GetValue<long>());
         var step = new AgentChatSession(project, FixtureLoader.SharedRoot,
             new ScriptedConnector(replies.Select<JsonObject, ScriptedConnector.Reply>(reply => (_, model, _) =>
                 Task.FromResult(new RawCompletion(null, reply, model, new StopKind.Complete(), standIn, null))).ToArray()), "default");
@@ -136,10 +138,16 @@ public sealed class ProcessAndCliTests
             var undone = AgentTurns.Undo(chat.Project, AgentTurns.PlanUndo(chat.Project, replay.Id));
             Assert.Equal(project.Edits.Clips.Select(clip => clip.Id), undone.Edits.Clips.Select(clip => clip.Id));
             var metric = Assert.IsType<AgentChatSession.RequestMetrics>(chat.LastRequestMetrics);
-            TestContext.Current.TestOutputHelper!.WriteLine($"agent-chat-benchmark Windows loop={metric.Loop} elapsed_ms={metric.ElapsedMs} replies={metric.Replies} input_tokens={metric.InputTokens} output_tokens={metric.OutputTokens}");
+            TestContext.Current.TestOutputHelper!.WriteLine($"agent-chat-benchmark Windows loop={metric.Loop} elapsed_ms={metric.ElapsedMs} replies={metric.Replies} " +
+                $"input_tokens={metric.InputTokens ?? -1} cache_read_tokens={metric.CacheReadTokens ?? -1} cache_write_tokens={metric.CacheWriteTokens ?? -1} " +
+                $"output_tokens={metric.OutputTokens ?? -1} total_tokens={metric.TotalTokens ?? -1}");
         }
         Assert.Equal(240, session.LastRequestMetrics?.InputTokens);
         Assert.Equal((calls.Count + 1) * 300, step.LastRequestMetrics?.InputTokens);
+        Assert.Equal(71, session.LastRequestMetrics?.CacheReadTokens);
+        Assert.Equal(13, session.LastRequestMetrics?.CacheWriteTokens);
+        Assert.Equal(362, session.LastRequestMetrics?.TotalTokens);
+        Assert.Equal(1_900, step.LastRequestMetrics?.TotalTokens);
     }
 
     [Theory]
