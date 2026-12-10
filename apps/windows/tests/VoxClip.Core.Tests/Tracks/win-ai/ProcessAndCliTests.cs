@@ -1,7 +1,10 @@
 using System.Text.Json.Nodes;
+using System.Text;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Process;
+using VoxClip.Tests.Support;
 using Xunit;
 using static VoxClip.Core.Tests.Tracks.WinAi.AiTestSupport;
 
@@ -10,6 +13,91 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class ProcessAndCliTests
 {
+    [Fact]
+    public async Task ClaudeChatReplaysLiveToolsInOneTurn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
+        var calls = fixture["calls"]!.AsArray();
+        var generationCount = 0;
+        using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        runner.ClaudeTurn = async (command, cancellation) =>
+        {
+            generationCount++;
+            var index = command.Arguments.ToList().IndexOf("--mcp-config");
+            if (index < 0) return new(1, "{}", "", TimeSpan.Zero, false);
+            Assert.Contains("127.0.0.1", command.Environment!["NO_PROXY"]!.Split(','));
+            foreach (var flag in fixture["requiredFlags"]!.AsArray()) Assert.Contains(flag!.GetValue<string>(), command.Arguments);
+            foreach (var flag in fixture["disabledValueFlags"]!.AsArray())
+                Assert.Equal("", command.Arguments[command.Arguments.ToList().IndexOf(flag!.GetValue<string>()) + 1]);
+            var config = JsonNode.Parse(await File.ReadAllTextAsync(command.Arguments[index + 1], cancellation))!;
+            var server = config["mcpServers"]!["voxclip"]!;
+            async Task<JsonNode> Send(string method, JsonObject parameters)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, server["url"]!.GetValue<string>())
+                {
+                    Content = new StringContent(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1,
+                        ["method"] = method, ["params"] = parameters }.ToJsonString(), Encoding.UTF8, "application/json")
+                };
+                request.Headers.TryAddWithoutValidation("Authorization", server["headers"]!["Authorization"]!.GetValue<string>());
+                request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+                using var response = await http.SendAsync(request, cancellation);
+                response.EnsureSuccessStatusCode();
+                return JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellation))!["result"]!;
+            }
+            await Send("initialize", new() { ["protocolVersion"] = "2025-11-25" });
+            var listed = (await Send("tools/list", new()))["tools"]!.AsArray();
+            var names = listed.Select(tool => tool!["name"]!.GetValue<string>()).Order().ToArray();
+            Assert.Equal(fixture["toolNames"]!.AsArray().Select(tool => tool!.GetValue<string>()).Order(), names);
+            Assert.Equal(names.Select(name => $"mcp__voxclip__{name}"),
+                command.Arguments[command.Arguments.ToList().IndexOf("--allowedTools") + 1].Split(',').Order());
+            foreach (var call in calls)
+                await Send("tools/call", new() { ["name"] = call!["tool"]!.DeepClone(), ["arguments"] = call["args"]!.DeepClone() });
+            return new(0, new JsonObject { ["type"] = "result", ["subtype"] = "success", ["is_error"] = false,
+                ["structured_output"] = fixture["result"]!.DeepClone(), ["usage"] = fixture["usage"]!.DeepClone() }.ToJsonString(), "", TimeSpan.Zero, false);
+        };
+        var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+        await session.SendAsync(new(fixture["message"]!.GetValue<string>(), []), ct);
+        if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval) await session.RespondAsync(approval.Approval, true, ct);
+        var turn = session.Project.AgentThread!.Turns.Last();
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        Assert.Equal(calls.Select(call => call!["tool"]!.GetValue<string>()), turn.Steps.Select(step => step.Tool));
+        Assert.Equal(calls.Select(call => call!["ok"]!.GetValue<bool>()), turn.Steps.Select(step => step.Ok));
+        Assert.Equal("captions", Assert.Single(turn.Links!).Panel);
+        Assert.Equal(fixture["result"]!["say"]!.GetValue<string>(), turn.Summary);
+        Assert.Equal(1, generationCount);
+        Assert.True(turn.IsPending);
+
+        var replies = calls.Select(call => new JsonObject { ["say"] = "Working on the opening.", ["done"] = false,
+            ["calls"] = new JsonArray(new JsonObject { ["tool"] = call!["tool"]!.DeepClone(), ["args"] = call["args"]!.DeepClone() }) }).ToList();
+        var final = fixture["result"]!.DeepClone().AsObject();
+        final["calls"] = new JsonArray();
+        replies.Add(final);
+        var standIn = new LlmUsage(fixture["stepUsage"]!["input_tokens"]!.GetValue<long>(), fixture["stepUsage"]!["output_tokens"]!.GetValue<long>(), null, null);
+        var step = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replies.Select<JsonObject, ScriptedConnector.Reply>(reply => (_, model, _) =>
+                Task.FromResult(new RawCompletion(null, reply, model, new StopKind.Complete(), standIn, null))).ToArray()), "default");
+        await step.SendAsync(new(fixture["message"]!.GetValue<string>(), []), ct);
+        var stepped = step.Project.AgentThread!.Turns.Last();
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(step.Status);
+        Assert.Equal(turn.Steps.Select(item => (item.Tool, item.Ok)), stepped.Steps.Select(item => (item.Tool, item.Ok)));
+        Assert.Equal(turn.Summary, stepped.Summary);
+        Assert.Equal(turn.Changes.Select(change => change.Label), stepped.Changes.Select(change => change.Label));
+        Assert.Equal(session.Next, step.Next);
+        foreach (var (chat, replay) in new[] { (session, turn), (step, stepped) })
+        {
+            var undone = AgentTurns.Undo(chat.Project, AgentTurns.PlanUndo(chat.Project, replay.Id));
+            Assert.Equal(project.Edits.Clips.Select(clip => clip.Id), undone.Edits.Clips.Select(clip => clip.Id));
+            var metric = Assert.IsType<AgentChatSession.RequestMetrics>(chat.LastRequestMetrics);
+            TestContext.Current.TestOutputHelper!.WriteLine($"agent-chat-benchmark Windows loop={metric.Loop} elapsed_ms={metric.ElapsedMs} replies={metric.Replies} input_tokens={metric.InputTokens} output_tokens={metric.OutputTokens}");
+        }
+        Assert.Equal(240, session.LastRequestMetrics?.InputTokens);
+        Assert.Equal((calls.Count + 1) * 300, step.LastRequestMetrics?.InputTokens);
+    }
+
     [Theory]
     [InlineData(ConnectorId.ClaudeCode)]
     [InlineData(ConnectorId.Codex)]

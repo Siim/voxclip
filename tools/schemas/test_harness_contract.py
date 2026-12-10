@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CLI = Path(os.environ.get("VOXCLIP_CLI", ROOT / "apps/macos/.build/debug/voxclip-cli"))
 TEMPLATES = json.loads((ROOT / "shared/fixtures/clip-effects/motion-template-cases.json").read_text())
 INVALID_TEMPLATES = json.loads((ROOT / "shared/fixtures/clip-effects/motion-template-invalid-cases.json").read_text())
+LIVE_REPLAY = json.loads((ROOT / "shared/fixtures/agent-chat/replays/harness-session.json").read_text())
 
 
 def proposal_validator():
@@ -32,6 +33,23 @@ def proposal_validator():
 
 
 class ProposalSchema(unittest.TestCase):
+    def test_live_session_replay_does_not_add_privileged_inputs(self):
+        definitions = json.loads((ROOT / "shared/schemas/agent-tools.schema.json").read_text())["$defs"]
+        self.assertLessEqual(set(definitions), set(LIVE_REPLAY["toolNames"]))
+        self.assertIn("--tools", LIVE_REPLAY["disabledValueFlags"])
+        self.assertIn("--strict-mcp-config", LIVE_REPLAY["requiredFlags"])
+
+        def property_names(schema):
+            if isinstance(schema, dict):
+                yield from schema.get("properties", {})
+                for value in schema.values():
+                    yield from property_names(value)
+            elif isinstance(schema, list):
+                for value in schema:
+                    yield from property_names(value)
+
+        self.assertFalse(set(property_names(definitions)) & {"path", "provider", "credential", "approval", "command", "project"})
+
     def test_timeline_volume_edits(self):
         validator = proposal_validator()
         edits = [dict(op="setTrackGain", track="music-main", db=-12),

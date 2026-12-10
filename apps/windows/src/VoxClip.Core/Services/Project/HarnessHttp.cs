@@ -2,8 +2,15 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace VoxClip.Core.Services.Project;
+
+internal sealed record HarnessConnection(Uri Url, string Secret)
+{
+    internal JsonObject Config => new() { ["mcpServers"] = new JsonObject { ["voxclip"] = new JsonObject
+        { ["type"] = "http", ["url"] = Url.AbsoluteUri, ["headers"] = new JsonObject { ["Authorization"] = $"Bearer {Secret}" } } } };
+}
 
 internal sealed class HarnessHttp : IDisposable
 {
@@ -15,6 +22,7 @@ internal sealed class HarnessHttp : IDisposable
     private int stopped;
     internal Uri Url { get; }
     internal string Secret { get; } = RandomNumberGenerator.GetHexString(64);
+    internal HarnessConnection Connection => new(Url, Secret);
 
     internal HarnessHttp(HarnessRpc rpc)
     {
