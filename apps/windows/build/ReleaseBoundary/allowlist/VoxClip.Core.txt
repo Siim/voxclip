@@ -961,6 +961,8 @@ literal "CLAUDE_CONFIG_DIR"
 literal "CODEX_ACCESS_TOKEN"
 literal "CODEX_API_KEY"
 literal "CODEX_HOME"
+literal "DOMAIN_MAX"
+literal "DOMAIN_MIN"
 literal "IMAGE_OTHER"
 literal "IMAGE_PROHIBITED_CONTENT"
 literal "IMAGE_RECITATION"
@@ -968,6 +970,8 @@ literal "IMAGE_SAFETY"
 literal "IN_PROGRESS"
 literal "IN_QUEUE"
 literal "LARGE_V3_TURBO"
+literal "LUT_1D_SIZE"
+literal "LUT_3D_SIZE"
 literal "MAX_TOKENS"
 literal "NO_PROXY"
 literal "OPENAI_API_KEY"
@@ -1072,6 +1076,7 @@ literal "is_error"
 literal "is_owner"
 literal "is_verified"
 literal "iso639_3"
+literal "itu_r_2020"
 literal "json_schema"
 literal "keep_alive"
 literal "language_code"
@@ -4778,12 +4783,14 @@ member VoxClip.Core.Domain.Captions.PixelBuffer :: method public Equals(VoxClip.
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public Equals(object)
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public GetHashCode()
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public ToString()
+member VoxClip.Core.Domain.Captions.PixelBuffer :: method public get_CameraLogProfile()
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public get_Height()
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public get_Pixels()
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public get_Stride()
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public get_Width()
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public op_Equality(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Captions.PixelBuffer)
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public op_Inequality(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Captions.PixelBuffer)
+member VoxClip.Core.Domain.Captions.PixelBuffer :: method public set_CameraLogProfile(string)
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public set_Height(int)
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public set_Pixels(System.Memory`1<byte>)
 member VoxClip.Core.Domain.Captions.PixelBuffer :: method public set_Stride(int)
@@ -4906,6 +4913,25 @@ member VoxClip.Core.Domain.Clips.AiResult :: method public set_Language(string)
 member VoxClip.Core.Domain.Clips.AiResult :: method public set_Model(string)
 member VoxClip.Core.Domain.Clips.AiResult :: method public set_Preset(VoxClip.Core.Domain.Clips.ClipPreset)
 member VoxClip.Core.Domain.Clips.AiResult :: method public set_Provider(string)
+member VoxClip.Core.Domain.Clips.CameraLog :: field private Rec709FromBlue
+member VoxClip.Core.Domain.Clips.CameraLog :: field private Rec709FromGreen
+member VoxClip.Core.Domain.Clips.CameraLog :: field private Rec709FromRed
+member VoxClip.Core.Domain.Clips.CameraLog :: method private .cctor()
+member VoxClip.Core.Domain.Clips.CameraLog :: method private Decode(double)
+member VoxClip.Core.Domain.Clips.CameraLog :: method private DisplayByte(float)
+member VoxClip.Core.Domain.Clips.CameraLog :: method public AppleLogBytesToDisplay(byte,byte,byte)
+member VoxClip.Core.Domain.Clips.CameraLog :: method public AppleLogToDisplay(System.Numerics.Vector3)
+member VoxClip.Core.Domain.Clips.CameraLog :: method public Detect(string,string,string)
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal Blue
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal Display
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal DisplayScale
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal Green
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal NearBlack
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal NearBlackScale
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal Red
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: method private .cctor()
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: method private Contributions(System.ValueTuple`3<double,double,double>)
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: method private DisplayCodes(int,int)
 member VoxClip.Core.Domain.Clips.ClipAudioMix :: method public FadeFactor(double,double,double,double)
 member VoxClip.Core.Domain.Clips.ClipAudioMix :: method public Gain(double,double,VoxClip.Core.Domain.Clips.ProjectClipControls)
 member VoxClip.Core.Domain.Clips.ClipAudioMix :: method public LinearGain(VoxClip.Core.Domain.Clips.ProjectClipControls)
@@ -5227,6 +5253,7 @@ member VoxClip.Core.Domain.Clips.ClipGradeRecipe :: method public get_Amount()
 member VoxClip.Core.Domain.Clips.ClipGradeRecipe :: method public get_ChangesColor()
 member VoxClip.Core.Domain.Clips.ClipGradeRecipe :: method public get_Grain()
 member VoxClip.Core.Domain.Clips.ClipGradeRecipe :: method public get_HasFinish()
+member VoxClip.Core.Domain.Clips.ClipGradeRecipe :: method public get_ImportedLutId()
 member VoxClip.Core.Domain.Clips.ClipGradeRecipe :: method public get_Look()
 member VoxClip.Core.Domain.Clips.ClipGradeRecipe :: method public get_Primary()
 member VoxClip.Core.Domain.Clips.ClipGradeRecipe :: method public get_Tone()
@@ -5447,6 +5474,7 @@ member VoxClip.Core.Domain.Clips.ClipLookLibrary :: method private .ctor(System.
 member VoxClip.Core.Domain.Clips.ClipLookLibrary :: method private Adjustments(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Clips.ClipLookLibrary :: method private Missing(System.Exception)
 member VoxClip.Core.Domain.Clips.ClipLookLibrary :: method private Read(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Clips.ClipLookLibrary :: method public IncludingImported(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry>)
 member VoxClip.Core.Domain.Clips.ClipLookLibrary :: method public Load(string)
 member VoxClip.Core.Domain.Clips.ClipLookLibrary :: method public Look(string)
 member VoxClip.Core.Domain.Clips.ClipLookLibrary :: method public Match(VoxClip.Core.Domain.Clips.ProjectClipControls)
@@ -5824,6 +5852,24 @@ member VoxClip.Core.Domain.Clips.ClipWord :: method public set_End(double)
 member VoxClip.Core.Domain.Clips.ClipWord :: method public set_Index(int)
 member VoxClip.Core.Domain.Clips.ClipWord :: method public set_Start(double)
 member VoxClip.Core.Domain.Clips.ClipWord :: method public set_Text(string)
+member VoxClip.Core.Domain.Clips.CubeLut :: field private _entries
+member VoxClip.Core.Domain.Clips.CubeLut :: field private _maximum
+member VoxClip.Core.Domain.Clips.CubeLut :: field private _minimum
+member VoxClip.Core.Domain.Clips.CubeLut :: field private _size
+member VoxClip.Core.Domain.Clips.CubeLut :: field private _volume
+member VoxClip.Core.Domain.Clips.CubeLut :: method private .ctor(string,int,bool,System.Numerics.Vector3,System.Numerics.Vector3,System.Numerics.Vector3[])
+member VoxClip.Core.Domain.Clips.CubeLut :: method private Axis(float)
+member VoxClip.Core.Domain.Clips.CubeLut :: method private HasField(System.ReadOnlySpan`1<char>)
+member VoxClip.Core.Domain.Clips.CubeLut :: method private TakeField(System.ReadOnlySpan`1<char>&)
+member VoxClip.Core.Domain.Clips.CubeLut :: method private TakeLine(System.ReadOnlySpan`1<char>&)
+member VoxClip.Core.Domain.Clips.CubeLut :: method private Triple(System.ReadOnlySpan`1<char>,System.ReadOnlySpan`1<char>,int)
+member VoxClip.Core.Domain.Clips.CubeLut :: method private ValidDomain(System.Numerics.Vector3,System.Numerics.Vector3)
+member VoxClip.Core.Domain.Clips.CubeLut :: method private WithoutComment(System.ReadOnlySpan`1<char>)
+member VoxClip.Core.Domain.Clips.CubeLut :: method public Apply(System.Numerics.Vector3,float)
+member VoxClip.Core.Domain.Clips.CubeLut :: method public Parse(string)
+member VoxClip.Core.Domain.Clips.CubeLut :: method public get_Title()
+member VoxClip.Core.Domain.Clips.CubeLut+ParseException :: method public .ctor(int)
+member VoxClip.Core.Domain.Clips.CubeLut+ParseException :: method public get_Line()
 member VoxClip.Core.Domain.Clips.FinalizeClipsRequest :: method private .ctor(VoxClip.Core.Domain.Clips.FinalizeClipsRequest)
 member VoxClip.Core.Domain.Clips.FinalizeClipsRequest :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Clips.FinalizeClipsRequest :: method private get_EqualityContract()
@@ -5868,6 +5914,40 @@ member VoxClip.Core.Domain.Clips.FinalizeClipsResult :: method public op_Equalit
 member VoxClip.Core.Domain.Clips.FinalizeClipsResult :: method public op_Inequality(VoxClip.Core.Domain.Clips.FinalizeClipsResult,VoxClip.Core.Domain.Clips.FinalizeClipsResult)
 member VoxClip.Core.Domain.Clips.FinalizeClipsResult :: method public set_Clips(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.ClipCandidate>)
 member VoxClip.Core.Domain.Clips.FinalizeClipsResult :: method public set_DroppedItems(int)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: field private MaxBytes
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: field private StrictUtf8
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: field private _directory
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private .cctor()
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private Identifier(byte[])
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private Label(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private Parse(byte[])
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private PathFor(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private Read(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private Write(string,byte[])
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method private get_DLogMPreference()
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public .ctor()
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public .ctor(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public Entries()
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public ImportFile(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public IsId(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public Load(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public SetDLogMDefault(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary :: method public get_DLogMDefault()
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method private .ctor(VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public .ctor(string,string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public Deconstruct(string&,string&)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public Equals(VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public Equals(object)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public GetHashCode()
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public ToString()
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public get_Id()
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public get_Label()
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public op_Equality(VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry,VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public op_Inequality(VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry,VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public set_Id(string)
+member VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry :: method public set_Label(string)
 member VoxClip.Core.Domain.Clips.ListenThroughEdits :: method public AfterVoiceEdit(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Clips.MyRewriteTones :: method public Decode(System.Nullable`1<System.Text.Json.JsonElement>)
 member VoxClip.Core.Domain.Clips.MyRewriteTones :: method public Deleting(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.RewriteTone>)
@@ -5980,6 +6060,13 @@ member VoxClip.Core.Domain.Clips.RawClipPart :: method public op_Inequality(VoxC
 member VoxClip.Core.Domain.Clips.RawClipPart :: method public set_End(double)
 member VoxClip.Core.Domain.Clips.RawClipPart :: method public set_Start(double)
 member VoxClip.Core.Domain.Clips.RawClipPart :: method public set_TakeReason(string)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: field private Key
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method private CopyExtensions(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public DisplayLabel(string,string,string)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Read(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Resolve(string,string,string)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Restore(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Setting(string,string,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: field private beats
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: field private recordings
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: field private solo
@@ -12187,10 +12274,14 @@ member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public ToString()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Captions()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Clip()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_ContextDemo()
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_DLogMLut()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Footage()
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_LutDataRoot()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Media()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Output()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_Plan()
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_PrimaryRecordingKey()
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_RecordingLogChoices()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_RenderedDuration()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_RenderedSamples()
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public get_SpanSources()
@@ -12202,10 +12293,14 @@ member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public op_Inequality
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Captions(VoxClip.Core.Domain.Captions.CaptionTrack)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Clip(VoxClip.Core.Domain.Shared.ClipRenderInput)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_ContextDemo(VoxClip.Core.Domain.ContextDemo.ContextDemoRenderLayers)
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_DLogMLut(string)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Footage(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.FootageRenderLayer>)
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_LutDataRoot(string)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Media(VoxClip.Core.Domain.Shared.MediaInfo)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Output(VoxClip.Core.Domain.Shared.OutputSpec)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_Plan(VoxClip.Core.Domain.Editing.EditPlan)
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_PrimaryRecordingKey(string)
+member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_RecordingLogChoices(System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_SpanSources(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.RecordingRenderSource>)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method public set_VoiceLab(VoxClip.Core.Domain.Shared.VoiceLabRenderInput)
 member VoxClip.Core.Domain.Shared.EncoderCacheKey :: method private .ctor(VoxClip.Core.Domain.Shared.EncoderCacheKey)
@@ -24308,6 +24403,8 @@ type VoxClip.Core.Domain.Captions.ShapingRequest
 type VoxClip.Core.Domain.Captions.SolidPaint
 type VoxClip.Core.Domain.Clips.AiClip
 type VoxClip.Core.Domain.Clips.AiResult
+type VoxClip.Core.Domain.Clips.CameraLog
+type VoxClip.Core.Domain.Clips.CameraLog+ByteTables
 type VoxClip.Core.Domain.Clips.ClipAudioMix
 type VoxClip.Core.Domain.Clips.ClipAutoMeasure
 type VoxClip.Core.Domain.Clips.ClipCandidate
@@ -24368,14 +24465,19 @@ type VoxClip.Core.Domain.Clips.ClipValidationLimits
 type VoxClip.Core.Domain.Clips.ClipWindow
 type VoxClip.Core.Domain.Clips.ClipWindowing
 type VoxClip.Core.Domain.Clips.ClipWord
+type VoxClip.Core.Domain.Clips.CubeLut
+type VoxClip.Core.Domain.Clips.CubeLut+ParseException
 type VoxClip.Core.Domain.Clips.FinalizeClipsRequest
 type VoxClip.Core.Domain.Clips.FinalizeClipsResult
+type VoxClip.Core.Domain.Clips.ImportedLutLibrary
+type VoxClip.Core.Domain.Clips.ImportedLutLibrary+Entry
 type VoxClip.Core.Domain.Clips.ListenThroughEdits
 type VoxClip.Core.Domain.Clips.MyRewriteTones
 type VoxClip.Core.Domain.Clips.NumberedLine
 type VoxClip.Core.Domain.Clips.ProjectClipControls
 type VoxClip.Core.Domain.Clips.RawClip
 type VoxClip.Core.Domain.Clips.RawClipPart
+type VoxClip.Core.Domain.Clips.RecordingLogChoice
 type VoxClip.Core.Domain.Clips.RecordingProposalContext
 type VoxClip.Core.Domain.Clips.RecordingProposalContext+Beat
 type VoxClip.Core.Domain.Clips.RecordingProposalContext+Recording

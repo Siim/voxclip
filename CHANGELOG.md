@@ -9,6 +9,9 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Undoing a checked story replacement restores the previous part only if it occupied the same playback slot; undoing a new part just removes it.
 - Each story part Claude asks you to check appears on its own row in Changes.
 - Chat's Changes tab separates decisions that need you from safe edits you can keep together.
+- Preserve smoother gradients on Mac when applying a Log conversion to untagged 10-bit footage in preview and export.
+- Normalize Apple Log and set recording color inline, use a conversion LUT for D-Log M, and import `.cube` files as Looks with Amount.
+- Recognize native Apple Log in QuickTime recordings on Windows even when the decoder reports no transfer curve.
 - Claude Code keeps one session open per chat request and reads or edits the open project without reloading it on every step.
 - Claude Code can reread your word edits and retry a proposal without restarting the chat.
 - On Mac, the transcript selection bar no longer disappears on a narrow Stage: when even its compact form doesn't fit, Ask Claude and the selection edits move into its ••• menu.

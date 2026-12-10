@@ -1,3 +1,5 @@
+using System.Numerics;
+using System.Text.Json;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.ContextDemo;
@@ -5,17 +7,95 @@ using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
+using VoxClip.Media.Ffmpeg;
 using VoxClip.Media.Pipeline;
 using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Media.Tests;
 
+public sealed class CameraLogFileTests
+{
+    [Fact]
+    public void ReadsNativeAppleLogWhenDemuxerOmitsTransfer()
+    {
+        var fixture = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "clip-render", "apple-log-gradient.mov");
+        Assert.Equal("apple-log", VideoDecoder.DetectCameraLog(fixture, 1, "unknown", "bt2020", null));
+        Assert.Null(VideoDecoder.DetectCameraLog(fixture, 2, "unknown", "bt2020", null));
+    }
+}
+
 /// <summary>The colour grade in the one compose path preview and export share (looks spec 2026-11-28, sections 5.2, 5.7, 5.8 and
 /// 11.2): FrameComposer grades with the clip's whole grade, gates on what changes the picture, finishes after the motion crop
 /// with the rendered frame's grain, and leaves grain out of a context demo. These run on synthetic frames without FFmpeg.</summary>
 public sealed class ClipGradeComposeTests
 {
+    [Fact]
+    public void ImportedLookInterpolatesExtendedSamplesBeforeAmount()
+    {
+        var fixture = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "clip-render", "camera-lut-renders.json");
+        using var vectors = JsonDocument.Parse(File.ReadAllText(fixture));
+        var vector = vectors.RootElement.GetProperty("extendedLook");
+        var input = vector.GetProperty("input");
+        var expected = vector.GetProperty("expected");
+        var directory = Directory.CreateTempSubdirectory("voxclip-extended-lut-");
+        try
+        {
+            var source = Path.Combine(directory.FullName, "extended.cube");
+            File.WriteAllText(source, vector.GetProperty("cube").GetString());
+            var id = new ImportedLutLibrary(directory.FullName).ImportFile(source).Id;
+            var frame = new PixelBuffer(new byte[] { input[2].GetByte(), input[1].GetByte(), input[0].GetByte(), 255 }, 1, 1, 4);
+            var controls = ClipGradeMediaTests.Basis with
+            { ColorGrade = new() { Preset = id, Amount = vector.GetProperty("amount").GetInt32() } };
+            var snapshot = Snapshot(new(controls, null), new PixelSize(1, 1)) with { LutDataRoot = directory.FullName };
+            var finished = Finished(frame, snapshot, 0);
+            for (var channel = 0; channel < 3; channel++)
+                Assert.InRange(Math.Abs(finished.Pixels.Span[2 - channel] - expected[channel].GetInt32()), 0, 1);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void NormalizesTaggedPixelsBeforeFinishingTheFrame()
+    {
+        var source = Grey(12, 4, 177);
+        var encoded = source.Pixels.ToArray();
+        ClipPicture.NormalizeCameraLog(source, null, CancellationToken.None);
+        Assert.Equal(encoded, source.Pixels.ToArray());
+        ClipPicture.NormalizeCameraLog(source, "apple-log", CancellationToken.None);
+        var expected = CameraLog.AppleLogToDisplay(new Vector3(177 / 255f)).X * 255;
+        Assert.InRange(Math.Abs(source.Pixels.Span[0] - expected), 0, 1);
+        Assert.Equal(255, source.Pixels.Span[3]);
+    }
+
+    [Fact, Trait("Category", "RequiresFFmpeg")]
+    public async Task TaggedAppleLogNormalizesTheSameWayInPreviewAndExport()
+    {
+        await NativeTest.RequireAsync();
+        var source = Grey(320, 180) with { CameraLogProfile = "apple-log" };
+        byte[] shades = [38, 53, 124, 177];
+        for (var row = 0; row < source.Height; row++)
+        for (var column = 0; column < source.Width; column++)
+        {
+            var shade = shades[column * shades.Length / source.Width];
+            source.Pixels.Span.Slice(row * source.Stride + column * 4, 3).Fill(shade);
+        }
+        var preview = Copy(source);
+        var export = Copy(source);
+        var snapshot = Snapshot(null);
+        var composer = new FrameComposer(new TestRasterizer(), FixtureLoader.SharedRoot);
+        composer.Compose(source, preview, snapshot, 0, true, CancellationToken.None);
+        composer.Compose(source, export, snapshot, 0, false, CancellationToken.None);
+        Assert.Equal(preview.Pixels.ToArray(), export.Pixels.ToArray());
+        for (var index = 0; index < shades.Length; index++)
+        {
+            var expected = CameraLog.AppleLogToDisplay(new Vector3(shades[index] / 255f)).X * 255;
+            var column = (index * 2 + 1) * source.Width / (shades.Length * 2);
+            var offset = source.Height / 2 * source.Stride + column * 4;
+            Assert.InRange(Math.Abs(export.Pixels.Span[offset] - expected), 0, 3);
+        }
+    }
+
     private const int Rate = 48_000;
 
     private static ProjectClipControls Controls(ClipLook look = ClipLook.Original, ClipColorAdjustments? adjustments = null, ClipColorGrade? grade = null,
