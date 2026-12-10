@@ -7,6 +7,7 @@
     {"tool": "point_to", "args": {"panel": "captions"}, "ok": true}
   ],
   "result": {"say": "Here is the opening cut. Open Captions to adjust captions.", "done": true, "question": null, "next": ["Review captions"]},
+  "noConnection": {"message": "Skip the VoxClip tools.", "error": "Claude Code couldn't connect to VoxClip's tools. Try again."},
   "staleRead": {
     "message": "Retry after a live word edit.",
     "cutWordIndex": 0,

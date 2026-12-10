@@ -14,14 +14,15 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class ProcessAndCliTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ClaudeChatReplaysLiveToolsInOneTurn(bool staleRead)
+    [InlineData("")]
+    [InlineData("staleRead")]
+    [InlineData("noConnection")]
+    public async Task ClaudeChatReplaysLiveToolsInOneTurn(string name)
     {
         var ct = TestContext.Current.CancellationToken;
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
-        var scenario = staleRead ? fixture["staleRead"]! : fixture;
-        var calls = scenario["calls"]!.AsArray();
+        var scenario = name.Length == 0 ? fixture : fixture[name]!;
+        var calls = scenario["calls"]?.AsArray() ?? new JsonArray();
         var generationCount = 0;
         using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
@@ -49,6 +50,9 @@ public sealed class ProcessAndCliTests
                 response.EnsureSuccessStatusCode();
                 return JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellation))!["result"]!;
             }
+            ProcessResult Finish() => new(0, new JsonObject { ["type"] = "result", ["subtype"] = "success", ["is_error"] = false,
+                ["structured_output"] = fixture["result"]!.DeepClone(), ["usage"] = fixture["usage"]!.DeepClone() }.ToJsonString(), "", TimeSpan.Zero, false);
+            if (name == "noConnection") return Finish();
             await Send("initialize", new() { ["protocolVersion"] = "2025-11-25" });
             var listed = (await Send("tools/list", new()))["tools"]!.AsArray();
             var names = listed.Select(tool => tool!["name"]!.GetValue<string>()).Order().ToArray();
@@ -57,13 +61,12 @@ public sealed class ProcessAndCliTests
                 command.Arguments[command.Arguments.ToList().IndexOf("--allowedTools") + 1].Split(',').Order());
             foreach (var call in calls)
                 await Send("tools/call", new() { ["name"] = call!["tool"]!.DeepClone(), ["arguments"] = call["args"]!.DeepClone() });
-            return new(0, new JsonObject { ["type"] = "result", ["subtype"] = "success", ["is_error"] = false,
-                ["structured_output"] = fixture["result"]!.DeepClone(), ["usage"] = fixture["usage"]!.DeepClone() }.ToJsonString(), "", TimeSpan.Zero, false);
+            return Finish();
         };
         var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
-        if (staleRead)
+        if (name == "staleRead")
         {
             var word = project.Transcript!.Words[scenario["cutWordIndex"]!.GetValue<int>()];
             session.OnChange = () =>
@@ -75,11 +78,17 @@ public sealed class ProcessAndCliTests
         }
         await session.SendAsync(new(scenario["message"]!.GetValue<string>(), []), ct);
         if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval) await session.RespondAsync(approval.Approval, true, ct);
+        if (name == "noConnection")
+        {
+            Assert.Equal(new AgentChatSession.SessionStatus.Failed(scenario["error"]!.GetValue<string>()), session.Status);
+            Assert.Equal(project, session.Project);
+            return;
+        }
         var turn = session.Project.AgentThread!.Turns.Last();
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
         Assert.Equal(calls.Select(call => call!["tool"]!.GetValue<string>()), turn.Steps.Select(step => step.Tool));
         Assert.Equal(calls.Select(call => call!["ok"]!.GetValue<bool>()), turn.Steps.Select(step => step.Ok));
-        if (staleRead)
+        if (name == "staleRead")
         {
             Assert.Contains("the words changed", turn.Steps[1].Digest);
             Assert.True(turn.IsPending);

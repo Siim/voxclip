@@ -4,17 +4,20 @@ package actor HarnessRPC {
     private let tools: [JSONValue]
     private let allowed: Set<HarnessTool>
     private let instructions: String
+    private let requireToolDiscovery: Bool
     private let dispatch: @Sendable (HarnessTool, JSONValue) async throws -> HarnessResult
     private var initialized = false
+    private(set) var hasListedTools = false
     private var lastCall: Task<HarnessResult, Error>?
     private var activeCalls: [UUID: Task<HarnessResult, Error>] = [:]
     private var closed = false
 
-    package init(tools: [JSONValue], allowed: [HarnessTool], instructions: String,
+    package init(tools: [JSONValue], allowed: [HarnessTool], instructions: String, requireToolDiscovery: Bool = false,
                  dispatch: @escaping @Sendable (HarnessTool, JSONValue) async throws -> HarnessResult) {
         self.tools = tools
         self.allowed = Set(allowed)
         self.instructions = instructions
+        self.requireToolDiscovery = requireToolDiscovery
         self.dispatch = dispatch
     }
 
@@ -48,8 +51,10 @@ package actor HarnessRPC {
         switch method {
         case "tools/list":
             guard fields.isEmpty else { return Self.error(id, code: -32602, "There is no tools cursor.") }
+            hasListedTools = true
             return Self.reply(id, ["tools": .array(tools)])
         case "tools/call":
+            guard !requireToolDiscovery || hasListedTools else { return Self.error(id, code: -32002, "List tools first.") }
             guard Set(fields.keys).isSubset(of: ["name", "arguments", "_meta"]), case .string(let name) = fields["name"], let tool = HarnessTool(rawValue: name), allowed.contains(tool) else {
                 return Self.error(id, code: -32602, "Unknown tool or invalid call.")
             }

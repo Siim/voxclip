@@ -21,6 +21,16 @@ server = servers['voxclip']
 client = build_opener(ProxyHandler({}))
 
 
+def finish():
+    print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False,
+                      'structured_output': fixture['result'], 'usage': fixture['usage']}), flush=True)
+
+
+if fixture['noConnection']['message'] in prompt:
+    finish()
+    sys.exit(0)
+
+
 def send(method, params):
     message = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})
     request = Request(server['url'], message.encode(), {**server['headers'],
@@ -41,5 +51,4 @@ replay = fixture['staleRead'] if fixture['staleRead']['message'] in prompt else 
 for call in replay['calls']:
     reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
     assert (not reply.get('isError', False)) == call['ok']
-print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False,
-                  'structured_output': fixture['result'], 'usage': fixture['usage']}), flush=True)
+finish()

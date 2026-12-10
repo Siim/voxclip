@@ -241,7 +241,7 @@ public sealed partial class AgentChatSession
         }
         try
         {
-            Save(run.Turn);
+            if (!harness) Save(run.Turn);
             var index = 0;
             var badReply = false;
             while (index < stepBudget || run.Feedback is not null && run.DidMatchRetry)
@@ -333,6 +333,10 @@ public sealed partial class AgentChatSession
             if (stopping || ct.IsCancellationRequested) Finish(run, new SessionStatus.Stopped());
             else Finish(run, new SessionStatus.Budget(stepBudget), resumable: true);
         }
+        catch (HarnessToolDiscoveryException) when (!stopping && !ct.IsCancellationRequested)
+        {
+            SetStatus(new SessionStatus.Failed("Claude Code couldn't connect to VoxClip's tools. Try again."));
+        }
         catch (Exception error)
         {
             var outcome = stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error);
@@ -348,6 +352,8 @@ public sealed partial class AgentChatSession
             steering.Clear();
         }
     }
+
+    private sealed class HarnessToolDiscoveryException : Exception { }
 
     private async Task<RawCompletion> CompleteHarnessAsync(Run run, CancellationToken ct)
     {
@@ -370,7 +376,9 @@ public sealed partial class AgentChatSession
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
-            return await SendWithThoughtsAsync(request, turnToken);
+            var answer = await SendWithThoughtsAsync(request, turnToken);
+            if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
+            return answer;
         }
         finally
         {
@@ -531,7 +539,7 @@ public sealed partial class AgentChatSession
         var saved = appliedProposal && SaveProposal is { } saveProposal ? saveProposal(checkpoint) : checkpoint;
         if (ReferenceEquals(Project, checkpoint)) Project = saved ?? previous;
         OnChange?.Invoke();
-        return appliedProposal ? saved : null;
+        return saved;
     }
 
     private AgentMode Mode => Project.AgentThread?.Mode ?? defaultMode;

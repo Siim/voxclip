@@ -104,10 +104,12 @@ extension AgentChatSession {
         let linkLabel = ok && call.tool == HarnessTool.pointTo.rawValue ? output[ai: "label"].aiString : nil
         turn.steps.append(.init(tool: call.tool, ok: ok, digest: linkLabel ?? String(AgentChatPrompt.text(output).prefix(240)), ms: duration))
         run.results.append(.object(["tool": .string(call.tool), "args": call.args, "result": output, "ok": .bool(ok)]))
-        let savedProposal = try save(turn, in: candidate, appliedProposal: appliedProposal)
+        let saved = try save(turn, in: candidate, appliedProposal: appliedProposal)
         run.turn = turn
-        if advanceOnRead, ok, call.tool.hasPrefix("read_") { return snapshot }
-        return savedProposal
+        if advanceOnRead, ok, call.tool.hasPrefix("read_") {
+            return Self.proposalInputsMatch(snapshot, candidate) ? saved : snapshot
+        }
+        return appliedProposal ? saved : nil
     }
 
     private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,

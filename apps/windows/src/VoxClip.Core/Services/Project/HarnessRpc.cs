@@ -9,6 +9,8 @@ internal sealed class HarnessRpc(IReadOnlyDictionary<string, HarnessTool> tools,
     private static readonly string[] Versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
     private readonly SemaphoreSlim dispatchGate = new(1);
     private volatile bool initialized;
+    private volatile bool hasListedTools;
+    internal bool HasListedTools => hasListedTools;
 
     internal async Task<JsonObject?> ReceiveAsync(ReadOnlyMemory<byte> bytes, CancellationToken ct)
     {
@@ -38,9 +40,14 @@ internal sealed class HarnessRpc(IReadOnlyDictionary<string, HarnessTool> tools,
             }
             if (method == "ping") return Reply(id, new JsonObject());
             if (!initialized) return Error(id, -32002, "Initialize first.");
-            if (method == "tools/list") return hasParams && fields.EnumerateObject().Any()
-                ? Error(id, -32602, "There is no tools cursor.") : Reply(id, new JsonObject { ["tools"] = definitions.DeepClone() });
+            if (method == "tools/list")
+            {
+                if (hasParams && fields.EnumerateObject().Any()) return Error(id, -32602, "There is no tools cursor.");
+                hasListedTools = true;
+                return Reply(id, new JsonObject { ["tools"] = definitions.DeepClone() });
+            }
             if (method != "tools/call") return Error(id, -32601, "Method not found.");
+            if (!HasListedTools) return Error(id, -32002, "List tools first.");
             if (String(fields, "name") is not { } name || !tools.TryGetValue(name, out var tool) ||
                 fields.EnumerateObject().Any(field => field.Name is not ("name" or "arguments" or "_meta")))
                 return Error(id, -32602, "Unknown tool or invalid call.");

@@ -230,7 +230,7 @@ import Foundation
             finishedSteps.removeAll()
         }
         do {
-            try save(run.turn)
+            if !harness { try save(run.turn) }
             var index = 0
             var badReply = false
             while index < stepBudget || run.feedback != nil && run.didMatchRetry {
@@ -322,12 +322,16 @@ import Foundation
             } else {
                 try finish(&run, status: .budget(stepBudget), resumable: true)
             }
+        } catch HarnessFailure.toolDiscovery where !stopping && !Task.isCancelled {
+            setStatus(.failed("Claude Code couldn't connect to VoxClip's tools. Try again."))
         } catch {
             let outcome: Status = stopping || Task.isCancelled ? .stopped : failure(error)
             do { try finish(&run, status: outcome, resumable: outcome != .stopped) }
             catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")) }
         }
     }
+
+    private enum HarnessFailure: Error { case toolDiscovery }
 
     private final class HarnessRun {
         var run: Run
@@ -341,7 +345,9 @@ import Foundation
         let state = HarnessRun(run, project: project)
         let projectID = project.id
         let tools = try HarnessTool.agentDefinitions(shared: shared)
-        let rpc = HarnessRPC(tools: tools, allowed: HarnessTool.allCases, instructions: "Read the open VoxClip project. Only the creator can spend, export, or post.") {
+        let rpc = HarnessRPC(tools: tools, allowed: HarnessTool.allCases,
+                             instructions: "Read the open VoxClip project. Only the creator can spend, export, or post.",
+                             requireToolDiscovery: true) {
             @MainActor [weak self] tool, args in
             guard let self, !state.closed, !self.stopping, self.project.id == projectID else {
                 throw HarnessError.invalid("This chat request is no longer open.")
@@ -385,6 +391,7 @@ import Foundation
         do {
             let answer = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             await rpc.stop()
+            guard await rpc.hasListedTools else { throw HarnessFailure.toolDiscovery }
             return answer
         } catch {
             await rpc.stop()
@@ -492,7 +499,7 @@ import Foundation
         if appliedProposal, let saveProposal { saved = saveProposal(next) } else { saved = next }
         if project == next { project = saved ?? previous }
         onChange?()
-        return appliedProposal ? saved : nil
+        return saved
     }
 
     var mode: AgentThread.Mode { project.agentThread?.mode ?? defaultMode }
