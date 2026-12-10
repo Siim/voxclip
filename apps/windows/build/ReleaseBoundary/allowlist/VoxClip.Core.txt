@@ -8807,6 +8807,7 @@ member VoxClip.Core.Domain.Editing.ResolvedSkill :: method public set_Text(strin
 member VoxClip.Core.Domain.Editing.SMPTETimecode :: method public Format(double,int)
 member VoxClip.Core.Domain.Editing.SMPTETimecode :: method public Frame(double,int)
 member VoxClip.Core.Domain.Editing.SMPTETimecode :: method public String(double,int)
+member VoxClip.Core.Domain.Editing.SkillLibrary :: field private creatorNames
 member VoxClip.Core.Domain.Editing.SkillLibrary :: field private shippedEntries
 member VoxClip.Core.Domain.Editing.SkillLibrary :: field public BRollChoices
 member VoxClip.Core.Domain.Editing.SkillLibrary :: field public ClaudeMode
@@ -8815,6 +8816,7 @@ member VoxClip.Core.Domain.Editing.SkillLibrary :: field public LookChoices
 member VoxClip.Core.Domain.Editing.SkillLibrary :: field public MakeItPostable
 member VoxClip.Core.Domain.Editing.SkillLibrary :: field public ShowreelShape
 member VoxClip.Core.Domain.Editing.SkillLibrary :: field public SingleStretchShape
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method internal Bind(string,string,System.Nullable`1<int>,System.Func`2<string,int>)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method internal ForRequests(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method private .cctor()
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method private Actions(string)
@@ -8826,6 +8828,7 @@ member VoxClip.Core.Domain.Editing.SkillLibrary :: method private SkillName()
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public .ctor(System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public Bind(string,string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public Choices(string)
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method public CreatorChoices(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public Load(string,string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public Matching(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public SuggestionBindings(string)
@@ -20770,6 +20773,20 @@ member VoxClip.Core.Services.LLM.ClipAutopilotProgress+Ready :: method public op
 member VoxClip.Core.Services.LLM.ClipAutopilotProgress+Ready :: method public set_Clip(int)
 member VoxClip.Core.Services.LLM.ClipAutopilotProgress+Ready :: method public set_Of(int)
 member VoxClip.Core.Services.LLM.ClipAutopilotProgress+Ready :: method public set_Plan(VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan)
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method private .ctor(VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice)
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method protected PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method protected get_EqualityContract()
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public .ctor(string)
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public Deconstruct(string&)
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public Equals(VoxClip.Core.Services.LLM.ClipAutopilotProgress)
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public Equals(VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice)
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public Equals(object)
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public GetHashCode()
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public ToString()
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public get_Text()
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public op_Equality(VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice,VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice)
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public op_Inequality(VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice,VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice)
+member VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice :: method public set_Text(string)
 member VoxClip.Core.Services.LLM.ClipAutopilotProgress+WaitingForRateLimit :: method private .ctor(VoxClip.Core.Services.LLM.ClipAutopilotProgress+WaitingForRateLimit)
 member VoxClip.Core.Services.LLM.ClipAutopilotProgress+WaitingForRateLimit :: method protected PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.ClipAutopilotProgress+WaitingForRateLimit :: method protected get_EqualityContract()
@@ -20831,9 +20848,9 @@ member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private SendSeri
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private ShowingAsync(VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared,VoxClip.Core.Domain.Autopilot.ClipAutopilotFrameSource,int,VoxClip.Core.Services.LLM.ClipAutopilotService+Resources,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private SumUsage(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.LlmUsage>)
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private TimeoutKind(VoxClip.Core.Services.LLM.ConnectorId)
-member VoxClip.Core.Services.LLM.ClipAutopilotService :: method public .ctor(VoxClip.Core.Services.LLM.LlmRunner,VoxClip.Core.Services.LLM.LlmCatalog,string,VoxClip.Core.Domain.Editing.SkillLibrary)
+member VoxClip.Core.Services.LLM.ClipAutopilotService :: method public .ctor(VoxClip.Core.Services.LLM.LlmRunner,VoxClip.Core.Services.LLM.LlmCatalog,string,VoxClip.Core.Services.Project.DataLocations)
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method public Context(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Domain.Autopilot.ClipAutopilotFrames)
-member VoxClip.Core.Services.LLM.ClipAutopilotService :: method public PickMomentsAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Services.LLM.ILlmConnector,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.ClipAutopilotService :: method public PickMomentsAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Services.LLM.ILlmConnector,string,System.Threading.CancellationToken,System.Action`1<string>)
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method public PlanAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Services.LLM.ILlmConnector,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.ILlmConnector>,System.Action`1<VoxClip.Core.Services.LLM.ClipAutopilotProgress>,System.Threading.CancellationToken,VoxClip.Core.Domain.Autopilot.ClipAutopilotFrameSource)
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method public Request(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Services.LLM.ConnectorId,VoxClip.Core.Domain.Autopilot.ClipAutopilotFrames)
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method public get_ConnectorRetrySeconds()
@@ -20867,8 +20884,8 @@ member VoxClip.Core.Services.LLM.ClipAutopilotService+OutlinePrompt :: method pu
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method private .ctor(VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method private get_EqualityContract()
-member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public .ctor(VoxClip.Core.Services.LLM.LlmRequest,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Services.LLM.ConnectorId,VoxClip.Core.Domain.Autopilot.ClipAutopilotMomentBrief,string)
-member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public Deconstruct(VoxClip.Core.Services.LLM.LlmRequest&,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext&,VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest&,VoxClip.Core.Services.LLM.ConnectorId&,VoxClip.Core.Domain.Autopilot.ClipAutopilotMomentBrief&,string&)
+member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public .ctor(VoxClip.Core.Services.LLM.LlmRequest,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Services.LLM.ConnectorId,VoxClip.Core.Domain.Autopilot.ClipAutopilotMomentBrief,string,System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,string>>)
+member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public Deconstruct(VoxClip.Core.Services.LLM.LlmRequest&,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext&,VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest&,VoxClip.Core.Services.LLM.ConnectorId&,VoxClip.Core.Domain.Autopilot.ClipAutopilotMomentBrief&,string&,System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,string>>&)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public Equals(VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public Equals(object)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public GetHashCode()
@@ -20879,6 +20896,7 @@ member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public 
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public get_Input()
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public get_Moment()
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public get_Request()
+member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public get_SkillNotices()
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public op_Equality(VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared,VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public op_Inequality(VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared,VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public set_Connector(VoxClip.Core.Services.LLM.ConnectorId)
@@ -20887,9 +20905,11 @@ member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public 
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public set_Input(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public set_Moment(VoxClip.Core.Domain.Autopilot.ClipAutopilotMomentBrief)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public set_Request(VoxClip.Core.Services.LLM.LlmRequest)
-member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal .ctor(string,VoxClip.Core.Domain.Editing.SkillLibrary)
+member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public set_SkillNotices(System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,string>>)
+member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal .ctor(string,VoxClip.Core.Services.Project.DataLocations,System.Nullable`1<int>)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal get_Fonts()
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal get_ListenThrough()
+member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal get_ModelContext()
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal get_Prompt()
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal get_Skills()
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal get_Styles()
@@ -20925,12 +20945,14 @@ member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public Equals(obje
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public GetHashCode()
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public ToString()
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public get_Fraction()
+member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public get_SkillNotice()
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public get_Stage()
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public get_Window()
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public get_WindowCount()
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public op_Equality(VoxClip.Core.Services.LLM.ClipFinderProgress,VoxClip.Core.Services.LLM.ClipFinderProgress)
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public op_Inequality(VoxClip.Core.Services.LLM.ClipFinderProgress,VoxClip.Core.Services.LLM.ClipFinderProgress)
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public set_Fraction(System.Nullable`1<double>)
+member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public set_SkillNotice(string)
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public set_Stage(string)
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public set_Window(int)
 member VoxClip.Core.Services.LLM.ClipFinderProgress :: method public set_WindowCount(int)
@@ -20982,7 +21004,7 @@ member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal get_Repair
 member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal get_TimeLimit()
 member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal get_Unavailable()
 member VoxClip.Core.Services.LLM.ClipListenThrough :: method public .ctor(System.Text.Json.Nodes.JsonObject)
-member VoxClip.Core.Services.LLM.ClipPrompts :: field private taste
+member VoxClip.Core.Services.LLM.ClipPrompts :: field private binding
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal Block(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>,bool)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal Instruction(VoxClip.Core.Domain.Clips.ClipPreset,string,double,VoxClip.Core.Domain.Clips.ClipWindow,int,int,System.Nullable`1<int>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal Instructions(string)
@@ -21001,12 +21023,14 @@ member VoxClip.Core.Services.LLM.ClipPrompts :: method internal WindowClips(VoxC
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal Windows(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>,VoxClip.Core.Domain.Clips.ClipPreset,string,double,int,int)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal WordRange(double,double,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal get_Clips()
+member VoxClip.Core.Services.LLM.ClipPrompts :: method internal get_SkillNotice()
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal get_Tighten()
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal get_ValidationLimits()
 member VoxClip.Core.Services.LLM.ClipPrompts :: method private GenerationEffort(System.Text.Json.Nodes.JsonNode)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method private Schema(VoxClip.Core.Domain.Clips.ClipPreset)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method private get_MaxParts()
-member VoxClip.Core.Services.LLM.ClipPrompts :: method public .ctor(VoxClip.Core.Services.LLM.LlmCatalog,string,string)
+member VoxClip.Core.Services.LLM.ClipPrompts :: method private get_Taste()
+member VoxClip.Core.Services.LLM.ClipPrompts :: method public .ctor(VoxClip.Core.Services.LLM.LlmCatalog,string,string,System.Nullable`1<int>)
 member VoxClip.Core.Services.LLM.ConnectorId :: field public Anthropic
 member VoxClip.Core.Services.LLM.ConnectorId :: field public AppleFoundation
 member VoxClip.Core.Services.LLM.ConnectorId :: field public ClaudeCode
@@ -25559,6 +25583,7 @@ type VoxClip.Core.Services.LLM.ClipAutopilotProgress+PickingMoments
 type VoxClip.Core.Services.LLM.ClipAutopilotProgress+Planned
 type VoxClip.Core.Services.LLM.ClipAutopilotProgress+Planning
 type VoxClip.Core.Services.LLM.ClipAutopilotProgress+Ready
+type VoxClip.Core.Services.LLM.ClipAutopilotProgress+SkillNotice
 type VoxClip.Core.Services.LLM.ClipAutopilotProgress+WaitingForRateLimit
 type VoxClip.Core.Services.LLM.ClipAutopilotResult
 type VoxClip.Core.Services.LLM.ClipAutopilotService

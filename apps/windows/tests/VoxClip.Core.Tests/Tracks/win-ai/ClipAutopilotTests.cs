@@ -10,6 +10,7 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Services.VoiceLab;
 using VoxClip.Tests.Support;
@@ -410,7 +411,13 @@ public sealed class ClipAutopilotTests
         Assert.EndsWith(vector["transcript"]!.GetValue<string>(), rendered.CachedBlock, StringComparison.Ordinal);
     }
 
-    internal static ClipAutopilotService Service(SkillLibrary? skills = null) => new(new LlmRunner(new MemoryKeys(null), AiTestSupport.Catalog(), new Redactor()), AiTestSupport.Catalog(), Root, skills);
+    internal static ClipAutopilotService Service(DataLocations? data = null, string? sharedRoot = null) =>
+        new(new LlmRunner(new MemoryKeys(null), AiTestSupport.Catalog(), new Redactor()), AiTestSupport.Catalog(), sharedRoot ?? Root, data);
+
+    [Fact]
+    public void PlannerConstructorDoesNotExposeRecipeInjection() =>
+        Assert.DoesNotContain(typeof(ClipAutopilotService).GetConstructors().SelectMany(ctor => ctor.GetParameters()),
+            parameter => parameter.ParameterType == typeof(SkillLibrary));
 
     [Fact]
     public void ExistingStretchPlanCarriesClaudeRecipe()
@@ -418,14 +425,14 @@ public sealed class ClipAutopilotTests
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
         var span = Range(vector["existingStretch"]);
         var choice = (string)vector["choice"]!;
-        var library = new SkillLibrary(new Dictionary<string, string>(), new Dictionary<string, string> { [choice] = (string)vector["recipe"]! });
+        using var data = new RecipeData(new Dictionary<string, string> { [choice] = (string)vector["recipe"]! });
         var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clips([span]))
         {
             Moments = [ClipAutopilotMoment.Found(span, "The reveal", "One complete beat", 8)],
             DiscoveryRun = SkillLibrary.ClaudeMode,
             DiscoverySkill = choice
         };
-        var plan = Service(library).Request(input, ConnectorId.ClaudeCode);
+        var plan = data.Service().Request(input, ConnectorId.ClaudeCode);
         Assert.Equal("clip_autopilot_plan", plan.SchemaName);
         Assert.Contains((string)vector["expectedChoice"]!, plan.CachedBlock);
     }
@@ -437,7 +444,8 @@ public sealed class ClipAutopilotTests
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
         var guidance = (string)vector["shapeGuidance"]!;
-        var service = Service(SkillLibrary.Load(Root, null));
+        using var data = new RecipeData();
+        var service = data.Service();
         var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(2, 26))) { SelectedKind = kind };
         var plan = service.Request(input, ConnectorId.ClaudeCode);
         Assert.Contains(guidance, plan.CachedBlock);
@@ -450,17 +458,16 @@ public sealed class ClipAutopilotTests
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
         var budget = vector["recipeBudget"]!;
         var fits = (int)budget["fitsBytes"]!;
-        var shipped = FixtureLoader.ReadText("skills/story-clip/SKILL.md");
         var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null));
         foreach (var size in new[] { fits, (int)budget["tooLongBytes"]! })
         {
             var body = new string('x', size);
             var recipe = $"---\nname: story-clip\ndescription: An alternate cut.\ncategory: Clips\nruns: Find clips\n---\n{body}";
-            var library = new SkillLibrary(new Dictionary<string, string> { ["story-clip"] = shipped }, new Dictionary<string, string> { ["story-clip"] = recipe });
+            using var data = new RecipeData(new Dictionary<string, string> { ["story-clip"] = recipe });
             var stub = Stub((string)vector["momentsReply"]!);
             stub.ContextTokens = (int)budget["contextTokens"]!;
             var notices = new List<string>();
-            await Service(library).PickMomentsAsync(input, stub, "fixture-style", TestContext.Current.CancellationToken, notices.Add);
+            await data.Service().PickMomentsAsync(input, stub, "fixture-style", TestContext.Current.CancellationToken, notices.Add);
             var block = Assert.Single(stub.Requests).CachedBlock;
             if (size == fits)
             {
@@ -482,13 +489,13 @@ public sealed class ClipAutopilotTests
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/bindings.json"))!;
         var shipped = vector["shipped"]!.AsObject().ToDictionary(pair => pair.Key, pair => (string)pair.Value!);
         var looks = vector["cases"]!.AsArray().First(example => (string)example!["action"]! == SkillLibrary.LookChoices)!["creator"]!;
-        var library = new SkillLibrary(shipped, looks.AsObject().ToDictionary(pair => pair.Key, pair => (string)pair.Value!));
+        using var data = new RecipeData(looks.AsObject().ToDictionary(pair => pair.Key, pair => (string)pair.Value!), shipped);
         var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29)))
         {
             DiscoveryRun = SkillLibrary.ClaudeMode, DiscoverySkill = "default-recipe"
         };
         var notices = new List<string>();
-        await Service(library).PlanAsync(input, Stub(Sendable(Reply("valid-clip")).ToJsonString()), "fixture-style",
+        await data.Service().PlanAsync(input, Stub(Sendable(Reply("valid-clip")).ToJsonString()), "fixture-style",
             progress: update => { if (update is ClipAutopilotProgress.SkillNotice notice) notices.Add(notice.Text); }, ct: TestContext.Current.CancellationToken);
         Assert.Equal(vector["plannerNotices"]!.AsArray().Select(value => (string)value!), notices);
     }
@@ -499,14 +506,15 @@ public sealed class ClipAutopilotTests
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
         foreach (var (prompt, sentence) in vector["moved"]!.AsObject())
             Assert.DoesNotContain((string)sentence!, FixtureLoader.ReadText($"prompts/{prompt}.json"));
-        var service = Service(SkillLibrary.Load(Root, null));
+        using var data = new RecipeData();
+        var service = data.Service();
         var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null));
         var standard = service.Request(input, ConnectorId.ClaudeCode);
         var story = (string)vector["moved"]!["clip-autopilot"]!;
         Assert.Contains(story, standard.CachedBlock);
         var choice = (string)vector["choice"]!;
-        var library = new SkillLibrary(new Dictionary<string, string>(), new Dictionary<string, string> { [choice] = (string)vector["recipe"]! });
-        var chosenService = Service(library);
+        using var chosenData = new RecipeData(new Dictionary<string, string> { [choice] = (string)vector["recipe"]! });
+        var chosenService = chosenData.Service();
         var selected = input with { DiscoveryRun = SkillLibrary.ClaudeMode, DiscoverySkill = choice };
         var chosen = chosenService.Request(selected, ConnectorId.ClaudeCode);
         Assert.Contains((string)vector["expectedChoice"]!, chosen.CachedBlock);
@@ -1377,9 +1385,10 @@ public sealed class ClipAutopilotTests
     [Fact]
     public void ARecipeOnlyChangesTheRequestTasteBlock()
     {
-        var empty = new SkillLibrary(new Dictionary<string, string>(), new Dictionary<string, string>());
-        var plain = Service(empty);
-        var flavored = Service();
+        using var empty = new RecipeData(shipped: new Dictionary<string, string>());
+        using var standard = new RecipeData();
+        var plain = empty.Service();
+        var flavored = standard.Service();
         ClipAutopilotMode[] modes = [new ClipAutopilotMode.Series(null), new ClipAutopilotMode.Clip(new(2, 26))];
         foreach (var mode in modes)
         {
@@ -1390,6 +1399,42 @@ public sealed class ClipAutopilotTests
             Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(without),
                 JsonSerializer.SerializeToUtf8Bytes(withTaste with { CachedBlock = without.CachedBlock }));
         }
+    }
+
+    private sealed class RecipeData : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("voxclip-planner-recipes-");
+        private readonly DataLocations locations;
+        private readonly string shared;
+
+        internal RecipeData(IReadOnlyDictionary<string, string>? creator = null, IReadOnlyDictionary<string, string>? shipped = null)
+        {
+            var dataRoot = Path.Combine(directory.FullName, "data");
+            locations = DataLocations.Resolve(dataRoot, directory.FullName, testing: true);
+            if (creator is not null) WriteSkills(dataRoot, creator);
+            shared = shipped is null ? Root : Path.Combine(directory.FullName, "shared");
+            if (shipped is null) return;
+            foreach (var assetDirectory in new[] { "prompts", "caption-styles", "fonts", "looks" })
+                foreach (var source in Directory.EnumerateFiles(Path.Combine(Root, assetDirectory), "*.json", SearchOption.AllDirectories))
+                {
+                    var destination = Path.Combine(shared, Path.GetRelativePath(Root, source));
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    File.Copy(source, destination);
+                }
+            WriteSkills(shared, shipped);
+        }
+
+        private static void WriteSkills(string root, IReadOnlyDictionary<string, string> skills)
+        {
+            foreach (var (name, recipe) in skills)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(root, "skills", name));
+                File.WriteAllText(Path.Combine(folder.FullName, "SKILL.md"), recipe);
+            }
+        }
+
+        internal ClipAutopilotService Service() => ClipAutopilotTests.Service(locations, shared);
+        public void Dispose() => directory.Delete(recursive: true);
     }
 
     [Fact]

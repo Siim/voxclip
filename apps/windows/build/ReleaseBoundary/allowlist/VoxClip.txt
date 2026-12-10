@@ -4183,6 +4183,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatVisible
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chosenMode
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private clockProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private cursor
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private data
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private dispatching
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private draft
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private duration
@@ -4217,7 +4218,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private stopRequested
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private transcribing
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private workerActivity
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private workerActivityTurnId
-member VoxClip.App.ViewModels.AgentChatViewModel :: method internal .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Func`3<VoxClip.Core.Domain.Shared.Project,string,bool>,System.Func`1<string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentOffer,string>,System.Func`3<VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`1<int>,System.Func`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Transcription>,System.Func`1<VoxClip.App.ViewModels.MakeItBudget>,System.Func`1<string>,System.Func`2<System.Decimal,bool>,System.Func`2<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project>)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Func`3<VoxClip.Core.Domain.Shared.Project,string,bool>,System.Func`1<string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentOffer,string>,System.Func`3<VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`1<int>,System.Func`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Transcription>,System.Func`1<VoxClip.App.ViewModels.MakeItBudget>,System.Func`1<string>,System.Func`2<System.Decimal,bool>,System.Func`2<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project>,VoxClip.Core.Services.Project.DataLocations)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ApplyEffectText(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AskAboutClip(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AskAgainForTurn(string)
@@ -5122,7 +5123,7 @@ member VoxClip.App.ViewModels.ConnectorConsentAction :: field public Rewrite
 member VoxClip.App.ViewModels.ConnectorConsentAction :: field public Test
 member VoxClip.App.ViewModels.ConnectorConsentAction :: field public value__
 member VoxClip.App.ViewModels.ConnectorPreflight :: method internal AuthorizeAsync(VoxClip.Core.Services.LLM.ConnectorStatus,bool,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<bool>>,System.Threading.CancellationToken)
-member VoxClip.App.ViewModels.ConnectorPreflight :: method internal FindAsync(VoxClip.Core.Services.LLM.IClipFinder,VoxClip.Core.Services.LLM.ClipFinderRequest,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<bool>>,System.Threading.CancellationToken)
+member VoxClip.App.ViewModels.ConnectorPreflight :: method internal FindAsync(VoxClip.Core.Services.LLM.IClipFinder,VoxClip.Core.Services.LLM.ClipFinderRequest,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<bool>>,System.Threading.CancellationToken,System.IProgress`1<VoxClip.Core.Services.LLM.ClipFinderProgress>)
 member VoxClip.App.ViewModels.ConnectorPreflight :: method internal ProbeAsync(System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.ConnectorStatus>>,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.ConnectorPreflight :: method internal TestAsync(VoxClip.Core.Services.LLM.LlmRunner,VoxClip.Core.Services.LLM.ILlmConnector,string,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<bool>>,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.ConnectorTestPresentation :: method internal Failure(System.Exception)
@@ -5543,7 +5544,6 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal ClearExactRange
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClearSelection()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClipRowRevoiceReason(string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClipRowRewriteReason(string)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal ClipSkillNotice(string,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CloseRecordingVersions()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CompleteCaptionDrag(VoxClip.Core.Domain.Shared.CaptionPosition)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ConfirmPaidSpotRetry()
@@ -7367,6 +7367,7 @@ member VoxClip.App.ViewModels.MakeItRun :: method internal get_PurchasedAssetId(
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_RateLimitLine()
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_SeriesColourPending()
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_SeriesMusic()
+member VoxClip.App.ViewModels.MakeItRun :: method internal get_SkillNotices()
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_Task()
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_Cancelled(bool)
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_ChatApproved(bool)

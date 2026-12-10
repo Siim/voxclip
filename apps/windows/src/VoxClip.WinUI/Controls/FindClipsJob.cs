@@ -388,7 +388,7 @@ internal sealed class FindClipsJob
                 search.Token.ThrowIfCancellationRequested();
                 if (App.Services.SharedRoot is not { } root) throw new InvalidOperationException("VoxClip is missing some of its files. Reinstall VoxClip.");
                 var catalog = LlmCatalog.Load(root);
-                var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root);
+                var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root, App.Services.Data);
                 try
                 {
                     var selection = await service.PickMomentsAsync(model.MakeStoryRequest(state.Transcript, instruction,

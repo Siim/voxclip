@@ -48,7 +48,7 @@ public abstract record ClipAutopilotProgress
 /// checks the reply item by item. A clip is one send at extra high effort; a series picks its moments at high effort, then plans
 /// each one, at most <see cref="MaxParallelPlans"/> at once. It never applies, generates or bills anything. Twin of the Mac
 /// <c>ClipAutopilotService</c>.</summary>
-public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, string sharedRoot, SkillLibrary? skills = null)
+public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, string sharedRoot, DataLocations? data = null)
 {
     /// <summary>A clip plan's effort.</summary>
     public const Effort PlanEffort = Effort.XHigh;
@@ -66,13 +66,13 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
     private sealed class Resources
     {
-        internal Resources(string root, SkillLibrary? skills, int? modelContext = null)
+        internal Resources(string root, DataLocations? data, int? modelContext = null)
         {
             Prompt = ClipAutopilotPrompt.Load(root);
             ListenThrough = ClipListenThrough.Load(root);
             Styles = CaptionStyleLibrary.Load(root).Styles;
             Fonts = ClipAutopilotFonts.Load(root);
-            Skills = skills ?? SkillLibrary.ForRequests(root);
+            Skills = data is null ? SkillLibrary.ForRequests(root) : SkillLibrary.Load(root, data.Root);
             ModelContext = modelContext;
         }
         internal ClipAutopilotPrompt Prompt { get; }
@@ -92,7 +92,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
     private Prepared First(ClipAutopilotRequest input, ConnectorId connector, ClipAutopilotFrames? frames)
     {
-        var resources = new Resources(sharedRoot, skills);
+        var resources = new Resources(sharedRoot, data);
         if (input.Mode is ClipAutopilotMode.Clips clips)
         {
             if (clips.Spans.Count == 0) throw ClipAutopilotRequestBuilder.Invalid();
@@ -112,7 +112,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         CancellationToken ct = default, Action<string>? skillNotice = null)
     {
         if (!input.IsSeries || !VoiceLabLlmChecks.IsValidModel(model)) throw ClipAutopilotRequestBuilder.Invalid();
-        var resources = new Resources(sharedRoot, skills, await catalog.ResolveContextTokensAsync(connector, model, ct).ConfigureAwait(false));
+        var resources = new Resources(sharedRoot, data, await catalog.ResolveContextTokensAsync(connector, model, ct).ConfigureAwait(false));
         var prepared = Prepare(input, resources, connector.Id);
         foreach (var notice in prepared.SkillNotices) skillNotice?.Invoke(notice.Text);
         var (reply, replies) = await SendMomentsAsync(prepared, connector, model, ct).ConfigureAwait(false);
@@ -130,7 +130,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
     {
         lanes ??= [];
         if (!VoiceLabLlmChecks.IsValidModel(model) || lanes.Any(lane => lane.Id != connector.Id)) throw ClipAutopilotRequestBuilder.Invalid();
-        var resources = new Resources(sharedRoot, skills, await catalog.ResolveContextTokensAsync(connector, model, ct).ConfigureAwait(false));
+        var resources = new Resources(sharedRoot, data, await catalog.ResolveContextTokensAsync(connector, model, ct).ConfigureAwait(false));
         var reported = new HashSet<(string Run, string Text)>();
         void Report(IEnumerable<Prepared> items)
         {

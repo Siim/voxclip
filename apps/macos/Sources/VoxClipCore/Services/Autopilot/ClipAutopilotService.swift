@@ -61,7 +61,11 @@ public actor ClipAutopilotService {
     private let shared: SharedResources
     private let skills: SkillLibrary?
 
-    public init(runner: LLMRunner, shared: SharedResources, skills: SkillLibrary? = nil) {
+    public init(runner: LLMRunner, shared: SharedResources) {
+        self.init(runner: runner, shared: shared, skills: nil)
+    }
+
+    init(runner: LLMRunner, shared: SharedResources, skills: SkillLibrary?) {
         self.runner = runner; self.shared = shared; self.skills = skills
     }
 
