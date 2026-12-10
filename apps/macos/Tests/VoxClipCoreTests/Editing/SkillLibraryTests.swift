@@ -147,6 +147,12 @@ import VoxClipTestSupport
         #expect(try store.history("sample-recipe").count == vector.retained)
         #expect(store.library().entries.first { $0.name == "sample-recipe" }?.isOverride == false)
         #expect(try String(contentsOf: file, encoding: .utf8) == vector.shipped)
+        let lastVersion = try #require(store.history("sample-recipe").first?.number)
+        try store.save(vector.shipped, editing: "sample-recipe")
+        try store.reset("sample-recipe")
+        let resetVersion = try #require(store.history("sample-recipe").first)
+        #expect(resetVersion.number == lastVersion + 1)
+        #expect(resetVersion.markdown == vector.shipped)
     }
 
     @Test func refusesWritesThroughAnAliasAboveTheDataDirectory() throws {

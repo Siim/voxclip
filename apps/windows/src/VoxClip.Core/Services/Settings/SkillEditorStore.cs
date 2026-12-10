@@ -63,7 +63,7 @@ public sealed class SkillEditorStore(string shared, string data)
         var savedAt = Modified(file);
         var entry = savedAt is null ? Library().Entries.FirstOrDefault(entry => entry.Name == name) : null;
         var previous = savedAt is not null ? File.ReadAllText(file) : entry?.Markdown;
-        Update(name, previous, markdown, savedAt ?? (entry is null ? null : Modified(entry)), () => Write(file, markdown));
+        Update(name, file, previous, markdown, savedAt ?? (entry is null ? null : Modified(entry)));
         return name;
     }
 
@@ -80,9 +80,7 @@ public sealed class SkillEditorStore(string shared, string data)
         if (entry.Folder != name) throw new EditException("The skill folder must match its name before it can be edited.");
         var file = Path.Combine(Folder(name), "SKILL.md");
         CheckLinks(file);
-        var shipped = new SkillLibrary(SkillLibrary.Read(ShippedRoot), new Dictionary<string, string>());
-        Update(name, entry.Markdown, shipped.Entries.FirstOrDefault(entry => entry.Name == name)?.Markdown,
-            Modified(entry), () => File.Delete(file));
+        Update(name, file, entry.Markdown, null, Modified(entry));
     }
 
     public void SetPreference(string name, SkillLibrary.Preference preference)
@@ -174,12 +172,16 @@ public sealed class SkillEditorStore(string shared, string data)
         catch (DirectoryNotFoundException) { return candidate; }
     }
 
-    private void Update(string name, string? previous, string? next, DateTime? savedAt, Action write)
+    private void Update(string name, string file, string? previous, string? next, DateTime? savedAt)
     {
         RecoverVersions(name, forWrite: true);
-        if (previous is null || previous == next) { write(); return; }
+        if (previous is null || previous == next)
+        {
+            if (next is not null) Write(file, next);
+            return;
+        }
         var versions = VersionFiles(name);
-        var directory = Path.Combine(Folder(name), "versions");
+        var directory = Path.Combine(Path.GetDirectoryName(file)!, "versions");
         var number = versions.FirstOrDefault().Number + 1;
         var archived = Path.Combine(directory, $"{number}.md");
         CheckLinks(archived);
@@ -190,17 +192,25 @@ public sealed class SkillEditorStore(string shared, string data)
         {
             if (versions.Length >= Retained)
             {
-                var (oldest, file) = versions[^1];
+                var (oldest, original) = versions[^1];
                 var staged = Path.Combine(directory, $".retired-{oldest}.tmp");
                 CheckLinks(staged);
-                try { File.Move(file, staged, overwrite: true); }
+                try { File.Move(original, staged, overwrite: true); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 { throw new EditException("VoxClip couldn't remove the oldest skill version."); }
-                retired = (file, staged);
+                retired = (original, staged);
             }
-            Write(pending, previous);
-            if (savedAt is { } time) File.SetLastWriteTimeUtc(pending, time);
-            write();
+            if (next is not null)
+            {
+                Write(pending, previous);
+                if (savedAt is { } time) File.SetLastWriteTimeUtc(pending, time);
+                Write(file, next);
+            }
+            else
+            {
+                Directory.CreateDirectory(directory);
+                File.Move(file, archived, overwrite: true);
+            }
         }
         catch
         {
@@ -208,7 +218,8 @@ public sealed class SkillEditorStore(string shared, string data)
             if (retired is { } rollback) TryFileChange(() => File.Move(rollback.Staged, rollback.Original, overwrite: true));
             throw;
         }
-        if (TryFileChange(() => File.Move(pending, archived, overwrite: true)) is null && retired is { } rotation)
+        if (next is not null && TryFileChange(() => File.Move(pending, archived, overwrite: true)) is not null) return;
+        if (retired is { } rotation)
             TryFileChange(() => DeleteRetiredVersion(rotation.Staged));
     }
 

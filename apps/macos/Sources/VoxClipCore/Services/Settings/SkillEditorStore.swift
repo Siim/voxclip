@@ -87,10 +87,7 @@ public struct SkillEditorStore: Sendable {
             previous = entry?.markdown
             savedAt = entry.flatMap { modified($0) }
         }
-        try update(name, replacing: previous, with: markdown, savedAt: savedAt) {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try markdown.write(to: file, atomically: true, encoding: .utf8)
-        }
+        try update(name, file: file, replacing: previous, with: markdown, savedAt: savedAt)
         return name
     }
 
@@ -106,9 +103,7 @@ public struct SkillEditorStore: Sendable {
         guard entry.folder == name else { throw EditError(message: "The skill folder must match its name before it can be edited.") }
         let file = try folder(name).appending(path: "SKILL.md")
         try checkLinks(file)
-        let shipped = SkillLibrary(shipped: SkillLibrary.read(shippedRoot), creator: [:])
-        try update(name, replacing: entry.markdown, with: shipped.entries.first { $0.name == name }?.markdown,
-                   savedAt: modified(entry)) { try FileManager.default.removeItem(at: file) }
+        try update(name, file: file, replacing: entry.markdown, with: nil, savedAt: modified(entry))
     }
 
     public func setPreference(_ name: String, _ preference: SkillLibrary.Preference) throws {
@@ -188,16 +183,22 @@ public struct SkillEditorStore: Sendable {
         return (parent as NSString).appendingPathComponent(file.lastPathComponent)
     }
 
-    private func update(_ name: String, replacing previous: String?, with next: String?, savedAt: Date?,
-                        write: () throws -> Void) throws {
+    private func update(_ name: String, file: URL, replacing previous: String?, with next: String?, savedAt: Date?) throws {
         try recoverVersions(name, forWrite: true)
-        guard let previous, !Self.sameText(previous, next) else { try write(); return }
+        let files = FileManager.default
+        let folder = file.deletingLastPathComponent()
+        guard let previous, !Self.sameText(previous, next) else {
+            if let next {
+                try files.createDirectory(at: folder, withIntermediateDirectories: true)
+                try next.write(to: file, atomically: true, encoding: .utf8)
+            }
+            return
+        }
         let versions = try versionFiles(name)
-        let directory = try folder(name).appending(path: "versions")
+        let directory = folder.appending(path: "versions")
         let number = (versions.first?.0 ?? 0) + 1
         let archived = directory.appending(path: "\(number).md")
         try checkLinks(archived)
-        let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         let pending = directory.appending(path: ".pending-\(number).tmp")
         try checkLinks(pending)
@@ -210,15 +211,19 @@ public struct SkillEditorStore: Sendable {
                 catch { throw EditError(message: "VoxClip couldn't remove the oldest skill version.") }
                 retired = (original, staged)
             }
-            try previous.write(to: pending, atomically: true, encoding: .utf8)
-            if let savedAt { try files.setAttributes([.modificationDate: savedAt], ofItemAtPath: pending.path) }
-            try write()
+            if let next {
+                try previous.write(to: pending, atomically: true, encoding: .utf8)
+                if let savedAt { try files.setAttributes([.modificationDate: savedAt], ofItemAtPath: pending.path) }
+                try next.write(to: file, atomically: true, encoding: .utf8)
+            } else {
+                try files.moveItem(at: file, to: archived)
+            }
         } catch {
             try? files.removeItem(at: pending)
             if let retired { try? files.moveItem(at: retired.staged, to: retired.original) }
             throw error
         }
-        guard (try? files.moveItem(at: pending, to: archived)) != nil else { return }
+        if next != nil, (try? files.moveItem(at: pending, to: archived)) == nil { return }
         if let retired { try? files.removeItem(at: retired.staged) }
     }
 

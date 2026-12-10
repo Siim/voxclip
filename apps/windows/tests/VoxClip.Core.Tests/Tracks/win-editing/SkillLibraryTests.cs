@@ -326,6 +326,12 @@ public sealed class SkillLibraryTests
             Assert.Equal(retained, store.History("sample-recipe").Count);
             Assert.False(store.Library().Entries.Single(entry => entry.Name == "sample-recipe").IsOverride);
             Assert.Equal(Text("shipped"), File.ReadAllText(file));
+            var lastVersion = store.History("sample-recipe")[0].Number;
+            store.Save(Text("shipped"), editing: "sample-recipe");
+            store.Reset("sample-recipe");
+            var resetVersion = store.History("sample-recipe")[0];
+            Assert.Equal(lastVersion + 1, resetVersion.Number);
+            Assert.Equal(Text("shipped"), resetVersion.Markdown);
         }
         finally { root.Delete(recursive: true); }
     }
