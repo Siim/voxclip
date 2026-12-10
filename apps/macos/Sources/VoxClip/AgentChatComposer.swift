@@ -318,6 +318,8 @@ import VoxClipCore
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 160).scrollBounceBehavior(.basedOnSize)
+            .onAppear { chat.styleKitListAppeared() }
+            .onDisappear { chat.styleKitListDisappeared() }
             .onChange(of: highlighted?.id) { _, id in
                 if let id { proxy.scrollTo(id) }
             }

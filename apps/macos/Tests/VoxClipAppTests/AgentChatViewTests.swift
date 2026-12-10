@@ -1612,6 +1612,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         #if DEBUG
         #expect(editor.announcements.count == announcementCount + 1)
         #endif
+        // The list appearing right after a draft edit doesn't read the kit twice; reopening it does read it.
+        chat.styleKitListAppeared()
+        #if DEBUG
+        #expect(editor.announcements.count == announcementCount + 1)
+        #endif
+        chat.styleKitListDisappeared()
+        chat.styleKitListAppeared()
+        #if DEBUG
+        #expect(editor.announcements.count == announcementCount + 2)
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(other))
+        #endif
         #expect(chat.pickHighlightedStyleKit())
         #expect(chat.chosenStyleKit?.id == kits.last?.id && chat.draft == "Edit ")
         chat.draft = "Edit @"

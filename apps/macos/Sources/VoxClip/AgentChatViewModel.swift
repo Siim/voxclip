@@ -48,9 +48,7 @@ import VoxClipCore
             mentionsDismissed = false
             if !draft.hasPrefix("/") { skillsDismissed = false }
             if draft.hasPrefix("/"), !oldValue.hasPrefix("/") { skillLibrary = loadSkills() }
-            if let kit = highlightedStyleKit, kit.id != previous {
-                editor.announce(styleKitAccessibilityName(kit))
-            }
+            if let kit = highlightedStyleKit, kit.id != previous { announceStyleKit(kit) }
         }
     }
     private var skillLibrary = SkillLibrary(shipped: [:], creator: [:])
@@ -187,6 +185,18 @@ import VoxClipCore
         mentionQuery(in: text).flatMap { styleKitMatches($0).dropFirst(styleKitIndex).first }
     }
 
+    /// The kit last read out while the `@` list was open; cleared when the list closes, so reopening reads it again.
+    private var announcedStyleKitID: String?
+    private func announceStyleKit(_ kit: StyleKit) {
+        announcedStyleKitID = kit.id
+        editor.announce(styleKitAccessibilityName(kit))
+    }
+    /// The `@` list appeared: read the highlight unless a draft edit just did.
+    func styleKitListAppeared() {
+        if let kit = highlightedStyleKit, announcedStyleKitID != kit.id { announceStyleKit(kit) }
+    }
+    func styleKitListDisappeared() { announcedStyleKitID = nil }
+
     @discardableResult
     func moveStyleKitHighlight(_ offset: Int) -> Bool {
         guard let query = mentionQuery else { return false }
@@ -195,7 +205,7 @@ import VoxClipCore
         guard count > 0 else { return false }
         let previousIndex = styleKitIndex % count
         styleKitIndex = (previousIndex + offset + count) % count
-        if styleKitIndex != previousIndex { editor.announce(styleKitAccessibilityName(matches[styleKitIndex])) }
+        if styleKitIndex != previousIndex { announceStyleKit(matches[styleKitIndex]) }
         return true
     }
 
