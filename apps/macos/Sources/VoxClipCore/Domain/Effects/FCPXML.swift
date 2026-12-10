@@ -126,6 +126,9 @@ public enum FCPXML {
             asset("music-bed", url: music.assetURL, duration: seconds(duration), audio: musicAudio, in: resources)
         }
         let effects = render.effects?.effects.filter { $0.kind == .title || $0.kind == .lowerThird } ?? []
+        if render.storyPictureJoins.contains(where: { $0.kind == .dissolve && $0.halfLength > 0 }) {
+            append("effect", ["id": "cross-dissolve", "name": "Cross Dissolve", "uid": "FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"], to: resources)
+        }
         if !effects.isEmpty || !render.captions.pages.isEmpty {
             append("effect", ["id": "basic-title", "name": "Basic Title",
                 "uid": ".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti"], to: resources)
@@ -147,6 +150,17 @@ public enum FCPXML {
         var titleIndex = 0
         for cut in cuts {
             guard let picture = pictures[cut.picture] else { throw VoxClipError.exportFailed("A picture source is missing.") }
+            let seam = Int64((cut.edited.lowerBound * render.plan.sampleRate).rounded())
+            let join = render.storyPictureJoins.first { $0.seam == seam }
+            if let join, join.kind == .dissolve, join.halfLength > 0 {
+                let before = grid.frame(timing.rendered(Double(seam - join.halfLength) / render.plan.sampleRate))
+                let after = grid.frame(timing.rendered(Double(seam + join.halfLength) / render.plan.sampleRate))
+                if after > before {
+                    let transition = append("transition", ["name": "Cross Dissolve", "offset": grid.time(before),
+                        "duration": grid.time(after - before)], to: spine)
+                    append("filter-video", ["ref": "cross-dissolve", "name": "Cross Dissolve"], to: transition)
+                }
+            }
             let durationFrames = cut.output.upperBound - cut.output.lowerBound
             let duration = grid.seconds(durationFrames)
             let wrapped = cut.retimed
@@ -200,6 +214,22 @@ public enum FCPXML {
                 addTitle(text, role: "caption", lane: wrapped ? 2 : 1, position: "0 -37", size: page.fontPx,
                     start: timing.rendered(page.start), end: timing.rendered(page.end), cut: cut, parentStart: start,
                     sequence: grid, index: &titleIndex, in: clip)
+            }
+            if let join, join.kind != .dissolve || join.halfLength == 0 {
+                let label = switch join.kind {
+                case .dipBlack: "Dip to black"
+                case .dipWhite: "Dip to white"
+                case .dissolve: "Cross Dissolve"
+                case .push: "Push"
+                case .whip: "Whip"
+                case .cut: "Cut"
+                }
+                let note = join.halfLength == 0 ? "\(label): not enough footage, used a cut" : label
+                append("marker", ["start": seconds(start), "value": note], to: clip)
+            }
+            if let offset = render.storyJoinAudioOffsets[seam] {
+                let magnitude = abs(offset).formatted(.number.precision(.fractionLength(0...3)).locale(Locale(identifier: "en_US_POSIX")))
+                append("marker", ["start": seconds(start), "value": "\(offset < 0 ? "J" : "L") cut requested (\(magnitude) s)"], to: clip)
             }
         }
         let xml = XMLDocument(rootElement: root)
