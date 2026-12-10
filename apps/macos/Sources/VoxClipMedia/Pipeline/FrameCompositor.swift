@@ -215,8 +215,9 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
         let timedLook = lookEffect?.look
         let opacity = lookEffect?.explicitFadeOpacity(at: sourceTime) ?? 1
         if let controls {
-            let graded = try ClipPicture.grade(image, controls: controls, override: timedLook)
-            image = opacity == 1 ? graded : Self.dissolve(graded, over: try ClipPicture.grade(image, controls: controls), opacity: opacity)
+            let library = instruction.request.cameraLUTLibrary ?? ImportedLUTLibrary()
+            let graded = try ClipPicture.grade(image, controls: controls, override: timedLook, library: library)
+            image = opacity == 1 ? graded : Self.dissolve(graded, over: try ClipPicture.grade(image, controls: controls, library: library), opacity: opacity)
         } else if let timedLook { image = Self.dissolve(ClipPicture.look(image, timedLook), over: image, opacity: opacity) }
         if let effects = instruction.effects {
             image = effects.picture(image, source: framed.sourceExtent, crop: crop, output: size, time: effects.input.pictureTime(sourceTime),

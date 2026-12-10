@@ -114,7 +114,8 @@ public final class ClipStillFrame: @unchecked Sendable {
     /// scaling keeps the tile the export's frame scaled down (the grade isn't linear, so scaling first would differ at
     /// edges); the colour kernels only run where the scaler reads. Grain is left out: its cells vanish at tile size.
     public func tile(controls: ProjectClipControls, center: (x: Double, y: Double)?, pixels: Int) throws -> CGImage {
-        try Self.tile(of: try stillBeforeGrade(), size: size, controls: controls, center: center, pixels: pixels)
+        try Self.tile(of: try stillBeforeGrade(), size: size, controls: controls, center: center, pixels: pixels,
+                      library: instruction.request.cameraLUTLibrary ?? ImportedLUTLibrary())
     }
 
     /// One look's tile of a picture that is no frame of the clip: the looks' test card while a still is missing or can't be
@@ -126,12 +127,12 @@ public final class ClipStillFrame: @unchecked Sendable {
     }
 
     private static func tile(of picture: CIImage, size: CGSize, controls: ProjectClipControls, center: (x: Double, y: Double)?,
-                             pixels: Int) throws -> CGImage {
+                             pixels: Int, library: ImportedLUTLibrary = ImportedLUTLibrary()) throws -> CGImage {
         let side = min(size.width, size.height), output = CGSize(width: pixels, height: pixels)
         let square = CompositionFrameGeometry.centered(CGRect(x: 0, y: 0, width: side, height: side), in: CGRect(origin: .zero, size: size),
                                                        x: center?.x ?? 0.5, y: center?.y ?? 0.5)
         let recipe = ClipGradeRecipe(controls: controls)
-        let graded = try ClipPicture.grade(picture, recipe: recipe)
+        let graded = try ClipPicture.grade(picture, recipe: recipe, library: library)
         let scaled = CompositionFrameGeometry.fill(graded, crop: square, output: output)
         let finished = try ClipPicture.finish(scaled, recipe: recipe, width: pixels, height: pixels, frameIndex: 0, hole: nil, grain: false)
         return try Self.image(finished, size: output)

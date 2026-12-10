@@ -1,3 +1,4 @@
+using System.Text.Json;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
@@ -24,6 +25,60 @@ public sealed class ClipGradeExportTests(ITestOutputHelper output)
         {
             if (Frames.Contains(index)) captured[index] = (Copy(decoded), Copy(composed));
         });
+
+    [Fact]
+    public async Task SavedDLogMDefaultAndImportedLookMatchInPreviewAndExport()
+    {
+        await NativeTest.RequireAsync(windows: true);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var fixtures = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "clip-render");
+        using var vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixtures, "camera-lut-renders.json")));
+        var vector = vectors.RootElement.GetProperty("stacked");
+        var directory = Directory.CreateTempSubdirectory("voxclip-camera-stack-");
+        try
+        {
+            var library = new ImportedLutLibrary();
+            ImportedLutLibrary.Entry Import(string name, string property)
+            {
+                var filename = Path.Combine(directory.FullName, name + ".cube");
+                File.WriteAllText(filename, vector.GetProperty(property).GetString());
+                return library.ImportFile(filename);
+            }
+            var conversion = Import("conversion", "conversion");
+            var look = Import("look", "cube");
+            library.SetDLogMDefault(conversion.Id);
+            var source = Path.Combine(fixtures, "apple-log-gradient.mov");
+            var media = await new FfmpegMediaProbe().ProbeAsync(source, ct);
+            var samples = checked((long)Math.Round(media.DurationSeconds * 48_000));
+            var controls = ClipGradeMediaTests.Basis with { ColorGrade = new() { Preset = look.Id, Amount = vector.GetProperty("amount").GetInt32() } };
+            var spec = ClipControlsRendering.Output(media.OrientedSize, media.Video!.FrameRate, ExportAspect.Source, ExportQuality.Standard, controls);
+            const string recording = "synthetic-camera";
+            var snapshot = new ComposeSnapshot(media, TestPlan.FromKept(48_000, samples, [new(0, samples)]), null, spec)
+            {
+                Clip = new(controls, null), PrimaryRecordingKey = recording,
+                RecordingLogChoices = RecordingLogChoice.Read(RecordingLogChoice.Setting("d-log-m", recording, null)),
+                DLogMLut = new ImportedLutLibrary().DLogMDefault,
+            };
+            await using var preview = new PreviewEngine();
+            await preview.LoadAsync(snapshot, null, ct);
+            await using var reader = preview.ReadFramesAsync(ct).GetAsyncEnumerator(ct);
+            Assert.True(await reader.MoveNextAsync());
+            var previewFrame = Copy(reader.Current.Buffer);
+            var captured = new Dictionary<long, (PixelBuffer Decoded, PixelBuffer Composed)>();
+            await CreateExporter(captured).ExportAsync(new(snapshot, new ExportTarget.FullEdit(), ExportAspect.Source, ExportQuality.Standard,
+                Path.Combine(directory.FullName, "stacked.mp4"), null) { Loudness = Core.Domain.Loudness.ExportLoudness.Off }, null, ct);
+            var expected = vector.GetProperty("expected");
+            foreach (var frame in new[] { previewFrame, captured[0].Composed })
+            {
+                var center = frame.Height / 2 * frame.Stride + frame.Width / 2 * 4;
+                for (var channel = 0; channel < 3; channel++)
+                    Assert.InRange(Math.Abs(frame.Pixels.Span[center + 2 - channel] - expected[channel].GetInt32()), 0, 3);
+            }
+        }
+        finally { directory.Delete(true); }
+    }
 
     [Fact]
     public async Task ExportedFramesAreTheReferenceGradeOfTheFrameBeforeIt()

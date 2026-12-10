@@ -13,4 +13,10 @@ fixture.write_text(json.dumps({
         "amount": 50,
         "expected": [65, 128, 80],
     },
+    "stacked": {
+        "conversion": "LUT_1D_SIZE 2\n0.2 0.4 0.6\n0.2 0.4 0.6\n",
+        "cube": "LUT_1D_SIZE 2\n1 0 0\n0 1 0.5\n",
+        "amount": 50,
+        "expected": [128, 102, 115],
+    },
 }, indent=2) + "\n")

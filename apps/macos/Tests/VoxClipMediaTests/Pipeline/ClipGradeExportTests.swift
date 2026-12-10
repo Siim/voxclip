@@ -21,7 +21,8 @@ private let gradeClipRoot: URL = {
 @Suite(.serialized, .offlineFixtures) struct ClipGradeExportTests {
     private struct LUTVector: Decodable {
         let cube: String
-        let input: [Int]
+        let input: [Int]?
+        let conversion: String?
         let amount: Int
         let expected: [Int]
     }
@@ -37,10 +38,51 @@ private let gradeClipRoot: URL = {
         let library = ImportedLUTLibrary(dataDirectory: directory)
         let entry = try library.importFile(at: source)
         let recipe = ClipGradeRecipe(look: .original, adjustments: nil, grade: .init(preset: entry.id, amount: vector.amount))
-        let input = vector.input.map { CGFloat($0) / 255 }
+        let input = try #require(vector.input).map { CGFloat($0) / 255 }
         let samples = try Self.floats(ClipPicture.grade(CIImage(color: CIColor(red: input[0], green: input[1], blue: input[2])),
                                                        recipe: recipe, library: library))
         for (sample, expected) in zip(samples, vector.expected) { #expect(abs(sample * 255 - Float(expected)) <= 2) }
+    }
+
+    @Test func savedDLogMDefaultAndImportedLookMatchInPreviewAndExport() async throws {
+        let fixtures = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render")
+        let vectors = try JSONDecoder().decode([String: LUTVector].self, from: Data(contentsOf: fixtures.appendingPathComponent("camera-lut-renders.json")))
+        let vector = try #require(vectors["stacked"])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = ImportedLUTLibrary(dataDirectory: directory)
+        func importTable(_ text: String, named title: String) throws -> String {
+            let source = directory.appendingPathComponent(title).appendingPathExtension("cube")
+            try Data(text.utf8).write(to: source)
+            return try library.importFile(at: source).id
+        }
+        let conversion = try importTable(#require(vector.conversion), named: "conversion")
+        let look = try importTable(vector.cube, named: "look")
+        try library.setDLogMDefault(conversion)
+        var controls = ProjectClipControls(clipId: "synthetic-camera")
+        controls.colorGrade = .init(preset: look, amount: vector.amount)
+        let plan = EditPlan(sampleRate: 48_000, totalSamples: 16_000, kept: [MediaInterval(startSample: 0, endSample: 16_000)])
+        let output = OutputSpec(size: PixelSize(width: 512, height: 64), fps: 30, videoBitrate: 4_000_000)
+        let source = fixtures.appendingPathComponent("apple-log-gradient.mov")
+        var request = RenderRequest(sourceURL: source, plan: plan, output: output)
+        request.sourceContentKey = "synthetic-camera"
+        request.recordingLogChoices = RecordingLogChoice.read(RecordingLogChoice.setting("d-log-m", for: "synthetic-camera", in: nil))
+        request.cameraLUTLibrary = ImportedLUTLibrary(dataDirectory: directory)
+        request.dLogMLUT = request.cameraLUTLibrary?.dLogMDefault
+        request.clipControls = controls
+        request.forPreview = true
+        let previewGraph = try await CompositionBuilder().build(request)
+        let still = try await ClipStillFrame.capture(previewGraph, renderedSeconds: 0)
+        let preview = try Self.frame(try await still.still(colorOf: controls))
+        request.forPreview = false
+        let exportGraph = try await CompositionBuilder().build(request)
+        let exported = try await Self.exportFrames(exportGraph, [0])
+        let export = try #require(exported[0])
+        for frame in [preview, export] {
+            let actual = frame.rgb(frame.width / 2, frame.height / 2)
+            for (sample, expected) in zip(actual, vector.expected) { #expect(abs(sample - expected) <= 3) }
+        }
     }
 
     @Test func detectsNativeAppleLogInTheSharedGradientMovie() async throws {

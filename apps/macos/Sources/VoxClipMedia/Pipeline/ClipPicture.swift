@@ -117,8 +117,9 @@ enum ClipPicture {
     /// a timed `colourLook` in its place (L), the adjustments (A), the tone, vibrance, curves, split tone and fade (T), and
     /// the Amount mix over the Fix's output. Without a Fix, new controls or a partial amount it is exactly the classic chain,
     /// L then A as built-in filters, so the eight classic looks render as they always have and need no custom kernel.
-    static func grade(_ image: CIImage, controls: ProjectClipControls, override: ClipLook? = nil, kernels: Kernels = ClipGradeKernels.shared) throws -> CIImage {
-        try grade(image, recipe: ClipGradeRecipe(controls: controls, override: override), kernels: kernels)
+    static func grade(_ image: CIImage, controls: ProjectClipControls, override: ClipLook? = nil,
+                      kernels: Kernels = ClipGradeKernels.shared, library: ImportedLUTLibrary = ImportedLUTLibrary()) throws -> CIImage {
+        try grade(image, recipe: ClipGradeRecipe(controls: controls, override: override), kernels: kernels, library: library)
     }
 
     static func grade(_ image: CIImage, recipe: ClipGradeRecipe, kernels: Kernels = ClipGradeKernels.shared,

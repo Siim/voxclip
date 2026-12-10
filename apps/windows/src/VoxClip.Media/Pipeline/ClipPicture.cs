@@ -107,10 +107,10 @@ internal static class ClipPicture
     /// Amount's mix over the Fix's output f then run four pixels at a time on each row. Without a Fix, without T and at full amount
     /// the arithmetic, and so every byte, is exactly that of the look and adjustments alone. A recipe that changes no colour leaves
     /// the frame untouched.</summary>
-    internal static void Grade(PixelBuffer frame, ClipGradeRecipe recipe, CancellationToken ct, CubeLut? imported = null)
+    internal static void Grade(PixelBuffer frame, ClipGradeRecipe recipe, CancellationToken ct)
     {
         if (!recipe.ChangesColor) return;
-        var lut = recipe.Amount > 0 && recipe.ImportedLutId is { } id ? imported ?? ImportedTable(id) : null;
+        var lut = recipe.Amount > 0 && recipe.ImportedLutId is { } id ? ImportedTable(id) : null;
         var plan = new GradePlan(recipe, lut);
         var memory = frame.Pixels;
         var stride = frame.Stride;

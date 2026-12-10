@@ -38,10 +38,20 @@ public sealed class ClipGradeComposeTests
         var vector = vectors.RootElement.GetProperty("extendedLook");
         var input = vector.GetProperty("input");
         var expected = vector.GetProperty("expected");
+        NativeTest.EnsureIsolatedData();
+        var directory = Directory.CreateTempSubdirectory("voxclip-extended-lut-");
+        string id;
+        try
+        {
+            var source = Path.Combine(directory.FullName, "extended.cube");
+            File.WriteAllText(source, vector.GetProperty("cube").GetString());
+            id = new ImportedLutLibrary().ImportFile(source).Id;
+        }
+        finally { directory.Delete(true); }
         var frame = new PixelBuffer(new byte[] { input[2].GetByte(), input[1].GetByte(), input[0].GetByte(), 255 }, 1, 1, 4);
         var recipe = new ClipGradeRecipe(ClipLook.Original, null, new ClipColorGrade
-        { Preset = "luted2a878ce26513d60ce515a206dbc48a8eb4c", Amount = vector.GetProperty("amount").GetInt32() });
-        ClipPicture.Grade(frame, recipe, CancellationToken.None, CubeLut.Parse(vector.GetProperty("cube").GetString()!));
+        { Preset = id, Amount = vector.GetProperty("amount").GetInt32() });
+        ClipPicture.Grade(frame, recipe, CancellationToken.None);
         for (var channel = 0; channel < 3; channel++)
             Assert.InRange(Math.Abs(frame.Pixels.Span[2 - channel] - expected[channel].GetInt32()), 0, 1);
     }
@@ -57,19 +67,6 @@ public sealed class ClipGradeComposeTests
         var expected = CameraLog.AppleLogToDisplay(new Vector3(177 / 255f)).X * 255;
         Assert.InRange(Math.Abs(source.Pixels.Span[0] - expected), 0, 1);
         Assert.Equal(255, source.Pixels.Span[3]);
-    }
-
-    [Fact]
-    public void ImportedLookUsesTheSameAmountMixAsBuiltInLooks()
-    {
-        var source = Grey(12, 4, 177);
-        var recipe = new ClipGradeRecipe(ClipLook.Original, null,
-            new ClipColorGrade { Preset = "luted2a878ce26513d60ce515a206dbc48a8eb4c", Amount = 50 });
-        var table = CubeLut.Parse("LUT_1D_SIZE 2\n0 0 0\n0 1 1\n");
-        ClipPicture.Grade(source, recipe, CancellationToken.None, table);
-        Assert.InRange((int)source.Pixels.Span[2], 88, 89);
-        Assert.Equal(177, source.Pixels.Span[1]);
-        Assert.Equal(177, source.Pixels.Span[0]);
     }
 
     [Fact, Trait("Category", "RequiresFFmpeg")]
