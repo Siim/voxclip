@@ -204,6 +204,22 @@ import VoxClipTestSupport
         #expect(throws: StyleKitError(field: "file size")) { try library.kit(id: kit.id) }
     }
 
+    @Test func kitRejectsExplicitNullInsteadOfTreatingItAsOmitted() throws {
+        let replay = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let original = try #require(replay[ai: "request"][ai: "styleKit"].aiObject)
+        let fields = replay[ai: "rejectNullFields"].aiArray.compactMap(\.aiString)
+        #expect(fields.count == 2)
+        for field in fields {
+            var kit = original
+            if field == "clipStyle.tone" {
+                var style = try #require(kit["clipStyle"]?.aiObject)
+                style["tone"] = .null
+                kit["clipStyle"] = .object(style)
+            } else { kit[field] = .null }
+            #expect(throws: StyleKitError(field: field)) { try StyleKit.read(JSONEncoder().encode(JSONValue.object(kit))) }
+        }
+    }
+
     @Test func styleKitLibraryKeepsProjectSnapshotsStable() throws {
         struct Replay: Decodable {
             let request: AgentTurn.Request

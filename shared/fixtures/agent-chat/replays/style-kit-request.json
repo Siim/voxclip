@@ -17,6 +17,7 @@
   "expectedMusicTaste": "Soft muted percussion",
   "expectedTargetCaption": "off",
   "maxFileBytes": 262144,
+  "rejectNullFields": ["musicTaste", "clipStyle.tone"],
   "newName": "Short weekly tips",
   "invalidIntro": "../take.mp4"
 }

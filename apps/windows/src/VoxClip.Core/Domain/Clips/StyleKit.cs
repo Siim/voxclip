@@ -73,7 +73,18 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
     {
         if (data.Length > FileLimit) throw new StyleKitException("file size");
         StyleKit kit;
-        try { kit = JsonSerializer.Deserialize(data, StyleKitJsonContext.Default.StyleKit) ?? throw new StyleKitException("JSON"); }
+        try
+        {
+            using var document = JsonDocument.Parse(data.ToArray());
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw new StyleKitException("JSON");
+            if (root.TryGetProperty("musicTaste", out var music) && music.ValueKind == JsonValueKind.Null)
+                throw new StyleKitException("musicTaste");
+            if (root.TryGetProperty("clipStyle", out var style) && style.ValueKind == JsonValueKind.Object &&
+                style.TryGetProperty("tone", out var tone) && tone.ValueKind == JsonValueKind.Null)
+                throw new StyleKitException("clipStyle.tone");
+            kit = root.Deserialize(StyleKitJsonContext.Default.StyleKit) ?? throw new StyleKitException("JSON");
+        }
         catch (JsonException error) { throw new StyleKitException(error.Path is null or "$" ? "JSON" : error.Path.TrimStart('$', '.')); }
         kit.Validate();
         return kit;

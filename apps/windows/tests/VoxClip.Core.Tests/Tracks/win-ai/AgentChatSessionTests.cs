@@ -109,6 +109,22 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public void KitRejectsExplicitNullInsteadOfTreatingItAsOmitted()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var fields = replay["rejectNullFields"]!.AsArray();
+        Assert.Equal(2, fields.Count);
+        foreach (var item in fields)
+        {
+            var field = item!.GetValue<string>();
+            var kit = replay["request"]!["styleKit"]!.DeepClone();
+            if (field == "clipStyle.tone") kit["clipStyle"]!["tone"] = null;
+            else kit[field] = null;
+            Assert.Equal(field, Assert.Throws<StyleKitException>(() => StyleKit.Read(System.Text.Encoding.UTF8.GetBytes(kit.ToJsonString()))).Field);
+        }
+    }
+
+    [Fact]
     public void StyleKitLibraryKeepsProjectSnapshotsStable()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
