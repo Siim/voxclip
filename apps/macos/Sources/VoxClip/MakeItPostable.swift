@@ -719,7 +719,7 @@ extension EditorModel {
                 let look = ClipControlsProject.controls(for: run.clipID, in: project).map { MakeItDeferredLook(clipID: run.clipID, before: $0.colorState) }
                 deferredLooks[index] = look
                 run.seriesColourPending = look != nil
-                stopped = await applyPlanned(runs[index], plan: plan, span: spans[index], words: request.transcript.words,
+                stopped = await applyPlanned(runs[index], plan: plan, span: spans[index], request: request,
                                              services: services, clock: clock, clip: index + 1, music: music, activityID: activityID, deferredLook: look)
                 if stopped { planning.cancel() }
             }
@@ -760,7 +760,7 @@ extension EditorModel {
             guard let plan else {
                 run.phase = .failed("Claude couldn't plan this clip. Nothing was changed."); continue
             }
-            if await applyPlanned(run, plan: plan, span: spans[index], words: request.transcript.words,
+            if await applyPlanned(run, plan: plan, span: spans[index], request: request,
                                   services: services, clock: clock, clip: index + 1, music: music, activityID: activityID) {
                 for later in runs where later.running { later.phase = .stopped }
                 break
@@ -789,7 +789,7 @@ extension EditorModel {
 
     /// Applies one planned clip of a series as its own undo step, kept first, sharing the planner's AI lease with its own
     /// Rewrite steps while the other clips are still planned. True when the run was stopped.
-    private func applyPlanned(_ run: MakeItRun, plan: ClipAutopilotPlan, span: ClosedRange<Int>, words: [TimedWord], services: MakeItServices,
+    private func applyPlanned(_ run: MakeItRun, plan: ClipAutopilotPlan, span: ClosedRange<Int>, request: ClipAutopilotRequest, services: MakeItServices,
                               clock: ClaudeModeClock?, clip: Int, music: MakeItSeriesMusic, activityID: UUID, deferredLook: MakeItDeferredLook? = nil) async -> Bool {
         defer {
             if !run.seriesColourPending || run.phase != .ready {
@@ -801,7 +801,7 @@ extension EditorModel {
         guard span.contains(plan.startWord), span.contains(plan.endWord) else {
             run.phase = .failed("Claude couldn't plan this clip. Nothing was changed."); return false
         }
-        guard makeItAnchorIsCurrent(run.clipID, words: words, span: span) else {
+        guard makeItAnchorIsCurrent(run.clipID, words: request.transcript.words, span: span) else {
             run.phase = .failed("This clip changed. Nothing was changed."); return false
         }
         let started = clock?.elapsed
@@ -811,6 +811,12 @@ extension EditorModel {
         undoGroup?.deferredLook = deferredLook
         if isSuggestion(run.clipID) { _ = keepForRowAction(run.clipID) }
         if reveal { _ = setScope(run.clipID) }
+        if var revisionInput = makeItRequest(run.clipID, consumesNote: false) {
+            revisionInput.discoveryRun = request.discoveryRun
+            revisionInput.discoverySkill = request.discoverySkill
+            revisionInput.postSkill = request.postSkill
+            run.proposalInput = revisionInput
+        }
         run.seriesMusic = music
         defer { run.seriesMusic = nil }
         await llmRuns.sharing { await finish(run, plan: plan, services: services, series: true) }

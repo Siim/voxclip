@@ -432,9 +432,14 @@ public sealed class ClipAutopilotTests
             DiscoveryRun = SkillLibrary.ClaudeMode,
             DiscoverySkill = choice
         };
-        var plan = data.Service().Request(input, ConnectorId.ClaudeCode);
+        var service = data.Service();
+        var plan = service.Request(input, ConnectorId.ClaudeCode);
         Assert.Equal("clip_autopilot_plan", plan.SchemaName);
-        Assert.Contains((string)vector["expectedChoice"]!, plan.CachedBlock);
+        var change = (string)vector["changeInstruction"]!;
+        var followUp = service.Request(input.ForClip(span) with { Note = change }, ConnectorId.ClaudeCode);
+        Assert.Contains(change, followUp.Instruction, StringComparison.Ordinal);
+        var expected = (string)vector["expectedChoice"]!;
+        Assert.All(new[] { plan, followUp }, send => Assert.Equal(2, (send.CachedBlock ?? "").Split(expected, StringSplitOptions.None).Length));
     }
 
     [Theory]

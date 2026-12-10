@@ -565,6 +565,42 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(fixture.calls.all.filter { $0.hasPrefix("fetch") } == ["fetch eleven-1"])
     }
 
+    @Test func claudeProposalChangeSendsTheChosenRecipeOnce() async throws {
+        struct Vector: Decodable {
+            let choice: String
+            let recipe: String
+            let expectedChoice: String
+            let changeInstruction: String
+        }
+        let fixture = try fixture(plan: Self.plan(music: false, rewrite: false), suggestion: true)
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let shared = try SharedResources.locate()
+        let vector = try JSONDecoder().decode(Vector.self, from: Data(contentsOf: shared.root.appending(path: "fixtures/skills/request.json")))
+        let folder = fixture.root.appending(path: "skills/\(vector.choice)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try vector.recipe.write(to: folder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        #expect(editor.app.set(ClipsMode.claudeSkillKey, .string(vector.choice)))
+        let catalog = try LLMCatalog(shared: shared)
+        let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: editor.app.log)
+        let service = ClipAutopilotService(runner: runner, shared: shared, data: fixture.root)
+        var sends: [LLMRequest] = []
+        editor.makeIt.services?.plan = { request, _, _, _ in
+            sends.append(try await service.request(request, connector: .claudeCode))
+            var plan = request.revision?.plan ?? Self.plan(music: false, rewrite: false)
+            if request.revision != nil { plan.title = "A quiet title" }
+            return ClipAutopilotSeries(plans: [plan])
+        }
+        editor.makeTopPostable(1, budget: nil, clock: ClaudeModeClock())
+        await editor.makeIt.waitForQueue()
+        let first = try #require(editor.makeIt.run(for: "clip-main"))
+        editor.reviseCreativeProposal(first, instruction: vector.changeInstruction)
+        await first.task?.value
+        #expect(sends.count == 2)
+        #expect(sends.last?.instruction.contains(vector.changeInstruction) == true)
+        #expect(sends.map { ($0.cachedBlock ?? "").components(separatedBy: vector.expectedChoice).count - 1 } == [1, 1])
+    }
+
     @Test func revisionsKeepOneNoticeThroughFailuresAndSuccess() async throws {
         let fixture = try fixture(plan: Self.plan(music: false, rewrite: false))
         defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
