@@ -2,6 +2,8 @@
 
 ## Camera Log
 
+The recording row says **D-Log M → Rec.709** when the saved D-Log M default is active, and **LUT → Rec.709** when a LUT is assigned directly, even if it is the same file.
+
 Recognize explicit Apple Log (including `com.apple.rec2020.apple-log`) and D-Log M tags. A maker profile naming Apple Log can identify it when the primaries are Rec.2020 or unspecified. Don't infer a profile from Rec.2020, a generic Log tag, DJI as the maker, or Rec.709 tags. Apple Log 2 is a separate, unsupported profile.
 
 When FFmpeg does not expose a recognized tag, Windows reads the selected video track's QuickTime sample entry for Apple's native `logs` atom. Mac reads the same tag through Core Media.

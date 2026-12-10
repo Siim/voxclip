@@ -123,13 +123,7 @@ public sealed partial class EditorPage
                 catch { recordingColorTags.Remove(path); }
             }
             if (disposed) return;
-            status.Text = RecordingLogChoice.Resolve(choice, detected, library.DLogMDefault) switch
-            {
-                "apple-log" => "Apple Log → Rec.709",
-                not null => "LUT → Rec.709",
-                _ when (choice ?? detected) == "d-log-m" => "D-Log M · Add a conversion LUT",
-                _ => "As filmed",
-            };
+            status.Text = RecordingLogChoice.DisplayLabel(choice, detected, library.DLogMDefault);
         }
     }
 

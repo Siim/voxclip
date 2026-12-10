@@ -27,6 +27,17 @@ public enum RecordingLogChoice {
         default: return nil
         }
     }
+
+    public static func displayLabel(_ choice: String?, detected: CameraLogProfile?, dLogMLUT: String?) -> String {
+        let isDLogM = (choice ?? detected?.rawValue) == CameraLogProfile.dLogM.rawValue
+        switch resolve(choice, detected: detected, dLogMLUT: dLogMLUT) {
+        case CameraLogProfile.appleLog.rawValue: return "Apple Log → Rec.709"
+        case .some where isDLogM: return "D-Log M → Rec.709"
+        case .some: return "LUT → Rec.709"
+        case nil where isDLogM: return "D-Log M · Add a conversion LUT"
+        default: return "As filmed"
+        }
+    }
 }
 
 public enum CameraLogProfile: String, Codable, Sendable {

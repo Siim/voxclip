@@ -59,6 +59,16 @@ public static class RecordingLogChoice
         { } id when ImportedLutLibrary.IsId(id) => id,
         _ => null,
     };
+
+    /// <summary>Report the active technical conversion in the recording row.</summary>
+    public static string DisplayLabel(string? choice, string? detected, string? dLogMLut) => Resolve(choice, detected, dLogMLut) switch
+    {
+        "apple-log" => "Apple Log → Rec.709",
+        not null when (choice ?? detected) == "d-log-m" => "D-Log M → Rec.709",
+        not null => "LUT → Rec.709",
+        _ when (choice ?? detected) == "d-log-m" => "D-Log M · Add a conversion LUT",
+        _ => "As filmed",
+    };
 }
 
 /// <summary>Camera log transfer detection and conversion to standard display RGB.</summary>

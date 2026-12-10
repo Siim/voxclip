@@ -124,12 +124,7 @@ struct RecordingFeedback: Equatable {
     private var library: ImportedLUTLibrary { ImportedLUTLibrary(dataDirectory: editor.app.locations.root) }
     private var choice: String? { editor.recordingLogChoice(for: recording.contentKey) }
     private var conversion: String {
-        switch RecordingLogChoice.resolve(choice, detected: detected, dLogMLUT: library.dLogMDefault) {
-        case "apple-log": return "Apple Log → Rec.709"
-        case .some: return "LUT → Rec.709"
-        case nil where choice == "d-log-m" || (choice == nil && detected == .dLogM): return "D-Log M · Add a conversion LUT"
-        default: return "As filmed"
-        }
+        RecordingLogChoice.displayLabel(choice, detected: detected, dLogMLUT: library.dLogMDefault)
     }
 
     var body: some View {

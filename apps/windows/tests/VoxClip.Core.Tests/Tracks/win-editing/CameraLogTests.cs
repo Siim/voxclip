@@ -9,6 +9,15 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 public sealed class CameraLogTests
 {
     [Fact]
+    public void NamesTheSavedDLogMDefaultButNotTheSameLutAssignedManually()
+    {
+        var lut = "lut" + new string('a', 37);
+        Assert.Equal("D-Log M → Rec.709", RecordingLogChoice.DisplayLabel(null, "d-log-m", lut));
+        Assert.Equal("D-Log M → Rec.709", RecordingLogChoice.DisplayLabel("d-log-m", null, lut));
+        Assert.Equal("LUT → Rec.709", RecordingLogChoice.DisplayLabel(lut, "d-log-m", lut));
+    }
+
+    [Fact]
     public void RecordingChoicesRoundTripAndOverrideDetection()
     {
         var extensions = RecordingLogChoice.Setting("none", "first", new Dictionary<string, JsonElement> { ["other"] = JsonSerializer.SerializeToElement(true) });

@@ -3,6 +3,13 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct CameraLogTests {
+    @Test func namesTheSavedDLogMDefaultButNotTheSameLUTAssignedManually() {
+        let lut = "lut" + String(repeating: "a", count: 37)
+        #expect(RecordingLogChoice.displayLabel(nil, detected: .dLogM, dLogMLUT: lut) == "D-Log M → Rec.709")
+        #expect(RecordingLogChoice.displayLabel("d-log-m", detected: nil, dLogMLUT: lut) == "D-Log M → Rec.709")
+        #expect(RecordingLogChoice.displayLabel(lut, detected: .dLogM, dLogMLUT: lut) == "LUT → Rec.709")
+    }
+
     @Test func recordingChoicesRoundTripAndOverrideDetection() throws {
         let extensions = RecordingLogChoice.setting("none", for: "first", in: ["other": .bool(true)])
         let saved = try JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(extensions))
