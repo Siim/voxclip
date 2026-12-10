@@ -4394,6 +4394,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private set_Comparing
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private set_Notice(VoxClip.App.ViewModels.AgentChatNotice)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private set_ReviewChanges(VoxClip.App.ViewModels.AgentProposalChange[])
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private set_Turns(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.AgentChatTurnRow>)
+member VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow :: method internal AccessibilityName(string,string)
 member VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow :: method internal get_Change()
 member VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow :: method internal get_IsSafe()
 member VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow :: method private .ctor(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
