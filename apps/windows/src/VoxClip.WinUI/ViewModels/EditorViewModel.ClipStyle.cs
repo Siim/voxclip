@@ -1,6 +1,7 @@
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.App.ViewModels;
 
@@ -37,6 +38,24 @@ public sealed partial class EditorViewModel
     public string CaptionStyleSource(Func<string, string> name) => ClipCaptionStyles.Source(project, project.Edits.ActiveClipId, name);
 
     internal string? StyleKitNotice { get; private set; }
+    internal (StyleKit? Default, StyleKit? Latest, string? Error) ReadStyleKitsForCard(Func<StyleKitLibrary> openStyleKits)
+    {
+        StyleKit? defaultKit = null;
+        try
+        {
+            var kits = openStyleKits();
+            if (kits.DefaultId is { } defaultId) defaultKit = kits.Kit(defaultId);
+            var latest = project.StyleKit is { } snapshot && kits.Kit(snapshot.Id) is { } stored && stored.IsNewerThan(snapshot)
+                ? stored : null;
+            return (defaultKit, latest, null);
+        }
+        catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException or VoxClipException)
+        {
+            var message = error is VoxClipException ? $"Couldn't read the style kit: {error.Message}." : error.Message;
+            return (defaultKit, null, message);
+        }
+    }
+
     internal string? StyleKitUpdateBlockReason(StyleKit? kit) => kit?.Look is not null && project.Edits.ActiveClipId is null
         ? "Select a clip to update it" : null;
 

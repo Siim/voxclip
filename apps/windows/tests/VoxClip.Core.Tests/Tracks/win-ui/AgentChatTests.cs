@@ -1833,6 +1833,27 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void InvalidDefaultStyleKitShowsReadErrorOnTheCard()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var file = Path.Combine(directory, "kits", $"{StyleKit.MigrationId}.json");
+            var invalid = JsonNode.Parse(File.ReadAllText(file))!;
+            invalid["clipStyle"]!["maxLengthSec"] = 4;
+            File.WriteAllText(file, invalid.ToJsonString());
+            var state = editor.ReadStyleKitsForCard(() => library);
+            Assert.Null(state.Default);
+            Assert.Null(state.Latest);
+            Assert.Equal("Couldn't read the style kit: clipStyle.maxLengthSec.", state.Error);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public async Task SavingEffectRefreshesAppliedKitImmediately()
     {
         var (editor, chat) = await OpenEffectChatAsync([EffectProposal("motionTitle", "text", "Copper lantern")]);

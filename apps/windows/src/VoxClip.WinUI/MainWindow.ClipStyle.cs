@@ -76,27 +76,16 @@ public sealed partial class MainWindow
             clipStyleCard.CapChosen += cap => _ = ClaudeModeChangedAsync(model => model.SetClaudeSpendCapAsync(cap));
             ClipStyleHost.Content = clipStyleCard;
         }
-        StyleKit? latest = null;
-        clipStyleCardDefaultKit = null;
-        var saved = SavedClipStyle();
-        try
-        {
-            var kits = OpenStyleKitLibrary();
-            if (kits.DefaultId is { } defaultId)
-            {
-                clipStyleCardDefaultKit = kits.Kit(defaultId);
-                saved = clipStyleCardDefaultKit?.ClipStyle ?? saved;
-            }
-            if (model.Project.StyleKit is { } snapshot && kits.Kit(snapshot.Id) is { } libraryVersion && libraryVersion.IsNewerThan(snapshot)) latest = libraryVersion;
-        }
-        catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException) { }
+        var (defaultKit, latest, kitError) = model.ReadStyleKitsForCard(OpenStyleKitLibrary);
+        clipStyleCardDefaultKit = defaultKit;
+        var saved = defaultKit?.ClipStyle ?? SavedClipStyle();
         var updateBlock = model.StyleKitUpdateBlockReason(latest);
         clipStyleCard.Show(ClipStyleCard.Showing(model.Project, clipStyles!, saved), clipStyles!, clipStyleLibrary, saved,
             App.Services.Settings.GetClipsAutopilot(), rewriteTones is null ? null : rewriteTones.Tones.Concat(SavedRewriteTones()).ToArray(),
             ClaudeTranscriptionChoice.ForWindows(App.Services.Get("transcription.engineMode", "local")).Label, model.Project.StyleKit,
             latest is { } update && !model.Busy && updateBlock is null
                 ? () => model.UpdateToLatestStyleKit(update, clipStyleLibrary.Select(item => item.Id).ToHashSet(), App.Services.Looks) : null,
-            model.StyleKitNotice, updateBlock);
+            kitError ?? model.StyleKitNotice, updateBlock);
         ClipStyleHost.Visibility = Visibility.Visible;
     }
 
