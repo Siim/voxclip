@@ -4,6 +4,27 @@ import VoxClipCore
 import VoxClipTestSupport
 
 @Suite(.offlineFixtures) struct SkillLibraryTests {
+    @Test func failedSaveKeepsTheCurrentSkillAndItsHistory() throws {
+        struct Vector: Decodable { let own: String; let retained: Int; let failedSaveSuffix: String }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SkillEditorStore(shared: root.appending(path: "shared"), data: root)
+        let name = try store.save(vector.own, creating: true)
+        for revision in 1...vector.retained { try store.save(vector.own + "Beat \(revision).\n", editing: name) }
+        let file = root.appending(path: "skills/\(name)/SKILL.md")
+        let current = try String(contentsOf: file, encoding: .utf8)
+        let history = try store.history(name)
+        try #require(chflags(file.path, UInt32(UF_IMMUTABLE)) == 0)
+        defer { _ = chflags(file.path, 0) }
+        #expect(throws: (any Error).self) { try store.save(vector.own + vector.failedSaveSuffix, editing: name) }
+        let after = try store.history(name)
+        #expect(history.count == vector.retained)
+        #expect(after.map(\.number) == history.map(\.number))
+        #expect(after.map(\.markdown) == history.map(\.markdown))
+        #expect(try String(contentsOf: file, encoding: .utf8) == current)
+    }
+
     @Test func editsLibraryWithoutTouchingShippedSkills() throws {
         struct Vector: Decodable {
             struct Collision: Decodable { let folder: String; let header: String; let error: String }

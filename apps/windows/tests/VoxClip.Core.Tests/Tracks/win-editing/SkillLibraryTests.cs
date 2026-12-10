@@ -10,6 +10,51 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 public sealed class SkillLibraryTests
 {
     [Fact]
+    public void FailedSaveKeepsTheCurrentSkillAndItsHistory()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;
+        var original = vector["own"]!.GetValue<string>();
+        var retained = vector["retained"]!.GetValue<int>();
+        var root = Directory.CreateTempSubdirectory();
+        var store = new SkillEditorStore(Path.Combine(root.FullName, "shared"), root.FullName);
+        try
+        {
+            var name = store.Save(original, creating: true);
+            for (var revision = 1; revision <= retained; revision++) store.Save(original + $"Beat {revision}.\n", editing: name);
+            var file = Path.Combine(root.FullName, "skills", name, "SKILL.md");
+            var current = File.ReadAllText(file);
+            var history = store.History(name);
+            var proposed = original + vector["failedSaveSuffix"]!.GetValue<string>();
+            if (OperatingSystem.IsWindows())
+            {
+                using var locked = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+                Assert.ThrowsAny<IOException>(() => store.Save(proposed, editing: name));
+            }
+            else if (OperatingSystem.IsMacOS())
+            {
+                SetFlag("uchg");
+                try { Assert.NotNull(Record.Exception(() => store.Save(proposed, editing: name))); }
+                finally { SetFlag("nouchg"); }
+            }
+            else return;
+            Assert.Equal(retained, history.Count);
+            Assert.Equal(history.ToArray(), store.History(name).ToArray());
+            Assert.Equal(current, File.ReadAllText(file));
+
+            void SetFlag(string flag)
+            {
+                using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/usr/bin/chflags")
+                {
+                    ArgumentList = { flag, file },
+                })!;
+                process.WaitForExit();
+                Assert.Equal(0, process.ExitCode);
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void RotatesAReadOnlyVersionAndRefusesToSaveOverALockedHistory()
     {
         var root = Directory.CreateTempSubdirectory();

@@ -60,7 +60,7 @@ public sealed class SkillEditorStore(string shared, string data)
         var savedAt = Modified(file);
         var entry = savedAt is null ? Library().Entries.FirstOrDefault(entry => entry.Name == name) : null;
         var previous = savedAt is not null ? File.ReadAllText(file) : entry?.Markdown;
-        Update(name, previous, savedAt ?? (entry is null ? null : Modified(entry)), () => Write(file, markdown));
+        Update(name, file, previous, savedAt ?? (entry is null ? null : Modified(entry)), () => Write(file, markdown));
         return name;
     }
 
@@ -77,7 +77,7 @@ public sealed class SkillEditorStore(string shared, string data)
         if (entry.Folder != name) throw new EditException("The skill folder must match its name before it can be edited.");
         var file = Path.Combine(Folder(name), "SKILL.md");
         CheckLinks(file);
-        Update(name, entry.Markdown, Modified(entry), () => File.Delete(file));
+        Update(name, file, entry.Markdown, Modified(entry), () => File.Delete(file));
     }
 
     public void SetPreference(string name, SkillLibrary.Preference preference)
@@ -169,13 +169,13 @@ public sealed class SkillEditorStore(string shared, string data)
         catch (DirectoryNotFoundException) { return candidate; }
     }
 
-    private void Update(string name, string? previous, DateTime? savedAt, Action write)
+    private void Update(string name, string current, string? previous, DateTime? savedAt, Action write)
     {
         if (previous is null) { write(); return; }
+        var hadCurrent = File.Exists(current);
         var versions = VersionFiles(name);
         var archived = Path.Combine(Folder(name), "versions", $"{versions.FirstOrDefault().Number + 1}.md");
         CheckLinks(archived);
-        foreach (var (_, file) in versions.Skip(Retained - 1)) RemoveVersion(file);
         Write(archived, previous);
         try
         {
@@ -183,25 +183,42 @@ public sealed class SkillEditorStore(string shared, string data)
             write();
         }
         catch { TryDelete(archived); throw; }
-    }
 
-    private static void RemoveVersion(string file)
-    {
+        var retired = new List<(string Original, string Staged)>();
         try
         {
-            try { File.Delete(file); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            foreach (var (_, file) in versions.Skip(Retained - 1))
             {
-                var attributes = File.GetAttributes(file);
-                if (!attributes.HasFlag(FileAttributes.ReadOnly)) throw;
-                File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
-                File.Delete(file);
+                var staged = file + $".{Guid.NewGuid():N}.tmp";
+                File.Move(file, staged);
+                retired.Add((file, staged));
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            foreach (var (original, staged) in retired) File.Move(staged, original);
+            if (hadCurrent)
+            {
+                Write(current, previous);
+                if (savedAt is { } time) File.SetLastWriteTimeUtc(current, time);
+            }
+            else File.Delete(current);
+            TryDelete(archived);
             throw new EditException("VoxClip couldn't remove the oldest skill version.");
         }
+        foreach (var (_, staged) in retired) DeleteRetiredVersion(staged);
+    }
+
+    private static void DeleteRetiredVersion(string file)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(file);
+            if (attributes.HasFlag(FileAttributes.ReadOnly)) File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+            File.Delete(file);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static void Write(string file, string text)
