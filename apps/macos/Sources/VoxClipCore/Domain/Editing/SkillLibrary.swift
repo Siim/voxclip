@@ -3,16 +3,19 @@ import Foundation
 public struct ResolvedSkill: Codable, Equatable, Sendable {
     public let name: String
     public let text: String
+
+    func tasteBlock(heading: String = "The creator's skill for this request:") -> String { "\(heading) \(name)\n\(text)" }
 }
 
 public struct SkillLibrary: Sendable {
-    public enum Run: String, CaseIterable, Sendable {
+    public enum Run: String, CaseIterable, Codable, Sendable {
         case claudeMode = "Claude mode"
         case findClips = "Find clips"
         case showreelShape = "Showreel shape"
         case singleStretchShape = "Single stretch shape"
         case makeItPostable = "Make it postable"
         case lookChoices = "Look choices"
+        case bRollChoices = "B-roll choices"
     }
 
     public struct Binding: Sendable, Equatable {
@@ -56,8 +59,13 @@ public struct SkillLibrary: Sendable {
     public let entries: [Entry]
     private let shippedEntries: [Entry]
 
-    public static func load(shared: URL, data: URL) -> Self {
-        Self(shipped: read(shared.appending(path: "skills")), creator: read(data.appending(path: "skills")))
+    public static func load(shared: URL, data: URL?) -> Self {
+        Self(shipped: read(shared.appending(path: "skills")), creator: data.map { read($0.appending(path: "skills")) } ?? [:])
+    }
+
+    static func forRequests(shared: URL) -> Self {
+        let isolated = ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"]?.isEmpty == false
+        return load(shared: shared, data: TestProcess.isRunning && !isolated ? nil : DataLocations().root)
     }
 
     public static func suggestionBindings(shared: URL) -> [String: String] {

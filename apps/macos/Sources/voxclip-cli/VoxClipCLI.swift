@@ -429,7 +429,7 @@ struct FindClips: AsyncParsableCommand {
             let id = try CLIExecution.connector(connector)
             let selectedModel = model ?? catalog.curatedModels(for: id).first?.id ?? ""
             if dryRun {
-                let builder = ClipRequestBuilder(prompt: prompt)
+                let builder = ClipRequestBuilder(prompt: prompt, skills: SkillLibrary.load(shared: shared.root, data: DataLocations().root))
                 try ClipFinder.checkGates(clipRequest, builder: builder)
                 let words = builder.clipWords(clipRequest.transcript, corrections: clipRequest.corrections)
                 let context = try catalog.resolvedContextTokens(for: id, model: selectedModel)

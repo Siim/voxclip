@@ -3,9 +3,10 @@
   "id": "format-transcript",
   "origin": "voxclip",
   "sources": {
-    "shared/prompts/clip-finder.json": "c114ae1a9fe975be5a2d15f733aa5472bcf98d4929edd95f1ae54ae5da66450a",
+    "shared/prompts/clip-finder.json": "b3773993defdc7a98194e30d27cfae77a2a2f6833a9f0219ede1c030031ffd73",
     "shared/prompts/ai-tighten.json": "1cb479c404416b426bedfbbc937c8fa9614a7ae6511d3aeae0335375e88e0f79",
-    "shared/catalog/llm-providers.json": "23bfa04becec3aa4fb79f1202c98d83382dc50f2a47fc6cd8a881f3f07bb71e7"
+    "shared/catalog/llm-providers.json": "23bfa04becec3aa4fb79f1202c98d83382dc50f2a47fc6cd8a881f3f07bb71e7",
+    "shared/skills/story-clip/SKILL.md": "5a1691f7170e0519373a2c1d030d44294edfd779169f213ceb43adb14a49005f"
   },
   "cases": [
     {

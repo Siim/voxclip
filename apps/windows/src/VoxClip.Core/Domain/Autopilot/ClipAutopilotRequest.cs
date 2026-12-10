@@ -69,6 +69,12 @@ public sealed record ClipAutopilotRequest(TranscriptModel Transcript, ProjectEdi
     public RecordingProposalContext? Recordings { get; init; }
     /// <summary>The active clip’s explicit shape, when it has one.</summary>
     public string? SelectedKind { get; init; }
+    /// <summary>The built-in action that selects the discovery recipe.</summary>
+    public string DiscoveryRun { get; init; } = SkillLibrary.FindClips;
+    /// <summary>The creator's preferred recipe for discovery.</summary>
+    public string? DiscoverySkill { get; init; }
+    /// <summary>The creator's preferred recipe for writing the post text.</summary>
+    public string? PostSkill { get; init; }
     /// <summary>A series request.</summary>
     public bool IsSeries => Mode is ClipAutopilotMode.Series;
     internal IReadOnlySet<string> PacingKeepIds => StoryClips.PacingKeepIds(Edits.KeptPauseIds ?? [],

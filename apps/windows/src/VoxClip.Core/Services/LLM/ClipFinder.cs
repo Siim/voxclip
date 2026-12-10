@@ -9,7 +9,13 @@ namespace VoxClip.Core.Services.LLM;
 /// <summary>Explicit clip finder request; AI §11.1. Consent must be obtained by the caller before cloud use.</summary>
 public sealed record ClipFinderRequest(IReadOnlyList<TimedWord> Words, IReadOnlyDictionary<string, string> Corrections,
     IReadOnlySet<string> CutWordIds, ClipPreset Preset, string? Instructions, string? Language,
-    ConnectorId Connector, string Model, bool Snap = true, bool DryRun = false, RecordingProposalContext? Recordings = null);
+    ConnectorId Connector, string Model, bool Snap = true, bool DryRun = false, RecordingProposalContext? Recordings = null)
+{
+    /// <summary>The action that selects the discovery recipe.</summary>
+    public string SkillRun { get; init; } = SkillLibrary.FindClips;
+    /// <summary>The selected discovery recipe, or null for the default.</summary>
+    public string? PreferredSkill { get; init; }
+}
 /// <summary>Progress without prompt or transcript text; AI §4.9.</summary>
 public sealed record ClipFinderProgress(string Stage, double? Fraction, int Window, int WindowCount);
 /// <summary>Cancelable clip pipeline; architecture §7.2 and AI §11.</summary>
@@ -77,7 +83,7 @@ public sealed class ClipFinder : IClipFinder
     {
         DryRunRequests = [];
         LastUsedFallback = null;
-        var prompts = new ClipPrompts(catalog);
+        var prompts = new ClipPrompts(catalog, input.SkillRun, input.PreferredSkill);
         if (input.Words.Count == 0) throw new ClipFinderGateException(ClipFinderGateKind.NoWords, prompts.Clips["messages"]!["noWords"]!.GetValue<string>());
         if (input.Preset == ClipPreset.BestTakes && input.Recordings?.CanCompare != true)
             throw new ClipFinderGateException(ClipFinderGateKind.NoWords, prompts.Clips["messages"]!["needRecordings"]!.GetValue<string>());

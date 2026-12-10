@@ -128,7 +128,7 @@ import Testing
 
     @Test func promptFileFillsItsLimitsAndKeepsBothStagesInStep() throws {
         let prompt = try ClipAutopilotPrompt(shared: Self.shared())
-        #expect(prompt.promptVersion == 21)
+        #expect(prompt.promptVersion == 22)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(!system.contains("{") && !system.contains("}"))
             #expect(system.contains("Length: 20 to 45 seconds after cuts. Up to 60 s only when the idea cannot land in less"))
@@ -201,6 +201,45 @@ import Testing
             pauses: EditState(transcript: transcript, edits: edits).pauses)
         let expected = try #require(vector[ai: "transcript"].aiString)
         #expect(rendered.cachedBlock.hasSuffix(expected))
+    }
+
+    @Test func tasteLivesInBoundRequests() async throws {
+        struct Vector: Decodable {
+            let choice: String
+            let recipe: String
+            let expectedChoice: String
+            let outlineReply: String
+            let momentsReply: String
+            let moved: [String: String]
+            let postText: String
+            let looks: String
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/request.json")
+        for (prompt, sentence) in vector.moved {
+            let text = String(decoding: try FixtureLoader.data("prompts/\(prompt).json"), as: UTF8.self)
+            #expect(!text.contains(sentence))
+        }
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared())
+        var input = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .series(nil))
+        let standard = try await service.request(input, connector: .claudeCode)
+        let story = try #require(vector.moved["clip-autopilot"])
+        #expect(standard.cachedBlock?.contains(story) == true)
+        input.discoveryRun = .claudeMode
+        input.discoverySkill = vector.choice
+        let library = SkillLibrary(shipped: [:], creator: [vector.choice: vector.recipe])
+        let chosenService = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared(), skills: library)
+        let chosen = try await chosenService.request(input, connector: .claudeCode)
+        #expect(chosen.cachedBlock?.contains(vector.expectedChoice) == true)
+        #expect(chosen.cachedBlock?.contains(story) == false)
+        let stub = AutopilotStub(replies: [vector.outlineReply, vector.momentsReply])
+        input.transcript.durationSeconds = 600
+        _ = try await chosenService.pickMoments(input, connector: stub, model: "fixture-style")
+        let sent = await stub.requests
+        #expect(sent.map(\.schemaName) == ["clip_autopilot_outline", "clip_autopilot_moments"])
+        #expect(sent.allSatisfy { $0.cachedBlock?.contains(vector.expectedChoice) == true })
+        let plan = try await service.request(input.clip(2...26), connector: .claudeCode)
+        #expect(plan.cachedBlock?.contains(vector.postText) == true)
+        #expect(plan.cachedBlock?.contains(vector.looks) == true)
     }
 
     @Test func requestSendsExtraHighEffortWithTheStylesFontsAndPreference() async throws {
@@ -400,7 +439,7 @@ import Testing
                                                                  mode: .clip(0...29)), connector: stub, model: "fixture")
         let plan = try #require(result.plan)
         #expect(plan.rewrites.count == 1 && plan.cuts.count == 2)
-        #expect(result.promptVersion == 21 && result.promptSHA256.count == 64)
+        #expect(result.promptVersion == 22 && result.promptSHA256.count == 64)
         let sent = await stub.requests.filter { $0.schemaName == "clip_autopilot_plan" }
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.effort == .xhigh && $0.feature == .clipAutopilot })
@@ -501,80 +540,21 @@ import Testing
         return input
     }
 
-    @Test func oneRecordingKeepsVersion12RequestBytes() async throws {
+    @Test func aRecipeOnlyChangesTheRequestTasteBlock() async throws {
         let shared = try Self.shared()
-        let files = FileManager.default
-        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try files.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: root) }
-        for directory in ["prompts", "caption-styles", "fonts", "catalog", "looks"] {
-            try files.copyItem(at: shared.root.appendingPathComponent(directory), to: root.appendingPathComponent(directory))
+        let empty = SkillLibrary(shipped: [:], creator: [:])
+        let plain = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: empty)
+        let flavored = ClipAutopilotService(runner: try Self.runner(), shared: shared)
+        let transcript = try Self.transcript()
+        for mode in [ClipAutopilotRequest.Mode.series(nil), .clip(2...26)] {
+            let input = ClipAutopilotRequest(transcript: transcript, mode: mode)
+            let without = try await plain.request(input, connector: .claudeCode)
+            var with = try await flavored.request(input, connector: .claudeCode)
+            let originalBlock = try #require(without.cachedBlock)
+            #expect(with.cachedBlock?.hasPrefix(originalBlock + "\n\nThe creator's skill for this request:") == true)
+            with.cachedBlock = originalBlock
+            #expect(with == without)
         }
-        let url = root.appendingPathComponent(ClipAutopilotPrompt.path)
-        let current = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "\r\n", with: "\n")
-        let storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it.\n- Every part carries at least one complete thought. For a stretch or story, keep at least one complete sentence and 8 seconds of played time per part.\n- In takes under about 6 minutes of speech, prefer one continuous stretch. Join parts only with a stated reason. In the moment's idea, say why the parts need to be together.\n- Use at most one jump per 30 seconds of clip, except in a showreel."
-        let pacingRule = "\n- For a story or showreel, the app tightens pauses of 0.4 s or longer inside each part, keeping 0.12 s. Honor the creator’s pause edits. Estimate the expected edited length from the kept words and the Pace line after tightening, not the recorded span."
-        let partMinimumRule = "\n- For a stretch or story, keep at least one complete sentence and at least 8 seconds of played time per part after cuts, pause tightening, and speed changes. Existing selections and showreels are exempt."
-        let graphics = try #require(JSONDecoder().decode(JSONValue.self, from: Data(current.utf8))[ai: "sections"][ai: "graphics"].aiString)
-        let placementRule = "Leave template.position empty for face-safe placement of counters, kinetic captions and logo stings, or set it to top, center or bottom to override. Leave it empty for titleCard. With any other effect use empty name, text and position and zero from/to."
-        let legacyTemplateRule = "With any other effect use empty name and text and zero from/to."
-        let hookLimit = "hook: the on-screen text for the first 2 seconds, at most "
-        let joinRule = "\n- On the later part, use transition and transitionSeconds only when time or place changes, use audioOffsetSeconds only to smooth a join (negative for a J cut, positive for an L cut), and leave a plain cut between parts from the same moment."
-        let version12 = current.components(separatedBy: "\n").filter { line in
-            !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":") && !line.hasPrefix("  \"outlineThreshold\":")
-                && !line.hasPrefix("    \"graphics\":") && line != "      \"graphics\","
-        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 21", with: "\"promptVersion\": 12")
-            .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
-            .replacingOccurrences(of: storyFirstRules.replacingOccurrences(of: "\n", with: "\\n"), with: "")
-            .replacingOccurrences(of: pacingRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
-            .replacingOccurrences(of: partMinimumRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
-            .replacingOccurrences(of: joinRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
-            .replacingOccurrences(of: #",\n +"transition": [^\n]+\n +"transitionSeconds": [^\n]+\n +"audioOffsetSeconds": [^\n]+"#,
-                                  with: "", options: .regularExpression)
-            .replacingOccurrences(of: placementRule, with: legacyTemplateRule)
-            .replacingOccurrences(of: "[\"name\", \"text\", \"from\", \"to\", \"position\"]", with: "[\"name\", \"text\", \"from\", \"to\"]")
-            .replacingOccurrences(of: ",\n              \"position\": {\"type\": \"string\", \"enum\": [\"\", \"top\", \"center\", \"bottom\"]}", with: "")
-        try version12.write(to: url, atomically: true, encoding: .utf8)
-        let legacy = SharedResources(root: root)
-        #expect(try ClipAutopilotPrompt(shared: legacy).sha256 == "e4389159e11d5b47d5d3dd553dea12bc85637f8a493248d904641c89ec3b8ab3")
-        let old = ClipAutopilotService(runner: try Self.runner(), shared: legacy)
-        let new = ClipAutopilotService(runner: try Self.runner(), shared: shared)
-        let project = try ProjectJSON.decode(Self.recordingsVector()[ai: "project"].aiEncoded())
-        let transcript = try #require(project.transcript)
-        for mode in [ClipAutopilotRequest.Mode.series(nil), .clip(0...(transcript.words.count - 1))] {
-            let input = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: mode)
-            let before = try await old.request(input, connector: .claudeCode)
-            var after = try await new.request(input, connector: .claudeCode)
-            if case .clip = mode { #expect(after.system.contains(partMinimumRule)) }
-            after.system = after.system.replacingOccurrences(of: storyFirstRules, with: "")
-                .replacingOccurrences(of: pacingRule, with: "")
-                .replacingOccurrences(of: partMinimumRule, with: "")
-                .replacingOccurrences(of: joinRule, with: "")
-                .replacingOccurrences(of: graphics + "\n\n", with: "")
-                .replacingOccurrences(of: placementRule, with: legacyTemplateRule)
-                .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
-            if after.schema[ai: "properties"][ai: "effects"] != .null {
-                after.schema = try withoutSchemaFields(["position"], in: after.schema, at: ["properties", "effects", "items", "properties", "template"])
-            }
-            let prefix: [String] = after.schema[ai: "properties"][ai: "clips"] == .null ? [] : ["properties", "clips", "items"]
-            after.schema = try withoutSchemaFields(["transition", "transitionSeconds", "audioOffsetSeconds"],
-                                                   in: after.schema, at: ArraySlice(prefix + ["properties", "parts", "items"]))
-            #expect(before == after)
-            #expect(try before.schema.aiEncoded() == after.schema.aiEncoded())
-        }
-    }
-
-    private func withoutSchemaFields(_ keys: Set<String>, in value: JSONValue, at path: ArraySlice<String>) throws -> JSONValue {
-        var fields = try #require(value.aiObject)
-        if let key = path.first {
-            fields[key] = try withoutSchemaFields(keys, in: value[ai: key], at: path.dropFirst())
-        } else {
-            var properties = try #require(fields["properties"]?.aiObject)
-            for key in keys { properties.removeValue(forKey: key) }
-            fields["properties"] = .object(properties)
-            fields["required"] = .array(value[ai: "required"].aiArray.filter { !keys.contains($0.aiString ?? "") })
-        }
-        return .object(fields)
     }
 
     @Test func serviceFailsOnlyWhenTheReplyIsNeverJSON() async throws {

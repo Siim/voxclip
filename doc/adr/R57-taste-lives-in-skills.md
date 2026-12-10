@@ -18,8 +18,10 @@ Story and pacing, Sound, Picture and captions, or Posting.
 `runs` is a comma-separated list from `shared/fixtures/skills/bindings.json`.
 Both Cores reject unknown actions. A built-in action prefers a matching creator
 choice, then its shipped default, using an available override of the same name.
-If the choice or override is unavailable, the action can use the shipped recipe
-and say so inline. A recipe without `runs` still works from chat.
+If the choice or override is unavailable, the action uses the shipped recipe
+and says so inline. A recipe without `runs` still works from chat. The planner
+includes the relevant shape and look recipes and includes the B-roll recipe
+only when there is companion footage to choose from.
 
 Resolve the comma-separated bases in order, then append the selected recipe.
 Separate the bodies with a Markdown horizontal rule. An invalid header,

@@ -49,6 +49,7 @@ internal static class SettingsValidation
                 case ClipsMode.Key: Choice(value, ClipsMode.Claude, ClipsMode.Pick); break;
                 case ClipsMode.CountKey: Require(value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) && ClipsMode.Counts.Contains(count)); break;
                 case ClipsMode.CapKey: Require(value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var cap) && ClipsMode.CapsUsd.Contains(cap)); break;
+                case ClipsMode.ClaudeSkillKey: case ClipsMode.PostSkillKey: Pattern(value, "(?:[a-z0-9]+(?:-[a-z0-9]+)*)?"); break;
                 case Domain.Clips.RewriteToneCatalog.SettingsKey: Require(Domain.Clips.MyRewriteTones.Validates(value)); break;
                 case "general.appearance": Choice(value, "system", "light", "dark"); break;
                 case "general.transcriptTextSize": if (value.ValueKind != JsonValueKind.Null) Require(value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var size) && double.IsFinite(size) && size >= 13 && size <= 28); break;

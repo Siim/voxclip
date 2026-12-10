@@ -2001,6 +2001,14 @@ Planner v2 evaluation (Claude Code 2.1.318, Opus, plan sign-in, three prompt rou
 
 ### 16.11 Claude mode's whole-clip switch (ADR-R46)
 
+Settings › Clips remembers the skill Claude mode uses to find clips, and the
+skill Make it postable uses to write post text. Each list shows only recipes
+bound to that action in their `runs` header (ADR-R57). Default uses the shipped
+binding or its creator override. If the chosen recipe is missing or invalid,
+the app uses the shipped recipe and says so inline. The outline uses the same
+discovery taste as the clip search. No new question interrupts Claude mode.
+The recipe changes taste, not the output schema, best-take safety, or spending.
+
 Before a clip's rewrites are voiced one by one, a Claude-mode run (one with the video's spend pool) asks whether patching would sound stitched. `MakeItServices.wholeClipQuote` opens Rewrite over the whole clip with every planned rewrite in place. That gives the rule's reason (`WholeClipRevoice.reason`) and the whole clip's price from the tables. `WholeClipRevoice.autoChoice` then decides:
 
 - **Patch:** no reason, or no price. Nothing is offered.

@@ -45,7 +45,7 @@ export function canonicalRequest({ feature, words, lines, choice, instructions =
   const schema = structuredClone(prompt.output.schema)
   if (feature === 'clipFinder' && choice === 'custom') schema.properties.clips.items.properties.parts.maxItems = prompt.output.customMaxParts
   return {
-    feature, system: prompt.system, cachedBlock: feature === 'clipFinder' ? sentenceTranscript(words, lines, prompt) : cachedTranscript(lines, prompt), instruction,
+    feature, system: prompt.system, cachedBlock: feature === 'clipFinder' ? sentenceTranscript(words, lines, prompt) + prompt.taste : cachedTranscript(lines, prompt), instruction,
     schemaName: prompt.output.name, schema,
     maxOutputTokens: prompt.generation.maxOutputTokens, effort: prompt.generation.effort, language
   }
@@ -100,7 +100,7 @@ export function windowBudget({ words, lines, preset, context, maxOutputTokensCap
     ...(preset.id === 'topics' ? [interpolate(prompt.request.topicsContinuationLine, { lastLine: lines.length, nextLine: lines.length + 1 })] : [])
   ].join('\n')
   const outputReserve = reserveFor(prompt, context, maxOutputTokensCap, localServer)
-  const overhead = estimateTokens(prompt.system) + estimateTokens(longestInstruction) + estimateTokens(JSON.stringify(prompt.output.schema)) + 64
+  const overhead = estimateTokens(prompt.system) + estimateTokens(longestInstruction) + estimateTokens(JSON.stringify(prompt.output.schema)) + estimateTokens(prompt.taste) + 64
   return { context, outputReserve, overhead, budget: Math.floor((context - overhead - outputReserve) * 0.9) }
 }
 

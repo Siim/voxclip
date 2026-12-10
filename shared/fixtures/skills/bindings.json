@@ -1,5 +1,5 @@
 {
-  "runs": ["Claude mode", "Find clips", "Showreel shape", "Single stretch shape", "Make it postable", "Look choices"],
+  "runs": ["Claude mode", "Find clips", "Showreel shape", "Single stretch shape", "Make it postable", "Look choices", "B-roll choices"],
   "shipped": {
     "default-recipe": "---\nname: default-recipe\ndescription: A shipped recipe.\ncategory: Clips\nruns: Claude mode, Find clips\n---\nKeep the first payoff."
   },

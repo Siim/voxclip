@@ -58,13 +58,16 @@ public actor ClipAutopilotService {
 
     private let runner: LLMRunner
     private let shared: SharedResources
+    private let skills: SkillLibrary?
 
-    public init(runner: LLMRunner, shared: SharedResources) { self.runner = runner; self.shared = shared }
+    public init(runner: LLMRunner, shared: SharedResources, skills: SkillLibrary? = nil) {
+        self.runner = runner; self.shared = shared; self.skills = skills
+    }
 
     /// The first request a plan sends, built from the shared prompt file: the clip's plan, the series' moments, or the
     /// first span's plan of a `clips` request. Pure apart from reading the shared files.
     public func request(_ input: ClipAutopilotRequest, connector: ConnectorID, frames: ClipAutopilotFrames? = nil) throws -> LLMRequest {
-        let resources = try Resources(shared: shared)
+        let resources = try Resources(shared: shared, skills: skills)
         if case .clips(let spans) = input.mode {
             guard let first = spans.first else { throw VoiceLabError.invalidInput }
             return try Self.prepare(input.clip(first), resources: resources, connector: connector,
@@ -79,14 +82,14 @@ public actor ClipAutopilotService {
 
     /// The second stage's requests for a series' checked moments, in their order.
     func requests(_ input: ClipAutopilotRequest, moments: [ClipAutopilotMoment], connector: ConnectorID) throws -> [LLMRequest] {
-        let resources = try Resources(shared: shared)
+        let resources = try Resources(shared: shared, skills: skills)
         return try Self.briefs(moments).map { try Self.prepare(input.clip($0.moment.startWord...$0.moment.endWord), resources: resources,
                                                               connector: connector, moment: $0).request }
     }
 
     /// What the first reply is checked against.
     public func context(_ input: ClipAutopilotRequest) throws -> ClipAutopilotContext {
-        let resources = try Resources(shared: shared)
+        let resources = try Resources(shared: shared, skills: skills)
         if case .clips(let spans) = input.mode {
             guard let first = spans.first else { throw VoiceLabError.invalidInput }
             return try Self.prepare(input.clip(first), resources: resources, connector: .claudeCode).context
@@ -101,7 +104,7 @@ public actor ClipAutopilotService {
     public func pickMoments(_ input: ClipAutopilotRequest, connector: any LLMConnector, model: String) async throws
         -> (result: ClipAutopilotResult, inputSHA256: String) {
         guard input.isSeries, VoiceLabLLMChecks.isValidModel(model) else { throw VoiceLabError.invalidInput }
-        let resources = try Resources(shared: shared)
+        let resources = try Resources(shared: shared, skills: skills)
         let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
         let (reply, replies) = try await sendMoments(prepared, lane: Lane(runner: runner, connector: connector), model: model, catalog: resources.catalog)
         let (moments, repairs) = ClipAutopilotValidator.moments(reply.object, context: prepared.context)
@@ -114,7 +117,7 @@ public actor ClipAutopilotService {
                      frames: ClipAutopilotFrameSource? = nil,
                      progress: (@Sendable (ClipAutopilotProgress) -> Void)? = nil) async throws -> ClipAutopilotResult {
         guard VoiceLabLLMChecks.isValidModel(model), lanes.allSatisfy({ $0.id == connector.id }) else { throw VoiceLabError.invalidInput }
-        let resources = try Resources(shared: shared)
+        let resources = try Resources(shared: shared, skills: skills)
         let all = [Lane(runner: runner, connector: connector)] + lanes.prefix(Self.maxParallelPlans - 1).map {
             Lane(runner: LLMRunner(keys: runner.keys, catalog: runner.catalog, log: runner.log), connector: $0)
         }
@@ -185,6 +188,7 @@ public actor ClipAutopilotService {
         let input: ClipAutopilotRequest
         let connector: ConnectorID
         let moment: ClipAutopilotMomentBrief?
+        let discoveryTaste: String
 
         /// The same send with the clip's frames from `source`: the summary and candidates in the instruction, the images on
         /// the request. Unchanged without a source, for a series' moments stage, or when the source has none.
@@ -204,12 +208,14 @@ public actor ClipAutopilotService {
         let styles: [CaptionStyle]
         let fonts: [ClipAutopilotPlan.Font: String]
         let catalog: LLMCatalog
-        init(shared: SharedResources) throws {
+        let skills: SkillLibrary
+        init(shared: SharedResources, skills: SkillLibrary?) throws {
             prompt = try ClipAutopilotPrompt(shared: shared)
             listenThrough = ClipListenThrough.load(shared)
             styles = try CaptionStyleLibrary(shared: shared).styles
             fonts = try ClipAutopilotFonts.load(shared: shared)
             catalog = try LLMCatalog(shared: shared)
+            self.skills = skills ?? SkillLibrary.forRequests(shared: shared.root)
         }
     }
 
@@ -244,6 +250,7 @@ public actor ClipAutopilotService {
 
         let block = try ClipAutopilotRequestBuilder.transcript(words: context.words, listed: context.scope.filter(context.isListed),
             corrections: context.corrections, pauses: context.pauses.filter { !context.cutPauseIDs.contains($0.id) }, prompt: context.prompt)
+            + prepared.discoveryTaste
         let language = prepared.request.language ?? ""
         let promptHash = AIHash.sha256(String(decoding: promptData, as: UTF8.self))
         let key = AIHash.sha256("\(prompt.promptVersion)\n\(promptHash)\n\(language)\n\(block)")
@@ -477,7 +484,22 @@ public actor ClipAutopilotService {
         let sources = Dictionary(offered.map { ($0.footageKey, $0.durationSeconds) }, uniquingKeysWith: { first, _ in first })
         let takes = moments && input.recordings?.canCompare == true && !prompt.takesSystem.isEmpty
         let system = moments ? prompt.momentsSystem + (takes ? "\n\n" + prompt.takesSystem : "") : prompt.system
-        let block = rendered.cachedBlock + (takes ? "\n\n" + (input.recordings?.block(unit: "words", scope: rendered.scope) { $0 } ?? "") : "")
+        let library = resources.skills
+        let discovery = library.binding(for: input.discoveryRun, preferred: input.discoverySkill)?.skill
+        let stretch = library.binding(for: .singleStretchShape)?.skill
+        let reel = library.binding(for: .showreelShape)?.skill
+        let shapeSkills: [ResolvedSkill?] = switch moment?.moment.kind ?? input.selectedKind {
+        case .story: [discovery]
+        case .showreel: [reel]
+        case .stretch: [stretch]
+        case nil: moments || input.creativeShapes || input.revision != nil ? [discovery, stretch, reel] : [stretch]
+        }
+        let recipes = shapeSkills + (moments ? [] : [library.binding(for: .makeItPostable, preferred: input.postSkill)?.skill,
+                                                    library.binding(for: .lookChoices)?.skill,
+                                                    offered.isEmpty ? nil : library.binding(for: .bRollChoices)?.skill])
+        var seen = Set<String>()
+        let taste = recipes.compactMap { $0 }.filter { seen.insert($0.name).inserted }.map { "\n\n" + $0.tasteBlock() }.joined()
+        let block = rendered.cachedBlock + (takes ? "\n\n" + (input.recordings?.block(unit: "words", scope: rendered.scope) { $0 } ?? "") : "") + taste
         let inventory: JSONValue = .array(offered.map { source in
             var label = URL(fileURLWithPath: source.absolutePath).deletingPathExtension().lastPathComponent
             if let hash = source.recordingHash, label.hasSuffix("--" + hash) { label = String(label.dropLast(hash.count + 2)) }
@@ -523,6 +545,7 @@ public actor ClipAutopilotService {
             context.missingFromTake = moment?.moment.missingFromTake
             context.musicTrackIDs = Set(tracks.keys)
         }
-        return Prepared(request: request, context: context, input: input, connector: connector, moment: moment)
+        return Prepared(request: request, context: context, input: input, connector: connector, moment: moment,
+                        discoveryTaste: discovery.map { "\n\n" + $0.tasteBlock() } ?? "")
     }
 }

@@ -39,6 +39,11 @@ struct ClipFinderRunSummary: Sendable, Equatable {
 }
 
 extension ClipFinder {
+    private func requestBuilder(prompt: ClipPromptDocument, catalog: LLMCatalog) -> ClipRequestBuilder {
+        ClipRequestBuilder(prompt: prompt, policy: catalog.document[ai: "policy"], skills: SkillLibrary.forRequests(shared: shared.root),
+                           skillRun: skillRun, preferredSkill: preferredSkill)
+    }
+
     private struct RepairPlanning {
         let builder: ClipRequestBuilder
         let words: [ClipWord]
@@ -84,7 +89,7 @@ extension ClipFinder {
         var verdicts = entries.map { input.clips[$0.index].listenThrough }
         try await checkAndRepair(&suggestions, verdicts: &verdicts, request: request, connector: connector, model: model, check: check, deadline: deadline) {
             let catalog = try LLMCatalog(shared: shared)
-            let builder = ClipRequestBuilder(prompt: try loadPrompt(), policy: catalog.document[ai: "policy"])
+            let builder = requestBuilder(prompt: try loadPrompt(), catalog: catalog)
             let words = builder.clipWords(request.transcript, corrections: request.corrections)
             let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
             let windows = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: contextTokens,
@@ -106,7 +111,7 @@ extension ClipFinder {
     private func prepareRequests(_ request: ClipFinderRequest, connector: any LLMConnector, model: String) async throws -> [LLMRequest] {
         let prompt = try loadPrompt()
         let catalog = try LLMCatalog(shared: shared)
-        let builder = ClipRequestBuilder(prompt: prompt, policy: catalog.document[ai: "policy"])
+        let builder = requestBuilder(prompt: prompt, catalog: catalog)
         try Self.checkGates(request, builder: builder)
         try await runner.preflight(connector, feature: .clipFinder, model: model)
         let words = builder.clipWords(request.transcript, corrections: request.corrections)
@@ -128,7 +133,7 @@ extension ClipFinder {
         defer { active = false }
         let prompt = try loadPrompt()
         let catalog = try LLMCatalog(shared: shared)
-        let builder = ClipRequestBuilder(prompt: prompt, policy: catalog.document[ai: "policy"])
+        let builder = requestBuilder(prompt: prompt, catalog: catalog)
         try Self.checkGates(request, builder: builder)
         try await runner.preflight(connector, feature: .clipFinder, model: model)
         let words = builder.clipWords(request.transcript, corrections: request.corrections)

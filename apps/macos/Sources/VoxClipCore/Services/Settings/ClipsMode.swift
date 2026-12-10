@@ -9,6 +9,8 @@ public enum ClipsMode: String, CaseIterable, Sendable, Codable {
     public static let key = "clips.mode"
     public static let countKey = "clips.autopilot.count"
     public static let capKey = "clips.autopilot.capUSD"
+    public static let claudeSkillKey = "clips.autopilot.skill"
+    public static let postSkillKey = "clips.postable.skill"
     /// Top 1 / 3 / 5 per video.
     public static let counts = [1, 3, 5]
     /// Up to $0 / $1 / $2 / $5 per video for paid voice and generated music; $0 means none.

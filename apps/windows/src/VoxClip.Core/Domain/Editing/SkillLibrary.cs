@@ -1,10 +1,14 @@
 #pragma warning disable CS1591
 using System.Text.RegularExpressions;
+using VoxClip.Core.Services.Project;
 using System.Text.Json.Nodes;
 
 namespace VoxClip.Core.Domain.Editing;
 
-public sealed record ResolvedSkill(string Name, string Text);
+public sealed record ResolvedSkill(string Name, string Text)
+{
+    internal string TasteBlock(string heading = "The creator's skill for this request:") => $"{heading} {Name}\n{Text}";
+}
 
 public sealed partial class SkillLibrary
 {
@@ -14,7 +18,8 @@ public sealed partial class SkillLibrary
     public const string SingleStretchShape = "Single stretch shape";
     public const string MakeItPostable = "Make it postable";
     public const string LookChoices = "Look choices";
-    public static IReadOnlyList<string> Runs { get; } = Array.AsReadOnly(new[] { ClaudeMode, FindClips, ShowreelShape, SingleStretchShape, MakeItPostable, LookChoices });
+    public const string BRollChoices = "B-roll choices";
+    public static IReadOnlyList<string> Runs { get; } = Array.AsReadOnly(new[] { ClaudeMode, FindClips, ShowreelShape, SingleStretchShape, MakeItPostable, LookChoices, BRollChoices });
     public sealed record Binding(ResolvedSkill Skill, string? Notice);
     public static IReadOnlyList<string> Categories { get; } = Array.AsReadOnly(new[] { "Clips", "Story and pacing", "Sound", "Picture and captions", "Posting" });
     public sealed record Entry(string Name, string Description, string Category, string? Runs, ResolvedSkill? Resolved, string? Reason);
@@ -23,7 +28,11 @@ public sealed partial class SkillLibrary
     public IReadOnlyList<Entry> Entries { get; }
     private readonly IReadOnlyList<Entry> shippedEntries;
 
-    public static SkillLibrary Load(string shared, string data) => new(Read(Path.Combine(shared, "skills")), Read(Path.Combine(data, "skills")));
+    public static SkillLibrary Load(string shared, string? data) => new(Read(Path.Combine(shared, "skills")),
+        data is null ? new Dictionary<string, string>() : Read(Path.Combine(data, "skills")));
+
+    internal static SkillLibrary ForRequests(string shared) => Load(shared,
+        TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR")) ? null : DataLocations.Resolve().Root);
 
     public static IReadOnlyDictionary<string, string> SuggestionBindings(string shared)
     {

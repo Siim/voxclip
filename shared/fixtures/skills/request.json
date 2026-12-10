@@ -1,0 +1,15 @@
+{
+  "choice": "my-recipe",
+  "recipe": "---\nname: my-recipe\ndescription: A different opening.\ncategory: Clips\nruns: Claude mode\n---\nBegin with the quiet reveal, then show what led to it.",
+  "expectedChoice": "The creator's skill for this request: my-recipe\nBegin with the quiet reveal, then show what led to it.",
+  "outlineReply": "{\"throughLines\":[],\"beats\":[]}",
+  "momentsReply": "{\"clips\":[]}",
+  "moved": {
+    "clip-finder": "Pick the clearest spoken beat for each step, then land the story",
+    "clip-autopilot": "Prefer one strong story to five single stretches that each hold a fragment of it.",
+    "clip-autopilot-outline": "through-lines that connect ideas or lead to a payoff across the take",
+    "agent-chat": "Use a transition only where time or place changes between parts."
+  },
+  "postText": "no emoji unless the speaker's tone calls for one, no clickbait.",
+  "looks": "Prefer the looks built on vibrance to those built on saturation for faces."
+}

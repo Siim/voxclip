@@ -67,6 +67,9 @@ public struct ClipAutopilotRequest: Sendable, Equatable {
     public var selectedParts: [ClipProposal.Part]?
     public var recordings: RecordingProposalContext?
     public var selectedKind: ClipProposal.NewClip.Kind?
+    public var discoveryRun: SkillLibrary.Run = .findClips
+    public var discoverySkill: String?
+    public var postSkill: String?
     public var creativeShapes = false
     public var revision: Revision?
 
