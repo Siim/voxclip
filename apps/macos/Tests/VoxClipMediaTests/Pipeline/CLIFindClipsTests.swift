@@ -79,7 +79,7 @@ struct CLIFindClipsTests {
         let promptData = try Data(contentsOf: shared.appendingPathComponent("prompts/clip-finder.json"))
         let prompt = try ClipPromptDocument(data: promptData)
         let preset = try #require(prompt.presets.first { $0.id == .best })
-        let builder = ClipRequestBuilder(prompt: prompt)
+        let builder = ClipRequestBuilder(prompt: prompt, skills: SkillLibrary.load(shared: shared, data: nil))
         let words = builder.clipWords(transcript)
         let windows = try builder.windows(words: words, preset: preset, contextTokens: 4_096, localServer: true)
         #expect(windows.count > 1)
