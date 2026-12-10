@@ -1,0 +1,129 @@
+{
+  "apps/macos/Sources/VoxClip/AgentChatViewModel.swift": {
+    "captions": 2
+  },
+  "apps/macos/Sources/VoxClip/AgentProposalGhosts.swift": {
+    "captions": 2
+  },
+  "apps/macos/Sources/VoxClip/DebugClipBar.swift": {
+    "tighten": 1,
+    "hook": 1
+  },
+  "apps/macos/Sources/VoxClip/DebugRewriteSmokeClaudeMode.swift": {
+    "hook": 1
+  },
+  "apps/macos/Sources/VoxClip/DebugRightColumn.swift": {
+    "captions": 1
+  },
+  "apps/macos/Sources/VoxClipCore/Domain/Autopilot/ClipAutopilotOperations.swift": {
+    "captions": 1,
+    "hook": 1
+  },
+  "apps/macos/Sources/VoxClipCore/Domain/Autopilot/ClipAutopilotValidator.swift": {
+    "hook": 4
+  },
+  "apps/macos/Sources/VoxClipCore/Domain/Clips/ClipStyle.swift": {
+    "captions": 2
+  },
+  "apps/macos/Sources/VoxClipCore/Domain/Editing/AgentPatchPath.swift": {
+    "captions": 1
+  },
+  "apps/macos/Sources/VoxClipCore/Domain/Editing/AgentSuggestions.swift": {
+    "tighten": 2
+  },
+  "apps/macos/Sources/VoxClipCore/Domain/Effects/FCPXML.swift": {
+    "music-bed": 3
+  },
+  "apps/macos/Sources/VoxClipCore/Services/LLM/AgentChatDispatch.swift": {
+    "captions": 1
+  },
+  "apps/macos/Sources/VoxClipCore/Services/Project/HarnessChatTools.swift": {
+    "captions": 1
+  },
+  "apps/macos/Sources/VoxClipCore/Services/Project/HarnessProposal.swift": {
+    "hook": 1
+  },
+  "apps/macos/Sources/VoxClipCore/Services/Project/ProjectValidation.swift": {
+    "captions": 3
+  },
+  "apps/windows/src/VoxClip.Cli/CaptionRendering.cs": {
+    "captions": 1
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Autopilot/ClipAutopilotOperations.cs": {
+    "captions": 1,
+    "hook": 1
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Autopilot/ClipAutopilotPlan.cs": {
+    "hook": 2,
+    "captions": 2
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Autopilot/ClipAutopilotValidator.cs": {
+    "hook": 4
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Captions/CaptionTranslations.cs": {
+    "captions": 1
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Clips/ClipStyle.cs": {
+    "captions": 2,
+    "tighten": 1
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Editing/AgentPatchPath.cs": {
+    "captions": 1
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Editing/AgentSuggestions.cs": {
+    "tighten": 2
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Editing/AgentTurns.cs": {
+    "captions": 1
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Effects/ClipHookTitle.cs": {
+    "hook": 1
+  },
+  "apps/windows/src/VoxClip.Core/Domain/ExportChecks/ExportCheck.cs": {
+    "captions": 1
+  },
+  "apps/windows/src/VoxClip.Core/Services/LLM/AgentChatDispatch.cs": {
+    "captions": 1
+  },
+  "apps/windows/src/VoxClip.Core/Services/LLM/ClipPrompts.cs": {
+    "tighten": 1
+  },
+  "apps/windows/src/VoxClip.Core/Services/Project/HarnessChatTools.cs": {
+    "captions": 1
+  },
+  "apps/windows/src/VoxClip.Core/Services/Project/HarnessProposal.cs": {
+    "hook": 2,
+    "captions": 3
+  },
+  "apps/windows/src/VoxClip.Core/Services/Project/ProjectValidation.cs": {
+    "captions": 5,
+    "tighten": 1
+  },
+  "apps/windows/src/VoxClip.Core/Services/Settings/SettingsValidation.cs": {
+    "captions": 4
+  },
+  "apps/windows/src/VoxClip.Media/Pipeline/Exporter.cs": {
+    "captions": 1
+  },
+  "apps/windows/src/VoxClip.WinUI/Controls/CaptionsPanel.cs": {
+    "captions": 3
+  },
+  "apps/windows/src/VoxClip.WinUI/MainWindow.ClipStyle.cs": {
+    "captions": 2
+  },
+  "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.AgentChat.cs": {
+    "captions": 1
+  },
+  "apps/windows/src/VoxClip.WinUI/ViewModels/AgentProposalMarks.cs": {
+    "captions": 2
+  },
+  "apps/windows/src/VoxClip.WinUI/ViewModels/EditorViewModel.MakeIt.cs": {
+    "hook": 1
+  },
+  "apps/windows/src/VoxClip.WinUI/ViewModels/MakeItPostable.cs": {
+    "tighten": 1
+  },
+  "apps/windows/src/VoxClip.WinUI/ViewModels/UiError.cs": {
+    "captions": 1
+  }
+}

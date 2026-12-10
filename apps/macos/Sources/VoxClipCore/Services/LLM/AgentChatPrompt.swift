@@ -13,7 +13,7 @@ struct AgentChatPrompt {
     init(shared: SharedResources) throws {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
         let prompt = try JSONDecoder().decode(JSONValue.self, from: data)
-        guard prompt[ai: "promptVersion"].aiInt == 1,
+        guard prompt[ai: "promptVersion"].aiInt == 2,
               let system = prompt[ai: "system"].aiString, let headings = prompt[ai: "request"].aiObject,
               let schemaName = prompt[ai: "output"][ai: "name"].aiString else {
             throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
@@ -41,8 +41,10 @@ struct AgentChatPrompt {
     }
 
     func harnessInstruction(turn: AgentTurn, thread: [JSONValue], steering: [JSONValue]) -> String {
+        let message = AgentTurn.Request(text: turn.request.text, context: turn.request.context)
         var sections = [(headings["thread"]?.aiString ?? "Thread", Self.text(.array(thread))),
-                        (headings["message"]?.aiString ?? "Message", Self.text(Self.json(turn.request)))]
+                        (headings["message"]?.aiString ?? "Message", Self.text(Self.json(message)))]
+        if let skill = turn.request.skill, let heading = headings["skill"]?.aiString { sections.append((heading + " " + skill.name, skill.text)) }
         if !turn.changes.isEmpty {
             let pending = JSONValue.object(["id": .string(turn.id), "summary": .string(turn.summary),
                 "changes": .array(turn.changes.map { .object(["id": .string($0.id), "label": .string($0.label)]) })])
@@ -52,11 +54,15 @@ struct AgentChatPrompt {
         return sections.map { "\($0.0)\n\($0.1)" }.joined(separator: "\n\n")
     }
 
-    func instruction(digest: JSONValue, thread: [JSONValue], message: JSONValue, results: [JSONValue],
+    func instruction(digest: JSONValue, thread: [JSONValue], message: AgentTurn.Request, results: [JSONValue],
                      steering: [JSONValue], feedback: String?) -> String {
+        let current = AgentTurn.Request(text: message.text, context: message.context)
         let sections = [("tools", tools), ("project", Self.text(digest)), ("thread", Self.text(.array(thread))),
-                        ("message", Self.text(message)), ("results", Self.text(.array(results)))]
+                        ("message", Self.text(Self.json(current))), ("results", Self.text(.array(results)))]
         var blocks = sections.map { key, value in "\(headings[key]?.aiString ?? key)\n\(value)" }
+        if let skill = message.skill, let heading = headings["skill"]?.aiString {
+            blocks.append("\(heading) \(skill.name)\n\(skill.text)")
+        }
         if let strictArgs = headings["strictArgs"]?.aiString { blocks.append(strictArgs) }
         if !steering.isEmpty { blocks.append("\(headings["steer"]?.aiString ?? "Steer:")\n\(Self.text(.array(steering)))") }
         if let feedback { blocks.append(feedback) }

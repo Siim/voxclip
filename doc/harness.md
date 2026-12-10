@@ -20,6 +20,13 @@ claude mcp add --transport stdio --scope local voxclip -- \
 
 Start Claude Code from that folder and check `/mcp`. Use `--scope project` only if you want to save the entry in a shared `.mcp.json`. Don't commit personal project paths.
 
+### Reuse editing skills
+
+VoxClip's creator library (`<data dir>/skills`) uses Claude Code's existing
+`<name>/SKILL.md` folder layout. You can give Claude Code those skill folders
+as-is. If a skill extends other recipes, give it those base folders too;
+VoxClip resolves `extends` when it builds an in-app chat request.
+
 ### Codex
 
 In a trusted workspace, put this in `.codex/config.toml`. Use `~/.codex/config.toml` instead if you want the entry in every workspace. Restart Codex and check `codex mcp list` or `/mcp`.

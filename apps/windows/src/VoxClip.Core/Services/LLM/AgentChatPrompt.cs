@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Clips;
@@ -20,7 +21,7 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 1 || String(prompt["system"]) is not { } system ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 2 || String(prompt["system"]) is not { } system ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
@@ -44,6 +45,7 @@ internal sealed class AgentChatPrompt
     {
         var sections = new List<string> { $"{String(headings["thread"]) ?? "Thread"}\n{Text(thread)}",
             $"{String(headings["message"]) ?? "Message"}\n{Text(message)}" };
+        if (turn.Request.Skill is { } skill) sections.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
         if (turn.Changes.Count > 0)
         {
             var changes = new JsonArray([.. turn.Changes.Select(change => new JsonObject { ["id"] = change.Id, ["label"] = change.Label })]);
@@ -54,14 +56,16 @@ internal sealed class AgentChatPrompt
         return string.Join("\n\n", sections);
     }
 
-    internal string Instruction(JsonNode digest, JsonNode thread, JsonNode message, JsonNode results, JsonArray steering, string? feedback)
+    internal string Instruction(JsonNode digest, JsonNode thread, AgentRequest message, JsonNode results, JsonArray steering, string? feedback)
     {
         var sections = new (string Key, string Content)[]
         {
             ("tools", tools), ("project", Text(digest)), ("thread", Text(thread)),
-            ("message", Text(message)), ("results", Text(results))
+            ("message", Text(JsonSerializer.SerializeToNode(message with { Skill = null }, AgentChatJsonContext.Default.AgentRequest)!)),
+            ("results", Text(results))
         };
         var blocks = sections.Select(section => $"{String(headings[section.Key]) ?? section.Key}\n{section.Content}").ToList();
+        if (message.Skill is { } skill) blocks.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
         if (String(headings["strictArgs"]) is { } strictArgs) blocks.Add(strictArgs);
         if (steering.Count > 0) blocks.Add($"{String(headings["steer"]) ?? "Steer:"}\n{Text(steering)}");
         if (feedback is not null) blocks.Add(feedback);

@@ -176,7 +176,7 @@ public static class ReleaseArgumentReader {
             ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value } |
             Where-Object { Test-Path -LiteralPath (Join-Path (Join-Path $repository 'shared') $_) -PathType Container } |
             Sort-Object -Unique)
-        foreach ($folder in @('caption-styles', 'catalog', 'data', 'fonts')) { if ($read -cnotcontains $folder) { throw "Source scan missed $folder." } }
+        foreach ($folder in @('caption-styles', 'catalog', 'data', 'fonts', 'skills')) { if ($read -cnotcontains $folder) { throw "Source scan missed $folder." } }
         $runtimeFolders = Get-ReleaseRuntimeFolders
         foreach ($folder in $read) { if ($runtimeFolders -cnotcontains $folder) { throw "Release runtime folders omit $folder." } }
     }
