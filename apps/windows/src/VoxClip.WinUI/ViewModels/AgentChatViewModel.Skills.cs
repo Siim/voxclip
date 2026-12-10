@@ -32,8 +32,13 @@ internal sealed partial class AgentChatViewModel
             : new(reason, null, null, false, null);
     }
 
-    private string? SkillReasonFor(AgentTurn turn) => AgentSkillDraft.CanDraft(turn)
-        ? SkillReason : "Only finished turns can be saved as a skill.";
+    private string? SkillReasonFor(AgentTurn turn)
+    {
+        if (!AgentSkillDraft.CanDraft(turn)) return "Only finished turns can be saved as a skill.";
+        if (Approval is { } approval && Enum.TryParse<ConnectorId>(turn.Connector.Replace("-", ""), true, out var connector) && approval.Connector == connector)
+            return "Approve this key for the thread to draft a skill.";
+        return SkillReason;
+    }
 
     internal async Task PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)
     {

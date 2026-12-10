@@ -1644,6 +1644,12 @@ private struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         await chat.send("First attempt")
         guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+        var finished = AgentTurn(id: "previous", createdAt: Date(timeIntervalSince1970: 0),
+                                 request: .init(text: "Keep the first invented beat."), connector: ConnectorID.anthropic.rawValue,
+                                 model: "claude-sonnet-5-5", summary: "Kept the first invented beat.", state: .kept)
+        finished.completedAt = finished.createdAt
+        try #require(chat.skillDraftReason(for: finished) != nil)
+        #expect(chat.prepareSkillDraft(finished) == nil)
         #expect(approval.estimatedUSD == (Decimal(2) / 100)...(Decimal(6) / 100))
         #expect(await connector.requests.isEmpty)
         await chat.respond(approval, allow: false)
@@ -1651,6 +1657,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("First approved request")
         guard case .approvalRequired(let nextApproval) = chat.status else { Issue.record("Declining must not approve the key"); return }
         await chat.respond(nextApproval, allow: true)
+        #expect(chat.skillDraftReason(for: finished) == nil)
         await chat.send("Second approved request")
         #expect(await connector.requests.count == 2)
         #expect(chat.turns.map(\.request.text) == ["First approved request", "Second approved request"])

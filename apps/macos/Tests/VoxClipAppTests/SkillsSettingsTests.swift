@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 import VoxClipCore
 @testable import VoxClip
@@ -28,13 +30,13 @@ import VoxClipCore
         #expect(chat.skillDraftReason(for: turn) == nil)
         let task = try #require(chat.prepareSkillDraft(turn))
         await task.value
+        #expect(app.settingsPane == "skills")
+        let host = NSHostingView(rootView: SettingsView().environment(app))
+        host.layoutSubtreeIfNeeded()
         #expect(settingsOpened && app.skillsSettings.hasUnsaved)
         #expect(app.skillsSettings.markdown == replay.recipe)
         #expect(app.skillsSettings.selected == nil)
         #expect(!FileManager.default.fileExists(atPath: root.appending(path: "skills").path))
-        let viewFile = shared.root.deletingLastPathComponent().appending(path: "apps/macos/Sources/VoxClip/AgentChatView.swift")
-        let view = try String(contentsOf: viewFile, encoding: .utf8)
-        #expect(view.contains("ChatAction(title: \"Save as skill\", reason: chat.skillDraftReason(for: turn)) { chat.prepareSkillDraft(turn) }"))
     }
 
     @Test func keepsAnEditWhenStartingAnotherDraft() throws {

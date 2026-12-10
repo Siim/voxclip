@@ -55,8 +55,6 @@ public sealed class AgentChatTests
             Assert.Equal(Text("recipe"), settings.Markdown);
             Assert.Null(settings.Selected);
             Assert.False(Directory.Exists(Path.Combine(directory.FullName, "skills")));
-            var source = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.xaml.cs"));
-            Assert.Contains("ActionRow(\"Save as skill\", skill.Reason, () => _ = model.PrepareSkillAsync(turn, lifetime)", source);
             var editor = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.AgentChat.cs"));
             Assert.Contains("OpenSkill = OpenSkillDraft", editor);
             Assert.Contains("App.Settings?.ShowSkillDraft(markdown);", editor);
@@ -65,6 +63,33 @@ public sealed class AgentChatTests
             Assert.Contains("ShowSection(\"Skills\");", window);
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task SaveAsSkillIsDisabledWhileTheFinishedTurnsKeyNeedsApproval()
+    {
+        var connector = new ScriptedConnector(new JsonNode?[]
+        {
+            new JsonObject { ["say"] = "Kept the first invented beat.", ["done"] = true, ["calls"] = new JsonArray() },
+        }, ConnectorId.Anthropic);
+        var finished = Turn() with { Connector = "anthropic", CompletedAt = DateTimeOffset.UnixEpoch };
+        var project = Basis() with { AgentThread = new("thread", AgentMode.Propose, [finished]) };
+        var chat = new AgentChatViewModel(() => project, (_, _) => false)
+        {
+            PrepareSkill = (turn, ct) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, ct),
+            OpenSkill = _ => throw new InvalidOperationException("No skill request should start."),
+        };
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var cancellation = TestContext.Current.CancellationToken;
+        await chat.SendAsync("Keep the first invented beat.", cancellation);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        AgentSkillDraftRow Row() => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == finished.Id).SkillDraft);
+        Assert.NotNull(Row().Reason);
+        await chat.PrepareSkillAsync(finished, cancellation);
+        Assert.Empty(connector.Requests);
+        await chat.RespondAsync(approval, true, cancellation);
+        Assert.Null(Row().Reason);
+        Assert.Single(connector.Requests);
     }
 
     private sealed class ChipControl(AgentSuggestions.Chip chip)

@@ -187,6 +187,9 @@ import VoxClipCore
 
     func skillDraftReason(for turn: AgentTurn) -> String? {
         guard AgentSkillDraft.canDraft(turn) else { return "Only finished turns can be saved as a skill." }
+        if case .approvalRequired(let approval) = status, approval.connector.rawValue == turn.connector {
+            return "Approve this key for the thread to draft a skill."
+        }
         return skillDraftReason
     }
 
@@ -197,7 +200,7 @@ import VoxClipCore
         return isRunning ? "Wait until the running turn finishes." : nil
     }
 
-    @ObservationIgnored var showSkillSettings: @MainActor () -> Void = { openVoxClipSettings(pane: "skills") }
+    @ObservationIgnored var showSkillSettings: @MainActor () -> Void = { openVoxClipSettings() }
 
     @discardableResult
     func prepareSkillDraft(_ turn: AgentTurn) -> Task<Void, Never>? {
@@ -256,6 +259,7 @@ import VoxClipCore
         _ = try store.validate(markdown)
         editor.app.skillsSettings.load(store)
         editor.app.skillsSettings.openDraft(markdown)
+        editor.app.settingsPane = "skills"
         skillDraftTurn = nil
         showSkillSettings()
     }
