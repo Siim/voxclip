@@ -81,11 +81,23 @@ public sealed partial class AgentChatView
     private void ComposerKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (composingText || compositionJustEnded) return;
-        if (args.Key == VirtualKey.Enter && !InputState.Down(VirtualKey.Shift) && MentionQuery() is { } query &&
-            model.StyleKitMatches(query).FirstOrDefault() is { } kit)
+        if (!InputState.Down(VirtualKey.Shift) && args.Key == VirtualKey.Enter && model.HighlightedStyleKit is { } kit)
         {
             args.Handled = true;
             if (!args.KeyStatus.WasKeyDown) SelectStyleKit(kit);
+            return;
+        }
+        if (args.Key is VirtualKey.Up or VirtualKey.Down && !InputState.Down(VirtualKey.Shift) &&
+            model.MoveStyleKitHighlight(args.Key == VirtualKey.Up ? -1 : 1))
+        {
+            args.Handled = true;
+            UpdateMentions(scrollToHighlight: true);
+            return;
+        }
+        if (args.Key == VirtualKey.Escape && model.DismissMentions())
+        {
+            args.Handled = true;
+            UpdateMentions();
             return;
         }
         if (model.SkillPickerOpen && !InputState.Down(VirtualKey.Shift) &&
@@ -243,19 +255,25 @@ public sealed partial class AgentChatView
         if (scrollToHighlight) selected?.StartBringIntoView();
     }
 
-    private void UpdateMentions()
+    private void UpdateMentions(bool scrollToHighlight = false)
     {
         var draft = model.Draft;
         var at = draft.LastIndexOf('@');
         MentionOptions.Children.Clear();
-        if (MentionQuery() is { } query)
+        Button? selected = null;
+        if (model.MentionQuery is { } query)
         {
             var kits = model.StyleKitMatches(query);
             if (kits.Count > 0) MentionOptions.Children.Add(new TextBlock { Text = "STYLE KITS", FontSize = 11 });
             var current = kits.Count > 0 ? model.CurrentStyleKitId : null;
+            var highlighted = model.HighlightedStyleKit?.Id;
             foreach (var kit in kits)
-                MentionOptions.Children.Add(ActionButton($"{(kit.Id == current ? "● " : "")}@{kit.MentionName()} · {kit.Summary()}", null,
-                    () => SelectStyleKit(kit), $"Use style kit {kit.Name}"));
+            {
+                var button = ActionButton($"{(kit.Id == highlighted ? "✓ " : "")}{(kit.Id == current ? "● " : "")}@{kit.MentionName()} · {kit.Summary()}",
+                    null, () => SelectStyleKit(kit), $"Use style kit {kit.Name}");
+                MentionOptions.Children.Add(button);
+                if (kit.Id == highlighted) selected = button;
+            }
             foreach (var item in model.Mentions().Where(item => item.Label.Contains(query, StringComparison.CurrentCultureIgnoreCase)).Take(8))
                 MentionOptions.Children.Add(ActionButton(item.Label, null, () =>
                 {
@@ -266,14 +284,7 @@ public sealed partial class AgentChatView
                 }, $"Attach {item.Label}"));
         }
         MentionsScroll.Visibility = MentionOptions.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private string? MentionQuery()
-    {
-        var draft = model.Draft;
-        var at = draft.LastIndexOf('@');
-        return !model.SkillPickerOpen && at >= 0 && (at == 0 || char.IsWhiteSpace(draft[at - 1])) && draft[(at + 1)..] is { } query &&
-            !query.Contains('\n') && !query.Contains('\r') ? query : null;
+        if (scrollToHighlight) selected?.StartBringIntoView();
     }
 
     private void SelectStyleKit(VoxClip.Core.Domain.Clips.StyleKit kit)

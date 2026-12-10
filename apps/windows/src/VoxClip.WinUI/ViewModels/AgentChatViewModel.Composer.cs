@@ -36,6 +36,8 @@ internal sealed partial class AgentChatViewModel
     private SkillLibrary skillLibrary = new(new Dictionary<string, string>(), new Dictionary<string, string>());
     private bool skillsDismissed;
     private int skillIndex;
+    private int styleKitIndex;
+    private bool mentionsDismissed;
 
     internal AgentChatAgent? Provider { get; set; }
     internal Func<AgentMode> DefaultMode { get; set; } = () => AgentMode.Propose;
@@ -51,11 +53,41 @@ internal sealed partial class AgentChatViewModel
             if (!value.StartsWith('/')) skillsDismissed = false;
             draft = value;
             skillIndex = 0;
+            styleKitIndex = 0;
+            mentionsDismissed = false;
         }
     }
     internal ResolvedSkill? ChosenSkill { get; private set; }
     internal StyleKit? ChosenStyleKit { get; private set; }
     internal Func<StyleKitLibrary>? OpenStyleKits { get; init; }
+
+    internal string? MentionQuery
+    {
+        get
+        {
+            var at = Draft.LastIndexOf('@');
+            return !mentionsDismissed && !SkillPickerOpen && at >= 0 && (at == 0 || char.IsWhiteSpace(Draft[at - 1])) &&
+                Draft[(at + 1)..] is { } query && !query.Contains('\n') && !query.Contains('\r') ? query : null;
+        }
+    }
+
+    internal StyleKit? HighlightedStyleKit => MentionQuery is { } query ? StyleKitMatches(query).ElementAtOrDefault(styleKitIndex) : null;
+
+    internal bool MoveStyleKitHighlight(int offset)
+    {
+        if (MentionQuery is not { } query) return false;
+        var count = StyleKitMatches(query).Count;
+        if (count == 0) return false;
+        styleKitIndex = (styleKitIndex % count + offset + count) % count;
+        return true;
+    }
+
+    internal bool DismissMentions()
+    {
+        if (MentionQuery is null) return false;
+        mentionsDismissed = true;
+        return true;
+    }
 
     internal IReadOnlyList<StyleKit> StyleKitMatches(string query)
     {

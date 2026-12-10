@@ -1520,6 +1520,31 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.styleKit == latest)
     }
 
+    @Test func styleKitPickerMovesSelectsAndDismisses() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        var other = try #require(migrated)
+        other.id = "weekend"
+        other.name = "Weekend"
+        _ = try library.importing(other.data())
+        let chat = editor.agentChat
+        chat.draft = "Edit @"
+        let kits = chat.styleKitMatches("")
+        #expect(kits.count == 2)
+        chat.moveStyleKitHighlight(1)
+        #expect(chat.highlightedStyleKit?.id == kits.last?.id)
+        chat.moveStyleKitHighlight(-1)
+        #expect(chat.highlightedStyleKit?.id == kits.first?.id)
+        chat.moveStyleKitHighlight(1)
+        #expect(chat.pickHighlightedStyleKit())
+        #expect(chat.chosenStyleKit?.id == kits.last?.id && chat.draft == "Edit ")
+        chat.draft = "Edit @"
+        #expect(chat.dismissMentions())
+        #expect(chat.mentionQuery == nil && chat.draft == "Edit @")
+    }
+
     @Test func skillPickerFiltersPicksRemovesAndClosesInline() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }

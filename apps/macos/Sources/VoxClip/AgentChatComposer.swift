@@ -69,11 +69,13 @@ import VoxClipCore
             .disabled(chat.disabledReason != nil)
             .accessibilityIdentifier("voxclip.chat.composer")
             .onKeyPress(.upArrow) {
+                if chat.moveStyleKitHighlight(-1) { return .handled }
                 guard chat.skillPickerOpen else { return .ignored }
                 chat.moveSkillHighlight(-1)
                 return .handled
             }
             .onKeyPress(.downArrow) {
+                if chat.moveStyleKitHighlight(1) { return .handled }
                 guard chat.skillPickerOpen else { return .ignored }
                 chat.moveSkillHighlight(1)
                 return .handled
@@ -81,12 +83,13 @@ import VoxClipCore
             .onKeyPress(keys: [.return], phases: [.down]) { press in
                 if press.modifiers.contains(.shift) { return .ignored }
                 if chat.skillPickerOpen { chat.pickHighlightedSkill(); return .handled }
-                if let query = mention, let kit = chat.styleKitMatches(query).first { chat.pickStyleKit(kit); return .handled }
+                if chat.pickHighlightedStyleKit() { return .handled }
                 send(steer: press.modifiers.contains(.command))
                 return .handled
             }
             .onKeyPress(.escape) {
                 if chat.skillPickerOpen { chat.dismissSkills(); return .handled }
+                if chat.dismissMentions() { return .handled }
                 guard chat.isRunning, chat.draft.isEmpty else { return .ignored }
                 chat.stop()
                 return .handled
@@ -262,9 +265,7 @@ import VoxClipCore
     }
 
     private var mention: String? {
-        guard focused, let at = chat.draft.lastIndex(of: "@"), at == chat.draft.startIndex || chat.draft[chat.draft.index(before: at)].isWhitespace else { return nil }
-        let query = chat.draft[chat.draft.index(after: at)...]
-        return query.contains("\n") ? nil : String(query)
+        focused ? chat.mentionQuery : nil
     }
 
     private func matches(_ query: String) -> [AgentChatViewModel.Mention] {
@@ -273,6 +274,7 @@ import VoxClipCore
 
     private func mentionList(_ query: String) -> some View {
         let kits = chat.styleKitMatches(query)
+        let highlighted = chat.highlightedStyleKit?.id
         return ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 if !kits.isEmpty { Text("STYLE KITS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
@@ -283,6 +285,9 @@ import VoxClipCore
                             Text("@\(kit.mentionName)").font(.caption.monospaced())
                             Text(kit.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
+                        .padding(.horizontal, 4)
+                        .background(highlighted == kit.id ? Color.accentColor.opacity(0.16) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 4))
                     }.buttonStyle(.plain).accessibilityIdentifier("voxclip.chat.styleKit.\(kit.id)")
                 }
                 ForEach(Array(matches(query).enumerated()), id: \.offset) { _, item in

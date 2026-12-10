@@ -36,15 +36,28 @@ public sealed class AgentChatTests
             var library = new StyleKitLibrary(directory);
             library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
             var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false) { OpenStyleKits = () => library };
-            chat.Draft = "Edit @my";
-            var kit = Assert.Single(chat.StyleKitMatches("my"));
+            var original = library.Kit(StyleKit.MigrationId)!;
+            library.Import((original with { Id = "weekend", Name = "Weekend" }).Data());
+            chat.Draft = "Edit @";
+            var kits = chat.StyleKitMatches("");
+            Assert.Equal(2, kits.Count);
+            chat.MoveStyleKitHighlight(1);
+            Assert.Equal(kits[1].Id, chat.HighlightedStyleKit?.Id);
+            chat.MoveStyleKitHighlight(-1);
+            Assert.Equal(kits[0].Id, chat.HighlightedStyleKit?.Id);
+            chat.MoveStyleKitHighlight(1);
+            var kit = chat.HighlightedStyleKit!;
             chat.PickStyleKit(kit);
             Assert.Equal("Edit ", chat.Draft);
-            Assert.Equal(StyleKit.MigrationId, chat.ChosenStyleKit?.Id);
+            Assert.Equal(kits[1].Id, chat.ChosenStyleKit?.Id);
             var request = Assert.IsType<AgentRequest>(chat.TakeDraft());
             Assert.Equal("Edit", request.Text);
             Assert.Equal(kit.Version, request.StyleKit?.Version);
             Assert.Null(chat.ChosenStyleKit);
+            chat.Draft = "Edit @";
+            Assert.True(chat.DismissMentions());
+            Assert.Null(chat.MentionQuery);
+            Assert.Equal("Edit @", chat.Draft);
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }

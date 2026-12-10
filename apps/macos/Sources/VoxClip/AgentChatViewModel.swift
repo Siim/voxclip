@@ -43,6 +43,8 @@ import VoxClipCore
         didSet {
             guard draft != oldValue else { return }
             skillIndex = 0
+            styleKitIndex = 0
+            mentionsDismissed = false
             if !draft.hasPrefix("/") { skillsDismissed = false }
             if draft.hasPrefix("/"), !oldValue.hasPrefix("/") { skillLibrary = loadSkills() }
         }
@@ -50,6 +52,8 @@ import VoxClipCore
     private var skillLibrary = SkillLibrary(shipped: [:], creator: [:])
     private var skillsDismissed = false
     private var skillIndex = 0
+    private var styleKitIndex = 0
+    private var mentionsDismissed = false
     private(set) var chosenSkill: ResolvedSkill?
     private(set) var chosenStyleKit: StyleKit?
     private(set) var attachments: [AgentTurn.Context] = []
@@ -163,6 +167,38 @@ import VoxClipCore
     }
     func dismissSkills() { skillsDismissed = true }
     func removeSkill() { chosenSkill = nil }
+
+    var mentionQuery: String? {
+        guard !mentionsDismissed, let at = draft.lastIndex(of: "@"),
+              at == draft.startIndex || draft[draft.index(before: at)].isWhitespace else { return nil }
+        let query = draft[draft.index(after: at)...]
+        return query.contains(where: \.isNewline) ? nil : String(query)
+    }
+
+    var highlightedStyleKit: StyleKit? {
+        mentionQuery.flatMap { styleKitMatches($0).dropFirst(styleKitIndex).first }
+    }
+
+    @discardableResult
+    func moveStyleKitHighlight(_ offset: Int) -> Bool {
+        guard let query = mentionQuery else { return false }
+        let count = styleKitMatches(query).count
+        guard count > 0 else { return false }
+        styleKitIndex = (styleKitIndex % count + offset + count) % count
+        return true
+    }
+
+    func pickHighlightedStyleKit() -> Bool {
+        guard let kit = highlightedStyleKit else { return false }
+        pickStyleKit(kit)
+        return true
+    }
+
+    func dismissMentions() -> Bool {
+        guard mentionQuery != nil else { return false }
+        mentionsDismissed = true
+        return true
+    }
 
     func styleKitMatches(_ query: String) -> [StyleKit] {
         guard let library = try? editor.app.openStyleKitLibrary() else { return [] }
