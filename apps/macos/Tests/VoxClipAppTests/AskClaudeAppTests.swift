@@ -12,17 +12,21 @@ import CoreImage
 /// All ✦ Ask Claude entries focus Agent Chat and set its aim; the legacy panel is retired.
 @Suite("Ask Claude", .serialized, .offlineFixtures)
 @MainActor struct AskClaudeAppTests {
-    private func open() async throws -> (WorkspaceShell, EditorModel, UndoManager) {
+    private func open(project seed: Project? = nil, selection: SidebarItem = .fullTake) async throws -> (WorkspaceShell, EditorModel, UndoManager) {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
         app.set("llm.connector", .string("claude-code"))
-        let shared = try SharedResources.locate()
-        let base = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
-        var project = try DebugExplorer.fiveQuestions(from: base)
+        var project: Project
+        if let seed { project = seed }
+        else {
+            let shared = try SharedResources.locate()
+            let base = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+            project = try DebugExplorer.fiveQuestions(from: base)
+        }
         project.id = "0d6f3a52-8a59-4c0e-9d1b-2f8e7c4a6b31"
         let shell = WorkspaceShell(app: app)
-        await shell.attachForTesting(VoxClipDocument(project: project, demo: true), selection: .fullTake)
+        await shell.attachForTesting(VoxClipDocument(project: project, demo: true), selection: selection)
         let editor = try #require(shell.editor)
         editor.mediaResolved = true
         editor.refresh()
@@ -32,6 +36,26 @@ import CoreImage
 
     private func select(_ editor: EditorModel, _ range: ClosedRange<Int>) {
         editor.selectedWordIDs = Set(editor.words[range].map(\.id))
+    }
+
+    private func aimProject() throws -> Project {
+        let file = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/aim-range.json")
+        let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        return try JSONProjectStore.decode(JSONSerialization.data(withJSONObject: #require(fixture?["project"])))
+    }
+
+    @Test func askClaudeKeepsAnExactStoryTranscriptSelection() async throws {
+        var project = try aimProject()
+        let clip = ClipRange(id: "story-aim", startWordId: "w1", endWordId: "w4", parts: [
+            .init(id: "first", startWordId: "w1", endWordId: "w1"),
+            .init(id: "second", startWordId: "w3", endWordId: "w4")
+        ])
+        project.edits.clips.append(clip)
+        let (shell, editor, _) = try await open(project: project, selection: .clip(clip.id))
+        defer { editor.close() }
+        editor.selectedWordIDs = ["w1", "w3"]
+        editor.openAskClaudeOnSelection()
+        #expect(shell.editor?.agentChat.currentAim.wordIds == ["w1", "w3"])
     }
 
     @Test func doubleClickOpensTheTimelineEffectAdjustRow() async throws {

@@ -25,10 +25,7 @@ extension EditorModel {
         switch selection.scope {
         case .clip(let id): return project.edits.clips.contains { $0.id == id } ? .clip(id) : nil
         case .time(let range): return chatRangeAim(range, clipID: selection.clipID)
-        case .words(let span):
-            let words = ProjectClock.build(project).words
-            guard words.indices.contains(span.lowerBound), words.indices.contains(span.upperBound) else { return nil }
-            return chatWordAim(words[span].map(\.id))
+        case .words: return chatWordAim(selectedIDs)
         }
     }
 
