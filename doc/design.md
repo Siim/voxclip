@@ -3149,6 +3149,8 @@ Back and Esc restore the layout from before Notes, including the selected Transc
 On Windows, pressing the Notes microphone requests access if needed. If access is still off, the composer shows **Open Microphone Settings** inline.
 
 Each timeline note dot has a named seek action in the keyboard tab order. The microphone announces **Record a spoken note** or **Stop recording the note**, matching its current action.
+
+A long recording name ends in an ellipsis so **Back to your edit** and its Esc hint stay visible at the minimum Notes pane width.
 | Rewrite scope bar field | `TextField` with `textInputSuggestions` | `AutoSuggestBox` |
 | AI picker | `Menu` | `DropDownButton` with a `MenuFlyout` of `RadioMenuFlyoutItem`s |
 | Rewrite change list | rows with `Toggle(.checkbox)` | `ListView` with `CheckBox` templates |

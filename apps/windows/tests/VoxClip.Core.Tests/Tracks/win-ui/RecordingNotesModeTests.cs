@@ -12,6 +12,15 @@ public sealed class RecordingNotesModeTests
         "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.RecordingNotes.cs"));
 
     [Fact]
+    public void NotesHeaderGivesOnlyTheFileNameFlexibleWidth()
+    {
+        var source = NotesPage();
+        Assert.Contains("index == 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto", source);
+        Assert.Contains("Text = name, TextTrimming = TextTrimming.CharacterEllipsis", source);
+        Assert.Contains("Ui.Button(\"‹ Back to your edit\", CloseRecordingNotes), Ui.Text(\"Esc\"", source);
+    }
+
+    [Fact]
     public void NotesControlsExposeTheRecordingStateAndSeekTargets()
     {
         var source = NotesPage();

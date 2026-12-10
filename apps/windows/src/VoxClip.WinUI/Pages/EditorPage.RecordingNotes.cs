@@ -64,12 +64,17 @@ public sealed partial class EditorPage
         var pane = new Grid { Padding = new Thickness(12), RowSpacing = 10 };
         foreach (var height in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             pane.RowDefinitions.Add(new RowDefinition { Height = height });
-        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        header.Children.Add(NotesTag("✎ Notes mode"));
-        header.Children.Add(new TextBlock { Text = name, MaxWidth = 140, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
-        header.Children.Add(noteCount = new TextBlock { VerticalAlignment = VerticalAlignment.Center });
-        header.Children.Add(Ui.Button("‹ Back to your edit", CloseRecordingNotes));
-        header.Children.Add(Ui.Text("Esc", "HelperText"));
+        var header = new Grid { ColumnSpacing = 6 };
+        FrameworkElement[] headerItems = [NotesTag("✎ Notes mode"),
+            new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center },
+            noteCount = new TextBlock { VerticalAlignment = VerticalAlignment.Center },
+            Ui.Button("‹ Back to your edit", CloseRecordingNotes), Ui.Text("Esc", "HelperText")];
+        for (var index = 0; index < headerItems.Length; index++)
+        {
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = index == 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+            Grid.SetColumn(headerItems[index], index);
+            header.Children.Add(headerItems[index]);
+        }
         pane.Children.Add(header);
         var notice = new StackPanel { Padding = new Thickness(10), Background = NoteTint, CornerRadius = new CornerRadius(8) };
         notice.Children.Add(Ui.Text("You're in Notes mode"));
