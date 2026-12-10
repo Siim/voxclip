@@ -1,5 +1,11 @@
 # Camera color and LUTs
 
+## Camera Log
+
+Recognize explicit Apple Log (including `com.apple.rec2020.apple-log`) and D-Log M tags. A maker profile naming Apple Log can identify it when the primaries are Rec.2020 or unspecified. Don't infer a profile from Rec.2020, a generic Log tag, DJI as the maker, or Rec.709 tags. Apple Log 2 is a separate, unsupported profile.
+
+For Apple Log, invert the piecewise transfer function in Apple's *Apple Log Profile White Paper*: `sqrt(max(0,P)/47.28711236) − 0.05641088` below `P = 0.2085553187`, otherwise `2^((P − 0.69336945)/0.08550479) − 0.00964052`. Convert the resulting linear Rec.2020 RGB to linear Rec.709. Above a peak channel of 0.75, scale all three channels together to a new peak of `1 − 0.25/(1 + 4(peak − 0.75))`. Clamp negative channels to zero and encode for a gamma 2.4 display. The shoulder is VoxClip's, not Apple's. The Core vectors in `shared/fixtures/looks/camera-log-cases.json` cover detection, the curve knee, a color patch and a neutral highlight.
+
 ## Cube lookup tables
 
 Read plain-text `.cube` files with one `LUT_1D_SIZE` or `LUT_3D_SIZE` between 2 and 65, an optional quoted `TITLE`, and optional RGB `DOMAIN_MIN` and `DOMAIN_MAX` headers (default 0 and 1). Each channel's maximum must be greater than its minimum. Ignore blank lines and `#` comments outside a title. Require exactly the declared number of finite RGB rows; a refusal includes the first offending source line (or the next line at end of file).
