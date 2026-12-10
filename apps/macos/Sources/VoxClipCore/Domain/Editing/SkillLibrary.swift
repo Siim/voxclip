@@ -158,8 +158,14 @@ public struct SkillLibrary: Sendable {
     }
 
     public func boundSkill(_ action: String) -> BoundSkill? {
-        guard let entry = entries.first(where: { $0.runs == action }) else { return nil }
-        return boundSkill(named: entry.name)
+        let matches = entries.lazy.filter { $0.runs == action }
+        for entry in matches where entry.isOverride && entry.preference.enabled {
+            if let skill = entry.resolved { return BoundSkill(skill: skill, notice: nil) }
+        }
+        for entry in matches where entry.hasShipped {
+            if let fallback = boundSkill(named: entry.name) { return fallback }
+        }
+        return nil
     }
 
     public func boundSkill(named name: String) -> BoundSkill? {

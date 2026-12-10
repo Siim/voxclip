@@ -16,5 +16,10 @@
   "movedAction": "alternate-action",
   "unboundOverride": "---\nname: sample-recipe\ndescription: An invented override\ncategory: Clips\n---\nUse the alternate beat.\n",
   "invalidOverride": "---\nname: sample-recipe\ndescription: An invented override\ncategory: Clips\nextends: missing-base\n---\nUse the alternate beat.\n",
+  "duplicateBinding": {
+    "name": "aaa-recipe",
+    "valid": "---\nname: aaa-recipe\ndescription: An invented duplicate\ncategory: Clips\nruns: sample-action\n---\nUse the copper beat.\n",
+    "invalid": "---\nname: aaa-recipe\ndescription: An invented duplicate\ncategory: Clips\nruns: sample-action\nextends: missing-base\n---\nUse the copper beat.\n"
+  },
   "invalid": "---\nname: a-draft\ndescription: Invented\ncategory: Unknown\n---\nA beat.\n"
 }

@@ -135,6 +135,30 @@ import VoxClipTestSupport
         }
     }
 
+    @Test func unavailableDuplicateDoesNotHideTheShippedBinding() throws {
+        struct Vector: Decodable {
+            struct Duplicate: Decodable { let name: String; let valid: String; let invalid: String }
+            let shipped: String
+            let unboundOverride: String
+            let duplicateBinding: Duplicate
+            let fallback: String
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")
+        let duplicate = vector.duplicateBinding
+        let shipped = ["sample-recipe": vector.shipped]
+        let creator = ["sample-recipe": vector.unboundOverride, duplicate.name: duplicate.valid]
+        let shippedOff = ["sample-recipe": SkillLibrary.Preference(enabled: false)]
+        let enabled = SkillLibrary(shipped: shipped, creator: creator, preferences: shippedOff)
+        #expect(enabled.boundSkill("sample-action")?.skill.name == duplicate.name)
+        let off = SkillLibrary(shipped: shipped, creator: creator, preferences: shippedOff.merging([duplicate.name: .init(enabled: false)]) { first, _ in first })
+        let invalid = SkillLibrary(shipped: shipped, creator: ["sample-recipe": vector.unboundOverride, duplicate.name: duplicate.invalid], preferences: shippedOff)
+        for library in [off, invalid] {
+            let fallback = library.boundSkill("sample-action")
+            #expect(fallback?.skill.name == "sample-recipe")
+            #expect(fallback?.notice == vector.fallback)
+        }
+    }
+
     @Test func showsWhenTheArchivedTextWasSaved() throws {
         struct Vector: Decodable { let own: String; let savedAtUnixSeconds: TimeInterval }
         let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")

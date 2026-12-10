@@ -90,6 +90,30 @@ public sealed class SkillLibraryTests
     }
 
     [Fact]
+    public void UnavailableDuplicateDoesNotHideTheShippedBinding()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;
+        var duplicate = vector["duplicateBinding"]!;
+        var duplicateName = duplicate["name"]!.GetValue<string>();
+        var shipped = new Dictionary<string, string> { ["sample-recipe"] = vector["shipped"]!.GetValue<string>() };
+        var creator = new Dictionary<string, string>
+        {
+            ["sample-recipe"] = vector["unboundOverride"]!.GetValue<string>(),
+            [duplicateName] = duplicate["valid"]!.GetValue<string>()
+        };
+        var shippedOff = new Dictionary<string, SkillLibrary.Preference> { ["sample-recipe"] = new(Enabled: false) };
+        Assert.Equal(duplicateName, new SkillLibrary(shipped, creator, shippedOff).BoundSkill("sample-action")?.Skill.Name);
+        var off = new SkillLibrary(shipped, creator, new Dictionary<string, SkillLibrary.Preference>(shippedOff) { [duplicateName] = new(Enabled: false) });
+        var invalid = new SkillLibrary(shipped, new Dictionary<string, string>(creator) { [duplicateName] = duplicate["invalid"]!.GetValue<string>() }, shippedOff);
+        foreach (var library in new[] { off, invalid })
+        {
+            var fallback = library.BoundSkill("sample-action");
+            Assert.Equal("sample-recipe", fallback?.Skill.Name);
+            Assert.Equal(vector["fallback"]!.GetValue<string>(), fallback?.Notice);
+        }
+    }
+
+    [Fact]
     public void ShowsWhenTheArchivedTextWasSaved()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;

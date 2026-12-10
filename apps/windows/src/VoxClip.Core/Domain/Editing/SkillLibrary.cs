@@ -122,8 +122,15 @@ public sealed partial class SkillLibrary
 
     public ResolvedSkill? EnabledSkill(string name) => Entries.FirstOrDefault(entry => entry.Name == name && entry.Preference.Enabled)?.Resolved;
 
-    public BoundRecipe? BoundSkill(string action) => Entries.FirstOrDefault(entry => entry.Runs == action) is { } entry
-        ? BoundSkillNamed(entry.Name) : null;
+    public BoundRecipe? BoundSkill(string action)
+    {
+        var matches = Entries.Where(entry => entry.Runs == action);
+        foreach (var entry in matches)
+            if (entry.IsOverride && entry.Preference.Enabled && entry.Resolved is { } skill) return new(skill, null);
+        foreach (var entry in matches)
+            if (entry.HasShipped && BoundSkillNamed(entry.Name) is { } fallback) return fallback;
+        return null;
+    }
 
     public BoundRecipe? BoundSkillNamed(string name)
     {
