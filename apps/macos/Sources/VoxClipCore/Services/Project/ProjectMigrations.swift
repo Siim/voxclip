@@ -33,7 +33,8 @@ enum ProjectMigrations {
     /// The project at `writtenVersion`, upgraded to the v4 shape when it rises past 3.
     static func framed(_ project: Project, minimumVersion: Int = 1) throws -> Project {
         let written = writtenVersion(project)
-        let version = (1..<minimumVersion).contains(written) ? minimumVersion : written
+        let needsVoiceLabReview = written == 2 && !project.voiceLab.segments.isEmpty
+        let version = (1..<minimumVersion).contains(written) && !needsVoiceLabReview ? minimumVersion : written
         guard version != project.schemaVersion else { return project }
         var result = project.schemaVersion < 4 ? try ContextDemoProject.upgradeToV4(project) : project
         result.schemaVersion = version

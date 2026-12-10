@@ -6,6 +6,8 @@ Store creator notes in the `.voxclip` file under `notes`. Each note has a stable
 
 Project saves write schema v9 while at least one note exists and v8 otherwise, even when the editor opened an older file and has not reopened it since adding or deleting notes. A v8 reader refuses a v9 file before validating its contents.
 
+A v2 project with Voice Lab segments pending review stays at v2 on saves that don't otherwise require a newer schema. Adding notes does not bypass the existing Voice Lab migration guard.
+
 A confirmed relink moves the recording's notes to the new recording key. Removing a recording removes its notes.
 
 ## Alternatives

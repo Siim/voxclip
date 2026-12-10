@@ -138,7 +138,8 @@ public static class ProjectSerialization
     private static Project Framed(Project project, int minimumVersion)
     {
         var version = WrittenVersion(project);
-        if (version >= 1 && version < minimumVersion) version = minimumVersion;
+        var needsVoiceLabReview = version == 2 && project.VoiceLab.Segments.Count > 0;
+        if (version >= 1 && version < minimumVersion && !needsVoiceLabReview) version = minimumVersion;
         if (version == project.SchemaVersion) return project;
         return (project.SchemaVersion < 4 ? ContextDemoProject.UpgradeToV4(project) : project) with { SchemaVersion = version };
     }
