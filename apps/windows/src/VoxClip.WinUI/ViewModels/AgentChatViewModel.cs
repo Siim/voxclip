@@ -462,7 +462,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    internal Task SendAsync(string text, CancellationToken ct = default) => SendAsync(new AgentRequest(text, []), ct: ct);
+    internal Task SendAsync(string text, CancellationToken ct = default) => SendAsync(new AgentRequest(text, [], CurrentAim), ct: ct);
 
     internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
     {

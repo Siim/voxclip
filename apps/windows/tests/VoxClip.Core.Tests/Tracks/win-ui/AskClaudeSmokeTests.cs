@@ -54,8 +54,8 @@ public sealed class AskClaudeSmokeTests
             var opened = editor.OpenAskClaudeOnSelection();
             Record($"select words {first}–{last}, click [✦ Ask Claude]",
                 ("A1", opened && FocusCalls == 1, $"chat focused ({FocusCalls})"),
-                ("A2", chat.Attachments.Count == 1 && chat.Attachments[0].Kind == AgentContextKind.Words && chat.Attachments[0].StartWordId == editor.Words[first].Id,
-                    $"attachments: {string.Join(", ", chat.Attachments.Select(item => item.Kind))}"),
+                ("A2", chat.CurrentAim.Kind == AgentAimKind.Words && chat.CurrentAim.WordIds?.FirstOrDefault() == editor.Words[first].Id,
+                    $"aim: {chat.CurrentAim.Kind}"),
                 ("A3", fake.Requests.Count == 0, "nothing is sent before Send"));
 
             // 2. Send the instruction in Chat.
@@ -126,8 +126,7 @@ public sealed class AskClaudeSmokeTests
         var smoke = new Smoke(editor, chat, fake);
         editor.OpenAskClaudeInChat = selection =>
         {
-            if (chat.ContextFor(selection) is not { } context) return false;
-            chat.AttachSelection([context], adding: false);
+            if (!chat.PointAt(selection)) return false;
             smoke.FocusCalls++;
             return true;
         };

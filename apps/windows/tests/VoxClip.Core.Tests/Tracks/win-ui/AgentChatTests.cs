@@ -572,10 +572,9 @@ public sealed class AgentChatTests
         var (editor, _) = AskClaudeAppTests.Open();
         var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false);
         var focusCalls = 0;
-        var adding = false;
         editor.OpenAskClaudeInChat = selection =>
         {
-            chat.AttachSelection([Assert.IsType<AgentContext>(chat.ContextFor(selection))], adding);
+            Assert.True(chat.PointAt(selection));
             focusCalls++;
             return true;
         };
@@ -584,17 +583,16 @@ public sealed class AgentChatTests
         editor.Select(10);
         editor.Select(13, extend: true);
         Assert.True(editor.OpenAskClaudeOnSelection());
-        Assert.Equal(editor.Words[10].Id, chat.Attachments[1].StartWordId);
-        Assert.Equal(editor.Words[13].Id, chat.Attachments[1].EndWordId);
+        Assert.Equal(editor.Words[10].Id, chat.CurrentAim.WordIds!.First());
+        Assert.Equal(editor.Words[13].Id, chat.CurrentAim.WordIds!.Last());
 
         editor.SetAskClaudeTimeRange((3.125, 3.875));
         Assert.True(editor.OpenAskClaudeOnTimeRange());
-        Assert.Equal(AgentContextKind.TimeRange, chat.Attachments[1].Kind);
-        Assert.Equal(3.125, chat.Attachments[1].StartSeconds);
-        Assert.Equal(3.875, chat.Attachments[1].EndSeconds);
-        adding = true;
+        Assert.Equal(AgentAimKind.Range, chat.CurrentAim.Kind);
+        Assert.Equal("Ask about this range…", chat.Placeholder);
         Assert.True(editor.OpenAskClaudeOnClip("c1"));
-        Assert.Equal([AgentContextKind.Panel, AgentContextKind.TimeRange, AgentContextKind.Clip], chat.Attachments.Select(item => item.Kind));
+        Assert.Equal(AgentAim.Clip("c1"), chat.CurrentAim);
+        Assert.Equal(manual, Assert.Single(chat.Attachments));
         Assert.Equal(3, focusCalls);
         Assert.Empty(chat.Turns);
     }
@@ -1965,7 +1963,7 @@ public sealed class AgentChatTests
         var focusCalls = 0;
         editor.OpenAskClaudeInChat = selection =>
         {
-            chat.AttachSelection([Assert.IsType<AgentContext>(chat.ContextFor(selection))], false);
+            Assert.True(chat.PointAt(selection));
             focusCalls++;
             return true;
         };
@@ -1973,12 +1971,15 @@ public sealed class AgentChatTests
         editor.Select(10);
         editor.Select(12, extend: true);
         Assert.True(editor.OpenAskClaudeOnSelection());
-        Assert.Equal(editor.Words[10].Id, chat.Attachments[^1].StartWordId);
-        editor.SetAskClaudeTimeRange((2.0, 2.5));
+        Assert.Equal(editor.Words[10].Id, chat.CurrentAim.WordIds!.First());
+        var activeClip = editor.Project.Edits.Clips[0];
+        var firstClipWord = editor.Words.First(word => word.Id == activeClip.StartWordId);
+        var lastClipWord = editor.Words.First(word => word.Id == activeClip.EndWordId);
+        editor.SetAskClaudeTimeRange((firstClipWord.Start, lastClipWord.End));
         Assert.True(editor.OpenAskClaudeOnTimeRange());
-        Assert.Equal(AgentContextKind.TimeRange, chat.Attachments[^1].Kind);
+        Assert.Equal(AgentAimKind.Range, chat.CurrentAim.Kind);
         Assert.True(editor.OpenAskClaudeOnClip(editor.Project.Edits.Clips[0].Id));
-        Assert.Equal(AgentContextKind.Clip, chat.Attachments[^1].Kind);
+        Assert.Equal(AgentAimKind.Clip, chat.CurrentAim.Kind);
         Assert.Equal(3, focusCalls);
     }
 

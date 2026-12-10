@@ -1,6 +1,8 @@
 using System.Globalization;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
 using VoxClip.App.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
@@ -17,6 +19,7 @@ public sealed partial class EditorPage
 {
     private AgentChatViewModel? agentChat;
     private AgentChatView? chatView;
+    private bool chatWasPlaying;
     private string? agentChatProvider;
     private IReadOnlyList<ProviderEntry> chatProviders = [];
     private ConnectorId? chatProviderOverride;
@@ -51,8 +54,12 @@ public sealed partial class EditorPage
         chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
         ChatHost.Content = chatView;
+        UpdateViewerChat(preview?.Position.IsPlaying);
+        Timeline.ChatTimeRequested += (_, seconds) => { if (RevealChat()) chatView?.InsertTime(seconds); };
+        ViewModel.AskClaudeChanged += (_, _) => AimAtTimelineSelection();
         chat.Changed += (_, _) =>
         {
+            Timeline.SetChatAim(chat.CurrentAim);
             Timeline.SetWorkingClips(chat.ActiveWorkerClipIds);
             RefreshProposalBar();
         };
@@ -294,9 +301,37 @@ public sealed partial class EditorPage
 
     private bool AskInChat(AskClaudeSelection selection)
     {
-        if (agentChat is not { } chat || chat.ContextFor(selection) is not { } context) return false;
-        chat.AttachSelection([context], InputState.Down(VirtualKey.Shift));
+        if (agentChat is not { } chat || !chat.PointAt(selection)) return false;
         return RevealChat();
+    }
+
+    private void PreviewAskClaudeClicked(object sender, RoutedEventArgs args)
+    {
+        if (!ViewModel.CanAskClaude || preview?.Position is not { IsPlaying: false } position || agentChat is not { } chat || !RevealChat()) return;
+        chat.SetAim(new(AgentAimKind.Moment, ClipId: ViewModel.Project.Edits.ActiveClipId,
+            Seconds: Math.Max(0, position.EditedTime)));
+    }
+
+    private void UpdateViewerChat(bool? playing)
+    {
+        var reason = !ViewModel.CanAskClaude ? "Transcribe to ask Claude" : playing switch
+        {
+            true => "Pause to ask Claude about this moment",
+            null => "Open a recording to ask Claude about a moment",
+            _ => null,
+        };
+        PreviewAskClaude.IsEnabled = reason is null;
+        ToolTipService.SetToolTip(PreviewAskClaude, reason ?? "Ask Claude about this moment");
+        AutomationProperties.SetHelpText(PreviewAskClaude, reason ?? "");
+    }
+
+    private void AimAtTimelineSelection()
+    {
+        if (agentChat is not { } chat) return;
+        var source = ViewModel.ExactRangeSource;
+        var range = source is { } exact ? (exact.Start, exact.End) : ViewModel.AskClaudeTimeRange;
+        if (range is not { } bounds) return;
+        if (chat.RangeAim(ViewModel.Project.Edits.ActiveClipId, bounds.Start, bounds.End) is { } aim) chat.SetAim(aim);
     }
 
     private void FocusChatFromShortcut()
@@ -305,8 +340,8 @@ public sealed partial class EditorPage
         var clip = ViewModel.Project.Edits.ActiveClipId;
         if (Timeline.ChatSelection.Count > 0)
             chat.AttachSelection(Timeline.ChatSelection.Select(item => chat.ContextFor(item, clip)).OfType<AgentContext>(), adding: true);
-        else if ((ViewModel.AskClaudeTimeRange is { } range ? new AskClaudeSelection(new AskClaudeSelection.Scope.Time(range.Start, range.End), clip) : ViewModel.AskClaudeWordSelection) is { } selection && chat.ContextFor(selection) is { } context)
-            chat.AttachSelection([context], adding: true);
+        else if ((ViewModel.AskClaudeTimeRange is { } range ? new AskClaudeSelection(new AskClaudeSelection.Scope.Time(range.Start, range.End), clip) : ViewModel.AskClaudeWordSelection) is { } selection)
+            chat.PointAt(selection);
     }
 
     private void ChatExportStatesChanged(object? sender, EventArgs args) => agentChat?.Refresh();

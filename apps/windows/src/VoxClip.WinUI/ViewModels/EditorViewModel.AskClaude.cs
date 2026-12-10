@@ -56,10 +56,11 @@ public sealed partial class EditorViewModel
     public bool OpenAskClaudeOnTimeRange() =>
         AskClaudeTimeRange is { } range && OpenAskClaude(new(new AskClaudeSelection.Scope.Time(range.Start, range.End), state?.ActiveClipId));
 
-    /// <summary>A drag across empty timeline time marks a range (at least 0.1 s); null clears it.</summary>
+    /// <summary>A drag across empty timeline time marks a range of at least one frame; null clears it.</summary>
     public void SetAskClaudeTimeRange((double Start, double End)? range)
     {
-        AskClaudeTimeRange = range is { } value && value.End - value.Start >= 0.1 ? (Math.Max(0, value.Start), value.End) : null;
+        AskClaudeTimeRange = range is { } value && double.IsFinite(value.Start) && double.IsFinite(value.End) &&
+            value.End - Math.Max(0, value.Start) + 1e-9 >= 1 / TimelineFrameRate ? (Math.Max(0, value.Start), value.End) : null;
         AskClaudeNotify();
     }
 

@@ -261,6 +261,8 @@ public sealed partial class AgentChatView : UserControl
         {
             var user = Ui.Stack(3);
             user.Children.Add(Line(turn.Request.Text));
+            if (turn.Request.Aim is { } aim && model.AimLabel(aim) is { } aimLabel)
+                user.Children.Add(Line($"about {aimLabel}", small: true));
             foreach (var item in turn.Request.Context) user.Children.Add(Line(model.AttachmentLabel(item), small: true));
             body.Children.Add(new Border { Child = user, Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush"),
                 CornerRadius = new(8), Padding = new(10, 6, 10, 6), Margin = new(24, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Right });

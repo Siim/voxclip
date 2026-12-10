@@ -56,6 +56,17 @@ public sealed class AskClaudeAppTests
     private static void Select(EditorViewModel editor, int first, int last) { editor.Select(first); editor.Select(last, extend: true); }
 
     [Fact]
+    public void AskAboutSelectedWordsChangesTheComposerPlaceholder()
+    {
+        var (editor, _) = Open();
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.OpenAskClaudeInChat = chat.PointAt;
+        Select(editor, 2, 5);
+        Assert.True(editor.OpenAskClaudeOnSelection());
+        Assert.Equal("Say this more simply…", chat.Placeholder);
+    }
+
+    [Fact]
     public void ATimelineRangeAndAClipRowOpenChatWithContext()
     {
         var (editor, _) = Open();
@@ -68,7 +79,7 @@ public sealed class AskClaudeAppTests
         var time = Assert.IsType<AskClaudeSelection.Scope.Time>(routed[^1].Kind);
         Assert.Equal((words[1].Start, words[6].End), (time.Start, time.End));
         // A short drag marks no range; a click anywhere clears it.
-        editor.SetAskClaudeTimeRange((1, 1.05));
+        editor.SetAskClaudeTimeRange((1, 1.01));
         Assert.Null(editor.AskClaudeTimeRangeTitle);
         editor.SetAskClaudeTimeRange(null);
         Assert.Null(editor.AskClaudeTimeRange);
