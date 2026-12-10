@@ -19,10 +19,13 @@ public sealed partial class EditorViewModel
     public bool ShowsClipStyleCard => ClipStyleCard.Shows(project, clipStyleReopened, !IsReadOnly && !isLeaving);
 
     /// <summary>Stores <paramref name="style"/> as one undo step and, when <paramref name="collapse"/>, folds the card.</summary>
-    public void ChooseClipStyle(ClipStyle style, IReadOnlySet<string> libraryStyles, bool collapse)
+    public void ChooseClipStyle(ClipStyle style, IReadOnlySet<string> libraryStyles, bool collapse, StyleKit? defaultKit = null)
     {
         if (isLeaving || IsReadOnly || Busy) return;
-        RecordClipStyle(ClipStyleCard.Choose(project, style, libraryStyles));
+        if (collapse && project.ClipStyle is null && defaultKit is not null && style.SameAs(defaultKit.ClipStyle))
+            ReplaceProject(defaultKit.Applying(project, libraryStyles), "Choose clip style");
+        else
+            RecordClipStyle(ClipStyleCard.Choose(project, style, libraryStyles));
         if (collapse) ClipStyleReopened = false;
     }
 

@@ -120,7 +120,7 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
         let caption = style.fixedCaptionStyle.flatMap { $0 == "off" || captionStyles.contains($0) ? $0 : nil }
         if let target = clipID ?? project.edits.activeClipId, project.edits.clips.contains(where: { $0.id == target }) {
             style.captions = project.clipStyle?.captions ?? .auto
-            if let caption {
+            if let caption, style.captionPicks[target]?.styleId != caption || style.captionPicks[target]?.by != .user {
                 style = style.choosingCaptionStyle(caption, forClip: target, current: project.captionSettings(forClip: target))
             }
             next.clipStyle = style

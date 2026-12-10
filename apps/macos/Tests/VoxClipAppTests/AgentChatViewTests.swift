@@ -1438,6 +1438,28 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.agentChat.capLeft == Decimal(string: "1.99"))
     }
 
+    @Test func acceptingDefaultKitRecordsItsSnapshotInOneUndo() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let style = try #require(editor.cardClipStyle)
+        var kit = StyleKit(id: "weekend", name: "Weekend", clipStyle: style)
+        try library.save(kit)
+        try library.setDefault(id: kit.id)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        editor.collapseClipStyleCard()
+        undo.endUndoGrouping()
+        #expect(editor.project.styleKit == kit)
+        kit.name = "Weekend notes"
+        let latest = try library.update(kit)
+        #expect(editor.latestStyleKit == latest)
+        undo.undo()
+        #expect(editor.project.styleKit == nil && editor.project.clipStyle == nil)
+    }
+
     @Test func styleKitPickerAndUpdateUseTheSavedVersion() throws {
         let editor = try open(syntheticWords: true)
         defer { editor.close() }

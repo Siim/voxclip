@@ -91,7 +91,8 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
         if ((targetClipId ?? project.Edits.ActiveClipId) is not { } clipId || !project.Edits.Clips.Any(clip => clip.Id == clipId))
             return ClipStyleCard.Choose(next, style, captionStyles);
         next = next with { ClipStyle = style with { Captions = project.ClipStyle?.Captions ?? "auto" } };
-        if (style.FixedCaptionStyle is { } caption && (caption == "off" || captionStyles.Contains(caption)))
+        if (style.FixedCaptionStyle is { } caption && (caption == "off" || captionStyles.Contains(caption)) &&
+            (!style.CaptionPicks.TryGetValue(clipId, out var existing) || !existing.ByUser || existing.StyleId != caption))
         {
             var current = project.CaptionsFor(clipId);
             next = ClipCaptionStyles.Restoring(next, clipId, new(caption, "")

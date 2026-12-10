@@ -102,7 +102,15 @@ extension EditorModel {
 
     /// Done: keeps what the card shows, storing it if the user had not chosen yet.
     func collapseClipStyleCard() {
-        if project.clipStyle == nil, let style = cardClipStyle { commitClipStyle(style, name: "Choose clip style", collapse: true) }
+        if capabilities.edit, project.clipStyle == nil {
+            if let kit = defaultStyleKit {
+                do {
+                    replace(try kit.applying(to: project, captionStyles: Set(app.styles.map(\.id))), name: "Choose clip style")
+                } catch { clipStyleState.kitNotice = error.localizedDescription; return }
+            } else if let style = cardClipStyle {
+                commitClipStyle(style, name: "Choose clip style", collapse: true)
+            }
+        }
         clipStyleState.reopened = false
     }
 

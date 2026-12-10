@@ -34,7 +34,7 @@ public enum HarnessTools {
                             decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
                             music: HarnessMusicLibrary? = nil,
                             check: (@Sendable (Project, String, [String]) throws -> JSONValue)? = nil,
-                            postableCap: Decimal? = nil, chat: Bool = true) async throws -> HarnessResult {
+                            postableCap: Decimal? = nil, chat: Bool = true, styleKit: StyleKit? = nil) async throws -> HarnessResult {
         let input = chat && tool == .proposeTimeline ? try HarnessChatTools.timeline(arguments) : (arguments, nil, [])
         let (arguments, revises, labels) = input
         let fields = try HarnessTimeline.requireObject(arguments, keys: tool.keys)
@@ -129,7 +129,8 @@ public enum HarnessTools {
                 let review: (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation])
                 let recording = timelines[index].recordingKey
                 let transcript = recording.flatMap { HarnessRecording.cachedTranscript($0, cache: cache ?? DataLocations().cache) }
-                do { review = try proposal.review(project, shared: shared, at: index, recordingTranscript: transcript, preview: true, preparedMusic: imported) }
+                do { review = try proposal.review(project, shared: shared, at: index, recordingTranscript: transcript, preview: true,
+                                                  preparedMusic: imported, styleKit: chat ? styleKit : nil) }
                 catch let refusal as TimelineEditRefusal {
                     refusals.append(.object(["timelineIndex": .number(Double(index)), "reason": .string(refusal.copy)]))
                     continue

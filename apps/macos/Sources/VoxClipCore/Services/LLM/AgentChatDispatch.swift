@@ -37,7 +37,7 @@ extension AgentChatSession {
             }
             let result = try await HarnessTools.call(tool, arguments: call.args, project: snapshot, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
-                                                     music: music, check: check, postableCap: context.capLeft)
+                                                     music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit)
             guard !stopping, !Task.isCancelled else { return nil }
             let live = project
             guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
@@ -118,13 +118,10 @@ extension AgentChatSession {
         for (index, timeline) in proposal.timelines.enumerated() where !refused.contains(index) {
             let pinned = try proposal.pin(to: edited)
             let transcript = timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: DataLocations().cache) }
-            let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript, preparedMusic: result.preparedMusic)
+            let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript,
+                                           preparedMusic: result.preparedMusic, styleKit: turn.request.styleKit)
             let target = try pinned.clipID(at: index)
-            let reviewed: Project
-            if let kit = turn.request.styleKit, review.project != edited {
-                let captionStyles = try CaptionStyleLibrary(shared: shared).styles
-                reviewed = try kit.applying(to: review.project, captionStyles: Set(captionStyles.map(\.id)), clipID: target)
-            } else { reviewed = review.project }
+            let reviewed = review.project
             if revision == nil, let change = try AgentTurns.change(from: edited, to: reviewed,
                 id: "\(turn.id)-c\(turn.changes.count + 1)", label: labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason,
                 undoName: "Agent edit") { turn.changes.append(change) }

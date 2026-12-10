@@ -24,6 +24,19 @@ public sealed class ClipStyleViewModelTests
     }
 
     [Fact]
+    public void AcceptingDefaultKitRecordsItsSnapshotInOneUndo()
+    {
+        var (model, catalog, styles) = Open();
+        var kit = StyleKit.Create("workshop", "Workshop", catalog.Find("auto").Style);
+        model.ChooseClipStyle(kit.ClipStyle, styles, collapse: true, defaultKit: kit);
+        Assert.Equal(kit, model.Project.StyleKit);
+        Assert.True((kit with { Version = 2 }).IsNewerThan(model.Project.StyleKit));
+        model.Undo();
+        Assert.Null(model.Project.StyleKit);
+        Assert.Null(model.Project.ClipStyle);
+    }
+
+    [Fact]
     public void UpdatingKitIsOnlyAvailableForANewerVersionAndUndoesTogether()
     {
         var (model, catalog, styles) = Open();

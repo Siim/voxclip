@@ -136,6 +136,28 @@ import VoxClipTestSupport
         }
     }
 
+    @Test func unchangedTimelineRecordsKitInOneUndoableChange() async throws {
+        struct Replay: Decodable {
+            let request: AgentTurn.Request
+            let unchangedTool: JSONValue
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let kit = try #require(replay.request.styleKit)
+        let connector = ScriptedConnector(replies: [reply("Kept the cut.", calls: [replay.unchangedTool])])
+        let session = try syntheticSession(connector)
+        var before = try kit.applying(to: session.project, captionStyles: [])
+        before.styleKit = nil
+        session.updateProject(before)
+        await session.send(replay.request)
+        #expect(session.project.styleKit == kit)
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.first?.ok == true)
+        #expect(turn.changes.count == 1)
+        #expect(session.project.clipStyle == before.clipStyle && session.project.edits == before.edits)
+        let plan = try AgentTurns.planUndo(session.project, turnId: turn.id)
+        #expect(try AgentTurns.undo(session.project, plan: plan).styleKit == nil)
+    }
+
     @Test func styleKitLibraryKeepsProjectSnapshotsStable() throws {
         struct Replay: Decodable {
             let request: AgentTurn.Request

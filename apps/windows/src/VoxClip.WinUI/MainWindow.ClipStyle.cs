@@ -14,6 +14,7 @@ public sealed partial class MainWindow
     private ClipStyleCatalog? clipStyles;
     private IReadOnlyList<CaptionStyle> clipStyleLibrary = [];
     private ClipStyleCardPanel? clipStyleCard;
+    private StyleKit? clipStyleCardDefaultKit;
     private ClaudeModeCard? claudeModeCard;
     private RewriteToneCatalog? rewriteTones;
 
@@ -76,11 +77,16 @@ public sealed partial class MainWindow
             ClipStyleHost.Content = clipStyleCard;
         }
         StyleKit? latest = null;
+        clipStyleCardDefaultKit = null;
         var saved = SavedClipStyle();
         try
         {
             var kits = OpenStyleKitLibrary();
-            if (kits.DefaultId is { } defaultId) saved = kits.Kit(defaultId)?.ClipStyle ?? saved;
+            if (kits.DefaultId is { } defaultId)
+            {
+                clipStyleCardDefaultKit = kits.Kit(defaultId);
+                saved = clipStyleCardDefaultKit?.ClipStyle ?? saved;
+            }
             if (model.Project.StyleKit is { } snapshot && kits.Kit(snapshot.Id) is { } libraryVersion && libraryVersion.IsNewerThan(snapshot)) latest = libraryVersion;
         }
         catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException) { }
@@ -94,7 +100,7 @@ public sealed partial class MainWindow
     private async void ClipStyleChosen(ClipStyle style, bool collapse)
     {
         if (editor?.ViewModel is not { } model) return;
-        model.ChooseClipStyle(style, clipStyleLibrary.Select(caption => caption.Id).ToHashSet(StringComparer.Ordinal), collapse);
+        model.ChooseClipStyle(style, clipStyleLibrary.Select(caption => caption.Id).ToHashSet(StringComparer.Ordinal), collapse, clipStyleCardDefaultKit);
         // Settings keeps the style without its picks (settings schema clipStyle.default).
         var saved = style.SettingsDefault;
         try

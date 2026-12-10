@@ -260,10 +260,12 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
     }
 
     public func review(_ project: Project, shared: SharedResources, at index: Int = 0, recordingTranscript: Transcript? = nil,
-                       preview: Bool = false, preparedMusic: [ProjectMusic] = []) throws
+                       preview: Bool = false, preparedMusic: [ProjectMusic] = [], styleKit: StyleKit? = nil) throws
         -> (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation]) {
         try validateRevision(of: project)
-        guard let key = timelines[index].recordingKey else { return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic) }
+        guard let key = timelines[index].recordingKey else {
+            return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit)
+        }
         let source = try HarnessRecording.source(key, in: project)
         if let expected = timelines[index].recordingRevision,
            try recordingTranscript.map(HarnessTimeline.transcriptRevision) != expected {
@@ -271,16 +273,17 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         }
         if let recordingTranscript {
             let candidate = try HarnessRecording.add(key, transcript: recordingTranscript, to: project)
-            return try mapping(candidate, shared: shared, at: index, preparedMusic: preparedMusic)
+            return try mapping(candidate, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit)
         }
         guard preview else { throw HarnessRecording.refusal(source) }
         if timelines[index].proposal.parts?.contains(where: { $0.endWord >= ProjectClock.build(project).words.count }) == true {
             throw HarnessRecording.refusal(source)
         }
-        return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic)
+        return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit)
     }
 
-    package func mapping(_ project: Project, shared: SharedResources, at index: Int, preparedMusic: [ProjectMusic] = []) throws
+    package func mapping(_ project: Project, shared: SharedResources, at index: Int, preparedMusic: [ProjectMusic] = [],
+                         styleKit: StyleKit? = nil) throws
         -> (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation]) {
         let proposal = timelines[index].proposal
         let clipID = try clipID(at: index)
@@ -308,6 +311,10 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         }
         var candidate = result.project
         for edit in timelines[index].edits { candidate = try edit.applying(to: candidate, scope: clipID).project }
+        if let styleKit {
+            let styles = try CaptionStyleLibrary(shared: shared).styles
+            candidate = try styleKit.applying(to: candidate, captionStyles: Set(styles.map(\.id)), clipID: clipID)
+        }
         _ = try JSONProjectStore.encode(candidate)
         return (candidate, operations, result.pending)
     }

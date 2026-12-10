@@ -38,6 +38,26 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task UnchangedTimelineRecordsKitInOneUndoableChange()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var kit = request.StyleKit!;
+        var connector = new ScriptedConnector([Reply("Kept the cut.", true, replay["unchangedTool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        var before = kit.Applying(session.Project, new HashSet<string>()) with { StyleKit = null };
+        session.UpdateProject(before);
+        await session.SendAsync(request, Cancellation);
+        Assert.Equal(kit, session.Project.StyleKit);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.True(Assert.Single(turn.Steps).Ok);
+        Assert.Single(turn.Changes);
+        Assert.True(before.ClipStyle!.SameAs(session.Project.ClipStyle));
+        Assert.Equal(before.Edits, session.Project.Edits);
+        Assert.Null(AgentTurns.Undo(session.Project, AgentTurns.PlanUndo(session.Project, turn.Id)).StyleKit);
+    }
+
+    [Fact]
     public void StyleKitLibraryKeepsProjectSnapshotsStable()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;

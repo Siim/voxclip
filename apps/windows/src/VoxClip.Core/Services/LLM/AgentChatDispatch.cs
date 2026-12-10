@@ -77,7 +77,7 @@ public sealed partial class AgentChatSession
                 var restored = removed.Where(clip => targets.Contains(clip.Id)).ToArray();
                 if (restored.Length > 0) basis = basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, .. restored] } };
             }
-            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct);
+            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct, styleKit: turn.Request.StyleKit);
             if (stopping || ct.IsCancellationRequested) return null;
             var live = Project;
             if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, live))
@@ -156,11 +156,9 @@ public sealed partial class AgentChatSession
             if (refused.Contains(index)) continue;
             var single = proposal.PinTimeline(index, edited);
             var transcript = proposal.RecordingKeyAt(index) is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
-            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic);
+            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic, styleKit: turn.Request.StyleKit);
             var target = proposal.ClipIdAt(index);
-            var reviewed = turn.Request.StyleKit is { } kit && review.Project != edited
-                ? kit.Applying(review.Project, CaptionStyleLibrary.Load(sharedRoot).Styles.Select(style => style.Id).ToHashSet(), target)
-                : review.Project;
+            var reviewed = review.Project;
             var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
             if (revision is null && AgentTurns.Change(edited, reviewed, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit") is { } change)
                 turn = turn with { Changes = [.. turn.Changes, change] };
