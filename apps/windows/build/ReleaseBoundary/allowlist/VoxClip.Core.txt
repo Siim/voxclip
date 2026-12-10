@@ -1,8 +1,8 @@
-#   dotnet run --project apps/windows/build/ReleaseBoundary -c Release -- update <Release assembly> <this file>
 # Release allowlist for VoxClip.Core. Every hand-written type, member, tagged member, friend
-# Toolchain output (WinUI XAML compiler, CsWinRT, source generators, Windows App SDK sources) is
 # assembly and switch-like literal in the shipping Release assembly must appear here; nothing else may.
+# Toolchain output (WinUI XAML compiler, CsWinRT, source generators, Windows App SDK sources) is
 # classified from the PDB and recorded only as evidence. Regenerate after a reviewed product change:
+#   dotnet run --project apps/windows/build/ReleaseBoundary -c Release -- update <Release assembly> <this file>
 # then review the diff. Fakes, harnesses, probes, seams and DEBUG-only helpers belong under #if DEBUG.
 attribute VoxClip.Core.Domain.Autopilot.AskClaudeValidator :: method private LanguageTag() @ System.Text.RegularExpressions.GeneratedRegexAttribute("\\A[a-z]{2,3}(-[a-z0-9]{2,8})*\\z",512)
 attribute VoxClip.Core.Domain.Autopilot.ClipAutopilotMapping :: method private ClipIdPattern() @ System.Text.RegularExpressions.GeneratedRegexAttribute("\\A(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,63})\\z",512)
@@ -951,7 +951,10 @@ literal "ANTHROPIC_API_KEY"
 literal "ANTHROPIC_AUTH_TOKEN"
 literal "API_KEY_INVALID"
 literal "BASE_EN"
+literal "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 literal "CLAUDE_CODE_OAUTH_TOKEN"
+literal "CLAUDE_CODE_PLUGIN_DIRS"
+literal "CLAUDE_CODE_USE_COWORK_PLUGINS"
 literal "CLAUDE_CONFIG_DIR"
 literal "CODEX_ACCESS_TOKEN"
 literal "CODEX_API_KEY"
@@ -19713,7 +19716,6 @@ member VoxClip.Core.Services.LLM.AgentChatPrompt :: field private pendingHeading
 member VoxClip.Core.Services.LLM.AgentChatPrompt :: field private tools
 member VoxClip.Core.Services.LLM.AgentChatPrompt :: method internal .ctor(string)
 member VoxClip.Core.Services.LLM.AgentChatPrompt :: method internal HarnessInstruction(VoxClip.Core.Domain.Editing.AgentTurn,System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonArray)
-member VoxClip.Core.Services.LLM.AgentChatPrompt :: method internal Instruction(System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonArray,string)
 member VoxClip.Core.Services.LLM.AgentChatPrompt :: method internal Instruction(System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Editing.AgentRequest,System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonArray,string)
 member VoxClip.Core.Services.LLM.AgentChatPrompt :: method internal Invalid(string)
 member VoxClip.Core.Services.LLM.AgentChatPrompt :: method internal String(System.Text.Json.Nodes.JsonNode)
@@ -22425,6 +22427,7 @@ member VoxClip.Core.Services.Project.HarnessTool :: field public ReadTakes
 member VoxClip.Core.Services.Project.HarnessTool :: field public ReadTranscript
 member VoxClip.Core.Services.Project.HarnessTool :: field public value__
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method internal AgentDefinitions(string)
+member VoxClip.Core.Services.Project.HarnessToolDefinition :: method internal McpDefinitions(string)
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method internal get_AgentTools()
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private .cctor()
 member VoxClip.Core.Services.Project.HarnessToolDefinition :: method private ObjectSchema(System.Text.Json.Nodes.JsonObject,string[])
