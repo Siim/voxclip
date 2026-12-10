@@ -1595,26 +1595,45 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.last?.request.text == text)
     }
 
+    @Test func skillAndKitTagsFitInOneComposerRow() async throws {
+        let editor = try open(ScriptedConnector(replies: []), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.draft = "/stakes"
+        chat.pickHighlightedSkill()
+        try #require(chat.chosenSkill != nil)
+        let library = try editor.app.openStyleKitLibrary()
+        let stored = try library.kit(id: StyleKit.migrationID)
+        let kit = try #require(stored)
+
+        let skillOnly = await mountedComposerHeight(chat)
+        chat.pickStyleKit(kit)
+        let bothTags = await mountedComposerHeight(chat)
+        chat.removeSkill()
+        let kitOnly = await mountedComposerHeight(chat)
+        #expect(bothTags <= max(skillOnly, kitOnly) + 1)
+    }
+
     @Test func modeShortcutDoesNotReopenMenuOnComposerRemount() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }
         let chat = editor.agentChat
 
-        func mountedHeight() async -> CGFloat {
-            let host = NSHostingView(rootView: AgentChatComposer(chat: chat).frame(width: 420))
-            host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
-            for _ in 0..<20 {
-                host.layoutSubtreeIfNeeded()
-                await Task.yield()
-            }
-            return host.fittingSize.height
-        }
-
-        let closedHeight = await mountedHeight()
+        let closedHeight = await mountedComposerHeight(chat)
         chat.toggleModeMenu()
-        let openHeight = await mountedHeight()
+        let openHeight = await mountedComposerHeight(chat)
         try #require(openHeight > closedHeight)
-        #expect(await mountedHeight() == closedHeight)
+        #expect(await mountedComposerHeight(chat) == closedHeight)
+    }
+
+    private func mountedComposerHeight(_ chat: AgentChatViewModel) async -> CGFloat {
+        let host = NSHostingView(rootView: AgentChatComposer(chat: chat).frame(width: 420))
+        host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+        }
+        return host.fittingSize.height
     }
 
     @Test func keyApprovalGatesSuggestionSendsWithTheComposerReason() async throws {

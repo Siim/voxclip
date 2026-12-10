@@ -12,16 +12,9 @@ import VoxClipCore
         VStack(alignment: .leading, spacing: 5) {
             if focused && chat.skillPickerOpen { skillList }
             else if let query = mention, !matches(query).isEmpty || !chat.styleKitMatches(query).isEmpty { mentionList(query) }
-            if let skill = chat.chosenSkill { skillTag(skill) }
-            if let kit = chat.chosenStyleKit {
-                Button { chat.removeStyleKit() } label: {
-                    Label("@\(kit.mentionName)", systemImage: "xmark").font(.caption.monospaced()).padding(5)
-                }.buttonStyle(.plain).background(.quaternary, in: Capsule())
-                    .accessibilityLabel("Remove style kit \(kit.name)")
-            }
             if !chat.attachments.isEmpty { attachedContexts }
             HStack(alignment: .top, spacing: 8) {
-                field
+                messageBox
                 if chat.isRunning {
                     Button("Stop") { chat.stop() }.controlSize(.small)
                         .help("Stop at the next safe point")
@@ -58,13 +51,33 @@ import VoxClipCore
         .task(id: chat.provider?.id) { await chat.refreshProviders() }
     }
 
+    private var messageBox: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if chat.chosenSkill != nil || chat.chosenStyleKit != nil {
+                HStack(spacing: 5) {
+                    if let skill = chat.chosenSkill { skillTag(skill) }
+                    if let kit = chat.chosenStyleKit {
+                        Button { chat.removeStyleKit() } label: {
+                            Label("@\(kit.mentionName)", systemImage: "xmark").font(.caption.monospaced()).padding(5)
+                        }
+                        .buttonStyle(.plain).background(.quaternary, in: Capsule())
+                        .accessibilityLabel("Remove style kit \(kit.name)")
+                    }
+                }
+                .lineLimit(1)
+                .padding([.top, .horizontal], 6)
+            }
+            field
+        }
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+    }
+
     private var field: some View {
         TextField(chat.placeholder, text: $chat.draft, axis: .vertical)
             .font(.callout)
             .lineLimit(1...6)
             .textFieldStyle(.plain)
             .padding(6)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
             .focused($focused)
             .disabled(chat.disabledReason != nil)
             .accessibilityIdentifier("voxclip.chat.composer")

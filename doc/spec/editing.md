@@ -1181,6 +1181,8 @@ Omit unset kit notes and clip tones from a kit file rather than writing JSON `nu
 
 In the `@` list, Up and Down move the style kit highlight, Enter picks the highlighted kit, and Escape closes the list without changing the draft. The spoken label includes the kit name, whether it is current, and its summary.
 
+On Mac, selected skill and kit tags share a row inside the composer, above the message text.
+
 Settings saves against the version it opened. If another edit saved a newer version, Settings reloads it and keeps the typed name for the next save.
 
 Settings lists saved effects with their kind, any captured text, and the main saved values, such as position, animation, or look amount.
