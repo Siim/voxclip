@@ -149,15 +149,15 @@ extension AgentChatSession {
 
         func capture(_ check: String?) -> Bool {
             let subset = staged.compactMap { $0 }
-            guard let first = subset.first else { return true }
+            if subset.isEmpty && check == nil { return true }
             var snapshot = after
             if subset != parts {
                 var range = clip
-                range.startWordId = subset.min { order[$0.startWordId, default: 0] < order[$1.startWordId, default: 0] }?.startWordId ?? first.startWordId
-                range.endWordId = subset.max { order[$0.endWordId, default: 0] < order[$1.endWordId, default: 0] }?.endWordId ?? first.endWordId
+                range.startWordId = subset.min { order[$0.startWordId, default: 0] < order[$1.startWordId, default: 0] }?.startWordId ?? clip.startWordId
+                range.endWordId = subset.max { order[$0.endWordId, default: 0] < order[$1.endWordId, default: 0] }?.endWordId ?? clip.endWordId
                 range.parts = subset.count > 1 ? subset : nil
                 range.kind = subset.count > 1 ? clip.kind : nil
-                if first.startWordId != parts.first?.startWordId { range.leadInSeconds = nil }
+                if subset.first?.startWordId != parts.first?.startWordId { range.leadInSeconds = nil }
                 guard StoryClips.valid(range, words: words) else { return false }
                 snapshot.edits.clips[clipIndex] = range
             }

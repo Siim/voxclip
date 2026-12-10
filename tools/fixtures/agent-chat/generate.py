@@ -311,7 +311,13 @@ def story_edit(reason, parts):
 
 
 write(replays / "review-parts.json", dict(project=clean, request="Choose the story parts.",
-    storyReply=story_edit("Set up the story.", story_parts((0, 1), (4, 5), (12, 13))), cases=[
+    storyReply=story_edit("Set up the story.", story_parts((0, 1), (4, 5), (12, 13))),
+    checkedStoryReply=step("Chose a new story.", call(
+        "propose_timeline", newClip=dict(kind="story", title="A paper desk", check="Does this story belong?"),
+        reason="Choose a new story.", parts=story_parts((0, 1, "Check the opening."), (8, 9, "Check the ending.")))),
+    doubleCheckedStretchReply=step("Chose a new stretch.", call(
+        "propose_timeline", newClip=dict(kind="stretch", title="A paper desk", check="Does this clip belong?"),
+        reason="Choose a new stretch.", parts=story_parts((0, 1, "Check the opening.")))), cases=[
     review_parts("Does this detail belong?"),
     review_parts("Does this detail belong?", "Check this aside."),
     dict(setupStory=True, checks=["Does the shorter detail work?"], restoredStarts=["w1", "w5", "w13"],

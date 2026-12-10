@@ -79,6 +79,8 @@ internal static class HarnessChatTools
                     Strip(items[index], $"{prefix}-{index.ToString(CultureInfo.InvariantCulture)}");
         Strip(timeline["music"], "music");
         Strip(timeline["newClip"], "clip");
+        if (checks.ContainsKey("clip") && checks.ContainsKey("part-0") && timeline["parts"] is JsonArray { Count: 1 })
+            throw new HarnessException("A stretch and its only part are the same change. Put the check on one of them.");
         return checks;
     }
 

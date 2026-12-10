@@ -30,6 +30,8 @@ import VoxClipTestSupport
         let project: JSONValue
         let request: String
         let storyReply: JSONValue
+        let checkedStoryReply: JSONValue
+        let doubleCheckedStretchReply: JSONValue
         let cases: [Case]
     }
 
@@ -54,6 +56,28 @@ import VoxClipTestSupport
             postUndo = saved
         }
         #expect(postUndo.edits.clips.first?.playParts.map(\.startWordId) == (entry.restoredStarts ?? ["w1", "w9", "w13"]))
+    }
+
+    @Test(arguments: ["story", "stretch"]) func checkedCreationKeepsDistinctReasons(kind: String) async throws {
+        let replay = try FixtureLoader.decode(PartsReplay.self, at: "fixtures/agent-chat/replays/review-parts.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let reply = kind == "story" ? replay.checkedStoryReply : replay.doubleCheckedStretchReply
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: [reply]), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turn = try #require(saved.agentThread?.turns.last)
+        if kind == "stretch" {
+            #expect(turn.steps.first?.ok == false)
+            #expect(saved.edits.clips.map(\.id) == ["clip-main"])
+            return
+        }
+        let created = try #require(saved.edits.clips.first { $0.id != "clip-main" })
+        let creation = try #require(turn.changes.first)
+        #expect(creation.patch.contains { $0.path == "/edits/clips[id=\(created.id)]" && $0.beforeMissing == true })
+        #expect(turn.changes.map(\.check) == ["Does this story belong?", "Check the opening.", "Check the ending."])
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou, .needsYou, .needsYou])
     }
 
     @Test func aFlagDoesNotClaimTheSafeEditBesideIt() async throws {

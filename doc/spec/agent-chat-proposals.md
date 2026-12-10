@@ -6,6 +6,8 @@ In agent chat, `propose_timeline` accepts `check` on parts, new clips, word cuts
 
 A checked replacement keeps the prior part in the arrangement checkpoint, so undo restores it rather than removing the part. An unchanged part makes no review row. If the parts cannot be split into valid arrangements, the arrangement stays together for review.
 
+A new story's check belongs to its creation row, even when all its parts have checks. In that case the creation checkpoint holds the story's enclosing range; the part rows record the arrangement. A new stretch and its only part are the same change, so only one of them can carry a check.
+
 The v2 chat prompt sends kinds of judgment rather than a quota. Less flags likely mistakes; Balanced also flags taste calls on story and openings; More also flags removals of a sentence or more. Claude mode always uses Less and answers its own questions.
 
 Keeping safe changes is one edit to the thread. It keeps only applied changes without a check, never the rows waiting for a judgment. A creator can keep or undo a flagged row on its own. Undoing a pending turn preserves independently kept rows in that turn, and is unavailable if an overlapping edit cannot be separated from those rows. Overlapping edits in later turns, even kept ones, are listed in the inline Undo confirmation.

@@ -192,17 +192,17 @@ public sealed partial class AgentChatSession
         bool Capture(string? reason)
         {
             var subset = staged.OfType<ClipPart>().ToArray();
-            if (subset.Length == 0) return true;
+            if (subset.Length == 0 && reason is null) return true;
             var snapshot = after;
             if (!subset.SequenceEqual(parts))
             {
                 var range = clip with
                 {
-                    StartWordId = subset.MinBy(part => order[part.StartWordId])!.StartWordId,
-                    EndWordId = subset.MaxBy(part => order[part.EndWordId])!.EndWordId,
+                    StartWordId = subset.MinBy(part => order[part.StartWordId])?.StartWordId ?? clip.StartWordId,
+                    EndWordId = subset.MaxBy(part => order[part.EndWordId])?.EndWordId ?? clip.EndWordId,
                     Parts = subset.Length > 1 ? subset : null,
                     Kind = subset.Length > 1 ? clip.Kind : null,
-                    LeadInSeconds = subset[0].StartWordId == parts[0].StartWordId ? clip.LeadInSeconds : null,
+                    LeadInSeconds = subset.FirstOrDefault()?.StartWordId == parts[0].StartWordId ? clip.LeadInSeconds : null,
                 };
                 if (!StoryClips.Valid(range, words)) return false;
                 snapshot = after with { Edits = after.Edits with { Clips = after.Edits.Clips.Select(candidate => candidate.Id == clipId ? range : candidate).ToArray() } };

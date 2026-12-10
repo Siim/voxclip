@@ -311,6 +311,59 @@
     ],
     "done": true
   },
+  "checkedStoryReply": {
+    "say": "Chose a new story.",
+    "calls": [
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "newClip": {
+            "kind": "story",
+            "title": "A paper desk",
+            "check": "Does this story belong?"
+          },
+          "reason": "Choose a new story.",
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 1,
+              "check": "Check the opening."
+            },
+            {
+              "startWord": 8,
+              "endWord": 9,
+              "check": "Check the ending."
+            }
+          ]
+        }
+      }
+    ],
+    "done": true
+  },
+  "doubleCheckedStretchReply": {
+    "say": "Chose a new stretch.",
+    "calls": [
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "newClip": {
+            "kind": "stretch",
+            "title": "A paper desk",
+            "check": "Does this clip belong?"
+          },
+          "reason": "Choose a new stretch.",
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 1,
+              "check": "Check the opening."
+            }
+          ]
+        }
+      }
+    ],
+    "done": true
+  },
   "cases": [
     {
       "checks": [

@@ -60,6 +60,9 @@ enum HarnessChatTools {
         for (field, key) in [("music", "music"), ("newClip", "clip")] {
             if let value = timeline[field] { timeline[field] = try strip(value, key: key) }
         }
+        if checks["clip"] != nil, checks["part-0"] != nil, timeline["parts"]?.aiArray.count == 1 {
+            throw HarnessError.invalid("A stretch and its only part are the same change. Put the check on one of them.")
+        }
         return checks
     }
 

@@ -37,6 +37,32 @@ public sealed class AgentChatReviewTests
     }
 
     [Theory]
+    [InlineData("story")]
+    [InlineData("stretch")]
+    public async Task CheckedCreationKeepsDistinctReasons(string kind)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-parts.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector([replay[kind == "story" ? "checkedStoryReply" : "doubleCheckedStretchReply"]]), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var turn = saved.AgentThread!.Turns.Last();
+        if (kind == "stretch")
+        {
+            Assert.False(Assert.Single(turn.Steps).Ok);
+            Assert.Equal("clip-main", Assert.Single(saved.Edits.Clips).Id);
+            return;
+        }
+        var created = Assert.Single(saved.Edits.Clips, clip => clip.Id != "clip-main");
+        var creation = turn.Changes.First();
+        Assert.Contains(creation.Patch, patch => patch.Path == $"/edits/clips[id={created.Id}]" && patch.BeforeMissing == true);
+        Assert.Equal(["Does this story belong?", "Check the opening.", "Check the ending."], turn.Changes.Select(change => change.Check));
+        Assert.Equal([AgentReviewState.NeedsYou, AgentReviewState.NeedsYou, AgentReviewState.NeedsYou], turn.Changes.Select(turn.ReviewState));
+    }
+
+    [Theory]
     [InlineData("cut")]
     [InlineData("range")]
     [InlineData("new clip")]
