@@ -4220,6 +4220,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private buying
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private cap
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chatVisible
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private chosenMode
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private cliUsesApiKey
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private clockProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private cursor
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private dispatching
@@ -4240,6 +4241,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private originalScopes
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private presentedProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private project
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private projectClock
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private provider
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private purchasing
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private replaceProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private retargetedEffectKeys
