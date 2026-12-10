@@ -303,7 +303,9 @@ public sealed partial class AgentChatSession
         return true;
     }
 
-    public void Stop()
+    public void Stop() => StopInternal(cancelActiveStepTokens: false);
+
+    private void StopInternal(bool cancelActiveStepTokens)
     {
         List<(HarnessHttp? Harness, CancellationTokenSource? HarnessCts, CancellationTokenSource? RunCts)> toCancel = [];
         lock (gate)
@@ -317,7 +319,7 @@ public sealed partial class AgentChatSession
             foreach (var live in activeRuns.Values)
             {
                 live.Stopping = true;
-                toCancel.Add((live.ActiveHarness, live.HarnessCancellation, live.RunCancellation));
+                toCancel.Add((live.ActiveHarness, live.HarnessCancellation, cancelActiveStepTokens ? live.RunCancellation : null));
             }
         }
         foreach (var item in toCancel)
@@ -333,7 +335,6 @@ public sealed partial class AgentChatSession
     {
         HarnessHttp? harnessToDispose = null;
         CancellationTokenSource? harnessCts = null;
-        CancellationTokenSource? runCts = null;
         AgentTurn? pausedTurnToSave = null;
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
         var changed = false;
@@ -345,7 +346,6 @@ public sealed partial class AgentChatSession
                 live.Stopping = true;
                 harnessToDispose = live.ActiveHarness;
                 harnessCts = live.HarnessCancellation;
-                runCts = live.RunCancellation;
                 changed = true;
             }
             else if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is { } paused)
@@ -362,7 +362,6 @@ public sealed partial class AgentChatSession
 
         harnessToDispose?.Dispose();
         try { harnessCts?.Cancel(); } catch (ObjectDisposedException) { }
-        try { runCts?.Cancel(); } catch (ObjectDisposedException) { }
         if (pausedTurnToSave is not null)
         {
             try { Save(pausedTurnToSave); } catch (Exception) { }
@@ -498,7 +497,7 @@ public sealed partial class AgentChatSession
             await waitTask.WaitAsync(ct);
             return;
         }
-        using var registration = ct.CanBeCanceled ? ct.Register(() => Stop()) : default;
+        using var registration = ct.CanBeCanceled ? ct.Register(() => StopInternal(cancelActiveStepTokens: true)) : default;
         await waitTask;
     }
 

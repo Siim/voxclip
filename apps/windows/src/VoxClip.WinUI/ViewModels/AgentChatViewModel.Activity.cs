@@ -8,20 +8,73 @@ internal sealed record AgentWorkingHeader(string? Title, string? SpokenLabel, st
 
 internal sealed record AgentWorkerRow(string Id, string Label, string State, string Elapsed, string SpokenLabel, string Announcement);
 
+internal sealed record AgentWorkingTurnRow(string Id, string ScopeLabel, string Label, bool Stopping);
+
+internal sealed record AgentQueuedBubble(string Id, string Text, string ScopeLabel, string StatusLabel, string? StatusDetail,
+    string WorkingRowLabel, string? SkillName, string? StyleKitName);
+
 internal sealed partial class AgentChatViewModel
 {
-    internal IReadOnlySet<string> ActiveWorkerClipIds => Activity.Workers.Where(worker => worker.EndedAt is null)
-        .Select(worker => worker.Id).ToHashSet(StringComparer.Ordinal);
+    internal IReadOnlySet<string> ActiveWorkerClipIds
+    {
+        get
+        {
+            var snapshot = Activity;
+            var ids = snapshot.Workers.Where(worker => worker.EndedAt is null).Select(worker => worker.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var run in snapshot.RunningTurns)
+                if (run.Scope.TargetClipId is { } clipId) ids.Add(clipId);
+            return ids;
+        }
+    }
+
+    internal string ScopeLabel(AgentChatScope scope)
+    {
+        if (scope is AgentChatScope.Clip clip)
+        {
+            var clips = project().Edits.Clips;
+            for (var index = 0; index < clips.Count; index++)
+                if (clips[index].Id == clip.ClipId) return $"Clip {index + 1}";
+            return "Clip";
+        }
+        return "All";
+    }
+
+    internal IReadOnlyList<AgentWorkingTurnRow> WorkingRows => Activity.RunningTurns.Select(run =>
+    {
+        var label = run.ActiveStep is { } step ? StepLabelFor(step) :
+            !string.IsNullOrWhiteSpace(run.ThoughtSummary) ? run.ThoughtSummary :
+            !string.IsNullOrWhiteSpace(run.Progress) ? run.Progress : "Working…";
+        return new AgentWorkingTurnRow(run.Id, ScopeLabel(run.Scope), label, run.Stopping);
+    }).ToArray();
+
+    internal IReadOnlyList<AgentQueuedBubble> QueuedBubbles => Activity.QueuedTurns.Select(item =>
+    {
+        var scopeLabel = ScopeLabel(item.Scope);
+        var (statusLabel, detail, workingPrefix) = item.Placement switch
+        {
+            AgentChatScheduler.QueuePlacement.UpNext => ("Up next", (string?)null, "Queued"),
+            AgentChatScheduler.QueuePlacement.Queued => ("Queued", (string?)null, "Queued"),
+            AgentChatScheduler.QueuePlacement.WaitingForCap wait => (
+                "Waiting for cap",
+                $"Needs {Dollars(item.SpendQuoteUsd)} · {Dollars(wait.RemainingUsd)} left of {Dollars(wait.CapUsd)} cap",
+                "Waiting for cap"),
+            _ => ("Queued", (string?)null, "Queued"),
+        };
+        return new AgentQueuedBubble(item.Id, item.Request.Text, scopeLabel, statusLabel, detail,
+            $"{workingPrefix} · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName());
+    }).ToArray();
+
+    internal IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions => Activity.PausedQuestions;
 
     internal AgentWorkingHeader? WorkingHeader(DateTimeOffset time, bool reduceMotion)
     {
         if (!chatVisible) return null;
         var snapshot = Activity;
         var parallel = snapshot.Workers.Any(worker => worker.EndedAt is null);
-        var running = parallel || IsRunning;
+        var running = parallel || IsRunning || snapshot.RunningTurns.Count > 0;
         var workers = snapshot.Workers.Where(worker => worker.EndedAt is null || workerActivityTurnId == snapshot.TurnId)
             .Select(worker => WorkerRow(worker, time)).ToArray();
-        if (!running && workers.Length == 0) return null;
+        if (!running && workers.Length == 0 && snapshot.QueuedTurns.Count == 0) return null;
         var elapsed = Seconds(IsRunning && snapshot.StartedAt is not null ? ElapsedTime(time) :
             time - (parallel ? snapshot.Workers.Min(worker => worker.StartedAt) : time));
         var thought = snapshot.ThoughtSummary.Trim();

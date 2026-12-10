@@ -66,7 +66,12 @@ public sealed partial class AgentChatView
         ReviewPanel.Children.Add(ReviewHeading("Needs you", count));
         if (count == 0) ReviewPanel.Children.Add(Line("Nothing waits on you."));
         foreach (var row in waiting) ReviewPanel.Children.Add(RenderReviewRow(row));
-        if (model.Question is { } question) RenderReviewQuestion(ReviewPanel, question, true);
+        if (model.OpenQuestions.Count > 0)
+        {
+            foreach (var paused in model.OpenQuestions)
+                RenderReviewQuestion(ReviewPanel, paused.Question, true, paused.TurnId, model.ScopeLabel(paused.Scope));
+        }
+        else if (model.Question is { } question) RenderReviewQuestion(ReviewPanel, question, true);
         ReviewPanel.Children.Add(new Border { Height = 1, Background = Ui.ThemeBrush(this, "VcTextSecondaryBrush"), Opacity = 0.25 });
         var safeHeader = new Grid();
         safeHeader.Children.Add(ReviewHeading("Safe · Applied", safe.Length));
@@ -77,7 +82,15 @@ public sealed partial class AgentChatView
         ReviewPanel.Children.Add(safeHeader);
         if (keepReason is not null) ReviewPanel.Children.Add(DetailLine(keepReason));
         foreach (var row in safe) ReviewPanel.Children.Add(RenderReviewRow(row));
-        if (model.Session?.Status is AgentChatSession.SessionStatus.Running running)
+        var workingRows = model.WorkingRows;
+        var queuedRows = model.QueuedBubbles;
+        if (workingRows.Count > 0 || queuedRows.Count > 0)
+        {
+            ReviewPanel.Children.Add(ReviewHeading("Working", workingRows.Count));
+            foreach (var row in workingRows) ReviewPanel.Children.Add(RenderWorkingTurnRow(row));
+            foreach (var item in queuedRows) ReviewPanel.Children.Add(RenderQueuedWorkingRow(item));
+        }
+        else if (model.Session?.Status is AgentChatSession.SessionStatus.Running running)
         {
             ReviewPanel.Children.Add(ReviewHeading("Working", 1));
             var work = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -201,13 +214,60 @@ public sealed partial class AgentChatView
         return open;
     }
 
-    private void RenderReviewQuestion(Panel panel, AgentChatSession.Question question, bool inbox)
+    private Grid RenderWorkingTurnRow(AgentWorkingTurnRow row)
     {
-        panel.Children.Add(Line(inbox ? $"All · {question.Text} · Needs your answer" : question.Text, strong: true));
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var scope = DetailLine(row.ScopeLabel);
+        scope.VerticalAlignment = VerticalAlignment.Center;
+        var label = WorkingReviewLabel(row.Label);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        var spinner = new ProgressRing { Width = 14, Height = 14, IsActive = true, VerticalAlignment = VerticalAlignment.Center };
+        var stop = ActionButton(row.Stopping ? "Stopping…" : "Stop",
+            row.Stopping ? "Stopping at the next safe point." : null,
+            () => model.Stop(row.Id), $"Stop {row.ScopeLabel}", $"Chat.Working.{row.Id}.stop");
+        Grid.SetColumn(label, 1);
+        Grid.SetColumn(spinner, 2);
+        Grid.SetColumn(stop, 3);
+        grid.Children.Add(scope);
+        grid.Children.Add(label);
+        grid.Children.Add(spinner);
+        grid.Children.Add(stop);
+        return grid;
+    }
+
+    private StackPanel RenderQueuedWorkingRow(AgentQueuedBubble item)
+    {
+        var box = Ui.Stack(2);
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var title = DetailLine(item.WorkingRowLabel, warning: item.StatusDetail is not null);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        var remove = ActionButton("×", null, () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.WorkingQueued.{item.Id}.remove");
+        Grid.SetColumn(remove, 1);
+        grid.Children.Add(title);
+        grid.Children.Add(remove);
+        box.Children.Add(grid);
+        if (item.StatusDetail is { } detail) box.Children.Add(DetailLine(detail, warning: true));
+        return box;
+    }
+
+    private void RenderReviewQuestion(Panel panel, AgentChatSession.Question question, bool inbox, string? turnId = null, string? scopeLabel = null)
+    {
+        var scope = scopeLabel ?? "All";
+        panel.Children.Add(Line(inbox ? $"{scope} · {question.Text} · Needs your answer" : question.Text, strong: true));
         for (var index = 0; index < question.Answers.Count; index++)
         {
             var answer = question.Answers[index];
-            panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.SendReason, () => _ = send(new(answer, []), false)));
+            panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.SendReason, () =>
+            {
+                if (turnId is not null) _ = model.AnswerQuestionAsync(turnId, answer, lifetime);
+                else _ = send(new(answer, []), false);
+            }));
         }
     }
 }

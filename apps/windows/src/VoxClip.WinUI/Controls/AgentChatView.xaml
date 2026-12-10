@@ -51,6 +51,7 @@
                     <TextBlock x:Name="WorkingIcon" Text="✦" AutomationProperties.AccessibilityView="Raw" />
                     <TextBlock x:Name="WorkingTitle" Style="{StaticResource BodyStrongTextBlockStyle}" />
                 </StackPanel>
+                <StackPanel x:Name="WorkingTurns" Spacing="4" />
                 <TextBlock x:Name="WorkingStep" TextWrapping="Wrap" />
                 <TextBlock x:Name="WorkingThought" TextWrapping="Wrap" FontSize="12" />
                 <TextBlock x:Name="WorkingCount" FontSize="12" />

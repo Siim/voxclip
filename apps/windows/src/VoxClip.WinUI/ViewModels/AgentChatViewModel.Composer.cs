@@ -178,17 +178,15 @@ internal sealed partial class AgentChatViewModel
         return elapsed < TimeSpan.Zero ? TimeSpan.Zero : elapsed;
     }
 
-    internal string? CurrentStepLabel
+    internal string? CurrentStepLabel => Activity.ActiveStep is { } step ? StepLabelFor(step) : null;
+
+    private string StepLabelFor(AgentChatActivity.Step step)
     {
-        get
-        {
-            if (Activity.ActiveStep is not { } step) return null;
-            var label = stepLabels.GetValueOrDefault(step.LabelKey, "Working");
-            var clips = project().Edits.Clips;
-            var match = clips.Select((clip, index) => (clip, index)).FirstOrDefault(item => item.clip.Id == step.TargetClipId);
-            var target = match.clip is not { } clip ? "the edit" : string.IsNullOrEmpty(clip.Title) ? $"Clip {match.index + 1}" : clip.Title;
-            return label.Replace("{target}", target, StringComparison.Ordinal);
-        }
+        var label = stepLabels.GetValueOrDefault(step.LabelKey, "Working");
+        var clips = project().Edits.Clips;
+        var match = clips.Select((clip, index) => (clip, index)).FirstOrDefault(item => item.clip.Id == step.TargetClipId);
+        var target = match.clip is not { } clip ? "the edit" : string.IsNullOrEmpty(clip.Title) ? $"Clip {match.index + 1}" : clip.Title;
+        return label.Replace("{target}", target, StringComparison.Ordinal);
     }
 
     internal string? FoldedActivitySummary
@@ -247,6 +245,7 @@ internal sealed partial class AgentChatViewModel
             session.SaveProposal = null;
         }
         session = null;
+        syncedSessionProjectRevision = 0;
         lastRequest = null;
         localNotice = null;
         showAimResetNotice = false;

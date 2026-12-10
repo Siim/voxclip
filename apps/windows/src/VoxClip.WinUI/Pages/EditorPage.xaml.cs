@@ -538,7 +538,8 @@ public sealed partial class EditorPage : Page
         Untranscribed.Visibility = ViewModel.HasTranscript ? Visibility.Collapsed : Visibility.Visible;
         UpdateFindClips();
         UpdateShellChrome();
-        playback.Refreshing(RunAsync(UpdatePreviewAsync, "Preview"));
+        if (ViewModel.PreviewUpdateNeeded)
+            playback.Refreshing(RunAsync(UpdatePreviewAsync, "Preview"));
         if (ViewModel.IsReadOnly) pendingStandIn = RenderUnavailableCaptionsAsync();
         if (!ViewModel.IsRelinking && !ViewModel.IsScopeChange) SaveRequested(sender, args);
     }
@@ -1566,6 +1567,7 @@ public sealed partial class EditorPage : Page
         await pendingSave;
         await pendingWaveform;
         await pendingStandIn;
+        if (chatSpendBudget is not null) { chatSpendBudget.Changed -= ChatSpendBudgetChanged; chatSpendBudget = null; }
         if (ViewModel is not null)
         {
             ViewModel.Changed -= ModelChanged;

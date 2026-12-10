@@ -28,6 +28,18 @@ public sealed partial class EditorPage
     private int chatProbeRevision;
     private bool probingChat;
     private bool sendingChat;
+    private MakeItBudget? chatSpendBudget;
+
+    private void BindChatSpendBudget(MakeItBudget budget)
+    {
+        if (ReferenceEquals(chatSpendBudget, budget)) return;
+        if (chatSpendBudget is not null) chatSpendBudget.Changed -= ChatSpendBudgetChanged;
+        chatSpendBudget = budget;
+        chatSpendBudget.Changed += ChatSpendBudgetChanged;
+    }
+
+    private void ChatSpendBudgetChanged(object? sender, EventArgs args) =>
+        DispatcherQueue.TryEnqueue(() => agentChat?.Session?.RecheckQueue());
 
     private void InitializeAgentChat()
     {
@@ -130,7 +142,7 @@ public sealed partial class EditorPage
     private string? ChatSendReason()
     {
         if (ViewModel.IsReadOnly) return "This project opened read-only, so the chat can't change it. Save a copy to edit.";
-        if (agentChat?.IsRunning == true || agentChat?.Question is not null) return null;
+        if (agentChat?.IsRunning == true || agentChat?.OpenQuestions.Count > 0 || agentChat?.Question is not null) return null;
         if (App.Services.SharedRoot is null) return "VoxClip is missing some of its files. Reinstall VoxClip. Your edits are safe.";
         if (ChatSelection.Length == 0) return $"Choose an AI in {SettingsSections.ProviderSettingsPath} to chat. Start from a recording, the panels and Export work without one.";
         if (ChatConnectorReason() is { } unavailable) return unavailable;
@@ -148,7 +160,7 @@ public sealed partial class EditorPage
 
     private async Task RefreshChatAgentsAsync(bool force = false)
     {
-        if (disposed || agentChat is not { } chat || sendingChat || chat.Approval is not null) return;
+        if (disposed || agentChat is not { } chat || sendingChat || chat.Approval is not null || chat.OpenQuestions.Count > 0) return;
         try
         {
             if (chatProviders.Count == 0) chatProviders = await ProviderCatalog.ReadAsync(lifetime.Token);
@@ -215,10 +227,10 @@ public sealed partial class EditorPage
     private Task SendChatAsync(AgentRequest request, bool steer)
     {
         if (disposed || agentChat is not { } chat || chat.SendReason is not null) return Task.CompletedTask;
-        if (sendingChat) return chat.IsRunning ? chat.SendAsync(request, steer, lifetime.Token) : Task.CompletedTask;
+        if (sendingChat) return chat.Session is not null ? chat.SendAsync(request, steer, lifetime.Token) : Task.CompletedTask;
         return RunChatAsync((current, ct) =>
         {
-            if (current.Question is null)
+            if (current.OpenQuestions.Count == 0 && current.Question is null)
             {
                 if (App.Services.SharedRoot is not { } root || ChatProvider is not { } provider || !SupportsChat(provider)) return Task.CompletedTask;
                 var model = ChatModel(provider);
@@ -227,8 +239,11 @@ public sealed partial class EditorPage
                 {
                     var connector = App.Services.Connector(provider.Id);
                     (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
+                    var budget = ViewModel.VideoSpendBudget;
+                    BindChatSpendBudget(budget);
                     current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
-                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers), root);
+                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers,
+                        spendBudget: ViewModel.VideoSpendBudget), root);
                     agentChatProvider = key;
                 }
             }

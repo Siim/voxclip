@@ -418,6 +418,7 @@ public sealed partial class EditorViewModel : ObservableObject
     }
 
     internal bool IsScopeChange { get; private set; }
+    internal bool PreviewUpdateNeeded { get; private set; } = true;
     public bool SetScope(string? clipId)
     {
         if (isLeaving || state is null || state.ActiveClipId == clipId || clipId is not null && !state.Clips.Any(clip => clip.Id == clipId)) return false;
@@ -1150,8 +1151,17 @@ public sealed partial class EditorViewModel : ObservableObject
             ClipControls = VoxClip.Core.Domain.Clips.ClipControlsProject.Pruned(project.ClipControls, clipIds) };
     }
 
-    private void Refresh()
+    private void Refresh(bool previewAffected = true, bool editsChanged = true)
     {
+        PreviewUpdateNeeded = previewAffected;
+        if (!editsChanged)
+        {
+            if (exportRecords.Count > 0 || exportActivity.Count > 0) RefreshExportRows();
+            OnPropertyChanged(nameof(Project));
+            OnPropertyChanged(nameof(IsDirty));
+            Changed?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         if (spokenRetakeReview is { } review && state is { } current)
             review.CutWordIds.RemoveWhere(id => !current.CutWordIds.Contains(id));
         if (spokenRetakeReview is { } pending)

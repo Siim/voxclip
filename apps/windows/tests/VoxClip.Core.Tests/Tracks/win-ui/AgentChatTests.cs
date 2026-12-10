@@ -2385,5 +2385,331 @@ public sealed class AgentChatTests
 
     private static AgentTurn Turn() => new("turn", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Edit this", []),
         "claude-code", "fixture", "Changed the edit", [], AgentTurnState.Pending, [], [], []);
+
+    private static string CurrentPromptMessage(string instruction)
+    {
+        const string marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n";
+        var index = instruction.IndexOf(marker, StringComparison.Ordinal);
+        if (index < 0) return instruction;
+        var start = index + marker.Length;
+        var end = instruction.IndexOf('\n', start);
+        return end < 0 ? instruction[start..] : instruction[start..end];
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        while (!condition())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (DateTimeOffset.UtcNow >= deadline) throw new TimeoutException("Condition was not met before deadline.");
+            await Task.Delay(10, ct);
+        }
+    }
+
+    private static Project FiveQuestions() =>
+        ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/five-questions.voxclip"));
+
+    [Fact]
+    public async Task ParallelClipsShowWorkingRowsQueuedBubblesWithRemoveAndPerTurnStop()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        var entered = 0;
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("First on Clip 1", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref entered) == 2) bothIn.TrySetResult();
+                await releaseClip1.Task.WaitAsync(cancellation);
+                return Completion(model);
+            }
+            if (message.Contains("Work on Clip 2", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref entered) == 2) bothIn.TrySetResult();
+                await releaseClip2.Task.WaitAsync(cancellation);
+                return Completion(model);
+            }
+            return Completion(model);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        try
+        {
+            chat.SetAim(AgentAim.Clip(clip1));
+            var sending = chat.SendAsync("First on Clip 1", ct);
+            await WaitUntilAsync(() => chat.WorkingRows.Count >= 1, ct);
+            chat.SetAim(AgentAim.Clip(clip2));
+            await chat.SendAsync("Work on Clip 2", ct);
+            await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            Assert.Null(chat.SendReason);
+            Assert.Equal(2, chat.WorkingRows.Count);
+            Assert.Equal(new HashSet<string> { "Clip 1", "Clip 2" }, chat.WorkingRows.Select(row => row.ScopeLabel).ToHashSet());
+            Assert.Contains(clip1, chat.ActiveWorkerClipIds);
+            Assert.Contains(clip2, chat.ActiveWorkerClipIds);
+
+            chat.SetAim(AgentAim.Clip(clip1));
+            await chat.SendAsync("Second on Clip 1", ct);
+            await chat.SendAsync("Third on Clip 1", ct);
+            Assert.Equal(["Second on Clip 1", "Third on Clip 1"], chat.QueuedBubbles.Select(item => item.Text));
+            Assert.Equal(["Up next", "Queued"], chat.QueuedBubbles.Select(item => item.StatusLabel));
+            Assert.Equal("Queued · Clip 1", chat.QueuedBubbles[0].WorkingRowLabel);
+
+            var third = chat.QueuedBubbles[^1];
+            Assert.True(chat.RemoveQueued(third.Id));
+            Assert.Equal(["Second on Clip 1"], chat.QueuedBubbles.Select(item => item.Text));
+
+            var clip1Row = Assert.Single(chat.WorkingRows, row => row.ScopeLabel == "Clip 1");
+            chat.Stop(clip1Row.Id);
+            releaseClip1.TrySetResult();
+            await WaitUntilAsync(() => chat.QueuedBubbles.Count == 0, ct);
+            Assert.Contains(chat.WorkingRows, row => row.ScopeLabel == "Clip 2");
+
+            releaseClip2.TrySetResult();
+            await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+
+            Assert.Empty(chat.WorkingRows);
+            Assert.Contains(chat.Turns, row => row.Turn.Request.Text == "First on Clip 1" && row.Turn.State == AgentTurnState.Stopped);
+            Assert.Contains(chat.Turns, row => row.Turn.Request.Text == "Second on Clip 1" && row.Turn.State == AgentTurnState.Kept);
+            Assert.Contains(chat.Turns, row => row.Turn.Request.Text == "Work on Clip 2" && row.Turn.State == AgentTurnState.Kept);
+            Assert.DoesNotContain(chat.Turns, row => row.Turn.Request.Text == "Third on Clip 1");
+        }
+        finally
+        {
+            releaseClip1.TrySetResult();
+            releaseClip2.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task SpendHoldSharesVideoSpendBudgetAndWakesQueuedTurnOnRelease()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var entered = 0;
+        var twoIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Plan Clip 1", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref entered) == 2) twoIn.TrySetResult();
+                await releaseFirst.Task.WaitAsync(cancellation);
+            }
+            else if (message.Contains("Plan Clip 2", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref entered) == 2) twoIn.TrySetResult();
+                await releaseSecond.Task.WaitAsync(cancellation);
+            }
+            return Completion(model);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var budget = new MakeItBudget(2.00m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            cap: () => budget, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture", spendBudget: budget);
+        budget.Changed += (_, _) => session.RecheckQueue();
+        chat.AttachSession(session);
+
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            var sending = chat.SendAsync(new AgentRequest("Plan Clip 1", [], chat.CurrentAim), ct: ct, spendQuoteUsd: 1.20m);
+            await WaitUntilAsync(() => chat.WorkingRows.Count >= 1, ct);
+            chat.SetAim(AgentAim.Clip("fq-clip-2"));
+            await chat.SendAsync(new AgentRequest("Plan Clip 2", [], chat.CurrentAim), ct: ct, spendQuoteUsd: 0.80m);
+            await twoIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            chat.SetAim(AgentAim.Clip("fq-clip-3"));
+            await chat.SendAsync(new AgentRequest("Plan Clip 3", [], chat.CurrentAim), ct: ct, spendQuoteUsd: 0.50m);
+
+            Assert.Equal(2, chat.WorkingRows.Count);
+            Assert.Equal(0m, budget.Remaining);
+            var waiting = Assert.Single(chat.QueuedBubbles);
+            Assert.Equal("Plan Clip 3", waiting.Text);
+            Assert.Equal("Waiting for cap", waiting.StatusLabel);
+            Assert.Contains("$0.50", waiting.StatusDetail);
+            Assert.Equal("Waiting for cap · Clip 3", waiting.WorkingRowLabel);
+
+            releaseFirst.TrySetResult();
+            await WaitUntilAsync(() => chat.QueuedBubbles.Count == 0, ct);
+            releaseSecond.TrySetResult();
+            await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+
+            Assert.Equal(2.00m, budget.Remaining);
+            Assert.Equal(3, chat.Turns.Count);
+        }
+        finally
+        {
+            releaseFirst.TrySetResult();
+            releaseSecond.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task ParallelTurnsOnOtherClipsSkipPreviewRebuildAndKeepActiveTimelineFast()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2", clip3 = "fq-clip-3";
+        var entered = 0;
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        static RawCompletion ProposalReply(string model, string clipId, string reason, string field, JsonNode value) => new(null,
+            new JsonObject
+            {
+                ["say"] = reason,
+                ["done"] = true,
+                ["calls"] = new JsonArray(new JsonObject
+                {
+                    ["tool"] = "propose_timeline",
+                    ["args"] = new JsonObject { ["clipId"] = clipId, ["reason"] = reason, [field] = value }
+                })
+            }, model, new StopKind.Complete(), null, null);
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Edit Clip 2", StringComparison.Ordinal) || message.Contains("Edit Clip 3", StringComparison.Ordinal))
+            {
+                var isClip2 = message.Contains("Edit Clip 2", StringComparison.Ordinal);
+                for (var index = 1; index <= 20; index++)
+                {
+                    if (request.OnThought is { } onThought)
+                        await onThought($"Streaming {(isClip2 ? "Clip 2" : "Clip 3")} step {index}");
+                }
+                if (Interlocked.Increment(ref entered) == 2) bothIn.TrySetResult();
+                await release.Task.WaitAsync(cancellation);
+                return isClip2
+                    ? ProposalReply(model, clip2, "Speed up Clip 2", "speed", new JsonObject { ["rate"] = 1.2 })
+                    : ProposalReply(model, clip3, "Warm up Clip 3", "look", new JsonObject { ["id"] = "softSkin", ["amount"] = 60 });
+            }
+            return ProposalReply(model, clip1, "Speed up Clip 1", "speed", new JsonObject { ["rate"] = 1.15 });
+        });
+
+        var editor = new EditorViewModel(FiveQuestions());
+        Assert.True(editor.SetScope(clip1));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        var previewRebuilds = 0;
+        editor.Changed += (_, _) =>
+        {
+            if (editor.PreviewUpdateNeeded) previewRebuilds++;
+            chat.UpdateProject();
+        };
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        try
+        {
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            chat.SetAim(AgentAim.Clip(clip2));
+            var sending = chat.SendAsync("Edit Clip 2", ct);
+            await WaitUntilAsync(() => chat.WorkingRows.Count >= 1, ct);
+            chat.SetAim(AgentAim.Clip(clip3));
+            await chat.SendAsync("Edit Clip 3", ct);
+            await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            release.TrySetResult();
+            await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+            stopwatch.Stop();
+
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"Parallel turns took {stopwatch.Elapsed.TotalMilliseconds:F0} ms");
+            Assert.Equal(0, previewRebuilds);
+            Assert.Equal(1.2, editor.Project.ClipControls.First(item => item.ClipId == clip2).Speed);
+            Assert.Contains(editor.Project.ClipControls, item => item.ClipId == clip3);
+
+            // Editing the active clip itself MUST still request a preview rebuild.
+            chat.SetAim(AgentAim.Clip(clip1));
+            await chat.SendAsync("Edit Clip 1", ct);
+            await chat.WaitUntilIdleAsync(ct);
+            Assert.True(previewRebuilds > 0);
+            Assert.Equal(1.15, editor.Project.ClipControls.First(item => item.ClipId == clip1).Speed);
+
+            // Verify WinUI page wiring gates UpdatePreviewAsync on ViewModel.PreviewUpdateNeeded and passes spendBudget.
+            var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+            var editorPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.xaml.cs"));
+            Assert.Contains("if (ViewModel.PreviewUpdateNeeded)", editorPage);
+            var agentPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.AgentChat.cs"));
+            Assert.Contains("spendBudget: ViewModel.VideoSpendBudget", agentPage);
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task QuestionOnClipOneKeepsInboxNeedsYouAccurateWhileClipTwoRuns()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        var clip1Seen = 0;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Tighten Clip 1", StringComparison.Ordinal) && Interlocked.Increment(ref clip1Seen) == 1)
+            {
+                return Task.FromResult(new RawCompletion(null, new JsonObject
+                {
+                    ["say"] = "Which tone?",
+                    ["done"] = false,
+                    ["calls"] = new JsonArray(),
+                    ["question"] = new JsonObject
+                    {
+                        ["text"] = "Pick a tone",
+                        ["answers"] = new JsonArray("Crisp", "Warm")
+                    }
+                }, model, new StopKind.Complete(), null, null));
+            }
+            return Task.FromResult(Completion(model));
+        });
+
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        var tempData = Path.Combine(Path.GetTempPath(), "vc-skill-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var library = SkillLibrary.Load(FixtureLoader.SharedRoot, tempData);
+            var skill = Assert.IsType<ResolvedSkill>(library.Entries.First(entry => entry.Resolved is not null).Resolved);
+
+            chat.SetAim(AgentAim.Clip(clip1));
+            await chat.SendAsync("Tighten Clip 1", ct);
+            Assert.Single(chat.OpenQuestions);
+            Assert.Equal(1, chat.NeedsYouCount);
+
+            await chat.SendAsync(new AgentRequest($"/{skill.Name}", [], chat.CurrentAim, Skill: skill), ct: ct);
+            Assert.Single(chat.OpenQuestions);
+            var queued = Assert.Single(chat.QueuedBubbles);
+            Assert.Equal(skill.Name, queued.SkillName);
+
+            chat.SetAim(AgentAim.Clip(clip2));
+            await chat.SendAsync("Polish Clip 2", ct);
+            await chat.WaitUntilIdleAsync(ct);
+            Assert.Contains(chat.Turns, row => row.Turn.Request.Text == "Polish Clip 2" && row.Turn.State == AgentTurnState.Kept);
+            Assert.Single(chat.OpenQuestions);
+
+            var paused = Assert.Single(chat.OpenQuestions);
+            await chat.AnswerQuestionAsync(paused.TurnId, "Crisp", ct);
+            await chat.WaitUntilIdleAsync(ct);
+            Assert.Empty(chat.OpenQuestions);
+            Assert.Empty(chat.QueuedBubbles);
+            Assert.Equal(skill, chat.Turns[^1].Turn.Request.Skill);
+        }
+        finally { if (Directory.Exists(tempData)) Directory.Delete(tempData, recursive: true); }
+    }
 }
 #endif

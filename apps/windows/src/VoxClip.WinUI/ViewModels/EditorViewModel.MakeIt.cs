@@ -166,11 +166,11 @@ public sealed partial class EditorViewModel
     internal bool ReplaceChatProject(Project next, string name)
     {
         if (name == "Chat proposal") return SaveChatProposal(next) is not null;
-        if (name != "Chat purchase") return ReplaceProject(next, name, joinsEarlierUndo: name == "Chat update", allowsUntranscribed: true);
+        if (name != "Chat purchase") return CommitProject(next, name, joinsEarlierUndo: name == "Chat update", allowsUntranscribed: true, fromAgentChat: name == "Chat update") is not null;
         if (IsReadOnly || next.Id != project.Id || !ReferenceEquals(next.Edits, project.Edits)) return false;
         var modifiedAt = now();
         project = project with { AgentThread = next.AgentThread, ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
-        Refresh();
+        Refresh(previewAffected: false, editsChanged: false);
         return true;
     }
 
@@ -181,20 +181,23 @@ public sealed partial class EditorViewModel
     internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false)
         => CommitProject(next, name, joinsEarlierUndo, allowsUntranscribed, rebasesHistory) is not null;
 
-    internal Project? SaveChatProposal(Project next) => CommitProject(next, "Chat proposal", allowsUntranscribed: true, rebasesHistory: true);
+    internal Project? SaveChatProposal(Project next) => CommitProject(next, "Chat proposal", allowsUntranscribed: true, rebasesHistory: true, fromAgentChat: true);
 
-    private Project? CommitProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false)
+    private Project? CommitProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false, bool fromAgentChat = false)
     {
         if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return null;
         next = CommittingCutEdges(project, next);
         next = ListenThroughEdits.AfterVoiceEdit(project, next);
-        var nextState = EditingEngine.FromProject(next);
+        var previewAffected = !fromAgentChat || !AgentChatSession.ClipInputsMatch(project, next, project.Edits.ActiveClipId);
+        var editsChanged = state is null || !ReferenceEquals(next.Edits, project.Edits) || !ReferenceEquals(next.Transcript, project.Transcript)
+            || !ReferenceEquals(next.Media, project.Media) || (previewAffected && !ReferenceEquals(next.VoiceLab, project.VoiceLab));
+        var nextState = editsChanged ? EditingEngine.FromProject(next) : state;
         if (nextState is null && (!allowsUntranscribed || state is not null)) return null;
         var modifiedAt = now();
         next = LogHandEdit(next, name, modifiedAt);
         if (name == "Make it postable")
             next = AgentClipReference.RecordProposal(next, project, name, ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose);
-        CaptionDrag.Cancel();
+        if (previewAffected) CaptionDrag.Cancel();
         if (rebasesHistory)
         {
             if (undo.Count > 0 || redo.Count > 0)
@@ -211,7 +214,7 @@ public sealed partial class EditorViewModel
         var saved = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
         project = saved;
         if (switchedProject) DetachClaudeSpendBudget();
-        Refresh();
+        Refresh(previewAffected: previewAffected, editsChanged: editsChanged);
         return saved;
     }
 

@@ -87,6 +87,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private readonly Func<MakeItBudget?> cap;
     private readonly Func<decimal, bool>? approveTopUp;
     private AgentChatSession? session;
+    private long syncedSessionProjectRevision;
     private Project? presentedProject;
     private AgentRequest? lastRequest;
     private AgentChatNotice? localNotice;
@@ -207,10 +208,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         else if (RunWorkspaceJob is { } run) await run(workspace);
     }
     internal AgentChatNotice? Notice { get; private set; }
-    internal AgentChatSession.Question? Question => (session?.Status as Status.Waiting)?.Question;
+    internal AgentChatSession.Question? Question => OpenQuestions.FirstOrDefault()?.Question ?? (session?.Status as Status.Waiting)?.Question;
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
-    internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;
+    internal bool IsRunning => session?.IsRunning == true || (dispatching && Approval is null && OpenQuestions.Count == 0 && Question is null);
     internal const string RunningEditReason = "Stop the running turn to change this proposal.";
     internal string? EditReason => editReason() ?? (IsRunning ? RunningEditReason : null);
     internal string? SendReason => sendReason() ?? (session?.Status switch
@@ -230,6 +231,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         }
         session = next;
         session.UpdateProject(project());
+        syncedSessionProjectRevision = session.ProjectRevision;
         session.SaveProposal = saveProposal;
         session.OnChange = SessionChanged;
         stepLabels = LoadStepLabels(activitySharedRoot);
@@ -247,7 +249,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (ReferenceEquals(current, presentedProject)) return;
         ValidateWordAim();
         if (effectRedo is { } redo && !SameProjectIgnoringScope(current, redo.From)) effectRedo = null;
-        session?.UpdateProject(current);
+        if (session is { } active)
+        {
+            active.UpdateProject(current);
+            syncedSessionProjectRevision = active.ProjectRevision;
+        }
         Refresh();
     }
 
@@ -262,10 +268,15 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             stopRequested = false;
         }
         if (current.Status is Status.Stopped) stopRequested = false;
-        if (!ReferenceEquals(next, project()))
+        if (current.ProjectRevision != syncedSessionProjectRevision)
         {
-            replaceProject(next, "Chat update");
-            current.UpdateProject(project());
+            syncedSessionProjectRevision = current.ProjectRevision;
+            if (!ReferenceEquals(next, project()))
+            {
+                replaceProject(next, "Chat update");
+                current.UpdateProject(project());
+                syncedSessionProjectRevision = current.ProjectRevision;
+            }
         }
         Refresh();
         AnnounceActivityStep();
@@ -476,23 +487,39 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return SendAsync(new AgentRequest(text, [], CurrentAim), ct: ct);
     }
 
-    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
+    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default, decimal? spendQuoteUsd = null)
     {
-        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text) ||
-            (dispatching && !IsRunning)) return Task.CompletedTask;
+        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
         current.ReviewLevel = ReadReviewLevel();
         request = request with { Text = request.Text.Trim() };
         localNotice = null;
         showAimResetNotice = false;
-        if (dispatching)
+        if (dispatching || current.IsRunning)
         {
             Refresh();
             Announced?.Invoke(this, new("Message queued.", "chat.message"));
-            return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct);
+            return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct, spendQuoteUsd: spendQuoteUsd);
         }
         lastRequest = request;
-        return DispatchAsync(() => current.SendAsync(request, ct));
+        return DispatchAsync(() => current.SendAsync(request, ct, spendQuoteUsd: spendQuoteUsd));
     }
+
+    internal bool RemoveQueued(string id) => session?.RemoveQueued(id) ?? false;
+
+    internal void Stop(string turnId) => session?.Stop(turnId);
+
+    internal Task AnswerQuestionAsync(string turnId, string answer, CancellationToken ct = default)
+    {
+        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(answer)) return Task.CompletedTask;
+        current.ReviewLevel = ReadReviewLevel();
+        localNotice = null;
+        showAimResetNotice = false;
+        var request = new AgentRequest(answer.Trim(), [], CurrentAim);
+        if (dispatching || current.IsRunning) return current.AnswerAsync(turnId, request, ct);
+        return DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+    }
+
+    internal Task WaitUntilIdleAsync(CancellationToken ct = default) => session?.WaitUntilIdleAsync(ct) ?? Task.CompletedTask;
 
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request
         ? DispatchAsync(() => active.SendAsync(request, ct)) : Task.CompletedTask;
@@ -620,7 +647,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             if (!ReferenceEquals(next, current) && replaceProject(next, name))
             {
                 var applied = project();
-                session?.UpdateProject(applied);
+                if (session is { } active)
+                {
+                    active.UpdateProject(applied);
+                    syncedSessionProjectRevision = active.ProjectRevision;
+                }
                 afterEdit?.Invoke(current, applied);
             }
             localNotice = null;

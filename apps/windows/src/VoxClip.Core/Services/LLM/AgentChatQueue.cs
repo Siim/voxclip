@@ -214,6 +214,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     private readonly List<Entry> paused = [];
     private readonly List<Entry> queued = [];
     private readonly Dictionary<string, IAgentSpendHold> holds = new(StringComparer.Ordinal);
+    private bool inMutation;
 
     public IReadOnlyList<Entry> Running => running;
     public IReadOnlyList<Entry> Paused => paused;
@@ -255,23 +256,29 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     public void RequeueFront(string id)
     {
-        var index = running.FindIndex(entry => entry.Id == id);
-        if (index >= 0)
+        var previous = inMutation;
+        inMutation = true;
+        try
         {
-            var entry = running[index];
-            running.RemoveAt(index);
-            if (holds.Remove(id, out var hold)) hold.Release();
-            queued.Insert(0, entry);
-            return;
+            var index = running.FindIndex(entry => entry.Id == id);
+            if (index >= 0)
+            {
+                var entry = running[index];
+                running.RemoveAt(index);
+                if (holds.Remove(id, out var hold)) hold.Release();
+                queued.Insert(0, entry);
+                return;
+            }
+            var pausedIndex = paused.FindIndex(entry => entry.Id == id);
+            if (pausedIndex >= 0)
+            {
+                var entry = paused[pausedIndex];
+                paused.RemoveAt(pausedIndex);
+                if (holds.Remove(id, out var hold)) hold.Release();
+                queued.Insert(0, entry);
+            }
         }
-        var pausedIndex = paused.FindIndex(entry => entry.Id == id);
-        if (pausedIndex >= 0)
-        {
-            var entry = paused[pausedIndex];
-            paused.RemoveAt(pausedIndex);
-            if (holds.Remove(id, out var hold)) hold.Release();
-            queued.Insert(0, entry);
-        }
+        finally { inMutation = previous; }
     }
 
     public IReadOnlyList<Entry> ClearQueued()
@@ -311,72 +318,96 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     public IReadOnlyList<Entry> Finish(string id, decimal chargedUsd = 0m)
     {
-        RemoveActive(id);
-        if (holds.Remove(id, out var hold))
+        var previous = inMutation;
+        inMutation = true;
+        try
         {
-            if (chargedUsd > 0m) hold.Capture(chargedUsd);
-            hold.Release();
+            RemoveActive(id);
+            if (holds.Remove(id, out var hold))
+            {
+                if (chargedUsd > 0m) hold.Capture(chargedUsd);
+                hold.Release();
+            }
         }
+        finally { inMutation = previous; }
         return Schedule();
     }
 
     public IReadOnlyList<Entry> Stop(string id)
     {
-        RemoveActive(id);
-        if (holds.Remove(id, out var hold)) hold.Release();
+        var previous = inMutation;
+        inMutation = true;
+        try
+        {
+            RemoveActive(id);
+            if (holds.Remove(id, out var hold)) hold.Release();
+        }
+        finally { inMutation = previous; }
         return Schedule();
     }
 
     public void StopWithoutScheduling(string id)
     {
-        RemoveActive(id);
-        if (holds.Remove(id, out var hold)) hold.Release();
+        var previous = inMutation;
+        inMutation = true;
+        try
+        {
+            RemoveActive(id);
+            if (holds.Remove(id, out var hold)) hold.Release();
+        }
+        finally { inMutation = previous; }
     }
 
     public IReadOnlyList<Entry> Schedule()
     {
-        var started = new List<Entry>();
-        var progressed = true;
-        while (progressed)
+        if (inMutation) return [];
+        inMutation = true;
+        try
         {
-            progressed = false;
-            if (running.Count >= maxConcurrent) break;
-            if (running.Any(entry => entry.Scope is AgentChatScope.WholeProject) || paused.Any(entry => entry.Scope is AgentChatScope.WholeProject))
-                break;
-            var seenClips = new HashSet<string>(StringComparer.Ordinal);
-            var candidateIndex = -1;
-            for (var index = 0; index < queued.Count; index++)
+            var started = new List<Entry>();
+            var progressed = true;
+            while (progressed)
             {
-                var entry = queued[index];
-                if (entry.Scope is AgentChatScope.WholeProject)
-                {
-                    if (running.Count == 0 && paused.Count == 0 && index == 0 && TryAcquireHold(entry))
-                        candidateIndex = index;
+                progressed = false;
+                if (running.Count >= maxConcurrent) break;
+                if (running.Any(entry => entry.Scope is AgentChatScope.WholeProject) || paused.Any(entry => entry.Scope is AgentChatScope.WholeProject))
                     break;
-                }
-                if (entry.Scope is AgentChatScope.Clip clip)
+                var seenClips = new HashSet<string>(StringComparer.Ordinal);
+                var candidateIndex = -1;
+                for (var index = 0; index < queued.Count; index++)
                 {
-                    var blocked = running.Any(item => item.Scope is AgentChatScope.Clip c && c.ClipId == clip.ClipId)
-                        || paused.Any(item => item.Scope is AgentChatScope.Clip c && c.ClipId == clip.ClipId)
-                        || seenClips.Contains(clip.ClipId);
-                    seenClips.Add(clip.ClipId);
-                    if (!blocked && TryAcquireHold(entry))
+                    var entry = queued[index];
+                    if (entry.Scope is AgentChatScope.WholeProject)
                     {
-                        candidateIndex = index;
+                        if (running.Count == 0 && paused.Count == 0 && index == 0 && TryAcquireHold(entry))
+                            candidateIndex = index;
                         break;
                     }
+                    if (entry.Scope is AgentChatScope.Clip clip)
+                    {
+                        var blocked = running.Any(item => item.Scope is AgentChatScope.Clip c && c.ClipId == clip.ClipId)
+                            || paused.Any(item => item.Scope is AgentChatScope.Clip c && c.ClipId == clip.ClipId)
+                            || seenClips.Contains(clip.ClipId);
+                        seenClips.Add(clip.ClipId);
+                        if (!blocked && TryAcquireHold(entry))
+                        {
+                            candidateIndex = index;
+                            break;
+                        }
+                    }
+                }
+                if (candidateIndex >= 0)
+                {
+                    var entry = queued[candidateIndex];
+                    queued.RemoveAt(candidateIndex);
+                    running.Add(entry);
+                    started.Add(entry);
+                    progressed = true;
                 }
             }
-            if (candidateIndex >= 0)
-            {
-                var entry = queued[candidateIndex];
-                queued.RemoveAt(candidateIndex);
-                running.Add(entry);
-                started.Add(entry);
-                progressed = true;
-            }
+            return started;
         }
-        return started;
+        finally { inMutation = false; }
     }
 
     public IReadOnlyList<QueuedItem> QueuedItems()

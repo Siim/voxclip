@@ -63,9 +63,14 @@ public sealed partial class AgentChatView : UserControl
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
         HideStepsItem.IsChecked = model.Steps == AgentChatSteps.Hide;
         List<object> next = [.. model.Turns];
-        if (next.Count == 0 && model.Notice is null)
+        if (next.Count == 0 && model.Notice is null && model.QueuedBubbles.Count == 0)
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
-        if (model.Question is { } question) next.Add(question);
+        foreach (var queued in model.QueuedBubbles) next.Add(queued);
+        if (model.OpenQuestions.Count > 0)
+        {
+            foreach (var paused in model.OpenQuestions) next.Add(paused);
+        }
+        else if (model.Question is { } question) next.Add(question);
         if (model.Notice is { } notice) next.Add(notice);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
@@ -103,7 +108,12 @@ public sealed partial class AgentChatView : UserControl
 
         SetLine(WorkingTitle, header.Title);
         AutomationProperties.SetName(WorkingTitle, header.SpokenLabel ?? "");
-        SetLine(WorkingStep, header.Step);
+        WorkingTurns.Children.Clear();
+        var runningRows = model.WorkingRows;
+        foreach (var row in runningRows) WorkingTurns.Children.Add(RenderWorkingTurnRow(row));
+        foreach (var queued in model.QueuedBubbles) WorkingTurns.Children.Add(RenderQueuedWorkingRow(queued));
+        WorkingTurns.Visibility = WorkingTurns.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SetLine(WorkingStep, runningRows.Count == 0 ? header.Step : null);
         SetLine(WorkingThought, header.Thought);
         SetLine(WorkingCount, header.AgentCount);
         while (WorkingWorkers.Children.Count > header.Workers.Count) WorkingWorkers.Children.RemoveAt(WorkingWorkers.Children.Count - 1);
@@ -199,6 +209,12 @@ public sealed partial class AgentChatView : UserControl
             case AgentChatTurnRow row:
                 RenderTurn(panel, row);
                 break;
+            case AgentQueuedBubble queued:
+                RenderQueuedBubble(panel, queued);
+                break;
+            case AgentChatActivity.PausedQuestion paused:
+                RenderReviewQuestion(panel, paused.Question, false, paused.TurnId, model.ScopeLabel(paused.Scope));
+                break;
             case AgentChatSession.Question question:
                 RenderReviewQuestion(panel, question, false);
                 break;
@@ -235,6 +251,31 @@ public sealed partial class AgentChatView : UserControl
                 if (Find(VisualTreeHelper.GetChild(element, index)) is { } child) return child;
             return null;
         }
+    }
+
+    private void RenderQueuedBubble(StackPanel panel, AgentQueuedBubble item)
+    {
+        var box = Ui.Stack(4);
+        var top = new Grid { ColumnSpacing = 6 };
+        top.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var label = item.SkillName is { } skill ? $"/{skill} {item.Text}".Trim()
+            : item.StyleKitName is { } kit ? $"@{kit} {item.Text}".Trim()
+            : item.Text;
+        top.Children.Add(Line(label));
+        var remove = ActionButton("×", null, () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.Queued.{item.Id}.remove");
+        Grid.SetColumn(remove, 1);
+        top.Children.Add(remove);
+        box.Children.Add(top);
+        box.Children.Add(DetailLine($"{item.StatusLabel} · {item.ScopeLabel}", warning: item.StatusDetail is not null));
+        if (item.StatusDetail is { } detail) box.Children.Add(DetailLine(detail, warning: true));
+        panel.Children.Add(new Border
+        {
+            Child = box,
+            Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush"),
+            CornerRadius = new(8),
+            Padding = new(10, 6, 10, 6),
+        });
     }
 
     private void RenderTurn(StackPanel panel, AgentChatTurnRow row)

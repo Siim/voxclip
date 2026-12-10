@@ -28,7 +28,8 @@ internal sealed partial class AgentChatViewModel
     internal bool ShowChanges { get; set; }
     internal ReviewRow[] ReviewRows => (project().AgentThread?.Turns ?? [])
         .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change), turn.ReviewState(change)))).ToArray();
-    internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + (Question is null ? 0 : 1);
+    internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou)
+        + (OpenQuestions.Count > 0 ? OpenQuestions.Count : (Question is null ? 0 : 1));
     internal string? ReviewClipTitle => project().Edits is { ActiveClipId: { } id } edits ? edits.Clips.FirstOrDefault(clip => clip.Id == id)?.Title : null;
     internal Func<AgentReviewLevel> ReadReviewLevel { get; set; } = () => AgentReviewLevel.Balanced;
     internal Action<AgentReviewLevel>? WriteReviewLevel { get; set; }
