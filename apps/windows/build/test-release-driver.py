@@ -1288,6 +1288,12 @@ ensure_release_draft '{self.root / 'draft-status'}'
                       (BUILD / "Release-Common.ps1").read_text())
         self.assertIn("-RuntimeIdentifier $rid -ReportDirectory", (BUILD / "vm-release.ps1").read_text())
 
+    def test_release_runtime_folders_include_skills(self):
+        common = (BUILD / "Release-Common.ps1").read_text()
+        folders = re.search(r"(?ms)^function Get-ReleaseRuntimeFolders \{.*?^\s*return @\(([^\n]+)\)", common)
+        self.assertIsNotNone(folders)
+        self.assertIn("skills", re.findall(r"'([^']+)'", folders[1]))
+
     def test_published_payloads_ship_only_the_pinned_onnx_runtime_before_signing(self):
         vm = (BUILD / "vm-release.ps1").read_text()
         check = "& (Join-Path $windows 'build\\Assert-OnnxRuntimePin.ps1') -AppDirectory $app -RuntimeIdentifier $rid"

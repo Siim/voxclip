@@ -8,6 +8,7 @@ yet.
 
 A library contains folders with `SKILL.md` files. VoxClip reads shipped files
 from `shared/skills` and then overlays `<data dir>/skills` by header name.
+Both release packages include `shared/skills`.
 Names are lowercase letters and digits separated by hyphens. Headers use
 `---` delimiters and accept unquoted single-line `name`, `description`,
 `category`, `extends` and `runs`; only `description` accepts an indented `|`
