@@ -37,10 +37,13 @@ public sealed partial class EditorViewModel
     public string CaptionStyleSource(Func<string, string> name) => ClipCaptionStyles.Source(project, project.Edits.ActiveClipId, name);
 
     internal string? StyleKitNotice { get; private set; }
+    internal string? StyleKitUpdateBlockReason(StyleKit? kit) => kit?.Look is not null && project.Edits.ActiveClipId is null
+        ? "Select a clip to update it" : null;
 
     internal bool UpdateToLatestStyleKit(StyleKit kit, IReadOnlySet<string> styles, ClipLookLibrary? looks = null)
     {
-        if (isLeaving || IsReadOnly || Busy || project.StyleKit is not { } snapshot || !kit.IsNewerThan(snapshot)) return false;
+        if (isLeaving || IsReadOnly || Busy || project.StyleKit is not { } snapshot || !kit.IsNewerThan(snapshot) ||
+            StyleKitUpdateBlockReason(kit) is not null) return false;
         var updated = ApplyStyleKit(kit, styles, looks);
         var previousNotice = StyleKitNotice;
         StyleKitNotice = kit.UpdateNotice(snapshot, project, updated);

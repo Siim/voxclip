@@ -90,11 +90,13 @@ public sealed partial class MainWindow
             if (model.Project.StyleKit is { } snapshot && kits.Kit(snapshot.Id) is { } libraryVersion && libraryVersion.IsNewerThan(snapshot)) latest = libraryVersion;
         }
         catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException) { }
+        var updateBlock = model.StyleKitUpdateBlockReason(latest);
         clipStyleCard.Show(ClipStyleCard.Showing(model.Project, clipStyles!, saved), clipStyles!, clipStyleLibrary, saved,
             App.Services.Settings.GetClipsAutopilot(), rewriteTones is null ? null : rewriteTones.Tones.Concat(SavedRewriteTones()).ToArray(),
             ClaudeTranscriptionChoice.ForWindows(App.Services.Get("transcription.engineMode", "local")).Label, model.Project.StyleKit,
-            latest is { } update && !model.Busy ? () => model.UpdateToLatestStyleKit(update, clipStyleLibrary.Select(item => item.Id).ToHashSet(), App.Services.Looks) : null,
-            model.StyleKitNotice);
+            latest is { } update && !model.Busy && updateBlock is null
+                ? () => model.UpdateToLatestStyleKit(update, clipStyleLibrary.Select(item => item.Id).ToHashSet(), App.Services.Looks) : null,
+            model.StyleKitNotice, updateBlock);
         ClipStyleHost.Visibility = Visibility.Visible;
     }
 

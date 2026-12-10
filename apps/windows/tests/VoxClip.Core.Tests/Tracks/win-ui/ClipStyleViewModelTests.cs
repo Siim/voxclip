@@ -58,6 +58,24 @@ public sealed class ClipStyleViewModelTests
         Assert.Equal("auto", model.Project.ClipStyle?.Preset);
     }
 
+    [Fact]
+    public void KitLookUpdateWaitsForAnActiveClip()
+    {
+        var (model, catalog, styles) = Open();
+        var kit = StyleKit.Create("workshop", "Workshop", catalog.Find("auto").Style);
+        Assert.True(model.ReplaceProject(kit.Applying(model.Project, styles), "Apply style kit"));
+        var latest = kit with { Version = 2, Look = "bw" };
+        var clipId = model.Project.Edits.ActiveClipId;
+        Assert.True(model.SetScope(null));
+        Assert.Equal("Select a clip to update it", model.StyleKitUpdateBlockReason(latest));
+        Assert.False(model.UpdateToLatestStyleKit(latest, styles));
+        Assert.Equal(kit, model.Project.StyleKit);
+        Assert.True(latest.IsNewerThan(model.Project.StyleKit));
+        Assert.True(model.SetScope(clipId));
+        Assert.True(model.UpdateToLatestStyleKit(latest, styles));
+        Assert.Equal(latest, model.Project.StyleKit);
+    }
+
     private static (EditorViewModel Model, ClipStyleCatalog Catalog, IReadOnlySet<string> Library) Open()
     {
         var root = SharedRoot();

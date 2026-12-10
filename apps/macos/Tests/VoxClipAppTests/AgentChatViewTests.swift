@@ -1499,6 +1499,27 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.clipControls == before.clipControls && editor.project.clipStyle == before.clipStyle)
     }
 
+    @Test func styleKitLookUpdateWaitsForAnActiveClip() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        let kit = try #require(migrated)
+        editor.replace(try kit.applying(to: editor.project, captionStyles: []), name: "Apply style kit")
+        let clipID = try #require(editor.project.edits.activeClipId)
+        var changed = kit
+        changed.look = "bw"
+        let latest = try library.update(changed)
+        #expect(editor.setScope(nil))
+        #expect(editor.styleKitUpdateBlockReason(editor.latestStyleKit) == "Select a clip to update it")
+        editor.updateToLatestStyleKit()
+        #expect(editor.project.styleKit == kit)
+        #expect(editor.latestStyleKit == latest)
+        #expect(editor.setScope(clipID))
+        editor.updateToLatestStyleKit()
+        #expect(editor.project.styleKit == latest)
+    }
+
     @Test func skillPickerFiltersPicksRemovesAndClosesInline() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }

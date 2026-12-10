@@ -60,8 +60,13 @@ extension EditorModel {
         return kit
     }
 
+    func styleKitUpdateBlockReason(_ kit: StyleKit?) -> String? {
+        kit?.look != nil && activeClip == nil ? "Select a clip to update it" : nil
+    }
+
     func updateToLatestStyleKit() {
-        guard capabilities.edit, let snapshot = project.styleKit, let kit = latestStyleKit else { return }
+        guard capabilities.edit, let snapshot = project.styleKit, let kit = latestStyleKit,
+              styleKitUpdateBlockReason(kit) == nil else { return }
         do {
             let updated = try applyStyleKit(kit)
             let notice = kit.updateNotice(from: snapshot, before: project, after: updated)
