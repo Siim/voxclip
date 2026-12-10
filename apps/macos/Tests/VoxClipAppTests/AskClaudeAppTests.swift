@@ -9,7 +9,7 @@ import CoreImage
 @testable import VoxClip
 
 /// ✦ Ask Claude entry points, timeline FX controls, and viewer adjust box geometry (design.md §6.8).
-/// All ✦ Ask Claude entries focus Agent Chat with the selection, clip, or timeline range attached; the legacy panel is retired.
+/// All ✦ Ask Claude entries focus Agent Chat and set its aim; the legacy panel is retired.
 @Suite("Ask Claude", .serialized, .offlineFixtures)
 @MainActor struct AskClaudeAppTests {
     private func open() async throws -> (WorkspaceShell, EditorModel, UndoManager) {

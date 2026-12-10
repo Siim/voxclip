@@ -113,15 +113,16 @@ extension DebugRewriteSmoke {
         let syntheses = RewriteSmokeHTTP.script.withLock { $0.syntheses }
         let chat = editor.agentChat
 
-        // 1. Select the words, then the selection bar's ✦ Ask Claude focuses Chat with them attached.
-        editor.selectedWordIDs = Set(editor.words[words].map(\.id))
+        // 1. Select the words, then the selection bar's ✦ Ask Claude aims Chat at them.
+        let wordIDs = editor.words[words].map(\.id)
+        editor.selectedWordIDs = Set(wordIDs)
         let priorFocus = chat.focusRevision
         editor.openAskClaudeOnSelection()
         await record("select words \(words.lowerBound)\u{2013}\(words.upperBound), click [\u{2726} Ask Claude]", [
             Check(invariant: "A1", passed: shell.layout.chatVisible && chat.focusRevision == priorFocus + 1,
-                  detail: "chat opened and focused with selection context"),
-            Check(invariant: "A2", passed: chat.attachments.last?.kind == .words && chat.attachments.last?.startWordId == editor.words[words.lowerBound].id,
-                  detail: "attachments: \(chat.attachments.map(\.kind))"),
+                  detail: "chat opened and focused"),
+            Check(invariant: "A2", passed: chat.currentAim.kind == .words && chat.currentAim.wordIds == wordIDs && chat.attachments.isEmpty,
+                  detail: "aim: \(chat.currentAim.kind), words: \(chat.currentAim.wordIds?.count ?? 0)"),
             Check(invariant: "A3", passed: await fake.requests.isEmpty, detail: "nothing is sent before Return"),
         ])
 
