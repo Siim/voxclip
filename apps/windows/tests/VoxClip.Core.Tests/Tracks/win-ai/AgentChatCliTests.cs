@@ -85,7 +85,8 @@ public sealed class AgentChatCliTests
         using var runner = new FixtureProcessRunner(id, catalog, Options(flags));
         using var http = NoHttp();
         var connector = Connector(id, catalog, runner, http);
-        var request = ChatRequest(id) with { ClaudeBudgetUsd = 0.03m };
+        var dispatch = new AgentSkillDraft.Dispatch();
+        var request = ChatRequest(id) with { ClaudeBudgetUsd = 0.03m, SkillDraftDispatch = dispatch };
 
         if (supportsBudget)
         {
@@ -98,6 +99,7 @@ public sealed class AgentChatCliTests
             Assert.Equal(LlmErrorKind.CliTooOld, blocked.Error.Kind);
             Assert.Empty(runner.Generations);
         }
+        Assert.Equal(supportsBudget, dispatch.WasSent);
     }
 
     private static LlmRequest ChatRequest(ConnectorId id)

@@ -298,6 +298,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 stdin, request.Timeout, environment)
             {
                 CaptureTimeoutOutput = true,
+                SkillDraftDispatch = request.SkillDraftDispatch,
                 OnOutputLine = thoughtStream is null ? null : line => thoughtStream.Consume(line) is { } summary ? request.OnThought!(summary) : ValueTask.CompletedTask,
             }, null, ct).ConfigureAwait(false);
             if (id == ConnectorId.ClaudeCode && (images.Count > 0 || streamsThought)) result = ClaudeStreamResult(result);

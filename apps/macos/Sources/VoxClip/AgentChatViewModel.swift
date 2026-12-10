@@ -216,19 +216,24 @@ import VoxClipCore
         skillDraftBusy = true
         skillDraftTask = Task { [weak self] in
             guard let self else { hold.release(); return }
-            defer { skillDraftBusy = false; skillDraftTask = nil; hold.release() }
+            let dispatch = AgentSkillDraft.Dispatch()
+            defer {
+                if dispatch.wasSent { _ = hold.capture(amount) }
+                hold.release()
+                skillDraftBusy = false
+                skillDraftTask = nil
+            }
             do {
                 try Task.checkCancellation()
-                _ = hold.capture(amount)
-                try await openSkillDraft(prepared, approved: true)
+                try await openSkillDraft(prepared, approved: true, dispatch: dispatch)
             } catch { showSkillDraftError(error) }
         }
     }
 
     func cancelSkillDraftQuote() { skillDraftQuote = nil }
 
-    private func openSkillDraft(_ prepared: AgentSkillDraft.Prepared, approved: Bool) async throws {
-        let markdown = try await prepared.send(approved: approved)
+    private func openSkillDraft(_ prepared: AgentSkillDraft.Prepared, approved: Bool, dispatch: AgentSkillDraft.Dispatch? = nil) async throws {
+        let markdown = try await prepared.send(approved: approved, dispatch: dispatch)
         try Task.checkCancellation()
         guard !closed, let shared = editor.app.shared else { return }
         let store = SkillEditorStore(shared: shared.root, data: editor.app.locations.root)

@@ -55,8 +55,9 @@ internal sealed partial class AgentChatViewModel
             await RunSkillDraftAsync(async () =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                hold.Capture(amount);
-                await OpenDraftAsync(prepared, true, cancellationToken);
+                var dispatch = new AgentSkillDraft.Dispatch();
+                try { await OpenDraftAsync(prepared, true, cancellationToken, dispatch); }
+                finally { if (dispatch.WasSent) hold.Capture(amount); }
             }, cancellationToken);
         }
     }
@@ -82,9 +83,10 @@ internal sealed partial class AgentChatViewModel
         }
     }
 
-    private async Task OpenDraftAsync(AgentSkillDraft.Prepared prepared, bool approved, CancellationToken cancellationToken)
+    private async Task OpenDraftAsync(AgentSkillDraft.Prepared prepared, bool approved, CancellationToken cancellationToken,
+        AgentSkillDraft.Dispatch? dispatch = null)
     {
-        var markdown = await prepared.SendAsync(approved, cancellationToken);
+        var markdown = await prepared.SendAsync(approved, cancellationToken, dispatch);
         cancellationToken.ThrowIfCancellationRequested();
         OpenSkill?.Invoke(markdown);
         skillDraftTurn = null;

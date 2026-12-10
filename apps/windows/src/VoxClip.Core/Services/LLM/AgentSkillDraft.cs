@@ -10,6 +10,13 @@ namespace VoxClip.Core.Services.LLM;
 #pragma warning disable CS1591
 public static class AgentSkillDraft
 {
+    public sealed class Dispatch
+    {
+        private int sent;
+        public bool WasSent => Volatile.Read(ref sent) != 0;
+        internal void MarkSent() => Interlocked.Exchange(ref sent, 1);
+    }
+
     public static bool CanDraft(AgentTurn turn) => turn.Kind == AgentTurnKind.Agent && turn.CompletedAt is not null &&
         turn.State is not (AgentTurnState.Running or AgentTurnState.Failed or AgentTurnState.Stopped);
 
@@ -28,16 +35,18 @@ public static class AgentSkillDraft
             MaximumUsd = maximumUsd;
         }
 
-        public async Task<string> SendAsync(bool approved, CancellationToken cancellationToken)
+        public async Task<string> SendAsync(bool approved, CancellationToken cancellationToken, Dispatch? dispatch = null)
         {
             if (MaximumUsd is not null && !approved) throw new SkillEditorStore.EditException("Confirm the price before drafting this skill.");
             RawCompletion response;
             try
             {
+                if (connector.Id != ConnectorId.ClaudeCode) dispatch?.MarkSent();
                 response = await connector.SendAsync(request with
                 {
                     AgentChatKeyApproved = approved && MaximumUsd is not null,
-                    ClaudeBudgetUsd = connector.Id == ConnectorId.ClaudeCode ? MaximumUsd : null
+                    ClaudeBudgetUsd = connector.Id == ConnectorId.ClaudeCode ? MaximumUsd : null,
+                    SkillDraftDispatch = connector.Id == ConnectorId.ClaudeCode ? dispatch : null
                 }, model, cancellationToken);
             }
             catch (LlmException error) when (connector.Id == ConnectorId.ClaudeCode && MaximumUsd is not null && error.Error.Kind == LlmErrorKind.CliTooOld)

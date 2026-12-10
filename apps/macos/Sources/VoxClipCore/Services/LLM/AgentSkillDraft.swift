@@ -1,6 +1,14 @@
 import Foundation
+import os
 
 public enum AgentSkillDraft {
+    public final class Dispatch: Sendable, Equatable {
+        private let sent = OSAllocatedUnfairLock(initialState: false)
+        public init() {}
+        public var wasSent: Bool { sent.withLock { $0 } }
+        func markSent() { sent.withLock { $0 = true } }
+        public static func == (left: Dispatch, right: Dispatch) -> Bool { left === right }
+    }
     private struct Prompt: Decodable {
         let system: String
         let schemaName: String
@@ -16,11 +24,16 @@ public enum AgentSkillDraft {
         let model: String
         let request: LLMRequest
 
-        public func send(approved: Bool) async throws -> String {
+        public func send(approved: Bool, dispatch: Dispatch? = nil) async throws -> String {
             if maximumUSD != nil && !approved { throw SkillEditorStore.EditError(message: "Confirm the price before drafting this skill.") }
             var request = request
             request.agentChatKeyApproved = approved && maximumUSD != nil
-            if connector.id == .claudeCode { request.claudeBudgetUSD = maximumUSD }
+            if connector.id == .claudeCode {
+                request.claudeBudgetUSD = maximumUSD
+                request.skillDraftDispatch = dispatch
+            } else {
+                dispatch?.markSent()
+            }
             let response: RawCompletion
             do {
                 response = try await connector.send(request, model: model)

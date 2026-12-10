@@ -3,6 +3,7 @@ import Synchronization
 
 /// Argument-array execution only; AI §6.10. Never add provider credentials to environment.
 public struct ProcessRequest: Sendable, Equatable {
+    var skillDraftDispatch: AgentSkillDraft.Dispatch?
     public var executable: URL
     public var arguments: [String]
     public var workingDirectory: URL
@@ -166,6 +167,7 @@ private enum CLIProcessExecution {
             if spawnError == ENOENT { throw LLMError.cliMissing }
             throw LLMError.cliFailed("Unable to start CLI (error \(spawnError)).")
         }
+        request.skillDraftDispatch?.markSent()
         closeDescriptor(input.0)
         closeDescriptor(output.1)
         closeDescriptor(errors.1)

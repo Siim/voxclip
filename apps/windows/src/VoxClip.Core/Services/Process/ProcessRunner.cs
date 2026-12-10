@@ -20,6 +20,7 @@ public sealed partial class ProcessRunner
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(request.Timeout);
         using var child = OperatingSystem.IsMacOS() ? Child.StartMac(request) : Child.StartManaged(request);
+        request.SkillDraftDispatch?.MarkSent();
         using var drain = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         long stdoutBytes = 0;
         long stderrBytes = 0;

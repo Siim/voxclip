@@ -503,6 +503,8 @@ struct CLIConnectorTests {
         let connector = cliTestConnector(.claudeCode, runner: runner, catalog: catalog)
         var request = cliTestRequest()
         request.claudeBudgetUSD = Decimal(string: "0.03")
+        let dispatch = AgentSkillDraft.Dispatch()
+        request.skillDraftDispatch = dispatch
         if supportsBudget {
             _ = try await connector.send(request, model: "haiku")
             let generation = try #require(await runner.requests.first { $0.arguments.first == "-p" })
@@ -512,6 +514,7 @@ struct CLIConnectorTests {
             await #expect(throws: LLMError.self) { _ = try await connector.send(request, model: "haiku") }
             #expect(await runner.requests.allSatisfy { $0.arguments.first != "-p" })
         }
+        #expect(dispatch.wasSent == supportsBudget)
     }
 
     @Test func claudeDefaultAndUnsupportedOptionalFlags() async throws {
@@ -1543,6 +1546,7 @@ private actor CLIFakeRunner: ProcessRunner {
             return cliTestResult(#"{"id":1,"result":{}}"# + "\n" + #"{"id":2,"result":{"data":[{"id":"listed","displayName":"Listed model","isDefault":true,"hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"}]},{"id":"hidden","hidden":true},{"id":"listed","displayName":"duplicate"}]}}"# + "\n")
         }
         generationCount += 1
+        request.skillDraftDispatch?.markSent()
         if let schemaIndex = request.arguments.firstIndex(of: "--output-schema") {
             let schemaPath = request.arguments[schemaIndex + 1]
             schemasWereOutsideCWD = schemasWereOutsideCWD && !schemaPath.hasPrefix(request.workingDirectory.path + "/")

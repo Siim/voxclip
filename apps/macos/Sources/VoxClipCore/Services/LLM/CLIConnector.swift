@@ -243,6 +243,7 @@ public actor CLIConnector: LLMConnector {
                 stdin: stdin,
                 timeout: request.timeout)
                 processRequest.cliCapturesTimeoutOutput = true
+                processRequest.skillDraftDispatch = request.skillDraftDispatch
                 processRequest.interactiveCancellation = request.harnessConnection != nil
                 var result = try await execute(processRequest, observing: streamsThought ? request.thoughtObserver : nil)
                 if id == .claudeCode, !images.isEmpty || streamsThought { result = claudeStreamResult(result) }

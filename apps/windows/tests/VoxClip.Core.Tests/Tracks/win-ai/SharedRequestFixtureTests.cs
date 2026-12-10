@@ -171,6 +171,7 @@ internal sealed class FixtureProcessRunner : IProcessRunner, IDisposable
         else
         {
             Generations.Add(request);
+            request.SkillDraftDispatch?.MarkSent();
             var index = args.ToList().IndexOf("--output-schema");
             if (index >= 0)
             {
