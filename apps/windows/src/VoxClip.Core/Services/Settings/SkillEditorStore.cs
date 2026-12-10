@@ -34,6 +34,8 @@ public sealed class SkillEditorStore(string shared, string data)
     public string Validate(string markdown, string? editing = null, bool creating = false)
     {
         var name = SkillLibrary.DraftName(markdown) ?? throw new EditException("This skill has an invalid header.");
+        if ((creating || editing is not null && editing != name) && Path.Exists(Folder(name)))
+            throw new EditException($"A skill folder named {name} already exists.");
         if (editing is not null && editing != name) throw new EditException("Keep the name of the skill you’re editing.");
         var shipped = SkillLibrary.Read(ShippedRoot);
         var creator = SkillLibrary.Read(Root);
@@ -55,7 +57,7 @@ public sealed class SkillEditorStore(string shared, string data)
         var name = Validate(markdown, editing, creating);
         var file = Path.Combine(Folder(name), "SKILL.md");
         CheckLinks(file);
-        var previous = Library().Entries.FirstOrDefault(entry => entry.Name == name)?.Markdown;
+        var previous = File.Exists(file) ? File.ReadAllText(file) : Library().Entries.FirstOrDefault(entry => entry.Name == name)?.Markdown;
         Update(name, previous, () => Write(file, markdown));
         return name;
     }

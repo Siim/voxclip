@@ -49,6 +49,13 @@ public struct SkillEditorStore: Sendable {
 
     public func validate(_ markdown: String, editing expectedName: String? = nil, creating: Bool = false) throws -> String {
         guard let name = SkillLibrary.draftName(markdown) else { throw EditError(message: "This skill has an invalid header.") }
+        if creating || expectedName.map({ $0 != name }) == true {
+            let destination = try folder(name)
+            if FileManager.default.fileExists(atPath: destination.path) ||
+                (try? FileManager.default.destinationOfSymbolicLink(atPath: destination.path)) != nil {
+                throw EditError(message: "A skill folder named \(name) already exists.")
+            }
+        }
         if let expectedName, name != expectedName { throw EditError(message: "Keep the name of the skill you’re editing.") }
         let shipped = SkillLibrary.read(shippedRoot)
         var creator = SkillLibrary.read(root)
@@ -69,7 +76,9 @@ public struct SkillEditorStore: Sendable {
         let name = try validate(markdown, editing: expectedName, creating: creating)
         let file = try folder(name).appending(path: "SKILL.md")
         try checkLinks(file)
-        let previous = library().entries.first { $0.name == name }?.markdown
+        let previous = FileManager.default.fileExists(atPath: file.path)
+            ? try String(contentsOf: file, encoding: .utf8)
+            : library().entries.first { $0.name == name }?.markdown
         try update(name, replacing: previous) {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try markdown.write(to: file, atomically: true, encoding: .utf8)

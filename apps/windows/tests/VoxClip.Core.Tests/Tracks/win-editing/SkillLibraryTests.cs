@@ -24,6 +24,16 @@ public sealed class SkillLibraryTests
             File.WriteAllText(file, Text("shipped"));
             var store = new SkillEditorStore(shared, data);
             Assert.Throws<SkillEditorStore.EditException>(() => store.Save(Text("invalid")));
+            var collision = vector["collision"]!;
+            string Collision(string key) => collision[key]!.GetValue<string>();
+            var collisionFile = Path.Combine(Directory.CreateDirectory(Path.Combine(data, "skills", Collision("folder"))).FullName, "SKILL.md");
+            var collisionText = Text("own").Replace($"name: {Collision("folder")}", $"name: {Collision("header")}");
+            File.WriteAllText(collisionFile, collisionText);
+            Assert.Equal(Collision("error"), Assert.Throws<SkillEditorStore.EditException>(() => store.Save(Text("own"), creating: true)).Message);
+            Assert.Equal(Collision("error"), Assert.Throws<SkillEditorStore.EditException>(() => store.Save(Text("own"), editing: Collision("header"))).Message);
+            Assert.Equal(collisionText, File.ReadAllText(collisionFile));
+            store.Save(Text("own"), editing: Collision("folder"));
+            Assert.Equal(collisionText, store.History(Collision("folder"))[0].Markdown);
             store.Save(Text("own"));
             var saves = vector["saves"]!.GetValue<int>();
             var retained = vector["retained"]!.GetValue<int>();

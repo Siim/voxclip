@@ -6,6 +6,8 @@ import VoxClipTestSupport
 @Suite(.offlineFixtures) struct SkillLibraryTests {
     @Test func editsLibraryWithoutTouchingShippedSkills() throws {
         struct Vector: Decodable {
+            struct Collision: Decodable { let folder: String; let header: String; let error: String }
+            let collision: Collision
             let shipped: String
             let own: String
             let preferences: [String: SkillLibrary.Preference]
@@ -25,6 +27,19 @@ import VoxClipTestSupport
         let store = SkillEditorStore(shared: shared, data: data)
 
         #expect(throws: SkillEditorStore.EditError.self) { try store.save(vector.invalid) }
+        let collisionFile = data.appending(path: "skills/\(vector.collision.folder)/SKILL.md")
+        let collisionText = vector.own.replacingOccurrences(of: "name: \(vector.collision.folder)", with: "name: \(vector.collision.header)")
+        try FileManager.default.createDirectory(at: collisionFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try collisionText.write(to: collisionFile, atomically: true, encoding: .utf8)
+        #expect {
+            try store.save(vector.own, creating: true)
+        } throws: { $0.localizedDescription == vector.collision.error }
+        #expect {
+            try store.save(vector.own, editing: vector.collision.header)
+        } throws: { $0.localizedDescription == vector.collision.error }
+        #expect(try String(contentsOf: collisionFile, encoding: .utf8) == collisionText)
+        try store.save(vector.own, editing: vector.collision.folder)
+        #expect(try store.history(vector.collision.folder).first?.markdown == collisionText)
         try store.save(vector.own)
         for revision in 1...vector.saves { try store.save(vector.shipped + "Beat \(revision).\n") }
         let versions = try store.history("sample-recipe")
