@@ -8,7 +8,9 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using VoxClip.App.Controls;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Media.Pipeline;
@@ -23,6 +25,8 @@ public sealed partial class EditorPage
     private readonly FrameMarkComposer markComposer = new();
     private FrameMarkKind? markTool;
     private FrameMark? pendingMark;
+    private ((int, double, string?) Key, (ProjectClipControls? Controls, ClipEffectRect Crop)? Framing)? markFraming;
+    private bool readingMarkFraming;
     private readonly List<FrameMarkPoint> markPoints = [];
     private uint? markPointer;
     private int markRevision;
@@ -60,7 +64,7 @@ public sealed partial class EditorPage
         var aim = agentChat?.Aim;
         MarkClear.IsEnabled = pendingMark is not null || aim?.Kind == AgentAimKind.Mark;
         if (MarkSurface.Visibility != Visibility.Visible || preview?.Position is not { IsPlaying: false } position) return;
-        var mark = pendingMark ?? markComposer.Shown(aim, previewClipId, position.EditedTime);
+        var mark = pendingMark ?? FrameMarkComposer.Shown(aim, previewClipId, position.EditedTime, MarkFraming(aim, position.EditedTime));
         var bounds = MarkBounds();
         if (mark is null || bounds.Width <= 0 || bounds.Height <= 0) return;
         foreach (var stroke in mark.Strokes())
@@ -76,6 +80,29 @@ public sealed partial class EditorPage
     }
 
     private void MarkSurfaceSizeChanged(object sender, SizeChangedEventArgs args) => RefreshPictureMark();
+
+    /// <summary>The paused frame's picture mapping for the mark overlay, read again whenever the preview installs a new
+    /// render (crop, flip, rotation or reframing changed), the playhead moves or the clip changes.</summary>
+    private (ProjectClipControls? Controls, ClipEffectRect Crop)? MarkFraming(AgentAim? aim, double editedTime)
+    {
+        if (aim is not { Kind: AgentAimKind.Mark, Seconds: { } seconds } || Math.Abs(editedTime - seconds) >= 0.02 ||
+            preview is not PreviewEngine engine) return null;
+        var key = (engine.SnapshotRevision, editedTime, previewClipId);
+        if (markFraming is { } cached && cached.Key == key) return cached.Framing;
+        if (!readingMarkFraming) _ = ReadMarkFramingAsync(engine, key);
+        return null;
+    }
+
+    private async Task ReadMarkFramingAsync(PreviewEngine engine, (int, double, string?) key)
+    {
+        readingMarkFraming = true;
+        try { markFraming = (key, await engine.MarkFramingAsync(lifetime.Token)); }
+        catch (OperationCanceledException) { return; }
+        catch (VoxClipException) { markFraming = (key, null); }
+        catch (InvalidOperationException) { markFraming = (key, null); }
+        finally { readingMarkFraming = false; }
+        RefreshPictureMark();
+    }
 
     private void MarkToolClicked(object sender, RoutedEventArgs args)
     {
@@ -208,7 +235,7 @@ public sealed partial class EditorPage
             var result = await engine.MarkPictureAsync(clip, position.EditedTime, shown, lifetime.Token);
             if (result is not { } mark || revision != markRevision || preview != engine || clip != previewClipId || engine.Position != position || chat.Aim != previous ||
                 AgentAim.Mark(clip, position.EditedTime, mark.Aim.Shape!, ViewModel.Project) is not { } aim) return;
-            markComposer.Remember(new(aim, previous, shown, mark.Image));
+            markComposer.Remember(new(aim, previous, mark.Image));
             chat.SetAim(aim);
             Ui.Announce(MarkTools, chat.AimLabel(aim) ?? "Picture marked", "PictureMark");
             RevealChat();

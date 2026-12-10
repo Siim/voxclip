@@ -8,6 +8,7 @@ using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
@@ -21,6 +22,20 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    [Fact]
+    public void MarkOverlayFollowsTheViewerMapping()
+    {
+        var project = Basis();
+        var clip = project.Edits.ActiveClipId;
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clip, 2, FrameMark.Box(new(0.1, 0.4, 0.2, 0.2)), project));
+        var time = mark.Seconds!.Value;
+        var whole = new ClipEffectRect(0, 0, 1, 1);
+        Assert.Equal(0.1, FrameMarkComposer.Shown(mark, clip, time, (null, whole))!.Region()!.Value.X, 9);
+        var flipped = new ProjectClipControls(clip!, 1, ClipShape.Square, ClipLook.Original, 0, 0, 0, false, true, 0);
+        Assert.Equal(0.7, FrameMarkComposer.Shown(mark, clip, time, (flipped, whole))!.Region()!.Value.X, 9);
+        Assert.Null(FrameMarkComposer.Shown(mark, clip, time + 1, (flipped, whole)));
+    }
+
     [Fact]
     public async Task RestoredMarkWithoutAPictureSendsItsPositionAndUndoes()
     {
@@ -59,7 +74,7 @@ public sealed class AgentChatTests
         var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clip, 2, resized, project));
         var previous = new AgentAim(AgentAimKind.Moment, ClipId: clip, Seconds: 2);
         var composer = new FrameMarkComposer();
-        composer.Remember(new(mark, previous, resized, new("Mark", "image/jpeg", [], 320, 180)));
+        composer.Remember(new(mark, previous, new("Mark", "image/jpeg", [], 320, 180)));
         chat.SetAim(mark);
         Assert.StartsWith("Mark at 0:02 · ", chat.AimLabel(chat.CurrentAim));
         chat.SetAim(composer.Undo(chat.Aim)!.Previous);

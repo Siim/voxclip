@@ -1,3 +1,4 @@
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Services.LLM;
@@ -6,7 +7,7 @@ namespace VoxClip.App.ViewModels;
 
 internal sealed class FrameMarkComposer
 {
-    internal sealed record Entry(AgentAim Aim, AgentAim? Previous, FrameMark Shown, LlmImage Attachment);
+    internal sealed record Entry(AgentAim Aim, AgentAim? Previous, LlmImage Attachment);
     private readonly List<Entry> entries = [];
 
     internal static bool ShowsTool(bool? playing, bool hasPicture) => playing == false && hasPicture;
@@ -25,9 +26,11 @@ internal sealed class FrameMarkComposer
         return last;
     }
 
-    internal FrameMark? Shown(AgentAim? aim, string? clip, double time) =>
-        aim is { Seconds: { } seconds } && aim.ClipId == clip && Math.Abs(time - seconds) < 0.02
-            ? entries.LastOrDefault(entry => entry.Aim.IsSameMark(aim))?.Shown : null;
+    /// <summary>The mark on the viewer: its stored source-space shape drawn through the viewer's current mapping (crop, flip,
+    /// rotation and reframing), so it stays on the marked content when that mapping changes.</summary>
+    internal static FrameMark? Shown(AgentAim? aim, string? clip, double time, (ProjectClipControls? Controls, ClipEffectRect Crop)? framing) =>
+        aim is { Kind: AgentAimKind.Mark, Seconds: { } seconds, Shape: { } shape } && aim.ClipId == clip && Math.Abs(time - seconds) < 0.02 &&
+        framing is { } mapping ? shape.Map(mapping.Controls, mapping.Crop) : null;
 
     internal LlmImage? Image(AgentAim aim) => entries.LastOrDefault(entry => entry.Aim.IsSameMark(aim))?.Attachment;
 

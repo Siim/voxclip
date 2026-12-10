@@ -42,6 +42,9 @@ public sealed class PreviewEngine : IPreviewEngine
     private PreviewFrameFailures? failures;
     private readonly Stopwatch videoClock = new();
     private ComposeSnapshot? snapshot;
+    private int snapshotRevision;
+    /// <summary>Moves whenever a new snapshot is installed, so a picture mapping read for an older one is stale.</summary>
+    public int SnapshotRevision => Volatile.Read(ref snapshotRevision);
     private VoiceLabRenderSession? voiceSession;
     private PreviewPosition position = new(0, 0, false);
     private IPreviewVideoWorker? current;
@@ -105,6 +108,7 @@ public sealed class PreviewEngine : IPreviewEngine
             initialize(ct);
             voiceSession = VoiceLabRenderSession.PrepareAsync(snapshot, ct).GetAwaiter().GetResult();
             this.snapshot = CapPreview(snapshot);
+            Interlocked.Increment(ref snapshotRevision);
             if (composer is FrameComposer concrete) concrete.PrepareSnapshot(this.snapshot);
             if (snapshot.SpanSources.Count == 0) OpenLegacyWorkers(snapshot.Media.Path, ct);
             Seek(0, ct);
@@ -162,6 +166,7 @@ public sealed class PreviewEngine : IPreviewEngine
             if (!sameVoice) { StopAudio(); voiceSession?.Dispose(); voiceSession = nextSession; }
             Interlocked.Increment(ref musicRevision);
             Interlocked.Exchange(ref this.snapshot, nextSnapshot);
+            Interlocked.Increment(ref snapshotRevision);
             failures = NewFailures();
             swapped = true;
             var edited = snapshot.Timeline.MapTime(source);
@@ -434,6 +439,22 @@ public sealed class PreviewEngine : IPreviewEngine
             var jpeg = FrameJpeg.Encode(still, 320, FrameJpeg.Quality, source.Map(controls, validCrop));
             if (FrameJpeg.Size(jpeg) is not { } size) return;
             result = new($"Marked frame at {AgentAim.Time(seconds)}", "image/jpeg", jpeg, size.Width, size.Height);
+        }, ct).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>The paused frame's picture mapping: the clip's controls and the visible source window, which a source-space
+    /// mark is drawn through on the viewer.</summary>
+    public async Task<(ProjectClipControls? Controls, ClipEffectRect Crop)?> MarkFramingAsync(CancellationToken ct)
+    {
+        (ProjectClipControls?, ClipEffectRect)? result = null;
+        await Invoke(() =>
+        {
+            if (playing) return;
+            ClipEffectRect? crop = null;
+            ProjectClipControls? controls = null;
+            Still(new(false, null) { MarkGeometry = (framing, window) => { controls = framing; crop = window; } }, ct);
+            if (crop is { } window) result = (controls, window);
         }, ct).ConfigureAwait(false);
         return result;
     }
