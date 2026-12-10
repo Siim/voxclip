@@ -4468,6 +4468,7 @@ member VoxClip.App.ViewModels.AgentProposalChange :: method internal Focus(VoxCl
 member VoxClip.App.ViewModels.AgentProposalChange :: method internal Ghosts(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Domain.Editing.TimelineAxis,VoxClip.Core.Domain.Editing.EditPlan,VoxClip.Core.Domain.Editing.TimelineItemLayout)
 member VoxClip.App.ViewModels.AgentProposalChange :: method internal Pending(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentProposalChange :: method internal Scope(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.App.ViewModels.AgentProposalChange :: method internal SpeechSources(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.AgentProposalChange :: method internal Words(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentProposalChange :: method internal get_Agent()
 member VoxClip.App.ViewModels.AgentProposalChange :: method internal get_Hint()
