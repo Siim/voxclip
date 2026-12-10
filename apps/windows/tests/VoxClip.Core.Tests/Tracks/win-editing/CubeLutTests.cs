@@ -10,7 +10,8 @@ public sealed class CubeLutTests
 {
     private sealed record Sample(string Name, string Text, float[] Input, float Amount, float[] Output);
     private sealed record Invalid(string Text, int Line);
-    private sealed record Cases(Sample[] Samples, Invalid[] Errors);
+    private sealed record Imported(string Text, string Id, string Label);
+    private sealed record Cases(Sample[] Samples, Invalid[] Errors, Imported Imported);
 
     private static Cases ReadCases() => JsonSerializer.Deserialize<Cases>(
         FixtureLoader.ReadText("fixtures/looks/cube-cases.json"), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
@@ -32,5 +33,26 @@ public sealed class CubeLutTests
     {
         foreach (var invalid in ReadCases().Errors)
             Assert.Equal(invalid.Line, Assert.Throws<CubeLut.ParseException>(() => CubeLut.Parse(invalid.Text)).Line);
+    }
+
+    [Fact]
+    public void ImportsByContentAndLoadsAfterTheOriginalIsGone()
+    {
+        var row = ReadCases().Imported;
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var original = Path.Combine(directory.FullName, "original.cube");
+            File.WriteAllText(original, row.Text);
+            var library = new ImportedLutLibrary(directory.FullName);
+            library.ImportFile(original);
+            File.Delete(original);
+
+            var reopened = new ImportedLutLibrary(directory.FullName);
+            Assert.Equal(new ImportedLutLibrary.Entry(row.Id, row.Label), Assert.Single(reopened.Entries()));
+            Assert.Equal(row.Label, reopened.Load(row.Id).Title);
+            Assert.False(new ClipColorGrade { Preset = row.Id }.IsNeutral);
+        }
+        finally { directory.Delete(recursive: true); }
     }
 }

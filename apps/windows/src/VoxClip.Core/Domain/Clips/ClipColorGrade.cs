@@ -86,8 +86,8 @@ public sealed record ClipColorGrade
     /// <summary>The values a look tile compares (spec §8.3): everything but the preset, the amount and the Fix.</summary>
     public ClipColorGrade LookValues => WithFix(default) with { Preset = null, Amount = 100 };
 
-    /// <summary>Every slider 0, no toning and the full amount; the preset is ignored.</summary>
-    public bool IsNeutral => Values().All(value => value == 0) && Curve is null && SplitTone is null && Amount == 100;
+    /// <summary>Every slider 0, no toning or imported LUT, and the full amount.</summary>
+    public bool IsNeutral => Values().All(value => value == 0) && Curve is null && SplitTone is null && Amount == 100 && !ImportedLutLibrary.IsId(Preset);
 
     internal IEnumerable<int> Values() => [Exposure, Temperature, Tint, Highlights, Shadows, Vibrance, Fade, Vignette, Grain];
 
