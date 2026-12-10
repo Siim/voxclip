@@ -151,6 +151,7 @@ extension CLIWorkflow {
         let logger = RedactingLogger(homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path)
         let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: logger)
         var request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil))
+        request.recordingNotesBlock = RecordingNotes.requestBlock(project)
         if preset != .best {
             let prompt = try ClipPromptDocument(data: Data(contentsOf: shared.root.appendingPathComponent("prompts/clip-finder.json")))
             guard let note = prompt.autopilotNote(for: preset) else { throw ValidationError("Unknown clip preset") }
@@ -272,7 +273,8 @@ extension CLIWorkflow {
         guard let preset = try await finder.presets().first(where: { $0.id == presetID }) else { throw ValidationError("Unknown clip preset") }
         let transcript = request.transcript
         let found = try await finder.find(ClipFinderRequest(transcript: transcript, corrections: request.edits.corrections,
-            cutWordIds: Set(request.edits.cutWordIds), preset: preset, instruction: request.note), connector: connector, model: model)
+            cutWordIds: Set(request.edits.cutWordIds), preset: preset, instruction: request.note,
+            recordingNotesBlock: request.recordingNotesBlock), connector: connector, model: model)
         let indices = Dictionary(transcript.words.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         let moments = found.clips.compactMap { clip -> ClipAutopilotMoment? in
             guard let start = indices[clip.startWordId], let end = indices[clip.endWordId], start <= end else { return nil }

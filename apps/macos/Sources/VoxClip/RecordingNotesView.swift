@@ -113,7 +113,7 @@ import VoxClipCore
                     .disabled(mode.player.currentItem == nil).accessibilityLabel(mode.playing ? "Pause" : "Play")
                 Text(RecordingNotes.time(mode.seconds)).font(.caption.monospacedDigit())
                 VStack(spacing: 0) {
-                    Slider(value: Binding(get: { mode.seconds }, set: mode.seek), in: 0...max(mode.duration, 0.001))
+                    Slider(value: Binding(get: { mode.seconds }, set: { mode.seek($0) }), in: 0...max(mode.duration, 0.001))
                         .accessibilityLabel("Recording playhead")
                     GeometryReader { geometry in
                         ForEach(mode.orderedNotes(in: editor.project)) { note in

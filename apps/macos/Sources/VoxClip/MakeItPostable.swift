@@ -953,6 +953,7 @@ extension EditorModel {
                                     captionPreference: makeItStyle.captionPreference, note: consumesNote ? makeItNoteText() : nil,
                                     tone: consumesNote ? makeItPlannerTone() : nil,
                                     footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
+        request.recordingNotesBlock = RecordingNotes.requestBlock(project)
         request.creativeShapes = true
         if clip.parts != nil {
             request.selectedParts = clip.playPartIndices(in: transcript.words)?.map { .init(startWord: $0.lowerBound, endWord: $0.upperBound) }
