@@ -97,6 +97,7 @@ extension AgentChatViewModel {
 }
 
 @MainActor struct AgentReviewInbox: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let chat: AgentChatViewModel
     @State private var doneOpen = false
 
@@ -124,6 +125,24 @@ extension AgentChatViewModel {
                     HStack {
                         Text("All").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         Text(label).font(.callout)
+                            .foregroundStyle(reduceMotion ? Color.primary : Color.secondary)
+                            .overlay {
+                                if !reduceMotion {
+                                    GeometryReader { geometry in
+                                        LinearGradient(colors: [.clear, .primary, .clear],
+                                                       startPoint: .leading, endPoint: .trailing)
+                                            .frame(width: geometry.size.width / 2)
+                                            .phaseAnimator([false, true]) { stripe, arrived in
+                                                stripe.offset(x: geometry.size.width * (arrived ? 1 : -0.5))
+                                            } animation: { arrived in
+                                                arrived ? .linear(duration: 1.7) : .linear(duration: 0)
+                                            }
+                                    }
+                                    .mask { Text(label).font(.callout) }
+                                    .accessibilityHidden(true)
+                                    .allowsHitTesting(false)
+                                }
+                            }
                         Spacer()
                         ProgressView().controlSize(.small)
                     }
