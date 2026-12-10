@@ -61,6 +61,26 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.reviewRows.map(\.state) == [.kept, .kept])
     }
 
+    @Test func readOnlyChangeDisablesUndoAndReviseWithTheKeepReason() throws {
+        let editor = try open(withThreeTakes: true)
+        defer { editor.close() }
+        let url = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/pending-turn.voxclip")
+        let fixture = try ProjectJSON.decode(Data(contentsOf: url))
+        var project = editor.project
+        project.schemaVersion = 8
+        project.agentThread = fixture.agentThread
+        editor.replace(project, name: "Fixture review row")
+        let chat = editor.agentChat
+        let row = try #require(chat.reviewRows.first)
+        chat.openReviewRow(row)
+        #expect(chat.undoReason(row.turnID, change: row.change.id) == nil)
+        editor.mediaResolved = false
+        let reason = try #require(chat.keepCardReason(row))
+        #expect(reason == "This project can't be edited.")
+        #expect(chat.undoReason(row.turnID, change: row.change.id) == reason)
+        #expect(chat.reviseCardReason(row) == reason)
+    }
+
     @Test func openingAWordCutSeeksTheJoinAndRevealsItsWord() async throws {
         let editor = try open(syntheticWords: true)
         defer { editor.close() }

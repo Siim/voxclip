@@ -686,6 +686,7 @@ import VoxClipMedia
 
     func undoReason(_ id: String, change: String? = nil) -> String? {
         if isRunning { return "Stop the running turn to undo a change." }
+        if let reason = reviewEditReason { return reason }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }
         catch { return reason(for: error) }
     }
@@ -698,7 +699,7 @@ import VoxClipMedia
     }
 
     func undo(_ id: String, change changeID: String? = nil) {
-        guard !isRunning else { return }
+        guard reviewEditReason == nil else { return }
         do {
             let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
             if plan.requiresConfirmation { undoConfirmation = plan }
