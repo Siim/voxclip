@@ -10,6 +10,25 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 public sealed class SkillLibraryTests
 {
     [Fact]
+    public void ShowsWhenTheArchivedTextWasSaved()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;
+        var markdown = vector["own"]!.GetValue<string>();
+        var saved = DateTimeOffset.FromUnixTimeSeconds(vector["savedAtUnixSeconds"]!.GetValue<long>()).UtcDateTime;
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var data = Path.Combine(root.FullName, "data");
+            var store = new SkillEditorStore(Path.Combine(root.FullName, "shared"), data);
+            var name = store.Save(markdown, creating: true);
+            File.SetLastWriteTimeUtc(Path.Combine(data, "skills", name, "SKILL.md"), saved);
+            store.Save(markdown + "A subsequent edit.", editing: name);
+            Assert.Equal(saved, store.History(name)[0].Modified);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void InheritsTheShippedBindingAndFallsBackForAnUnavailableOverride()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;

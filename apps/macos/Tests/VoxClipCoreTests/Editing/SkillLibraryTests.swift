@@ -99,6 +99,20 @@ import VoxClipTestSupport
         #expect(invalid.boundSkill("sample-action")?.skill.text == "Shipped beats.")
     }
 
+    @Test func showsWhenTheArchivedTextWasSaved() throws {
+        struct Vector: Decodable { let own: String; let savedAtUnixSeconds: TimeInterval }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SkillEditorStore(shared: root.appending(path: "shared"), data: root.appending(path: "data"))
+        let name = try store.save(vector.own, creating: true)
+        let file = root.appending(path: "data/skills/\(name)/SKILL.md")
+        let saved = Date(timeIntervalSince1970: vector.savedAtUnixSeconds)
+        try FileManager.default.setAttributes([.modificationDate: saved], ofItemAtPath: file.path)
+        try store.save(vector.own + "A subsequent edit.", editing: name)
+        #expect(try store.history(name).first?.modified == saved)
+    }
+
     @Test func resolvesTheEffectiveLibrary() throws {
         struct Vector: Decodable {
             let shipped: [String: String]

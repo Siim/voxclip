@@ -57,8 +57,10 @@ public sealed class SkillEditorStore(string shared, string data)
         var name = Validate(markdown, editing, creating);
         var file = Path.Combine(Folder(name), "SKILL.md");
         CheckLinks(file);
-        var previous = File.Exists(file) ? File.ReadAllText(file) : Library().Entries.FirstOrDefault(entry => entry.Name == name)?.Markdown;
-        Update(name, previous, () => Write(file, markdown));
+        var savedAt = Modified(file);
+        var entry = savedAt is null ? Library().Entries.FirstOrDefault(entry => entry.Name == name) : null;
+        var previous = savedAt is not null ? File.ReadAllText(file) : entry?.Markdown;
+        Update(name, previous, savedAt ?? (entry is null ? null : Modified(entry)), () => Write(file, markdown));
         return name;
     }
 
@@ -75,7 +77,7 @@ public sealed class SkillEditorStore(string shared, string data)
         if (entry.Folder != name) throw new EditException("The skill folder must match its name before it can be edited.");
         var file = Path.Combine(Folder(name), "SKILL.md");
         CheckLinks(file);
-        Update(name, entry.Markdown, () => File.Delete(file));
+        Update(name, entry.Markdown, Modified(entry), () => File.Delete(file));
     }
 
     public void SetPreference(string name, SkillLibrary.Preference preference)
@@ -167,14 +169,18 @@ public sealed class SkillEditorStore(string shared, string data)
         catch (DirectoryNotFoundException) { return candidate; }
     }
 
-    private void Update(string name, string? previous, Action write)
+    private void Update(string name, string? previous, DateTime? savedAt, Action write)
     {
         if (previous is null) { write(); return; }
         var versions = VersionFiles(name);
         var archived = Path.Combine(Folder(name), "versions", $"{versions.FirstOrDefault().Number + 1}.md");
         CheckLinks(archived);
         Write(archived, previous);
-        try { write(); }
+        try
+        {
+            if (savedAt is { } time) File.SetLastWriteTimeUtc(archived, time);
+            write();
+        }
         catch { TryDelete(archived); throw; }
         foreach (var (_, file) in versions.Skip(Retained - 1)) TryDelete(file);
     }

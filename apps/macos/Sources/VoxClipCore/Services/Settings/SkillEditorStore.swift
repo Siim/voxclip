@@ -76,10 +76,17 @@ public struct SkillEditorStore: Sendable {
         let name = try validate(markdown, editing: expectedName, creating: creating)
         let file = try folder(name).appending(path: "SKILL.md")
         try checkLinks(file)
-        let previous = FileManager.default.fileExists(atPath: file.path)
-            ? try String(contentsOf: file, encoding: .utf8)
-            : library().entries.first { $0.name == name }?.markdown
-        try update(name, replacing: previous) {
+        let previous: String?
+        let savedAt: Date?
+        if FileManager.default.fileExists(atPath: file.path) {
+            previous = try String(contentsOf: file, encoding: .utf8)
+            savedAt = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        } else {
+            let entry = library().entries.first { $0.name == name }
+            previous = entry?.markdown
+            savedAt = entry.flatMap { modified($0) }
+        }
+        try update(name, replacing: previous, savedAt: savedAt) {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try markdown.write(to: file, atomically: true, encoding: .utf8)
         }
@@ -98,7 +105,7 @@ public struct SkillEditorStore: Sendable {
         guard entry.folder == name else { throw EditError(message: "The skill folder must match its name before it can be edited.") }
         let file = try folder(name).appending(path: "SKILL.md")
         try checkLinks(file)
-        try update(name, replacing: entry.markdown) { try FileManager.default.removeItem(at: file) }
+        try update(name, replacing: entry.markdown, savedAt: modified(entry)) { try FileManager.default.removeItem(at: file) }
     }
 
     public func setPreference(_ name: String, _ preference: SkillLibrary.Preference) throws {
@@ -179,7 +186,7 @@ public struct SkillEditorStore: Sendable {
         return (parent as NSString).appendingPathComponent(file.lastPathComponent)
     }
 
-    private func update(_ name: String, replacing previous: String?, write: () throws -> Void) throws {
+    private func update(_ name: String, replacing previous: String?, savedAt: Date?, write: () throws -> Void) throws {
         guard let previous else { try write(); return }
         let versions = try versionFiles(name)
         let directory = try folder(name).appending(path: "versions")
@@ -187,7 +194,10 @@ public struct SkillEditorStore: Sendable {
         try checkLinks(archived)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try previous.write(to: archived, atomically: true, encoding: .utf8)
-        do { try write() }
+        do {
+            if let savedAt { try FileManager.default.setAttributes([.modificationDate: savedAt], ofItemAtPath: archived.path) }
+            try write()
+        }
         catch {
             try? FileManager.default.removeItem(at: archived)
             throw error
