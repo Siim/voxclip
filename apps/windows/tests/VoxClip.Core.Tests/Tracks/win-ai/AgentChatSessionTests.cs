@@ -125,6 +125,20 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task RangeAimCanTightenSilenceWithoutSelectingNeighboringWords()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var request = fixture["pauseRequest"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector([Reply("Tightening.", false, fixture["pause"]!.DeepClone()), Reply("Done.")]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(request, Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.True(Assert.Single(turn.Steps).Ok);
+        Assert.Equal(["pause-after-w2"], session.Project.Edits.CutPauseIds);
+    }
+
+    [Fact]
     public void WorkerStaysActiveAfterPlanning()
     {
         var workers = new AgentChatWorkers();

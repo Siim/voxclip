@@ -8,7 +8,7 @@ namespace VoxClip.Core.Services.LLM;
 
 internal static class AgentAimBounds
 {
-    internal sealed record Range(HashSet<string> WordIds, string Caption, JsonNode Context);
+    internal sealed record Range(HashSet<string> WordIds, Dictionary<string, (double Start, double End)> Pauses, string Caption, JsonNode Context);
 
     internal static Range? ResolveRange(AgentAim? aim, ClipProject project)
     {
@@ -17,14 +17,22 @@ internal static class AgentAimBounds
         var lower = Math.Clamp(start, 0, timeline?.Duration ?? 0);
         var upper = Math.Clamp(end, lower, timeline?.Duration ?? 0);
         var wordIds = new HashSet<string>(StringComparer.Ordinal);
+        var pauses = new Dictionary<string, (double, double)>(StringComparer.Ordinal);
         if (timeline is not null && aim.Normalized(timeline.Duration, project.Media.Source.Video?.FrameRate ?? 30, timeline.SampleRate) is not null)
-            foreach (var word in ProjectClock.Build(project).Words)
+        {
+            bool Contains(double startTime, double endTime)
             {
-                var first = timeline.MapTime(word.Start);
-                var last = timeline.MapEndTime(word.End);
-                if (last > first && first >= lower && last <= upper) wordIds.Add(word.Id);
+                var first = timeline.MapTime(startTime);
+                var last = timeline.MapEndTime(endTime);
+                return last > first && first >= lower && last <= upper;
             }
-        return new(wordIds, AgentAim.Span(lower, upper), AgentAimContext.Build(aim, project));
+            var clock = ProjectClock.Build(project);
+            foreach (var word in clock.Words)
+                if (Contains(word.Start, word.End)) wordIds.Add(word.Id);
+            foreach (var pause in clock.Pauses(project.Edits.PauseThresholdSeconds))
+                if (Contains(pause.Start, pause.End)) pauses[pause.Id] = (pause.Start, pause.End);
+        }
+        return new(wordIds, pauses, AgentAim.Span(lower, upper), AgentAimContext.Build(aim, project));
     }
 
     internal static void Require(AgentAim? aim, Range? range, ClipProject project, JsonElement arguments, string? revision)
@@ -34,6 +42,9 @@ internal static class AgentAimBounds
         var clock = ProjectClock.Build(project);
         var words = clock.Words;
         var selected = aim.WordIds?.ToHashSet(StringComparer.Ordinal);
+        var allowedPauses = range is null ? null : clock.Pauses(project.Edits.PauseThresholdSeconds)
+            .Where(pause => range.Pauses.TryGetValue(pause.Id, out var span) && span == (pause.Start, pause.End))
+            .Select(pause => pause.AfterIndex).ToHashSet();
         foreach (var proposal in proposals)
         {
             var target = proposal.TryGetProperty("clipId", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
@@ -57,12 +68,12 @@ internal static class AgentAimBounds
                 if (allowed.Count > 0) caption = AgentAim.Span(timeline.MapTime(words[allowed.Min()].Start), timeline.MapEndTime(words[allowed.Max()].End));
             }
             if (revision is not null || timeline is null || target is null || (aim.ClipId is not null && target != aim.ClipId) ||
-                allowed.Count == 0 || !proposal.EnumerateObject().All(field => Fits(field, allowed)))
+                (allowed.Count == 0 && allowedPauses is not { Count: > 0 }) || !proposal.EnumerateObject().All(field => Fits(field, allowed, allowedPauses)))
                 throw new HarnessException($"Outside what the creator pointed at ({caption}). Change only inside it, or ask.");
         }
     }
 
-    private static bool Fits(JsonProperty property, HashSet<int> allowed)
+    private static bool Fits(JsonProperty property, HashSet<int> allowed, HashSet<int>? allowedPauses)
     {
         if (property.Name is "clipId" or "reason") return true;
         if (property.Name is not ("cuts" or "pauseCuts" or "corrections" or "rewrites" or "effects") ||
@@ -70,6 +81,11 @@ internal static class AgentAimBounds
         foreach (var entry in property.Value.EnumerateArray())
         {
             var start = Index(entry, property.Name switch { "corrections" => "word", "pauseCuts" => "afterWord", _ => "startWord" });
+            if (property.Name == "pauseCuts" && allowedPauses is not null)
+            {
+                if (start is not { } after || !allowedPauses.Contains(after)) return false;
+                continue;
+            }
             var end = property.Name switch
             {
                 "corrections" => start,
