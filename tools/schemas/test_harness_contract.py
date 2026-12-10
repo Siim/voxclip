@@ -67,6 +67,20 @@ class ProposalSchema(unittest.TestCase):
 
             result = replay(args)
             self.assertEqual(result.returncode, 0, result.stderr)
+            for form in ("--config ", "--config=", "-c=", "-c ", "-c"):
+                def config(value):
+                    return [form.rstrip(), value] if form.endswith(" ") else [form + value]
+
+                for override in ('mcp_servers.extra.url="http://127.0.0.1:1/mcp"', 'approval_policy="on-request"'):
+                    with self.subTest(config_form=form, extra_override=override):
+                        self.assertNotEqual(replay([*args[:-1], *config(override), "-"]).returncode, 0)
+                with self.subTest(config_form=form):
+                    alternate = []
+                    arguments = iter(args)
+                    for arg in arguments:
+                        alternate.extend(config(next(arguments)) if arg == "-c" else [arg])
+                    result = replay(alternate)
+                    self.assertEqual(result.returncode, 0, result.stderr)
             missing_variable = "VOXCLIP_HARNESS_BEARER_ffffffffffffffffffffffffffffffff"
             env.pop(missing_variable, None)
             result = replay([arg.replace(bearer_variable, missing_variable) if arg == server else arg for arg in args])

@@ -21,7 +21,18 @@ assert not set(args).intersection(catalog['forbiddenFlags'])
 assert args[args.index('--sandbox') + 1] == 'read-only'
 assert Path(args[args.index('--cd') + 1]).resolve() == Path.cwd() and not list(Path.cwd().iterdir())
 assert sorted(args[index + 1] for index, value in enumerate(args) if value == '--disable') == sorted(catalog['disableFeatures'])
-overrides = [args[index + 1].split('=', 1) for index, value in enumerate(args) if value == '-c']
+overrides = []
+arguments = iter(args)
+for value in arguments:
+    if value in ('-c', '--config'):
+        override = next(arguments)
+    elif value.startswith('--config='):
+        override = value.split('=', 1)[1]
+    elif value.startswith('-c'):
+        override = value[2:].removeprefix('=')
+    else:
+        continue
+    overrides.append(override.split('=', 1))
 settings = dict(overrides)
 assert len(overrides) == len(settings)
 assert set(settings) <= set(codex['configs']) | {'mcp_servers', 'developer_instructions', 'model_reasoning_effort'}
