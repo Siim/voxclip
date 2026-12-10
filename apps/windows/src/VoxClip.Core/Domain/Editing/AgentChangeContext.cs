@@ -113,7 +113,7 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
     private static HashSet<string> Ids(JsonElement value) => value.ValueKind == JsonValueKind.Array
         ? value.EnumerateArray().Select(Text).OfType<string>().ToHashSet(StringComparer.Ordinal) : new(StringComparer.Ordinal);
 
-    private static string Display(JsonElement value) => value.ValueKind switch
+    internal static string Display(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.String => value.GetString()!,
         JsonValueKind.Number => value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture),

@@ -57,6 +57,7 @@ import Testing
         let name: String
         let turns: [Turn]
         let unlogged: JSONValue?
+        let changedAfterPlan: JSONValue?
         let turnId: String
         let changeId: String?
         let redo: Bool?
@@ -108,6 +109,12 @@ import Testing
             #expect(plan.conflictingPaths == item.conflicts ?? [], "\(item.name)")
             if !item.dependants.isEmpty || !(item.conflicts ?? []).isEmpty {
                 #expect(throws: AgentTurns.Refusal.confirmationRequired) { try AgentTurns.undo(project, plan: plan) }
+            }
+            if let changed = item.changedAfterPlan {
+                let updated = try Self.setting(changed, in: project)
+                #expect(throws: AgentTurns.Refusal.stalePlan) { try AgentTurns.undo(updated, plan: plan, confirmed: true) }
+                let refreshed = try AgentTurns.planUndo(updated, turnId: item.turnId, changeId: item.changeId)
+                #expect(refreshed.requiresConfirmation && refreshed != plan)
             }
             let undone = try AgentTurns.undo(project, plan: plan, confirmed: plan.requiresConfirmation)
             #expect(undone.agentThread?.turns.map(\.state) == item.states, "\(item.name)")

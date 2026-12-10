@@ -153,6 +153,27 @@ enum AgentPatchPath {
         return ids.count == values.count && Set(ids).count == ids.count ? ids : nil
     }
 
+    static func value(at path: String, in document: JSONValue) -> JSONValue? {
+        guard let tokens = tokens(path) else { return nil }
+        var value = document
+        for (index, token) in tokens.enumerated() {
+            let key = identityKey(tokens[..<index])
+            switch (token, value) {
+            case (.key(let name), .object(let fields)):
+                guard let field = fields[name] else { return nil }
+                value = field
+            case (.key("@order"), .array(let items)):
+                guard let ids = identities(items, key: key) else { return nil }
+                value = .array(ids.map(JSONValue.string))
+            case (.member(let member), .array(let items)):
+                guard let item = items.first(where: { id($0, key: key) == member }) else { return nil }
+                value = item
+            default: return nil
+            }
+        }
+        return value
+    }
+
     static func apply(_ patch: AgentPatch, to document: inout JSONValue, reverse: Bool, force: Bool = false) throws {
         guard isValid(patch), let tokens = tokens(patch.path) else { throw AgentTurns.Refusal.invalidPatch(patch.path) }
         let before = patch.beforeMissing == true ? nil : patch.before

@@ -77,14 +77,16 @@ public sealed class AgentChatTests
         chat.OpenChangeCard(row.Entry, AgentChatViewModel.ChangeCardSource.Timeline);
         Assert.Equal(row.Change.Id, chat.OpenChange?.Change.Id);
         Assert.True(chat.HandleChangeKey("x"));
-        Assert.True(Assert.IsType<AgentTurns.UndoPlan>(chat.ChangeUndoConfirmation).RequiresConfirmation);
+        var displayed = Assert.IsType<AgentTurns.UndoPlan>(chat.ChangeUndoConfirmation);
+        Assert.True(displayed.RequiresConfirmation);
         Assert.True(editor.Apply(new EditOperation.Correct("w3", "second hand edit")));
 
         chat.ResolveChangeUndo(true);
 
         Assert.Equal("second hand edit", editor.Project.Edits.Corrections["w3"]);
-        Assert.Equal("The affected changes have changed. Review them again before undoing.", chat.Notice?.Text);
-        Assert.Null(chat.ChangeUndoConfirmation);
+        var refreshed = Assert.IsType<AgentTurns.UndoPlan>(chat.ChangeUndoConfirmation);
+        Assert.True(refreshed.RequiresConfirmation);
+        Assert.False(refreshed.Matches(displayed));
     }
 
     [Theory]

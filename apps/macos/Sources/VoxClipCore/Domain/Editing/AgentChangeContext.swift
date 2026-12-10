@@ -86,7 +86,7 @@ public struct AgentChangeContext: Equatable, Sendable {
         sourceSpan = min(start, sourceSpan?.lowerBound ?? start)...max(end, sourceSpan?.upperBound ?? end)
     }
 
-    private static func display(_ value: JSONValue) -> String {
+    static func display(_ value: JSONValue) -> String {
         switch value {
         case .string(let text): text
         case .number(let number): number.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never))

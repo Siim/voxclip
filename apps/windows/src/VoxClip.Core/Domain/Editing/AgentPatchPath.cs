@@ -176,6 +176,30 @@ internal static class AgentPatchPath
 
     private static JsonArray Names(IEnumerable<string> values) => new(values.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
 
+    internal static JsonElement? ValueAt(string path, JsonObject document)
+    {
+        if (Tokens(path) is not { } tokens) return null;
+        JsonNode? value = document;
+        for (var index = 0; index < tokens.Length; index++)
+        {
+            var token = tokens[index];
+            if (value is JsonObject fields && !token.Member)
+            {
+                if (!fields.TryGetPropertyValue(token.Name, out value)) return null;
+            }
+            else if (value is JsonArray items)
+            {
+                var key = IdentityKey(tokens.AsSpan(0, index));
+                if (token == Order && Identities(items, key) is { } ids) value = Names(ids);
+                else if (token.Member) value = items.FirstOrDefault(item => Id(item, key) == token.Name);
+                else return null;
+                if (value is null) return null;
+            }
+            else return null;
+        }
+        return Element(value);
+    }
+
     internal static void Apply(AgentPatch patch, JsonObject document, bool reverse, bool force = false, bool rebaseOrder = false)
     {
         if (!IsValid(patch) || Tokens(patch.Path) is not { } tokens) throw new AgentTurnException(AgentTurnError.InvalidPatch, patch.Path);

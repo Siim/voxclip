@@ -595,7 +595,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         internal bool Confirmed => Plan?.RequiresConfirmation == true;
         internal string? Explanation => !Confirmed ? null : "Also restores: " + string.Join("; ", Plan!.Dependants.Select(item =>
             string.Join(" · ", new[] { item.UndoName, item.Target }.OfType<string>())).Concat(Plan.ConflictingPaths.Select(path =>
-            "Later edit to " + path.TrimStart('/').Replace("[id=", " · ").Replace("]", "").Replace("/", " › "))).Distinct());
+            "Later edit to " + path.TrimStart('/').Replace("[id=", " · ").Replace("]", "").Replace("/", " › ") + ": " + Plan.ConflictValue(path))).Distinct());
     }
 
     internal ReviewUndo UndoAction(string turnId, string? changeId = null)

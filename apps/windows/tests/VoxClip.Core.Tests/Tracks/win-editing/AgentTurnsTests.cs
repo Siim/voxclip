@@ -80,6 +80,14 @@ public sealed class AgentTurnsTests
             Assert.Equal(Strings(fixture, "conflicts"), plan.ConflictingPaths);
             if (Strings(fixture, "dependants").Any() || Strings(fixture, "conflicts").Any())
                 Assert.Equal(AgentTurnError.ConfirmationRequired, Assert.Throws<AgentTurnException>(() => AgentTurns.Undo(project, plan)).Error);
+            if (fixture["changedAfterPlan"] is { } changed)
+            {
+                var updated = Setting(changed, project);
+                Assert.Equal(AgentTurnError.StalePlan, Assert.Throws<AgentTurnException>(() => AgentTurns.Undo(updated, plan, confirmed: true)).Error);
+                var refreshed = AgentTurns.PlanUndo(updated, turnId, changeId);
+                Assert.True(refreshed.RequiresConfirmation);
+                Assert.False(refreshed.Matches(plan));
+            }
             var undone = AgentTurns.Undo(project, plan, confirmed: plan.RequiresConfirmation);
             Assert.Equal(Strings(fixture, "states"), undone.AgentThread!.Turns.Select(turn => JsonNamingPolicy.CamelCase.ConvertName(turn.State.ToString())));
             Assert.All(undone.AgentThread.Turns, turn => Assert.Empty(turn.Events));

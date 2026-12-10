@@ -55,6 +55,14 @@
     "expected": {}
   },
   {
+    "name": "a later correction invalidates the displayed confirmation",
+    "turns": [{"id":"t1","changes":[{"id":"correction","set":{"edits":{"corrections":{"w1":"agent correction"}}}}]}],
+    "unlogged": {"edits":{"corrections":{"w1":"manual A"}}},
+    "changedAfterPlan": {"edits":{"corrections":{"w1":"manual B"}}},
+    "turnId":"t1", "changeId":"correction", "dependants":[], "conflicts":["/edits/corrections/w1"], "states":["undone"],
+    "expected": {}
+  },
+  {
     "name": "removing a clip overlaps a later edit to the clip by id",
     "turns": [
       {"id": "t1", "changes": [{"id": "rename", "set": {"edits": {"clips": [

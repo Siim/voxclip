@@ -720,6 +720,12 @@ import VoxClipMedia
 
     func cancelUndo() { undoConfirmation = nil }
     func applyUndo(_ plan: AgentTurns.UndoPlan) {
+        if plan.requiresConfirmation,
+           let refreshed = try? AgentTurns.planUndo(editor.project, turnId: plan.turnId, changeId: plan.changeId),
+           refreshed != plan {
+            undoConfirmation = refreshed
+            return
+        }
         undoConfirmation = nil
         let turn = turns.first { $0.id == plan.turnId }
         let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"

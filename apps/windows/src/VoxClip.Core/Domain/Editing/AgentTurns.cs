@@ -98,8 +98,10 @@ public static class AgentTurns
         public bool RequiresConfirmation => Dependants.Count > 0 || ConflictingPaths.Count > 0;
         internal string ProjectId { get; }
         internal IReadOnlyList<AgentPatch> Checkpoint { get; }
+        private readonly IReadOnlyDictionary<string, JsonElement?> liveValues;
 
-        internal UndoPlan(string turnId, string? changeId, Dependency[] dependants, string[] conflictingPaths, string projectId, IReadOnlyList<AgentPatch> checkpoint)
+        internal UndoPlan(string turnId, string? changeId, Dependency[] dependants, string[] conflictingPaths, string projectId,
+            IReadOnlyList<AgentPatch> checkpoint, IReadOnlyDictionary<string, JsonElement?> liveValues)
         {
             TurnId = turnId;
             ChangeId = changeId;
@@ -107,10 +109,15 @@ public static class AgentTurns
             ConflictingPaths = Array.AsReadOnly(conflictingPaths);
             ProjectId = projectId;
             Checkpoint = checkpoint;
+            this.liveValues = liveValues;
         }
+
+        public string ConflictValue(string path) => AgentChangeContext.Display(liveValues.GetValueOrDefault(path) ?? default);
 
         public bool Matches(UndoPlan other) => ProjectId == other.ProjectId && TurnId == other.TurnId && ChangeId == other.ChangeId &&
             Dependants.SequenceEqual(other.Dependants) &&
+            liveValues.All(pair => pair.Value is { } value && other.liveValues.GetValueOrDefault(pair.Key) is { } otherValue
+                ? JsonElement.DeepEquals(value, otherValue) : pair.Value is null && other.liveValues.GetValueOrDefault(pair.Key) is null) &&
             ConflictingPaths.SequenceEqual(other.ConflictingPaths) && Checkpoint.Count == other.Checkpoint.Count &&
             Checkpoint.Zip(other.Checkpoint).All(pair =>
                 (pair.First with { Before = default, After = default }) == (pair.Second with { Before = default, After = default }) &&
@@ -411,8 +418,10 @@ public static class AgentTurns
             }
         }
         foreach (var index in actions.Where(action => action.Change).Select(action => action.Turn).Distinct()) turns[index] = RefreshState(turns[index]);
+        var liveWire = conflicts.Count == 0 ? wire : Document(project);
         return (new UndoPlan(turnId, changeId, actions.Select(action => action.Dependency).OfType<Dependency>().ToArray(), conflicts.ToArray(),
-            project.Id, actions.SelectMany(action => action.Patch).ToArray()), wire, thread with { Turns = turns });
+            project.Id, actions.SelectMany(action => action.Patch).ToArray(),
+            conflicts.ToDictionary(path => path, path => AgentPatchPath.ValueAt(path, liveWire), StringComparer.Ordinal)), wire, thread with { Turns = turns });
     }
 
     private static AgentTurn MarkKept(AgentTurn turn) => turn with { WasKept = true, State = turn.State == AgentTurnState.Partial ? turn.State : AgentTurnState.Kept };

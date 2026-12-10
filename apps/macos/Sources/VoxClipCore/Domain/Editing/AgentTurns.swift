@@ -23,6 +23,11 @@ public enum AgentTurns {
         public var requiresConfirmation: Bool { !dependants.isEmpty || !conflictingPaths.isEmpty }
         fileprivate let projectId: String
         fileprivate let checkpoint: [AgentPatch]
+        fileprivate let liveValues: [String: JSONValue]
+
+        public func conflictValue(for path: String) -> String {
+            AgentChangeContext.display(liveValues[path] ?? .null)
+        }
     }
 
     public static func change(from before: Project, to after: Project, id: String, label: String, undoName: String) throws -> AgentChange? {
@@ -389,6 +394,7 @@ public enum AgentTurns {
             }
         }
         var wire = try document(project)
+        let liveWire = wire
         var conflicts: [String] = []
         for (position, action) in actions.enumerated().reversed() {
             for patch in action.patch.reversed() {
@@ -432,8 +438,11 @@ public enum AgentTurns {
             }
         }
         for turnIndex in Set(actions.filter(\.change).map(\.turn)) { refreshState(&thread.turns[turnIndex]) }
+        let liveValues = conflicts.reduce(into: [String: JSONValue]()) { values, path in
+            values[path] = AgentPatchPath.value(at: path, in: liveWire)
+        }
         return (UndoPlan(turnId: turnId, changeId: changeId, dependants: actions.compactMap(\.dependency), conflictingPaths: conflicts,
-                         projectId: project.id, checkpoint: actions.flatMap(\.patch)), wire, thread)
+                         projectId: project.id, checkpoint: actions.flatMap(\.patch), liveValues: liveValues), wire, thread)
     }
 
     private static func markKept(_ turn: inout AgentTurn) {

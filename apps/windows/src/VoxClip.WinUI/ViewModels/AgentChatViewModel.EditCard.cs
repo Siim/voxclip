@@ -93,6 +93,12 @@ internal sealed partial class AgentChatViewModel
     internal void ResolveChangeUndo(bool confirm)
     {
         var displayed = ChangeUndoConfirmation;
+        if (confirm && displayed is not null && UndoAction(displayed.TurnId, displayed.ChangeId).Plan is { } refreshed && !refreshed.Matches(displayed))
+        {
+            ChangeUndoConfirmation = refreshed;
+            Changed?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         ChangeUndoConfirmation = null;
         if (confirm && displayed is not null) UndoReviewed(displayed);
         Changed?.Invoke(this, EventArgs.Empty);

@@ -329,6 +329,9 @@ import VoxClipCore
         Text(plan.conflictingPaths.isEmpty ? "Later changes depend on this turn. Undo Both takes them back too." :
             "You changed this after \(agent) did. Undo Both takes back \(agent)'s change and yours.")
             .font(.caption)
+        ForEach(plan.conflictingPaths, id: \.self) { path in
+            Text("Current value: \(plan.conflictValue(for: path))").font(.caption)
+        }
         HStack {
             Button("Undo Both", role: .destructive) { chat.applyUndo(plan) }
             Button("Cancel") { chat.cancelUndo() }
