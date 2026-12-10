@@ -57,11 +57,12 @@ public sealed class EditingProjectTests
     [Fact]
     public void AnUnchangedV8ProjectSavesIdenticalBytes()
     {
-        var before = System.Text.Encoding.UTF8.GetBytes(ProjectSerialization.Serialize(ProjectSerialization.Deserialize(AgentFixture())));
-        var opened = ProjectSerialization.Deserialize(System.Text.Encoding.UTF8.GetString(before));
+        var fixture = File.ReadAllBytes(Path.Join(FixtureLoader.SharedRoot, "fixtures", "projects", "writer", "pending-turn.windows.voxclip"));
+        var opened = ProjectSerialization.Deserialize(System.Text.Encoding.UTF8.GetString(fixture));
         Assert.Equal(8, opened.SchemaVersion);
         Assert.Empty(opened.Notes ?? []);
-        Assert.Equal(before, System.Text.Encoding.UTF8.GetBytes(ProjectSerialization.Serialize(opened)));
+        var saved = System.Text.Encoding.UTF8.GetBytes(ProjectSerialization.SerializeForSave(opened));
+        Assert.Equal(fixture, saved);
     }
 
     [Fact]

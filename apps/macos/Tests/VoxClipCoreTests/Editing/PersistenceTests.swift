@@ -109,12 +109,12 @@ private actor SettingsDebounceClock {
     }
 
     @Test func anUnchangedV8ProjectSavesIdenticalBytes() throws {
-        let fixture = try FixtureLoader.data("fixtures/agent-chat/pending-turn.voxclip")
-        let before = try ProjectJSON.encode(ProjectJSON.decode(fixture))
-        let opened = try ProjectJSON.decode(before)
+        let fixture = try FixtureLoader.data("fixtures/projects/writer/pending-turn.macos.voxclip")
+        let opened = try ProjectJSON.decode(fixture)
         #expect(opened.schemaVersion == 8)
         #expect(opened.notes.isEmpty)
-        #expect(try ProjectJSON.encode(opened) == before)
+        let saved = try JSONProjectStore.encodeForSave(opened)
+        #expect(saved == fixture)
     }
 
     @Test func savingAfterDeletingTheOnlyNoteUsesTheCurrentBaseline() async throws {
