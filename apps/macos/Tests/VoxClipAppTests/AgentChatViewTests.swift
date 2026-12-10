@@ -13,6 +13,33 @@ private struct ChatTestKeys: ProviderKeyStore {
 }
 
 @MainActor final class AgentChatViewTests {
+    @Test func keptClaudeRevisionShowsItsVersion() async throws {
+        struct Replay: Decodable {
+            let project: JSONValue
+            let request: String
+            let replies: [JSONValue]
+            let aimedRevisionReply: JSONValue
+        }
+        let shared = try SharedResources.locate()
+        let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: shared.root
+            .appendingPathComponent("fixtures/agent-chat/replays/review-decisions.json")))
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: shared,
+            connector: ScriptedConnector(replies: replay.replies + [replay.aimedRevisionReply]), model: "fixture", defaultMode: .claude)
+        await session.send(.init(text: replay.request))
+        let original = try #require(session.project.agentThread?.turns.last)
+        let selected = try #require(original.changes.last)
+        await session.send(.init(text: "Reconsider this word.", aim: .change(original.id, change: selected.id)))
+        let kept = try AgentTurns.keepChange(session.project, turnId: original.id, changeId: selected.id)
+        let editor = try open()
+        defer { editor.close() }
+        editor.replace(kept, name: "Fixture kept revision")
+        let chat = editor.agentChat
+        let row = try #require(chat.reviewRows.first { $0.change.id == selected.id })
+        #expect(row.change.reviewVersion == 2)
+        #expect(chat.reviewMarker(row) == "Kept · v2")
+    }
+
     @Test func changesViewKeepsItsSelectionAndKeepsOnlySafeRows() throws {
         let editor = try open(withThreeTakes: true)
         defer { editor.close() }

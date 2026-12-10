@@ -30,6 +30,8 @@ A Changes row shows the edited time of its affected speech or timed timeline ite
 
 VoiceOver and Narrator read the row's time, change label, review state, distinct end marker and check reason. When the marker repeats the state, they read it only once.
 
+A kept revision keeps its version in the Changes row, for example “Kept · v2”, in either review mode.
+
 ## One change card
 
 Open a Needs you or Changes row, a timeline mark, or a change line in a chat turn to see one card above the timeline. A timeline mark can also be focused and invoked from the keyboard or screen reader. The card shows the edited time, the before and after text or values, and the check reason when there is one. Removed words are marked in the before line and announced by VoiceOver and Narrator. The timeline highlights the selected change.

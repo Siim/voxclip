@@ -10,6 +10,7 @@ internal sealed partial class AgentChatViewModel
     {
         internal AgentChange Change => Entry.Change;
         internal AgentReviewState DisplayState => Revising ? AgentReviewState.Revising : State;
+        internal string KeptLabel => Change.ReviewVersion > 1 ? $"Kept · v{Change.ReviewVersion}" : "Kept";
         internal bool IsSafe => State == AgentReviewState.Applied && Change.Check is null;
 
         internal string AccessibilityName(string time, string marker)
@@ -17,7 +18,7 @@ internal sealed partial class AgentChatViewModel
             var status = DisplayState switch
             {
                 AgentReviewState.NeedsYou => "Needs you",
-                AgentReviewState.Kept => "Kept",
+                AgentReviewState.Kept => KeptLabel,
                 AgentReviewState.Undone => "Undone",
                 AgentReviewState.Revising => "Revising…",
                 _ => "Applied",
@@ -71,7 +72,7 @@ internal sealed partial class AgentChatViewModel
         var cut = row.Entry.CutSeconds(state);
         var marker = row.DisplayState switch
         {
-            AgentReviewState.Kept => "Kept",
+            AgentReviewState.Kept => row.KeptLabel,
             AgentReviewState.Undone => "Undone",
             AgentReviewState.Revising => "Revising…",
             _ when row.Change.ReviewVersion > 1 => $"v{row.Change.ReviewVersion}",

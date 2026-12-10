@@ -22,6 +22,25 @@ namespace VoxClip.Core.Tests;
 public sealed class AgentChatTests
 {
     [Fact]
+    public async Task KeptClaudeRevisionShowsItsVersion()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["replies"]!.AsArray().Concat([replay["aimedRevisionReply"]])), "fixture", defaultMode: AgentMode.Claude);
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
+        var original = session.Project.AgentThread!.Turns.Last();
+        var selected = original.Changes.Last();
+        await session.SendAsync(new("Reconsider this word.", [], Aim: AgentAim.Change(original.Id, selected.Id)), cancellation);
+        project = AgentTurns.KeepChange(session.Project, original.Id, selected.Id);
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var row = Assert.Single(chat.ReviewRows, row => row.Change.Id == selected.Id);
+        Assert.Equal(2, row.Change.ReviewVersion);
+        Assert.Equal("Kept · v2", chat.ReviewRowDetails(row).Marker);
+    }
+
+    [Fact]
     public void ChangesViewKeepsItsSelectionAndKeepsOnlySafeRows()
     {
         var fixture = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/pending-turn.voxclip"));

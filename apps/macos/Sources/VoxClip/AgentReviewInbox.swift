@@ -15,6 +15,7 @@ extension AgentChatViewModel {
         let state: AgentChange.Review
         var revising = false
         var displayState: AgentChange.Review { revising ? .revising : state }
+        var keptLabel: String { change.reviewVersion > 1 ? "Kept · v\(change.reviewVersion)" : "Kept" }
 
         var id: String { "\(turnID)/\(change.id)" }
         var cursor: ProposalCursor { .init(turnID: turnID, changeID: change.id) }
@@ -23,7 +24,7 @@ extension AgentChatViewModel {
             let status = switch displayState {
             case .needsYou: "Needs you"
             case .applied: "Applied"
-            case .kept: "Kept"
+            case .kept: keptLabel
             case .undone: "Undone"
             case .revising: "Revising…"
             }
@@ -61,7 +62,7 @@ extension AgentChatViewModel {
 
     func reviewMarker(_ row: ReviewRow) -> String {
         switch row.displayState {
-        case .kept: return "Kept"
+        case .kept: return row.keptLabel
         case .undone: return "Undone"
         case .revising: return "Revising…"
         case .needsYou, .applied: break
