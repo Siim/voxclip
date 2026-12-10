@@ -108,6 +108,15 @@ private actor SettingsDebounceClock {
         #expect(v8.media.spokenSources == spoken.media.spokenSources)
     }
 
+    @Test func anUnchangedV8ProjectSavesIdenticalBytes() throws {
+        let fixture = try FixtureLoader.data("fixtures/agent-chat/pending-turn.voxclip")
+        let before = try ProjectJSON.encode(ProjectJSON.decode(fixture))
+        let opened = try ProjectJSON.decode(before)
+        #expect(opened.schemaVersion == 8)
+        #expect(opened.notes.isEmpty)
+        #expect(try ProjectJSON.encode(opened) == before)
+    }
+
     @Test func projectOpenStopsRunningTurnsWithoutReplayingPendingEdits() async throws {
         let fixture = try FixtureLoader.data("fixtures/agent-chat/pending-turn.voxclip")
         var project = try ProjectJSON.decode(fixture)

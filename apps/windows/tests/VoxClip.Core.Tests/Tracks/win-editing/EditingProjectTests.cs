@@ -55,6 +55,16 @@ public sealed class EditingProjectTests
     }
 
     [Fact]
+    public void AnUnchangedV8ProjectSavesIdenticalBytes()
+    {
+        var before = System.Text.Encoding.UTF8.GetBytes(ProjectSerialization.Serialize(ProjectSerialization.Deserialize(AgentFixture())));
+        var opened = ProjectSerialization.Deserialize(System.Text.Encoding.UTF8.GetString(before));
+        Assert.Equal(8, opened.SchemaVersion);
+        Assert.Empty(opened.Notes ?? []);
+        Assert.Equal(before, System.Text.Encoding.UTF8.GetBytes(ProjectSerialization.Serialize(opened)));
+    }
+
+    [Fact]
     public void RecordingNotesPromoteOnlyOnUse()
     {
         var legacy = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "recordings", "two-recordings.voxclip"));
