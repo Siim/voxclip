@@ -42,9 +42,10 @@ public static class RecordingLogChoice
     public static IReadOnlyDictionary<string, JsonElement>? Restore(IReadOnlyDictionary<string, JsonElement>? current,
         IReadOnlyDictionary<string, JsonElement>? previous)
     {
+        if (current?.ContainsKey(Key) != true && previous?.ContainsKey(Key) != true) return current;
         var result = CopyExtensions(current);
         if (previous?.TryGetValue(Key, out var saved) == true) result[Key] = saved; else result.Remove(Key);
-        return result.Count == 0 ? null : result;
+        return result.Count == 0 && previous is null ? null : result;
     }
 
     private static Dictionary<string, JsonElement> CopyExtensions(IReadOnlyDictionary<string, JsonElement>? extensions) =>
