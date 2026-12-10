@@ -39,8 +39,22 @@ private struct ChatTestKeys: ProviderKeyStore {
         let row = try #require(chat.reviewRows.first { $0.change.id == "flagged" })
         chat.openReviewRow(row)
         #expect(chat.proposalCursor?.changeID == flagged.id)
+        #expect(chat.openChange?.change.id == flagged.id)
+        #expect(!chat.handleChangeKey("r", editingText: true))
+        #expect(chat.handleChangeKey("r"))
+        #expect(chat.aim == .change(row.turnID, change: row.change.id))
+        #expect(chat.handleChangeKey("escape"))
+        #expect(chat.openChange == nil)
+        chat.openChangeCard(turnID: row.turnID, changeID: row.change.id, from: .turn)
+        #expect(chat.handleChangeKey("up"))
+        #expect(chat.openChange?.change.id == thread.turns[0].changes[0].id)
+        #expect(chat.handleChangeKey("down"))
+        #expect(chat.openChange?.change.id == flagged.id)
         chat.keepSafeReviewRows()
         #expect(chat.reviewRows.map(\.state) == [.kept, .needsYou])
+        #expect(chat.handleChangeKey("k"))
+        #expect(chat.openChange == nil)
+        #expect(chat.reviewRows.map(\.state) == [.kept, .kept])
     }
 
     @Test func openingAWordCutSeeksTheJoinAndRevealsItsWord() async throws {
@@ -57,7 +71,11 @@ private struct ChatTestKeys: ProviderKeyStore {
         after.edits.cutWordIds.append(word.id)
         let change = try #require(try AgentTurns.change(from: before, to: after, id: "cut-word",
                                                         label: "Cut an aside", undoName: "Cut word"))
-        editor.replace(after, name: "Chat proposal", fromAgentChat: true)
+        let request = AgentTurn.Request(text: "Cut an aside", context: [])
+        let turn = AgentTurn(id: "fixture", kind: .agent, createdAt: Date(), request: request,
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        let proposed = try AgentTurns.record(turn, in: after, threadId: "fixture")
+        editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
         editor.showsCuts = false
         let timeline = try #require(editor.renderTimeline)
         try #require(await TestDeadline.until { editor.preview.installedTimeline == timeline })
@@ -65,13 +83,23 @@ private struct ChatTestKeys: ProviderKeyStore {
         try #require(join > 0 && join < word.start)
         let scroll = editor.scopeScrollRevision
 
-        editor.agentChat.openReviewRow(.init(turnID: "fixture", change: change, state: .applied))
+        let chat = editor.agentChat
+        chat.openTimelineChange(change.id)
+        #expect(chat.openChange?.change.id == change.id)
 
         #expect(editor.agentChat.proposalFocus?.time == join)
         #expect(await TestDeadline.until(timeout: .seconds(2)) { abs(editor.preview.editedTime - join) < 0.001 })
         #expect(editor.selectedWordIDs == [word.id])
         #expect(editor.scopeScrollRevision > scroll)
         #expect(editor.outlineScrollWordID == word.id)
+        #expect(chat.handleChangeKey("\\"))
+        #expect(editor.agentPreviewMode == .before)
+        #expect(try editor.agentBeforeSnapshot().project.edits.cutWordIds == before.edits.cutWordIds)
+        #expect(chat.handleChangeKey("\\"))
+        #expect(editor.agentPreviewMode == .proposed)
+        #expect(editor.project.edits.cutWordIds == after.edits.cutWordIds)
+        #expect(chat.handleChangeKey("x"))
+        #expect(editor.project.edits.cutWordIds == before.edits.cutWordIds)
     }
 
     @Test func changesRowsAnnounceStateSeparatelyFromTheMarker() {

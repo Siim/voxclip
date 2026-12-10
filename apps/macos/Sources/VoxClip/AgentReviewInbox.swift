@@ -32,7 +32,10 @@ extension AgentChatViewModel {
 
     var reviewRows: [ReviewRow] {
         turns.flatMap { turn in
-            turn.changes.map { ReviewRow(turnID: turn.id, change: $0, state: turn.reviewState(for: $0)) }
+            turn.changes.map { change in
+                let state = revisingChange == ProposalCursor(turnID: turn.id, changeID: change.id) ? .revising : turn.reviewState(for: change)
+                return ReviewRow(turnID: turn.id, change: change, state: state)
+            }
         }
     }
 
@@ -43,7 +46,9 @@ extension AgentChatViewModel {
     var needsYouCount: Int { waitingReviewRows.count + (reviewQuestion == nil ? 0 : 1) }
     var reviewEditReason: String? { isRunning ? Self.runningEditReason : editor.capabilities.edit ? nil : "This project can't be edited." }
 
-    func openReviewRow(_ row: ReviewRow) { revealProposal(turnID: row.turnID, change: row.change) }
+    func openReviewRow(_ row: ReviewRow) {
+        openChangeCard(row, from: row.state == .needsYou ? .needsYou : .changes)
+    }
 
     func reviewTime(_ row: ReviewRow) -> String {
         guard let timeline = editor.renderTimeline, let time = affectedTime(for: row.change, on: timeline), time.isFinite else { return "All" }
@@ -208,21 +213,7 @@ extension AgentChatViewModel {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(row.accessibilityLabel(time: time, marker: marker))
-            if selected, row.state == .needsYou {
-                HStack {
-                    ChatAction(title: "Keep", reason: chat.reviewEditReason) { chat.keepReviewRow(row) }
-                    ChatAction(title: "Undo", reason: chat.undoReason(row.turnID, change: row.change.id)) {
-                        chat.undo(row.turnID, change: row.change.id)
-                    }
-                }
-                if let plan = chat.undoConfirmation, plan.changeId == row.change.id {
-                    Text("Undo also restores later edits.").font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        Button("Undo Both") { chat.applyUndo(plan) }
-                        Button("Cancel") { chat.cancelUndo() }
-                    }.controlSize(.small)
-                }
-            }
+            .help(row.change.previousLabel.map { "v\(row.change.reviewVersion - 1) · \($0)" } ?? row.change.label)
         }
         .background(selected ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 6))
     }

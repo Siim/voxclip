@@ -41,6 +41,7 @@ import VoxClipMedia
     private(set) var undoConfirmation: AgentTurns.UndoPlan?
     var proposalCursor: ProposalCursor?
     var proposalFocus: ProposalFocus?
+    var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
     private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."

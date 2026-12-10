@@ -256,7 +256,7 @@ import VoxClipCore
                 ChatAction(title: title, reason: chat.proposalExportReason) { chat.exportProposal() }
                 if let line = chat.editor.pendingExportLine { Text(line).font(.caption).foregroundStyle(.secondary) }
             }
-            if let plan = chat.undoConfirmation, plan.turnId == turn.id {
+            if let plan = chat.undoConfirmation, plan.turnId == turn.id, !chat.changeCardShowsUndo(plan) {
                 AgentUndoConfirmation(chat: chat, plan: plan, agent: agent)
             }
         }
@@ -266,7 +266,11 @@ import VoxClipCore
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 6) {
                 Text(change.state == .applied ? "✓" : "–").foregroundStyle(.secondary)
-                Text(change.label).strikethrough(change.state == .undone)
+                Button {
+                    chat.openChangeCard(turnID: turn.id, changeID: change.id, from: .turn)
+                } label: { Text(change.label).strikethrough(change.state == .undone) }
+                .buttonStyle(.plain)
+                .help("Review \(change.label)")
                 Spacer(minLength: 0)
                 ChatAction(title: "▶", reason: chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil) { chat.play(change, in: shell) }
                     .accessibilityLabel("Play \(change.label)")

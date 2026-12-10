@@ -188,6 +188,7 @@ struct EditorRenderSnapshot {
         active?.decline()
     }
     var agentPreviewChoice = AgentPreviewMode.proposed
+    var changePreviewCursor: ProposalCursor?
     var agentPreviewNote: String?
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
     private var beforePlaybackPosition: (time: Double, duration: Double)?
@@ -1982,6 +1983,39 @@ struct EditorRenderSnapshot {
                 if isCurrentSeek(intent) { previewError = message }
             }
         }
+    }
+
+    func playChangePreview(_ cursor: ProposalCursor, span: ClosedRange<Double>) {
+        let before = changePreviewCursor != cursor || agentPreviewChoice != .before
+        preview.pause()
+        isPlaying = false
+        previewStop = nil
+        changePreviewCursor = cursor
+        agentPreviewChoice = before ? .before : .proposed
+        schedulePreviewUpdate(mediaChanged: false)
+        seekIntent &+= 1
+        let intent = seekIntent
+        let update = updateTask
+        Task { [weak self] in
+            await update?.value
+            guard let self, isCurrentSeek(intent), changePreviewCursor == cursor,
+                  agentPreviewChoice == (before ? .before : .proposed),
+                  let timeline = before ? beforePreviewTimeline : renderTimeline else { return }
+            let start = max(0, timeline.mapTime(span.lowerBound) - AgentChangeContext.previewPadding)
+            let end = min(timeline.duration, timeline.mapTime(span.upperBound) + AgentChangeContext.previewPadding)
+            guard end > start else { return }
+            seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
+        }
+    }
+
+    func endChangePreview() {
+        guard changePreviewCursor != nil else { return }
+        seekIntent &+= 1
+        preview.pause()
+        isPlaying = false
+        previewStop = nil
+        resetAgentPreviewMode()
+        schedulePreviewUpdate(mediaChanged: false)
     }
 
     func playEffectRange(clipID: String?, start sourceStart: Double, end sourceEnd: Double) {

@@ -159,7 +159,8 @@ extension AgentChatViewModel {
                     .compactMap { $0 }).sorted(), id: \.self) { reason in
                     Text(reason).foregroundStyle(.secondary)
                 }
-                if let plan = chat.undoConfirmation, let turn = chat.turns.last(where: \.isPending), plan.turnId == turn.id {
+                if let plan = chat.undoConfirmation, let turn = chat.turns.last(where: \.isPending), plan.turnId == turn.id,
+                   !chat.changeCardShowsUndo(plan) {
                     AgentUndoConfirmation(chat: chat, plan: plan, agent: turn.displayAgent)
                 }
             }

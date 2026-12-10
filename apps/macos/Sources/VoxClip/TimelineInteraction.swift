@@ -137,6 +137,10 @@ import VoxClipCore
         clearKeyframeFocus()
         let point = canvas.convert(event.locationInWindow, from: nil)
         guard point.x >= canvas.headerWidth, point.y >= 0, point.y < canvas.bounds.height - 10 else { return }
+        if event.modifierFlags.isDisjoint(with: [.control, .shift, .command, .option]), let change = canvas.agentChange(at: point) {
+            model.agentChat.openTimelineChange(change)
+            return
+        }
         if point.y >= canvas.rulerRow.y, point.y < canvas.rulerRow.maxY,
            event.modifierFlags.contains(.shift), !event.modifierFlags.contains(.control) {
             model.agentChat.insertTimelineTime(time(point).clamped(to: canvas.content.displayRange))
