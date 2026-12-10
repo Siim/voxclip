@@ -2143,20 +2143,18 @@ extension EditorModel {
 
     func registerNoteUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool) {
         guard let undoManager else { return }
-        let groupsByEvent = undoManager.groupsByEvent
-        if groupsByEvent && undoManager.groupingLevel == 1 { undoManager.endUndoGrouping() }
-        guard undoManager.groupingLevel == 0 else {
-            registerUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope)
-            return
-        }
-        undoManager.groupsByEvent = false
-        undoManager.beginUndoGrouping()
-        registerUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope)
-        undoManager.endUndoGrouping()
-        undoManager.groupsByEvent = groupsByEvent
+        let opens = !undoManager.groupsByEvent && undoManager.groupingLevel == 0
+        if opens { undoManager.beginUndoGrouping() }
+        registerUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope, isolatesNote: true)
+        if opens { undoManager.endUndoGrouping() }
     }
 
-    func registerUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool = false) {
+    func registerUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool = false, isolatesNote: Bool = false) {
+        if let undoManager, undoManager.groupsByEvent, !undoManager.isUndoing, !undoManager.isRedoing,
+           undoManager.groupingLevel == 1, isolatesNote || noteUndoEventName == undoManager.undoActionName {
+            undoManager.endUndoGrouping()
+            undoManager.beginUndoGrouping()
+        }
         undoManager?.registerUndo(withTarget: self) { model in
             let redoing = model.undoManager?.isRedoing == true
             if redoing { snapshot.rewriteFinish?.reapply(in: model) }
@@ -2175,6 +2173,7 @@ extension EditorModel {
             if !redoing { snapshot.rewriteFinish?.restore(in: model) }
         }
         undoManager?.setActionName(name)
+        noteUndoEventName = isolatesNote && undoManager?.groupsByEvent == true && undoManager?.groupingLevel == 1 ? name : nil
     }
 }
 
