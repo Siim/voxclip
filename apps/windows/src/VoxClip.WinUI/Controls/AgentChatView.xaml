@@ -47,6 +47,10 @@
                           VerticalScrollMode="Disabled" AutomationProperties.Name="Chat suggestions">
                 <StackPanel x:Name="SuggestionChips" Orientation="Horizontal" Spacing="8"/>
             </ScrollViewer>
+            <ScrollViewer x:Name="SkillsScroll" MaxHeight="160" HorizontalScrollMode="Disabled" Visibility="Collapsed"
+                          AutomationProperties.Name="Chat skills">
+                <StackPanel x:Name="SkillOptions" Spacing="4" />
+            </ScrollViewer>
             <ScrollViewer x:Name="MentionsScroll" MaxHeight="100" HorizontalScrollMode="Disabled" Visibility="Collapsed"
                           AutomationProperties.Name="Chat attachments to choose from">
                 <StackPanel x:Name="MentionOptions" Spacing="4" />
@@ -62,9 +66,12 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Spacing="3">
-                    <Button x:Name="AimTag" HorizontalAlignment="Left" Visibility="Collapsed" Padding="6,2"
-                            Background="{ThemeResource VcTintWashBrush}" Foreground="{ThemeResource VcTintTextBrush}"
-                            AutomationProperties.AutomationId="Chat.Aim" />
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="AimTag" HorizontalAlignment="Left" Visibility="Collapsed" Padding="6,2"
+                                Background="{ThemeResource VcTintWashBrush}" Foreground="{ThemeResource VcTintTextBrush}"
+                                AutomationProperties.AutomationId="Chat.Aim" Margin="0,0,4,0" />
+                        <StackPanel x:Name="SkillTag" Orientation="Horizontal" />
+                    </StackPanel>
                     <TextBox x:Name="Composer" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="142"
                              ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Chat composer"
                              AutomationProperties.AutomationId="Chat.Composer" AutomationProperties.AcceleratorKey="Ctrl+L" />

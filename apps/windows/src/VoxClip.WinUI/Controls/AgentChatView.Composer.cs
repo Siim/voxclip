@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using VoxClip.App.ViewModels;
@@ -36,6 +37,7 @@ public sealed partial class AgentChatView
         {
             model.Draft = Composer.Text;
             RefreshDraftActions();
+            RefreshSkills();
             UpdateMentions();
         };
         Composer.PreviewKeyDown += ComposerKeyDown;
@@ -90,6 +92,19 @@ public sealed partial class AgentChatView
     private void ComposerKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (composingText || compositionJustEnded) return;
+        if (model.SkillPickerOpen && !InputState.Down(VirtualKey.Shift) &&
+            args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Enter or VirtualKey.Escape)
+        {
+            args.Handled = true;
+            if (args.Key == VirtualKey.Up) model.MoveSkillHighlight(-1);
+            else if (args.Key == VirtualKey.Down) model.MoveSkillHighlight(1);
+            else if (args.Key == VirtualKey.Escape) model.DismissSkills();
+            else if (!args.KeyStatus.WasKeyDown) model.PickHighlightedSkill();
+            if (Composer.Text != model.Draft) Composer.Text = model.Draft;
+            RefreshDraftActions();
+            RefreshSkills(scrollToHighlight: true);
+            return;
+        }
         var action = AgentChatViewModel.ComposerKey(args.Key.ToString(), InputState.Down(VirtualKey.Shift), InputState.Down(VirtualKey.Control),
             InputState.Down(VirtualKey.Menu), Composer.Text.Length == 0, model.IsRunning);
         if (action == AgentChatKey.None) return;
@@ -103,7 +118,7 @@ public sealed partial class AgentChatView
     {
         if (model.TakeDraft() is { } request)
         {
-            _ = send(request, steer);
+            _ = send(request, steer && request.Skill is null);
             if (Composer.IsEnabled) FocusComposer();
         }
     }
@@ -133,6 +148,7 @@ public sealed partial class AgentChatView
         }
         SetAvailable(Composer, blocked);
         RefreshDraftActions();
+        RefreshSkills();
         StopButton.Visibility = model.IsRunning ? Visibility.Visible : Visibility.Collapsed;
         SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", "Stop at the next safe point");
         SetLine(CapLine, model.CapLine);
@@ -190,12 +206,54 @@ public sealed partial class AgentChatView
         AttachmentsScroll.Visibility = chips.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    private void RefreshSkills(bool scrollToHighlight = false)
+    {
+        SkillsScroll.Visibility = model.SkillPickerOpen ? Visibility.Visible : Visibility.Collapsed;
+        SkillOptions.Children.Clear();
+        SkillTag.Children.Clear();
+        if (model.ChosenSkill is { } chosen)
+            SkillTag.Children.Add(ActionButton($"{chosen.Name} ✕", null, () =>
+            {
+                model.RemoveSkill();
+                RefreshDraftActions();
+                RefreshSkills();
+                FocusComposer();
+            }, $"Remove skill {chosen.Name}"));
+
+        if (!model.SkillPickerOpen) return;
+        var matches = model.SkillMatches;
+        if (matches.Count == 0) SkillOptions.Children.Add(new TextBlock { Text = "No matching skills" });
+        var highlighted = model.HighlightedSkill?.Name;
+        Button? selected = null;
+        foreach (var category in SkillLibrary.Categories)
+        {
+            var group = matches.Where(entry => entry.Category == category).ToArray();
+            if (group.Length == 0) continue;
+            var heading = new TextBlock { Text = category };
+            AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
+            SkillOptions.Children.Add(heading);
+            foreach (var entry in group)
+            {
+                var button = ActionButton(entry.Name == highlighted ? $"✓ {entry.Name}" : entry.Name, entry.Reason, () =>
+                {
+                    model.PickSkill(entry);
+                    Composer.Text = model.Draft;
+                    FocusComposer();
+                });
+                SkillOptions.Children.Add(button);
+                SkillOptions.Children.Add(new TextBlock { Text = entry.Reason ?? entry.Description, TextWrapping = TextWrapping.Wrap, FontSize = 12 });
+                if (entry.Name == highlighted) selected = button;
+            }
+        }
+        if (scrollToHighlight) selected?.StartBringIntoView();
+    }
+
     private void UpdateMentions()
     {
         var draft = model.Draft;
         var at = draft.LastIndexOf('@');
         MentionOptions.Children.Clear();
-        if (at >= 0 && (at == 0 || char.IsWhiteSpace(draft[at - 1])) && draft[(at + 1)..] is { } query && !query.Contains('\n') && !query.Contains('\r'))
+        if (!model.SkillPickerOpen && at >= 0 && (at == 0 || char.IsWhiteSpace(draft[at - 1])) && draft[(at + 1)..] is { } query && !query.Contains('\n') && !query.Contains('\r'))
         {
             foreach (var item in model.Mentions().Where(item => item.Label.Contains(query, StringComparison.CurrentCultureIgnoreCase)).Take(8))
                 MentionOptions.Children.Add(ActionButton(item.Label, null, () =>

@@ -106,15 +106,22 @@ public sealed class AgentChatReferenceTaskTests
             Assert.Contains(editor.Project.AgentThread!.Turns.SelectMany(turn => turn.Events), item => item.Kind == AgentEventKind.Hand && item.UndoName == "Trim part 3" && item.Target == clip.Title);
             var undo = AgentTurns.PlanUndo(editor.Project, first.Turn.Id);
             Assert.True(undo.RequiresConfirmation); Assert.Contains(undo.Dependants, item => item.UndoName == "Trim part 3");
+            var cameraReplay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/camera-look-replay.json"))!;
+            var lookLabel = cameraReplay["label"]!.GetValue<string>();
             Reply(Proposal(new() { ["clipId"] = clip.Id, ["musicTrackId"] = "reference-bed", ["label"] = "Library music" }),
                 Proposal(new() { ["clipId"] = clip.Id, ["captionStyle"] = "vox-highlight", ["label"] = "Captions" }),
-                Proposal(new() { ["clipId"] = clip.Id, ["look"] = new JsonObject { ["id"] = "warm", ["amount"] = 60, ["reason"] = "Warm colour" }, ["label"] = "Warm look" }),
+                Proposal(new() { ["clipId"] = clip.Id, ["look"] = cameraReplay["look"]!.DeepClone(), ["label"] = lookLabel }),
                 new() { ["tool"] = "offer", ["args"] = new JsonObject { ["kind"] = "generateMusic", ["target"] = clip.Id, ["brief"] = "Quiet piano" } });
-            actions.Add("chip"); await chat.SendAsync(chat.Chips.Single(chip => chip.Label == "Add music and captions, then export" && chip.Enabled).Prompt, ct);
+            actions.Add("chip"); await chat.SendAsync(chat.Chips.Single(chip => chip.Label == "Add music and captions, then export" && chip.Enabled).Prompt
+                + " " + cameraReplay["words"]!.GetValue<string>(), ct);
             var last = chat.Turns.Last().Turn;
             Assert.All(last.Steps, step => Assert.True(step.Ok, step.Digest));
             Assert.Equal(AgentOfferState.Offered, Assert.Single(last.Offers).State);
-            var look = chat.ReviewChanges.Single(entry => entry.Change.Label == "Warm look");
+            var look = chat.ReviewChanges.Single(entry => entry.Change.Label == lookLabel);
+            var replay = ClipControlsProject.Controls(clip.Id, ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project)));
+            Assert.Equal((cameraReplay["look"]!["id"]!.GetValue<string>(), cameraReplay["look"]!["amount"]!.GetValue<int>(), cameraReplay["contrast"]!.GetValue<int>(),
+                cameraReplay["warmth"]!.GetValue<int>(), cameraReplay["highlights"]!.GetValue<int>()), (replay?.ColorGrade?.Preset, replay?.ColorGrade?.Amount,
+                replay?.ColorAdjustments?.Contrast, replay?.ColorAdjustments?.Warmth, replay?.ColorGrade?.Highlights));
             Assert.Equal(TimelineLane.FX, look.Focus(editor.Project).Ghost?.Lane);
             actions.Add("undo change"); chat.Undo(last.Id, look.Change.Id);
             var ghost = chat.ReviewChanges.Single(entry => entry.Change.Id == look.Change.Id).Focus(editor.Project).Ghost;

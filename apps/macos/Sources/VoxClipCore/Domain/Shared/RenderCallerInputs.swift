@@ -89,6 +89,10 @@ public enum RenderCallerInputs {
         }
         var result = request
         result.sourceContentKey = project.media.source.contentKey
+        let cameraLibrary = ImportedLUTLibrary(dataDirectory: dataRoot)
+        result.recordingLogChoices = RecordingLogChoice.read(project.extensions)
+        result.dLogMLUT = cameraLibrary.dLogMDefault
+        result.cameraLUTLibrary = cameraLibrary
         let clock = ProjectClock.build(project)
         if clock.regions.count > 1 {
             let intervals: [MediaInterval]

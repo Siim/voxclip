@@ -4,6 +4,7 @@ using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
 using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
 
 namespace VoxClip.App.ViewModels;
@@ -29,12 +30,15 @@ internal sealed partial class AgentChatViewModel
     private bool stopRequested;
     private Project? clockProject;
     private ProjectClock? projectClock;
+    private string draft = "";
+    private SkillLibrary skillLibrary = new(new Dictionary<string, string>(), new Dictionary<string, string>());
+    private bool skillsDismissed;
+    private int skillIndex;
 
     internal AgentChatAgent? Provider { get; set; }
     internal Func<AgentMode> DefaultMode { get; set; } = () => AgentMode.Propose;
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
-    internal string Draft { get; set; } = "";
     private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
     internal AgentAim? Aim { get; private set; }
     internal AgentAim CurrentAim => Aim ?? AgentAim.Clip(project().Edits.ActiveClipId);
@@ -47,7 +51,48 @@ internal sealed partial class AgentChatViewModel
         AgentAimKind.Change => "Ask about this change…",
         _ => IsRunning ? "Queue a follow-up…" : Turns.Count == 0 ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…",
     };
-    internal string? DraftReason => SendReason ?? (string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
+    internal string Draft
+    {
+        get => draft;
+        set
+        {
+            if (draft == value) return;
+            if (value.StartsWith('/') && !draft.StartsWith('/')) skillLibrary = LoadSkills();
+            if (!value.StartsWith('/')) skillsDismissed = false;
+            draft = value;
+            skillIndex = 0;
+        }
+    }
+    internal ResolvedSkill? ChosenSkill { get; private set; }
+    private string? SkillQuery => Draft.StartsWith('/') && !Draft.Contains('\r') && !Draft.Contains('\n') ? Draft[1..] : null;
+    internal bool SkillPickerOpen => SkillQuery is not null && !skillsDismissed;
+    internal IReadOnlyList<SkillLibrary.Entry> SkillMatches => SkillPickerOpen ? skillLibrary.Matching(SkillQuery ?? "") : [];
+    private SkillLibrary.Entry[] EnabledSkills => SkillLibrary.Categories.SelectMany(category =>
+        SkillMatches.Where(skill => skill.Category == category && skill.Resolved is not null)).ToArray();
+    internal SkillLibrary.Entry? HighlightedSkill => EnabledSkills.ElementAtOrDefault(skillIndex);
+
+    internal void MoveSkillHighlight(int offset)
+    {
+        var count = EnabledSkills.Length;
+        if (count > 0) skillIndex = (skillIndex + offset + count) % count;
+    }
+    internal void PickHighlightedSkill() { if (HighlightedSkill is { } skill) PickSkill(skill); }
+    internal void PickSkill(SkillLibrary.Entry entry)
+    {
+        if (entry.Resolved is not { } skill) return;
+        ChosenSkill = skill;
+        Draft = "";
+    }
+    internal void DismissSkills() => skillsDismissed = true;
+    internal void RemoveSkill() => ChosenSkill = null;
+
+    private static SkillLibrary LoadSkills()
+    {
+        try { return SkillLibrary.Load(SharedResources.ResolveRoot(), DataLocations.Resolve().Root); }
+        catch (VoxClipException) { return new(new Dictionary<string, string>(), new Dictionary<string, string>()); }
+    }
+    internal string? DraftReason => SendReason ?? (SkillPickerOpen ? "Choose a skill or enter a message." :
+        ChosenSkill is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
         dispatching ? "Stop the running turn to change this setting." : editReason();
     internal bool CanStop => IsRunning && !stopRequested;
@@ -194,7 +239,10 @@ internal sealed partial class AgentChatViewModel
     {
         if (DraftReason is not null) return null;
         ValidateWordAim();
-        var request = new AgentRequest(Draft.Trim(), attachments.ToArray(), CurrentAim);
+        var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :
+            SkillQuery is not null ? Draft : Draft.Trim();
+        var request = new AgentRequest(text, attachments.ToArray(), CurrentAim, ChosenSkill);
+        ChosenSkill = null;
         Draft = "";
         attachments.Clear();
         selectionAttachments.Clear();

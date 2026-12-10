@@ -49,8 +49,12 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public var text: String
         public var context: [Context]
         public var aim: AgentAim?
-        public init(text: String, context: [Context] = [], aim: AgentAim? = nil) {
-            self.text = text; self.context = context; self.aim = aim
+        public var skill: ResolvedSkill?
+        public init(text: String, context: [Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil) {
+            self.text = text
+            self.context = context
+            self.aim = aim
+            self.skill = skill
         }
     }
 

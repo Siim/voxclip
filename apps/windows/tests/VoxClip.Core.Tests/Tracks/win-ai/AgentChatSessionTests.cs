@@ -217,6 +217,66 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task ASkillSentWhileWaitingStartsASavedTurn()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-while-waiting.json"))!;
+        var firstMessage = replay["firstMessage"]!.GetValue<string>();
+        var skillName = replay["skillName"]!.GetValue<string>();
+        var skillMessage = replay["skillMessage"]!.GetValue<string>();
+        var connector = new ScriptedConnector([replay["waitingReply"]!, Reply(replay["skillReply"]!.GetValue<string>())]);
+        var session = SyntheticSession(connector);
+        var data = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var library = SkillLibrary.Load(FixtureLoader.SharedRoot, data);
+        var skill = Assert.IsType<ResolvedSkill>(Assert.Single(library.Entries, entry => entry.Name == skillName).Resolved);
+
+        await session.SendAsync(new(firstMessage, []), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        await session.SendAsync(new(skillMessage, [], Skill: skill), Cancellation);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var turns = saved.AgentThread!.Turns;
+        Assert.Equal([firstMessage, skillMessage], turns.Select(turn => turn.Request.Text));
+        Assert.Equal(AgentTurnState.Stopped, turns[0].State);
+        Assert.Equal(skill, turns[1].Request.Skill);
+        var instruction = connector.Requests[^1].Instruction;
+        Assert.Contains($"The creator's skill for this request: {skill.Name}\n{skill.Text}", instruction);
+        Assert.DoesNotContain("The user added while you worked:", instruction);
+    }
+
+    [Fact]
+    public async Task CarriesTheSelectedSkillInTheRequest()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-request.json"))!;
+        var expectedBlock = replay["expectedBlock"]!.GetValue<string>();
+        var connector = new ScriptedConnector([Reply(replay["reply"]!.GetValue<string>()), Reply("Here is another.")]);
+        var session = SyntheticSession(connector);
+        var name = replay["skillName"]!.GetValue<string>();
+        var data = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var library = SkillLibrary.Load(FixtureLoader.SharedRoot, data);
+        var skill = Assert.IsType<ResolvedSkill>(Assert.Single(library.Entries, entry => entry.Name == name).Resolved);
+        await session.SendAsync(new(replay["message"]!.GetValue<string>(), [], Skill: skill), Cancellation);
+        var suggestionId = replay["suggestionId"]!.GetValue<string>();
+        var suggestionLabel = replay["suggestionLabel"]!.GetValue<string>();
+        var chips = AgentSuggestions.Chips(new(session.Project, 30, Next: [suggestionLabel]), new Dictionary<string, string> { [suggestionId] = name });
+        var chip = Assert.Single(chips, chip => chip.Id == suggestionId);
+        Assert.Equal(suggestionLabel, chip.Label);
+        await session.SendAsync(chip.Request(library), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.All(connector.Requests, request => Assert.Contains(expectedBlock, request.Instruction));
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        Assert.Equal([skill, skill], saved.AgentThread!.Turns.Select(turn => turn.Request.Skill));
+
+        Assert.Empty(SkillLibrary.Load(data, data).Entries);
+        var action = Assert.Single(AgentSuggestions.WorkspaceActions, action => action.Id == replay["builtInAction"]!.GetValue<string>());
+        Assert.True(action.Chip(null).Enabled);
+        var word = saved.Transcript!.Words.First(word => word.Kind == WordKind.Word);
+        var fullTake = EditingEngine.ApplyEditing(saved, new EditOperation.SetActiveClip(null));
+        var cut = EditingEngine.ApplyEditing(fullTake, new EditOperation.SetWordCuts([word.Id], true));
+        Assert.Contains(word.Id, cut.Edits.CutWordIds);
+        Assert.Empty(EditingEngine.ApplyEditing(cut, action.Edit!).Edits.CutWordIds);
+    }
+
+    [Fact]
     public void WorkerStaysActiveAfterPlanning()
     {
         var workers = new AgentChatWorkers();
@@ -244,8 +304,8 @@ public sealed class AgentChatSessionTests
         Assert.Equal("Checking [REDACTED]", codex.Consume("""{"type":"item.completed","item":{"type":"reasoning","text":"Checking sk-test-0000"}}"""u8.ToArray()));
         var claude = new CliThoughtStream(ConnectorId.ClaudeCode);
         Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}"""u8.ToArray()));
-        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"""u8.ToArray()));
-        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"""u8.ToArray()));
+        Assert.Equal("Checking s", claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"""u8.ToArray()));
+        Assert.Equal("Checking [REDACTED]", claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"""u8.ToArray()));
         Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_stop","index":1}}"""u8.ToArray()));
         Assert.Null(claude.Consume("""{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"arg":"private arguments"}},{"type":"unknown","thinking":"private text"}]}}"""u8.ToArray()));
         Assert.Equal("Checking [REDACTED]", claude.Consume("""{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Checking sk-test-0000"}]}}"""u8.ToArray()));

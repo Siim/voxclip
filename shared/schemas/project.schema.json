@@ -5616,6 +5616,22 @@
             },
             "aim": {
               "$ref": "#/$defs/agentAim"
+            },
+            "skill": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "text"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
             }
           }
         },

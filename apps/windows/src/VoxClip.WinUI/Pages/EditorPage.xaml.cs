@@ -383,7 +383,8 @@ public sealed partial class EditorPage : Page
             captions = await CaptionEngine.BuildAsync(new(style, captionSettings, outputSize,
                 ExportRenderInput.CaptionWords(project, state, plan, voice?.Prepared.OutputPlan, clip?.Effects?.Effects),
                 state.Transcript.Language, voice?.Prepared.OutputPlan.Duration ?? plan.Duration), new HarfBuzzGlyphShaper(), null, ct);
-        var snapshot = new ComposeSnapshot(source, plan, captions, output) { VoiceLab = voice, Clip = clip };
+        var snapshot = new ComposeSnapshot(source, plan, captions, output)
+            { VoiceLab = voice, Clip = clip, LutDataRoot = Core.Services.Project.DataLocations.Resolve().Root };
         snapshot = voice?.CaptureSnapshot(snapshot) ?? snapshot;
         var projectPath = owner.ProjectPath ?? source.Path;
         var recordingMedia = !demo && project.Media.SpokenSources is { Count: > 0 }

@@ -52,7 +52,8 @@ def populate(schema):
                                'turns': arr(ref('agentTurn'), maxItems=200)})
     defs['agentTurn'] = obj({
         'id': identifier, 'kind': choice('agent', 'run', 'outside'), 'createdAt': ref('timestamp'),
-        'request': obj({'text': text, 'context': arr(ref('agentContext'))}, {'aim': ref('agentAim')}),
+        'request': obj({'text': text, 'context': arr(ref('agentContext'))},
+                       {'aim': ref('agentAim'), 'skill': obj({'name': text, 'text': text})}),
         'connector': text, 'model': text, 'summary': {**text, 'maxLength': 600},
         'steps': arr(obj({'tool': text, 'ok': boolean, 'digest': text, 'ms': integer}), maxItems=24),
         'state': choice('running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),

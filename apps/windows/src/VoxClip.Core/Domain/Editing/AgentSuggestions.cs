@@ -9,7 +9,11 @@ namespace VoxClip.Core.Domain.Editing;
 
 public static class AgentSuggestions
 {
-    public sealed record Chip(string Id, string Label, string Prompt, bool Enabled, string? Reason);
+    public sealed record Chip(string Id, string Label, string Prompt, bool Enabled, string? Reason,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Skill = null)
+    {
+        public AgentRequest Request(SkillLibrary library) => new(Prompt, [], Skill: library.Entries.FirstOrDefault(entry => entry.Name == Skill)?.Resolved);
+    }
 
     public sealed record WorkspaceAction(string Id, string Label, EditOperation? Edit = null)
     {
@@ -34,13 +38,13 @@ public static class AgentSuggestions
             ? FormattableString.Invariant($"The chat starts when {item.Label} is transcribed · {item.Percent}%.") : null;
     }
 
-    public static IReadOnlyList<Chip> Chips(State state)
+    public static IReadOnlyList<Chip> Chips(State state, IReadOnlyDictionary<string, string>? skillBindings = null)
     {
         if (state.Transcribing is not null) return [];
         var turns = state.Project.AgentThread?.Turns ?? [];
         var pending = turns.Any(turn => turn.IsPending);
         if (pending && state.Next is not { Count: > 0 }) return [];
-        var candidates = AvailableChips(state);
+        var candidates = AvailableChips(state).Select(chip => chip with { Skill = skillBindings?.GetValueOrDefault(chip.Id) }).ToArray();
         if (turns.Count == 0) return candidates.Take(4).ToArray();
 
         var preferred = new List<Chip>();

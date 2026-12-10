@@ -1,5 +1,7 @@
 #if WIN_UI_TESTS
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Ui.Tests;
@@ -8,6 +10,30 @@ namespace VoxClip.Ui.Tests;
 /// words: So, um, (cut) today, we, ship (corrected to "shipped"), uh, (cut) the, clipper., Thanks.</summary>
 public sealed class KeyboardSelectionTests
 {
+    [Fact]
+    public void SkillPickerFiltersPicksRemovesAndClosesInline()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        chat.Draft = "/";
+        Assert.True(chat.SkillPickerOpen);
+        var first = chat.HighlightedSkill?.Name;
+        chat.MoveSkillHighlight(1);
+        Assert.NotEqual(first, chat.HighlightedSkill?.Name);
+        chat.Draft = "/stakes";
+        Assert.Equal("hook", Assert.Single(chat.SkillMatches).Name);
+        chat.PickHighlightedSkill();
+        Assert.Equal("hook", chat.ChosenSkill?.Name);
+        Assert.Empty(chat.Draft);
+        Assert.False(chat.SkillPickerOpen);
+        chat.RemoveSkill();
+        Assert.Null(chat.ChosenSkill);
+        chat.Draft = "/";
+        chat.DismissSkills();
+        Assert.False(chat.SkillPickerOpen);
+        Assert.Equal("/", chat.Draft);
+    }
+
     [Fact]
     public void ChatShortcutsAreGlobalAndComposerKeysDoNotStealNewlinesOrNonemptyEscape()
     {

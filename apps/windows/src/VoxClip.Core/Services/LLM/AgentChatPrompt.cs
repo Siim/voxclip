@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Clips;
@@ -11,38 +12,68 @@ internal sealed class AgentChatPrompt
     internal string System { get; }
     internal string SchemaName { get; }
     internal JsonObject Schema { get; }
+    internal string HarnessSystem { get; }
+    internal JsonObject HarnessSchema { get; }
+    private readonly string pendingHeading;
     private readonly JsonObject headings;
     private readonly string tools;
 
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 2 || String(prompt["system"]) is not { } system ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 3 || String(prompt["system"]) is not { } system ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
             throw Invalid("The agent chat prompt is missing or invalid.");
         System = system;
+        HarnessSystem = system + "\n\n" + (String(prompt["harnessSession"]?["system"]) ?? "");
+        pendingHeading = String(prompt["harnessSession"]?["pending"]) ?? "Pending turn (data)";
         SchemaName = name;
         headings = request;
         fields["args"] = JsonNode.Parse("""{"type":"object","additionalProperties":false,"required":["json"],"properties":{"json":{"type":"string"}}}""");
         Schema = LlmConnector.HttpStructuredSchema(schema).AsObject();
+        var finalSchema = schema.DeepClone().AsObject();
+        finalSchema["properties"]!.AsObject().Remove("calls");
+        if (finalSchema["required"] is JsonArray required)
+            foreach (var call in required.Where(value => String(value) == "calls").ToArray()) required.Remove(call);
+        HarnessSchema = LlmConnector.HttpStructuredSchema(finalSchema).AsObject();
         tools = Text(HarnessToolDefinition.AgentDefinitions(sharedRoot));
     }
 
-    internal string Instruction(JsonNode digest, JsonNode thread, JsonNode message, JsonNode aim, JsonNode results, JsonArray steering, string? feedback)
+    internal string HarnessInstruction(AgentTurn turn, JsonNode thread, JsonNode aim, JsonArray steering)
+    {
+        var sections = new List<string> { $"{String(headings["thread"]) ?? "Thread"}\n{Text(thread)}",
+            $"{String(headings["message"]) ?? "Message"}\n{Text(MessageData(turn.Request))}",
+            $"{String(headings["aim"]) ?? "Aim"}\n{Text(aim)}" };
+        if (turn.Request.Skill is { } skill) sections.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
+        if (turn.Changes.Count > 0)
+        {
+            var changes = new JsonArray([.. turn.Changes.Select(change => new JsonObject { ["id"] = change.Id, ["label"] = change.Label })]);
+            var pending = new JsonObject { ["id"] = turn.Id, ["summary"] = turn.Summary, ["changes"] = changes };
+            sections.Add($"{pendingHeading}\n{Text(pending)}");
+        }
+        if (steering.Count > 0) sections.Add($"{String(headings["steer"]) ?? "Steer"}\n{Text(steering)}");
+        return string.Join("\n\n", sections);
+    }
+
+    internal string Instruction(JsonNode digest, JsonNode thread, AgentRequest message, JsonNode aim, JsonNode results, JsonArray steering, string? feedback)
     {
         var sections = new (string Key, string Content)[]
         {
             ("tools", tools), ("project", Text(digest)), ("thread", Text(thread)),
-            ("message", Text(message)), ("aim", Text(aim)), ("results", Text(results))
+            ("message", Text(MessageData(message))), ("aim", Text(aim)), ("results", Text(results))
         };
         var blocks = sections.Select(section => $"{String(headings[section.Key]) ?? section.Key}\n{section.Content}").ToList();
+        if (message.Skill is { } skill) blocks.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
         if (String(headings["strictArgs"]) is { } strictArgs) blocks.Add(strictArgs);
         if (steering.Count > 0) blocks.Add($"{String(headings["steer"]) ?? "Steer:"}\n{Text(steering)}");
         if (feedback is not null) blocks.Add(feedback);
         return string.Join("\n\n", blocks);
     }
+
+    private static JsonNode MessageData(AgentRequest message) =>
+        JsonSerializer.SerializeToNode(message with { Aim = null, Skill = null }, AgentChatJsonContext.Default.AgentRequest)!;
 
     internal static string? String(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
     internal static string Text(JsonNode? node) => node?.ToJsonString(LlmRuntime.CompactJson) ?? "null";
@@ -65,17 +96,18 @@ internal sealed record AgentChatReply(string Say, IReadOnlyList<AgentChatReply.C
 {
     internal sealed record Call(string Tool, JsonObject Args);
 
-    internal static AgentChatReply Read(RawCompletion raw)
+    internal static AgentChatReply Read(RawCompletion raw, bool harness = false)
     {
         static LlmException Invalid() => AgentChatPrompt.Invalid("Expected an agent_step with say, calls and done, and valid optional question and next fields.");
         var root = raw.Object is null ? LlmOutput.Extract(raw.Text) :
             LlmOutput.TryParse(raw.Object.ToJsonString(), out var parsed) ? parsed as JsonObject : null;
         if (raw.Stop is not StopKind.Complete || root is null || root.Any(field => field.Key is not ("say" or "calls" or "done" or "question" or "next")) ||
+            (harness && root.ContainsKey("calls")) ||
             AgentChatPrompt.String(root["say"]) is not { } say || say.EnumerateRunes().Count() > 600 ||
-            root["calls"] is not JsonArray { Count: <= 6 } calls || root["done"] is not JsonValue doneValue || !doneValue.TryGetValue<bool>(out var done))
+            (!harness && root["calls"] is not JsonArray { Count: <= 6 }) || root["done"] is not JsonValue doneValue || !doneValue.TryGetValue<bool>(out var done))
             throw Invalid();
         var steps = new List<Call>();
-        foreach (var item in calls)
+        foreach (var item in root["calls"]?.AsArray() ?? [])
         {
             if (item is not JsonObject { Count: 2 } call || AgentChatPrompt.String(call["tool"]) is not { } tool || call["args"] is not JsonObject args)
                 throw Invalid();

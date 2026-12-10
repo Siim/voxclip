@@ -87,6 +87,19 @@ namespace {
 }
 
 extern "C" { namespace coreimage {
+    float4 cameraAppleLog(sample_t s) {
+        float3 encoded = s.a > 0.0 ? s.rgb / s.a : float3(0.0);
+        float3 toe = sqrt(max(encoded, 0.0) / 47.28711236) - 0.05641088;
+        float3 logValue = exp2((encoded - 0.69336945) / 0.08550479) - 0.00964052;
+        float3 scene = select(toe, logValue, encoded >= 0.2085553187);
+        float3 linear = float3(dot(scene, float3(1.660491, -0.587641, -0.072850)),
+                               dot(scene, float3(-0.124550, 1.132900, -0.008350)),
+                               dot(scene, float3(-0.018151, -0.100579, 1.118730)));
+        float peak = max(linear.r, max(linear.g, linear.b));
+        float scale = peak > 0.75 ? (1.0 - 0.25 / (1.0 + 4.0 * (peak - 0.75))) / peak : 1.0;
+        return float4(pow(max(linear * scale, 0.0), float3(1.0 / 2.4)) * s.a, s.a);
+    }
+
 
     // Stage P: one gain per channel, then the shoulder on each channel the gain brightens. gains.rgb; on.rgb is 1 where a
     // channel has a shoulder; alphas.rgb its alpha.

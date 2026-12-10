@@ -11,12 +11,18 @@ import VoxClipCore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if let query = mention, !matches(query).isEmpty { mentionList(query) }
+            if focused && chat.skillPickerOpen { skillList }
+            else if let query = mention, !matches(query).isEmpty { mentionList(query) }
             if !chat.attachments.isEmpty { attachedContexts }
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     VStack(alignment: .leading, spacing: 4) {
-                        if let label = chat.aimLabel(chat.currentAim) { aimTag(label) }
+                        if chat.chosenSkill != nil || chat.aimLabel(chat.currentAim) != nil {
+                            HStack(spacing: 4) {
+                                if let label = chat.aimLabel(chat.currentAim) { aimTag(label) }
+                                if let skill = chat.chosenSkill { skillTag(skill) }
+                            }
+                        }
                         field
                     }
                     .padding(6)
@@ -82,12 +88,24 @@ import VoxClipCore
                     selection = TextSelection(insertionPoint: range.lowerBound)
                 }
             }
+            .onKeyPress(.upArrow) {
+                guard chat.skillPickerOpen else { return .ignored }
+                chat.moveSkillHighlight(-1)
+                return .handled
+            }
+            .onKeyPress(.downArrow) {
+                guard chat.skillPickerOpen else { return .ignored }
+                chat.moveSkillHighlight(1)
+                return .handled
+            }
             .onKeyPress(keys: [.return], phases: [.down]) { press in
                 if press.modifiers.contains(.shift) { return .ignored }
+                if chat.skillPickerOpen { chat.pickHighlightedSkill(); return .handled }
                 send(steer: press.modifiers.contains(.command))
                 return .handled
             }
             .onKeyPress(.escape) {
+                if chat.skillPickerOpen { chat.dismissSkills(); return .handled }
                 guard chat.isRunning, chat.draft.isEmpty else { return .ignored }
                 chat.stop()
                 return .handled
@@ -119,6 +137,57 @@ import VoxClipCore
         .buttonStyle(.plain)
         .accessibilityLabel("Clear aim: \(label)")
         .accessibilityIdentifier("voxclip.chat.aim")
+    }
+
+    private var skillList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    if chat.skillMatches.isEmpty { Text("No matching skills").font(.caption).foregroundStyle(.secondary) }
+                    ForEach(SkillLibrary.Category.allCases, id: \.self) { category in
+                        let entries = chat.skillMatches.filter { $0.category == category }
+                        if !entries.isEmpty {
+                            Text(category.rawValue).font(.caption).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+                            ForEach(entries) { entry in skillRow(entry).id(entry.name) }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 160)
+            .onChange(of: chat.highlightedSkill?.name) { _, name in
+                if let name { proxy.scrollTo(name) }
+            }
+        }
+        .accessibilityIdentifier("voxclip.chat.skills")
+    }
+
+    private func skillRow(_ entry: SkillLibrary.Entry) -> some View {
+        Button {
+            chat.pickSkill(entry)
+            focused = true
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name).font(.callout)
+                Text(entry.reason ?? entry.description).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(chat.highlightedSkill?.name == entry.name ? Color.accentColor.opacity(0.16) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .disabled(entry.resolved == nil)
+        .accessibilityAddTraits(chat.highlightedSkill?.name == entry.name ? .isSelected : [])
+    }
+
+    private func skillTag(_ skill: ResolvedSkill) -> some View {
+        Button { chat.removeSkill() } label: {
+            Label(skill.name, systemImage: "xmark").font(.caption).padding(5)
+        }
+        .buttonStyle(.plain)
+        .background(.quaternary, in: Capsule())
+        .accessibilityLabel("Remove skill \(skill.name)")
     }
 
     private func unavailable(_ reason: String) -> some View {

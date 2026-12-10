@@ -236,6 +236,8 @@ Both apps resolve one `SharedResources.root` directory, first match wins:
 
 A directory counts as the root at every step only when it contains `caption-styles/` and `data/share-text.json`. The apps and `voxclip-cli` also load the share-text rules at launch (`SharePostText.preflight`, publishing.md §2.1), so an invalid file fails there with the same error.
 
+Both apps ship `shared/skills/`. Agent chat reads the shipped recipes and the creator's `<data dir>/skills/` library; the library is not a requirement for locating shared resources.
+
 Windows copies the files at build time (fixtures excluded):
 
 ```xml

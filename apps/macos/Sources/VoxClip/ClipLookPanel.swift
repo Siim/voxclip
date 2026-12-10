@@ -130,7 +130,8 @@ struct ClipLookPanel {
 
     /// No base look, adjustments or look values: As filmed, with or without a Fix.
     static func lookPartNeutral(_ controls: ProjectClipControls) -> Bool {
-        controls.look == .original && controls.colorAdjustments == nil && (controls.colorGrade?.lookValues ?? .neutral) == .neutral
+        controls.look == .original && controls.colorAdjustments == nil && (controls.colorGrade?.lookValues ?? .neutral) == .neutral &&
+            !ImportedLUTLibrary.isID(controls.colorGrade?.preset)
     }
     var lookPartNeutral: Bool { Self.lookPartNeutral(controls) }
 

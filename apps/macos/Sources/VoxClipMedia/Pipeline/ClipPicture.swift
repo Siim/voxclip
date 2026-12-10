@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import Synchronization
 import VoxClipCore
 
 /// A clip's picture controls in the shared frame compositor (design.md §6.9), so preview and export draw the same frame:
@@ -9,6 +10,92 @@ import VoxClipCore
 /// chain on the compositor's unmanaged working space: built-in filters for the classic looks, and the clip grade's own
 /// kernels (`ClipGradeKernels`) for the Fix, the new controls and Amount.
 enum ClipPicture {
+    private struct PreparedLUT: Sendable {
+        let size: Int
+        let minimum: SIMD3<Double>
+        let range: SIMD3<Double>
+        let outputMinimum: SIMD3<Double>
+        let outputRange: SIMD3<Double>
+        let data: Data
+
+        init(_ lut: CubeLUT) {
+            let size = lut.dimension
+            let minimum = lut.domainMinimum
+            let range = lut.domainMaximum - minimum
+            self.size = size
+            self.minimum = minimum
+            self.range = range
+            var payload = [Float]()
+            payload.reserveCapacity(size * size * size * 4)
+            var low = SIMD3<Double>.zero
+            var high = SIMD3<Double>(repeating: 1)
+            for blue in 0..<size {
+                for green in 0..<size {
+                    for red in 0..<size {
+                        let point = SIMD3(Double(red), Double(green), Double(blue)) / Double(size - 1)
+                        let value = lut.apply(minimum + range * point)
+                        for channel in 0..<3 {
+                            low[channel] = min(low[channel], value[channel])
+                            high[channel] = max(high[channel], value[channel])
+                        }
+                        payload.append(contentsOf: [Float(value.x), Float(value.y), Float(value.z), 1])
+                    }
+                }
+            }
+            outputMinimum = low
+            outputRange = high - low
+            if low != .zero || outputRange != SIMD3<Double>(repeating: 1) {
+                for index in stride(from: 0, to: payload.count, by: 4) {
+                    for channel in 0..<3 {
+                        payload[index + channel] = Float((Double(payload[index + channel]) - low[channel]) / outputRange[channel])
+                    }
+                }
+            }
+            data = payload.withUnsafeBytes { Data($0) }
+        }
+
+        func apply(_ image: CIImage) -> CIImage {
+            let scaled = image.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: CGFloat(1 / range.x), y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: CGFloat(1 / range.y), z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(1 / range.z), w: 0),
+                "inputBiasVector": CIVector(x: CGFloat(-minimum.x / range.x), y: CGFloat(-minimum.y / range.y),
+                                            z: CGFloat(-minimum.z / range.z), w: 0)
+            ]).applyingFilter("CIColorClamp")
+            let sampled = scaled.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": size, "inputCubeData": data])
+            guard outputMinimum != .zero || outputRange != SIMD3<Double>(repeating: 1) else { return sampled }
+            return sampled.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: CGFloat(outputRange.x), y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: CGFloat(outputRange.y), z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(outputRange.z), w: 0),
+                "inputBiasVector": CIVector(x: CGFloat(outputMinimum.x), y: CGFloat(outputMinimum.y),
+                                            z: CGFloat(outputMinimum.z), w: 0)
+            ])
+        }
+    }
+
+    private struct LUTCacheKey: Hashable, Sendable {
+        let library: ImportedLUTLibrary
+        let id: String
+    }
+
+    private static let importedTables = Mutex<[LUTCacheKey: PreparedLUT]>([:])
+
+    static func applyImportedLUT(_ id: String, to image: CIImage, from library: ImportedLUTLibrary) throws -> CIImage {
+        try importedTable(id, from: library).apply(image)
+    }
+
+    private static func importedTable(_ id: String, from library: ImportedLUTLibrary) throws -> PreparedLUT {
+        try importedTables.withLock { cache in
+            let key = LUTCacheKey(library: library, id: id)
+            if let cached = cache[key] { return cached }
+            let prepared = try PreparedLUT(library.load(id: id))
+            if cache.count >= 8, let first = cache.keys.first { cache.removeValue(forKey: first) }
+            cache[key] = prepared
+            return prepared
+        }
+    }
+
     /// Mirrors, then turns clockwise; the result starts at the origin. Exact integer matrices, so a 1920 × 1080 source turns
     /// into exactly 1080 × 1920.
     static func orient(_ image: CIImage, controls: ProjectClipControls?) -> CIImage {
@@ -30,17 +117,22 @@ enum ClipPicture {
     /// a timed `colourLook` in its place (L), the adjustments (A), the tone, vibrance, curves, split tone and fade (T), and
     /// the Amount mix over the Fix's output. Without a Fix, new controls or a partial amount it is exactly the classic chain,
     /// L then A as built-in filters, so the eight classic looks render as they always have and need no custom kernel.
-    static func grade(_ image: CIImage, controls: ProjectClipControls, override: ClipLook? = nil, kernels: Kernels = ClipGradeKernels.shared) throws -> CIImage {
-        try grade(image, recipe: ClipGradeRecipe(controls: controls, override: override), kernels: kernels)
+    static func grade(_ image: CIImage, controls: ProjectClipControls, override: ClipLook? = nil,
+                      kernels: Kernels = ClipGradeKernels.shared, library: ImportedLUTLibrary = ImportedLUTLibrary()) throws -> CIImage {
+        try grade(image, recipe: ClipGradeRecipe(controls: controls, override: override), kernels: kernels, library: library)
     }
 
-    static func grade(_ image: CIImage, recipe: ClipGradeRecipe, kernels: Kernels = ClipGradeKernels.shared) throws -> CIImage {
+    static func grade(_ image: CIImage, recipe: ClipGradeRecipe, kernels: Kernels = ClipGradeKernels.shared,
+                      library: ImportedLUTLibrary = ImportedLUTLibrary()) throws -> CIImage {
+        let lut = try (recipe.amount > 0 ? recipe.importedLUTID : nil).map { try importedTable($0, from: library) }
         // The classic chain; at amount 0 with no Fix, f: the clamped picture as filmed.
-        guard gradeNeedsKernels(recipe) else { return recipe.amount > 0 ? classic(image, recipe) : image.applyingFilter("CIColorClamp") }
+        guard gradeNeedsKernels(recipe) else {
+            return recipe.amount > 0 ? classic(lut?.apply(image) ?? image, recipe) : image.applyingFilter("CIColorClamp")
+        }
         let loaded = try ClipGradeKernels.require(kernels)
         let fixed = try recipe.primary.map { try fix(image, $0, loaded) } ?? image.applyingFilter("CIColorClamp")
         guard recipe.amount > 0 else { return fixed }
-        let graded = classic(fixed, recipe)
+        let graded = classic(lut?.apply(fixed) ?? fixed, recipe)
         guard recipe.tone != nil || recipe.amount < 1 else { return graded }
         return try tone(graded, fixed: fixed, recipe: recipe, loaded)
     }

@@ -7,6 +7,13 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Chat checks a new aim before saving a change, won't edit an already-tightened pause from silence alone, and keeps **Try Again** and **Continue** visible on Windows.
 - Chat keeps a range anchored to the source during edits, follows a new aim when you steer, and restores the turn's aim when you choose Ask again.
 - Aim chat at a paused moment, a timeline range or selected transcript words, and Shift-click the ruler to insert a time in the message.
+- Preserve smoother gradients on Mac when applying a Log conversion to untagged 10-bit footage in preview and export.
+- Normalize Apple Log and set recording color inline, use a conversion LUT for D-Log M, and import `.cube` files as Looks with Amount.
+- Recognize native Apple Log in QuickTime recordings on Windows even when the decoder reports no transfer curve.
+- Claude Code keeps one session open per chat request and reads or edits the open project without reloading it on every step.
+- Claude Code can reread your word edits and retry a proposal without restarting the chat.
+- On Mac, the transcript selection bar no longer disappears on a narrow Stage: when even its compact form doesn't fit, Ask Claude and the selection edits move into its ••• menu.
+- Type `/` in agent chat to choose an editing skill and send it as a new request, even when chat is waiting for an answer.
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.
 - Mac and Windows agent chat can suggest next steps based on the recordings, clip edits and export status.
 - Paid voice and lip sync go stale when a shared cut-edge key moves their clip, and ignore keys that do not change its audio. Windows can still resume earlier whole-clip checkpoints.

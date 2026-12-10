@@ -124,7 +124,6 @@ internal static class HarnessCommands
 
 internal sealed class HarnessSession(HarnessProject project, string sharedRoot)
 {
-    private static readonly string[] Versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
     private static readonly Dictionary<string, HarnessTool> Tools = new(StringComparer.Ordinal)
     {
         ["read_transcript"] = HarnessTool.ReadTranscript, ["read_clips"] = HarnessTool.ReadClips,
@@ -132,8 +131,8 @@ internal sealed class HarnessSession(HarnessProject project, string sharedRoot)
         ["read_decisions"] = HarnessTool.ReadDecisions, ["read_frames"] = HarnessTool.ReadFrames,
         ["propose_timeline"] = HarnessTool.ProposeTimeline
     };
-    private readonly object[] definitions = Tools.Select(tool => HarnessToolDefinition.Create(tool.Key, tool.Value, sharedRoot)).ToArray();
-    private bool initialized;
+    private readonly HarnessRpc rpc = new(Tools, new JsonArray([.. Tools.Select(tool => HarnessToolDefinition.Create(tool.Key, tool.Value, sharedRoot))]),
+        "Read the saved VoxClip project. Only VoxClip can keep edits or run priced actions.", project.CallAsync);
 
     internal async Task RunAsync(CancellationToken ct)
     {
@@ -150,7 +149,7 @@ internal sealed class HarnessSession(HarnessProject project, string sharedRoot)
                 var end = newline < 0 ? read : newline;
                 if (!discard && end - start > line.Length - written)
                 {
-                    await HarnessCommands.WriteAsync(Error(null, -32700, "Message is too large."), ct).ConfigureAwait(false);
+                    await HarnessCommands.WriteAsync(HarnessRpc.Error(null, -32700, "Message is too large."), ct).ConfigureAwait(false);
                     discard = true;
                 }
                 if (!discard)
@@ -159,7 +158,7 @@ internal sealed class HarnessSession(HarnessProject project, string sharedRoot)
                     written += end - start;
                 }
                 if (newline < 0) break;
-                if (!discard && written > 0 && await ReceiveAsync(line.AsMemory(0, written), ct).ConfigureAwait(false) is { } reply)
+                if (!discard && written > 0 && await rpc.ReceiveAsync(line.AsMemory(0, written), ct).ConfigureAwait(false) is { } reply)
                     await HarnessCommands.WriteAsync(reply, ct).ConfigureAwait(false);
                 discard = false;
                 written = 0;
@@ -168,61 +167,4 @@ internal sealed class HarnessSession(HarnessProject project, string sharedRoot)
         }
     }
 
-    private async Task<object?> ReceiveAsync(ReadOnlyMemory<byte> bytes, CancellationToken ct)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(bytes);
-            var request = document.RootElement;
-            if (request.ValueKind != JsonValueKind.Object || String(request, "jsonrpc") != "2.0" || String(request, "method") is not { } method)
-                return Error(null, -32600, "Invalid request.");
-            if (!request.TryGetProperty("id", out var id)) return null;
-            if (id.ValueKind != JsonValueKind.String && !(id.ValueKind == JsonValueKind.Number && double.IsInteger(id.GetDouble())))
-                return Error(null, -32600, "Invalid request id.");
-            id = id.Clone();
-            var hasParams = request.TryGetProperty("params", out var fields);
-            if (hasParams && fields.ValueKind != JsonValueKind.Object) return Error(id, -32602, "Expected an object for params.");
-            if (method == "initialize")
-            {
-                if (String(fields, "protocolVersion") is not { } asked) return Error(id, -32602, "Missing protocol version.");
-                initialized = true;
-                return Reply(id, new
-                {
-                    protocolVersion = Versions.Contains(asked) ? asked : Versions[0], capabilities = new { tools = new { } },
-                    serverInfo = new { name = "voxclip", version = CliApplication.Version },
-                    instructions = "Read the saved VoxClip project. Only VoxClip can keep edits or run priced actions."
-                });
-            }
-            if (method == "ping") return Reply(id, new { });
-            if (!initialized) return Error(id, -32002, "Initialize first.");
-            if (method == "tools/list") return hasParams && fields.EnumerateObject().Any()
-                ? Error(id, -32602, "There is no tools cursor.") : Reply(id, new { tools = definitions });
-            if (method != "tools/call") return Error(id, -32601, "Method not found.");
-            if (String(fields, "name") is not { } name || !Tools.TryGetValue(name, out var tool) ||
-                fields.EnumerateObject().Any(field => field.Name is not ("name" or "arguments" or "_meta")))
-                return Error(id, -32602, "Unknown tool or invalid call.");
-            fields.TryGetProperty("arguments", out var arguments);
-            try
-            {
-                var result = await project.CallAsync(tool, arguments, ct).ConfigureAwait(false);
-                var content = new List<object> { Text(JsonSerializer.Serialize(result.Fields, HarnessCommands.JsonOptions)) };
-                if (result.Frames is not null)
-                    content.AddRange(result.Frames.Select(frame => new { type = "image", mimeType = "image/jpeg", data = frame.Jpeg }));
-                return Reply(id, new { content, structuredContent = result.Fields });
-            }
-            catch (HarnessException error) { return Reply(id, new { isError = true, content = new[] { Text(error.Message) } }); }
-            catch (Exception) when (!ct.IsCancellationRequested)
-            {
-                return Reply(id, new { isError = true, content = new[] { Text("VoxClip couldn't read the selected project or stage this timeline.") } });
-            }
-        }
-        catch (JsonException) { return Error(null, -32700, "Invalid JSON."); }
-    }
-
-    private static string? String(JsonElement owner, string name) => owner.ValueKind == JsonValueKind.Object &&
-        owner.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    private static object Text(string text) => new { type = "text", text };
-    private static object Reply(JsonElement id, object result) => new { jsonrpc = "2.0", id, result };
-    private static object Error(JsonElement? id, int code, string message) => new { jsonrpc = "2.0", id, error = new { code, message } };
 }

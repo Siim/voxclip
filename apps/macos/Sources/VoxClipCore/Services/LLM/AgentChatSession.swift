@@ -26,8 +26,16 @@ import Foundation
     public private(set) var status: Status = .idle
     public var activity: AgentChatActivity { activity(withWorkers: agentWorkers.snapshot) }
     public func activity(withWorkers workers: [AgentChatActivity.Worker]) -> AgentChatActivity {
-        .init(state: status, turnID: activityTurnID, startedAt: activityStartedAt, endedAt: activityEndedAt,
-              activeStep: activeStep, finishedSteps: finishedSteps, workers: workers, thoughtSummary: thoughtSummary)
+        var visible = workers
+        if activeHarness != nil, let step = activeStep, let target = step.targetClipID,
+           let index = project.edits.clips.firstIndex(where: { $0.id == target }),
+           !visible.contains(where: { $0.clipNumber == index + 1 }) {
+            let state: AgentChatActivity.Worker.State = step.kind == .proposeTimeline ? .applying : .checking
+            visible.append(.init(id: "harness-\(step.ordinal)", clipNumber: index + 1, state: state,
+                                 startedAt: step.startedAt, endedAt: nil))
+        }
+        return .init(state: status, turnID: activityTurnID, startedAt: activityStartedAt, endedAt: activityEndedAt,
+                     activeStep: activeStep, finishedSteps: finishedSteps, workers: visible, thoughtSummary: thoughtSummary)
     }
     private let agentWorkers: AgentChatWorkers
     private var activityTurnID: String?
@@ -37,6 +45,22 @@ import Foundation
     private var finishedSteps: [AgentChatActivity.FinishedStep] = []
     private var thoughtSummary = ""
     private var thoughtAttempt: UUID?
+    private var activeHarness: HarnessHTTP?
+    private var harnessTask: Task<RawCompletion, Error>?
+    struct RequestMetrics {
+        let loop: String
+        let elapsedMS: Int
+        let replies: Int
+        let inputTokens: Int?
+        let outputTokens: Int?
+        let cacheReadTokens: Int?
+        let cacheWriteTokens: Int?
+        var totalTokens: Int? {
+            guard let inputTokens, let outputTokens, let cacheReadTokens, let cacheWriteTokens else { return nil }
+            return inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
+        }
+    }
+    private(set) var lastRequestMetrics: RequestMetrics?
     public private(set) var next: [String] = []
     public var context: Context
     public var onChange: (() -> Void)?
@@ -119,7 +143,18 @@ import Foundation
     public func send(_ request: AgentTurn.Request) async {
         if active { queue.append(request); return }
         if case .approvalRequired = status { queue.append(request); return }
-        if case .question = status, suspended != nil { await resume(with: request); return }
+        if case .question = status {
+            if request.skill == nil, suspended != nil { await resume(with: request); return }
+            if request.skill != nil {
+                if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
+                    last.state = .stopped
+                    do { try save(last) }
+                    catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")); return }
+                }
+                suspended = nil
+                setStatus(.idle)
+            }
+        }
         queue.append(request)
         await drain()
     }
@@ -129,7 +164,12 @@ import Foundation
         else { await send(request) }
     }
 
-    public func stop() { if active { stopping = true } }
+    public func stop() {
+        guard active else { return }
+        stopping = true
+        activeHarness?.stop()
+        harnessTask?.cancel()
+    }
 
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
         guard !active, status == .approvalRequired(approval), approval.threadID == threadID else { return }
@@ -186,7 +226,25 @@ import Foundation
     }
 
     private func execute(_ initial: Run) async {
+        let harness = connector.id == .claudeCode && connector is CLIConnector
+        let started = ContinuousClock.now
+        var usage: [LLMUsage?] = []
+        lastRequestMetrics = nil
         defer {
+            func total(_ key: KeyPath<LLMUsage, Int?>, missingAsZero: Bool = false) -> Int? {
+                // A plain loop: hosted Xcode 26 rejects a closure capturing the key path as a data race.
+                guard !usage.isEmpty else { return nil }
+                var sum = 0
+                for item in usage {
+                    guard let item, let value = item[keyPath: key] ?? (missingAsZero ? 0 : nil) else { return nil }
+                    sum += value
+                }
+                return sum
+            }
+            lastRequestMetrics = .init(loop: harness ? "session" : "step", elapsedMS: Int(aiDurationSeconds(started.duration(to: .now)) * 1000),
+                                       replies: usage.count, inputTokens: total(\.input), outputTokens: total(\.output),
+                                       cacheReadTokens: total(\.cacheRead, missingAsZero: true),
+                                       cacheWriteTokens: total(\.cacheWrite, missingAsZero: true))
             if !steering.isEmpty { queue.insert(contentsOf: steering, at: 0) }
             steering.removeAll()
         }
@@ -199,7 +257,7 @@ import Foundation
             finishedSteps.removeAll()
         }
         do {
-            try save(run.turn)
+            if !harness { try save(run.turn) }
             var index = 0
             var badReply = false
             while index < stepBudget || run.feedback != nil && run.didMatchRetry {
@@ -214,17 +272,23 @@ import Foundation
                 let activeStep = index + 1
                 setStatus(.running(run.turn.summary, step: activeStep))
                 var expectedProposalInputs = project
-                let request = await makeRequest(run)
                 guard !stopping, !Task.isCancelled else { break }
                 let reply: AgentChatReply
                 do {
-                    let raw = try await complete(request)
+                    let raw: RawCompletion
+                    if harness { raw = try await completeHarness(&run) }
+                    else {
+                        let request = await makeRequest(run)
+                        guard !stopping, !Task.isCancelled else { break }
+                        raw = try await complete(request)
+                    }
+                    usage.append(raw.usage)
                     guard !stopping, !Task.isCancelled else { break }
-                    reply = try AgentChatReply(raw)
+                    reply = try AgentChatReply(raw, harness: harness)
                     badReply = false
                 } catch LLMError.invalidOutput(let reason) {
                     guard !stopping, !Task.isCancelled else { break }
-                    if badReply { throw LLMError.invalidOutput(reason: reason) }
+                    if harness || badReply { throw LLMError.invalidOutput(reason: reason) }
                     badReply = true
                     run.feedback = "Your reply did not match agent_step: \(reason) Reply again using the required schema."
                     continue
@@ -249,10 +313,13 @@ import Foundation
                     try finish(&run, status: .question(question), resumable: true)
                     return
                 }
-                guard reply.done else { continue }
-                if !steering.isEmpty, index < stepBudget { continue }
+                guard reply.done else {
+                    if harness { throw LLMError.invalidOutput(reason: "The Claude Code session did not finish its turn.") }
+                    continue
+                }
+                if !harness, !steering.isEmpty, index < stepBudget { continue }
                 let mismatch = AgentChatMatch.missing(in: reply.say, changes: run.turn.changes, revised: run.claims)
-                if let mismatch, !run.didMatchRetry {
+                if let mismatch, !harness, !run.didMatchRetry {
                     run.didMatchRetry = true
                     run.feedback = "Your summary mentions \(mismatch), but no \(mismatch) change was made. Fix it or correct the summary."
                     continue
@@ -285,10 +352,80 @@ import Foundation
             } else {
                 try finish(&run, status: .budget(stepBudget), resumable: true)
             }
+        } catch HarnessFailure.toolDiscovery where !stopping && !Task.isCancelled {
+            setStatus(.failed("Claude Code couldn't connect to VoxClip's tools. Try again."))
         } catch {
             let outcome: Status = stopping || Task.isCancelled ? .stopped : failure(error)
             do { try finish(&run, status: outcome, resumable: outcome != .stopped) }
             catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")) }
+        }
+    }
+
+    private enum HarnessFailure: Error { case toolDiscovery }
+
+    private final class HarnessRun {
+        var run: Run
+        var snapshot: Project
+        var closed = false
+
+        init(_ run: Run, project: Project) { self.run = run; snapshot = project }
+    }
+
+    private func completeHarness(_ run: inout Run) async throws -> RawCompletion {
+        let state = HarnessRun(run, project: project)
+        let projectID = project.id
+        let tools = try HarnessTool.mcpDefinitions(shared: shared)
+        let rpc = HarnessRPC(tools: tools, allowed: HarnessTool.allCases,
+                             instructions: "Read the open VoxClip project. Only the creator can spend, export, or post.",
+                             requireToolDiscovery: true) {
+            @MainActor [weak self] tool, args in
+            guard let self, !state.closed, !self.stopping, self.project.id == projectID else {
+                throw HarnessError.invalid("This chat request is no longer open.")
+            }
+            let call = AgentChatReply.Call(tool: tool.rawValue, args: args)
+            self.beginActivityStep(call)
+            self.setStatus(.running(state.run.turn.summary, step: self.finishedSteps.count + 1))
+            defer { self.finishActivityStep() }
+            var current = state.run
+            let resultCount = current.results.count
+            if let baseline = try await self.perform(call, run: &current, expectedProposalInputs: state.snapshot,
+                                                     advanceOnRead: true) { state.snapshot = baseline }
+            guard !state.closed, current.results.count > resultCount, let result = current.results.last else { throw LLMError.cancelled }
+            state.run = current
+            let output = result[ai: "result"]
+            guard result[ai: "ok"].aiBool == true else {
+                throw HarnessError.invalid(output[ai: "refusal"].aiString ?? AgentChatPrompt.text(output))
+            }
+            let images = tool == .readFrames ? current.images.map { HarnessResult.Frame(requested: 0, actual: 0, jpeg: $0.data.base64EncodedString()) } : []
+            return HarnessResult(output.aiObject ?? [:], images: images)
+        }
+        let host = try await HarnessHTTP.start(rpc: rpc)
+        activeHarness = host
+        defer {
+            state.closed = true
+            host.stop()
+            activeHarness = nil
+            harnessTask = nil
+            run = state.run
+        }
+        guard !stopping else { throw LLMError.cancelled }
+        var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
+            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aimContext(run), steering: run.steering),
+            schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
+            timeout: .seconds(120), tag: "agent-chat-session-v1")
+        request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
+        request.harnessConnection = host.connection
+        let finalRequest = request
+        let task = Task { try await self.sendWithThoughts(finalRequest) }
+        harnessTask = task
+        do {
+            let answer = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            await rpc.stop()
+            guard await rpc.hasListedTools else { throw HarnessFailure.toolDiscovery }
+            return answer
+        } catch {
+            await rpc.stop()
+            throw error
         }
     }
 
@@ -392,7 +529,7 @@ import Foundation
         if appliedProposal, let saveProposal { saved = saveProposal(next) } else { saved = next }
         if project == next { project = saved ?? previous }
         onChange?()
-        return appliedProposal ? saved : nil
+        return saved
     }
 
     var mode: AgentThread.Mode { project.agentThread?.mode ?? defaultMode }
@@ -450,12 +587,13 @@ import Foundation
         try save(run.turn)
     }
 
+    private func aimContext(_ run: Run) -> JSONValue {
+        run.range?.context ?? AgentAimContext.build(run.turn.request.aim ?? .clip(openClipID), project: project)
+    }
+
     private func makeRequest(_ run: Run) async -> LLMRequest {
-        var message = run.turn.request
-        let aim = message.aim ?? .clip(openClipID)
-        message.aim = nil
         let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
-                                             message: AgentChatPrompt.json(message), aim: run.range?.context ?? AgentAimContext.build(aim, project: project), results: run.results,
+                                             message: run.turn.request, aim: aimContext(run), results: run.results,
                                              steering: run.steering, feedback: run.feedback)
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),

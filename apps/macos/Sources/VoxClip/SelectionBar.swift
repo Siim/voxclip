@@ -19,6 +19,8 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
     let model: EditorModel
     var focusRequest = 0
     var compact = false
+    /// Set when even the compact bar is wider than the text: Ask Claude and the selection edits move into the menu.
+    var tight = false
     var forceOpaque = false
     var policyOverride: EditorAccessibilityPolicy?
     var editWord: (() -> Void)?
@@ -50,7 +52,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
             } else {
                 expandedActions
             }
-            workspaceSelectionActions
+            if !tight { workspaceSelectionActions }
         }
         .buttonStyle(.plain)
         .font(.system(size: 13))
@@ -106,12 +108,21 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
                 .help(makeClipHelp)
             Button { cut() } label: { label("Cut", "") }
                 .disabled(!model.capabilities.edit)
-            if model.askClaudeWordSelection != nil {
+            if model.askClaudeWordSelection != nil, !tight {
                 askClaudeButton { label("Ask Claude", "") }
                     .accessibilityIdentifier("voxclip.selectionBar.askClaude")
             }
         }
         Menu {
+            if tight {
+                if editWord == nil, model.askClaudeWordSelection != nil { askClaudeButton { Text("Ask Claude") } }
+                ForEach(AgentSuggestions.WorkspaceAction.allCases.filter { $0.edit != nil }, id: \.self) { action in
+                    let reason = model.workspaceEditReason(action, selection: true)
+                    Button(action.label) { model.runWorkspaceEdit(action, selection: true); dismiss() }
+                        .disabled(reason != nil)
+                        .accessibilityHint(reason ?? "")
+                }
+            }
             if let reason = model.storyRewriteReason(), !model.selectedIDs.isEmpty {
                 Button("Rewrite as") {}.disabled(true).accessibilityHint(reason)
             } else if let rewriteAs, !model.selectedIDs.isEmpty, model.capabilities.ai {

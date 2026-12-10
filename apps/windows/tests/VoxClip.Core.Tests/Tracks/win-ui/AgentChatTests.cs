@@ -27,6 +27,19 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void SlashDraftSendsUnchangedAfterDismissingSkillPicker()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false);
+        const string text = "/usr/bin/ffmpeg appears in the transcript ";
+        chat.Draft = text;
+        Assert.True(chat.SkillPickerOpen);
+        Assert.Null(chat.TakeDraft());
+        chat.DismissSkills();
+        Assert.Equal(text, Assert.IsType<AgentRequest>(chat.TakeDraft()).Text);
+    }
+
+    [Fact]
     public void RefreshingChipLabelsAndOrderKeepsTheFocusedControlAttached()
     {
         var filler = AgentSuggestions.CutFillers.Chip(null);
