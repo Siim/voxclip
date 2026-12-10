@@ -1,0 +1,299 @@
+{
+  "maxConcurrent": 3,
+  "cases": [
+    {
+      "name": "different clips run in parallel",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}}
+      ],
+      "expected": {
+        "running": ["q1", "q2"],
+        "paused": [],
+        "queued": []
+      }
+    },
+    {
+      "name": "same clip runs in order",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c1"}}
+      ],
+      "expected": {
+        "running": ["q1"],
+        "paused": [],
+        "queued": [
+          {"id": "q2", "placement": "upNext"},
+          {"id": "q3", "placement": "queued"}
+        ]
+      },
+      "then": [
+        {
+          "actions": [{"op": "finish", "id": "q1"}],
+          "expected": {
+            "running": ["q2"],
+            "paused": [],
+            "queued": [{"id": "q3", "placement": "upNext"}]
+          }
+        },
+        {
+          "actions": [{"op": "finish", "id": "q2"}],
+          "expected": {
+            "running": ["q3"],
+            "paused": [],
+            "queued": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "mixed queue starts another clip while same clip waits",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c2"}}
+      ],
+      "expected": {
+        "running": ["q1", "q3"],
+        "paused": [],
+        "queued": [{"id": "q2", "placement": "upNext"}]
+      }
+    },
+    {
+      "name": "whole-project waits for running ones and blocks later ones",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}},
+        {"op": "enqueue", "id": "w1", "scope": {"kind": "wholeProject"}},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c3"}}
+      ],
+      "expected": {
+        "running": ["q1", "q2"],
+        "paused": [],
+        "queued": [
+          {"id": "w1", "placement": "upNext"},
+          {"id": "q3", "placement": "queued"}
+        ]
+      },
+      "then": [
+        {
+          "actions": [{"op": "finish", "id": "q1"}],
+          "expected": {
+            "running": ["q2"],
+            "paused": [],
+            "queued": [
+              {"id": "w1", "placement": "upNext"},
+              {"id": "q3", "placement": "queued"}
+            ]
+          }
+        },
+        {
+          "actions": [{"op": "finish", "id": "q2"}],
+          "expected": {
+            "running": ["w1"],
+            "paused": [],
+            "queued": [{"id": "q3", "placement": "upNext"}]
+          }
+        },
+        {
+          "actions": [{"op": "finish", "id": "w1"}],
+          "expected": {
+            "running": ["q3"],
+            "paused": [],
+            "queued": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "cap of 3 holds the rest until a slot opens",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c3"}},
+        {"op": "enqueue", "id": "q4", "scope": {"kind": "clip", "clipId": "c4"}},
+        {"op": "enqueue", "id": "q5", "scope": {"kind": "clip", "clipId": "c5"}}
+      ],
+      "expected": {
+        "running": ["q1", "q2", "q3"],
+        "paused": [],
+        "queued": [
+          {"id": "q4", "placement": "upNext"},
+          {"id": "q5", "placement": "queued"}
+        ]
+      },
+      "then": [
+        {
+          "actions": [{"op": "finish", "id": "q2"}],
+          "expected": {
+            "running": ["q1", "q3", "q4"],
+            "paused": [],
+            "queued": [{"id": "q5", "placement": "upNext"}]
+          }
+        }
+      ]
+    },
+    {
+      "name": "removing queued whole-project unblocks later clips and ignores running",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "w1", "scope": {"kind": "wholeProject"}},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}},
+        {"op": "remove", "id": "q1", "removed": false},
+        {"op": "remove", "id": "w1", "removed": true}
+      ],
+      "expected": {
+        "running": ["q1", "q2"],
+        "paused": [],
+        "queued": []
+      }
+    },
+    {
+      "name": "stopping one running turn continues others and advances its clip",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "stop", "id": "q1"}
+      ],
+      "expected": {
+        "running": ["q2", "q3"],
+        "paused": [],
+        "queued": []
+      }
+    },
+    {
+      "name": "question pauses only that turn while others continue and same clip waits",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c3"}},
+        {"op": "enqueue", "id": "q1b", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q4", "scope": {"kind": "clip", "clipId": "c4"}},
+        {"op": "pause", "id": "q1"}
+      ],
+      "expected": {
+        "running": ["q2", "q3", "q4"],
+        "paused": ["q1"],
+        "queued": [{"id": "q1b", "placement": "upNext"}]
+      },
+      "then": [
+        {
+          "actions": [{"op": "resume", "id": "q1"}],
+          "expected": {
+            "running": ["q2", "q3", "q4"],
+            "paused": [],
+            "queued": [
+              {"id": "q1", "placement": "upNext"},
+              {"id": "q1b", "placement": "queued"}
+            ]
+          }
+        },
+        {
+          "actions": [{"op": "finish", "id": "q2"}],
+          "expected": {
+            "running": ["q3", "q4", "q1"],
+            "paused": [],
+            "queued": [{"id": "q1b", "placement": "upNext"}]
+          }
+        },
+        {
+          "actions": [{"op": "finish", "id": "q1"}],
+          "expected": {
+            "running": ["q3", "q4", "q1b"],
+            "paused": [],
+            "queued": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "whole-project waits behind a paused question on a clip",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "pause", "id": "q1"},
+        {"op": "enqueue", "id": "w1", "scope": {"kind": "wholeProject"}}
+      ],
+      "expected": {
+        "running": [],
+        "paused": ["q1"],
+        "queued": [{"id": "w1", "placement": "upNext"}]
+      },
+      "then": [
+        {
+          "actions": [{"op": "resume", "id": "q1"}],
+          "expected": {
+            "running": ["q1"],
+            "paused": [],
+            "queued": [{"id": "w1", "placement": "upNext"}]
+          }
+        },
+        {
+          "actions": [{"op": "finish", "id": "q1"}],
+          "expected": {
+            "running": ["w1"],
+            "paused": [],
+            "queued": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "spend cap holds wait at the cap and start when another hold releases",
+      "capUSD": "2.00",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "1.20"},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}, "holdUSD": "0.80"},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c3"}, "holdUSD": "0.50"},
+        {"op": "enqueue", "id": "q4", "scope": {"kind": "clip", "clipId": "c4"}, "holdUSD": "0.00"}
+      ],
+      "expected": {
+        "running": ["q1", "q2", "q4"],
+        "paused": [],
+        "queued": [{"id": "q3", "placement": "waitingForCap", "shortfallUSD": "0.50"}],
+        "remainingUSD": "0.00"
+      },
+      "then": [
+        {
+          "actions": [{"op": "finish", "id": "q1", "chargedUSD": "0.40"}],
+          "expected": {
+            "running": ["q2", "q4", "q3"],
+            "paused": [],
+            "queued": [],
+            "remainingUSD": "0.30"
+          }
+        }
+      ]
+    },
+    {
+      "name": "cap-blocked clip still keeps same-clip order while another clip runs",
+      "capUSD": "1.00",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "1.50"},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "0.00"},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c2"}, "holdUSD": "0.00"}
+      ],
+      "expected": {
+        "running": ["q3"],
+        "paused": [],
+        "queued": [
+          {"id": "q1", "placement": "waitingForCap", "shortfallUSD": "0.50"},
+          {"id": "q2", "placement": "upNext"}
+        ],
+        "remainingUSD": "1.00"
+      },
+      "then": [
+        {
+          "actions": [{"op": "remove", "id": "q1", "removed": true}],
+          "expected": {
+            "running": ["q3", "q2"],
+            "paused": [],
+            "queued": [],
+            "remainingUSD": "1.00"
+          }
+        }
+      ]
+    }
+  ]
+}
