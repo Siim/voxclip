@@ -18,9 +18,12 @@ def write(path, value):
         path.write_text(text)
 
 
-def mark_case(shape, label=None):
-    return dict(aim=dict(kind="mark", clipId="c1", seconds=12.4, shape=shape), duration=20,
+def mark_case(shape, label=None, region=None):
+    case = dict(aim=dict(kind="mark", clipId="c1", seconds=12.4, shape=shape), duration=20,
                 clip="Clip 1", valid=label is not None, label=label)
+    if region is not None:
+        case["region"] = region
+    return case
 
 
 write(ROOT / "agent-chat/mark-cases.json", [
@@ -28,6 +31,8 @@ write(ROOT / "agent-chat/mark-cases.json", [
     mark_case(dict(kind="arrow", x1=0.25, y1=0.25, x2=0.3, y2=0.75), "Mark at 0:12 · Clip 1"),
     mark_case(dict(kind="scribble", points=[dict(x=0.2, y=0.2), dict(x=0.5, y=0.75)]), "Mark at 0:12 · Clip 1"),
     mark_case(dict(kind="box", x=0.25, y=0.25, w=0.001, h=0.4)),
+    # The smallest box keeps its stored size exactly: the region is the stored shape, never x2 - x1 (S6).
+    mark_case(dict(kind="box", x=0.1, y=0.2, w=0.01, h=0.01), "Mark at 0:12 · Clip 1", region=dict(x=0.1, y=0.2, width=0.01, height=0.01)),
     mark_case(dict(kind="box", x=0.95, y=0.25, w=0.25, h=0.5)),
     mark_case(dict(kind="arrow", x1=0.25, y1=0.25, x2=0.25, y2=0.25)),
     mark_case(dict(kind="scribble", points=[])),

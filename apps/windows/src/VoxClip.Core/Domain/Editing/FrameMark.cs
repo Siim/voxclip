@@ -48,8 +48,10 @@ public sealed record FrameMark(
         var top = points.Min(point => point.Y);
         var width = points.Max(point => point.X) - left;
         var height = points.Max(point => point.Y) - top;
+        // A box's region is its stored size, never the corner difference, so it round-trips exactly (as on Mac).
         if (Kind == FrameMarkKind.Box)
-            return W >= MinimumBoxEdge && H >= MinimumBoxEdge ? new(left, top, width, height) : null;
+            return W is { } boxWidth && H is { } boxHeight && boxWidth >= MinimumBoxEdge && boxHeight >= MinimumBoxEdge
+                ? new(left, top, boxWidth, boxHeight) : null;
         if (width == 0 && height == 0) return null;
         width = Math.Max(width, MinimumBoxEdge);
         height = Math.Max(height, MinimumBoxEdge);

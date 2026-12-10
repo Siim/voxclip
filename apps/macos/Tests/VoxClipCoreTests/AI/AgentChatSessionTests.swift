@@ -42,6 +42,7 @@ import VoxClipTestSupport
             let clip: String?
             let words: String?
             let change: String?
+            let region: ClipEffect.Rect?
         }
         let vectors = try ["aim-cases", "mark-cases"].flatMap { fixture in
             try JSONDecoder().decode([Vector].self, from: FixtureLoader.data("fixtures/agent-chat/\(fixture).json"))
@@ -50,6 +51,7 @@ import VoxClipTestSupport
             let aim = vector.aim.normalized(duration: vector.duration, frameRate: 30)
             #expect((aim != nil) == vector.valid)
             #expect(aim?.label(clip: vector.clip, words: vector.words ?? "", change: vector.change) == vector.label)
+            if let region = vector.region { #expect(aim?.shape?.region == region) }
         }
     }
 

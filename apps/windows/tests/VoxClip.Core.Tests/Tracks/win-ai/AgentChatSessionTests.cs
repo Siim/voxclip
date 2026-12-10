@@ -59,6 +59,7 @@ public sealed class AgentChatSessionTests
             Assert.Equal(row["valid"]!.GetValue<bool>(), normalized is not null);
             Assert.Equal(row["label"]?.GetValue<string>(), normalized?.Label(row["clip"]?.GetValue<string>(),
                 row["words"]?.GetValue<string>() ?? "", row["change"]?.GetValue<string>()));
+            if (row["region"] is { } region) Assert.Equal(region.Deserialize<ClipEffectRect>(JsonSerializerOptions.Web), normalized!.Shape!.Region());
         }
     }
 
