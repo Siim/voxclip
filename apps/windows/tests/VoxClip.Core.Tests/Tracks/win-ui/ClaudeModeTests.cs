@@ -826,6 +826,57 @@ public sealed class ClaudeModeTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BlockedClaudeCardRendersDiscoveryNotices(bool failed)
+    {
+        var (editor, claude, _) = Video();
+        var transcript = editor.Project.Transcript!;
+        var folder = Path.Combine(Path.GetTempPath(), "voxclip-blocked-notice-" + Guid.NewGuid().ToString("N"));
+        var overridePath = Path.Combine(folder, "skills", "showreel");
+        Directory.CreateDirectory(overridePath);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(overridePath, "SKILL.md"), "Invalid override", TestContext.Current.CancellationToken);
+            var catalog = LlmCatalog.Load(Root);
+            var service = new ClipAutopilotService(new LlmRunner(new WindowedFindConnector(), catalog, new Redactor()), catalog, Root,
+                DataLocations.Resolve(folder, folder, testing: true));
+            editor.ArmClaudeMode();
+            if (failed)
+            {
+                var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+                {
+                    (_, _, _) => throw LlmErrors.Create(LlmErrorKind.Timeout, "Transient failure")
+                });
+                await Assert.ThrowsAsync<LlmException>(() => service.PickMomentsAsync(editor.MakeStoryRequest(transcript, claudeRun: true),
+                    connector, "synthetic", TestContext.Current.CancellationToken, notice => editor.ClaudeMode.Notices.Merge(notice.Name, notice.Text)));
+                claude.Problem = "Transient failure";
+                editor.ClaudeModeFindStarted(Task.FromResult<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)>((null, null)));
+            }
+            else
+            {
+                var connector = new ScriptedConnector([JsonNode.Parse("{\"clips\":[]}")]);
+                var discovery = await service.PickMomentsAsync(editor.MakeStoryRequest(transcript, claudeRun: true),
+                    connector, "synthetic", TestContext.Current.CancellationToken, notice => editor.ClaudeMode.Notices.Merge(notice.Name, notice.Text));
+                var story = editor.InstallStoryMoments(discovery.Result, 1, "claude-code", discovery.InputSha256, editor.ClaudeMode.Notices);
+                Assert.Empty(story);
+                editor.ClaudeModeFindStarted(Task.FromResult<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)>((story, null)));
+            }
+            await editor.ClaudeMode.WaitAsync();
+            Assert.Equal(ClaudeModePhase.Blocked, editor.ClaudeMode.Phase);
+            var step = Assert.Single(editor.ClaudeModeSteps, item => item.Id == "skill-showreel");
+            Assert.Equal("Using the shipped skill showreel because your skill is unavailable.", step.Text);
+
+            var card = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI", "Controls", "ClaudeModeCard.cs"));
+            var blocked = card[card.IndexOf("private static void Blocked(", StringComparison.Ordinal)..
+                card.IndexOf("private static void Running(", StringComparison.Ordinal)];
+            Assert.Contains("editor.ClaudeModeSteps", blocked, StringComparison.Ordinal);
+            Assert.Contains("Step(step)", blocked, StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Theory]
     [InlineData(null, false, false)]
     [InlineData(true, false, false)]
     [InlineData(false, false, false)]
