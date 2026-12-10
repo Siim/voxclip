@@ -146,6 +146,40 @@ import Testing
             == "Not enough footage for a dissolve at 0:00; used 0.2 s")
     }
 
+    @Test func aDissolveWithTooLittlePictureDoesNotShortenTheNextDissolve() async throws {
+        let data = try FixtureLoader.data("fixtures/agent-chat/check-cases.json")
+        let checkCases = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "cases"].aiArray
+        let fixture = try #require(checkCases.first { $0[ai: "id"].aiString == "cut-before-dissolve" })
+        var project = try ProjectJSON.decoder().decode(Project.self, from: JSONEncoder().encode(fixture[ai: "project"]))
+        let media = try SharedResources.locate().root.appendingPathComponent("fixtures/media")
+        let source = media.appendingPathComponent("counter-1080p.mp4")
+        let companion = media.appendingPathComponent("joins-tone.mov")
+        project.media.source.durationSeconds = 4.4
+        project.media.source.absolutePath = source.path
+        project.media.source.contentKey = try JSONProjectStore.contentKey(for: source)
+        project.media.source.sizeBytes = Int64(try #require(source.resourceValues(forKeys: [.fileSizeKey]).fileSize))
+        project.media.additionalSources[0].absolutePath = companion.path
+        project.media.additionalSources[0].contentKey = try JSONProjectStore.contentKey(for: companion)
+        project.media.additionalSources[0].sizeBytes = Int64(try #require(companion.resourceValues(forKeys: [.fileSizeKey]).fileSize))
+        project.media.spokenSources?[0].sourceKey = project.media.additionalSources[0].contentKey
+        let clip = try #require(project.edits.clips.first)
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: clip.id)
+        let base = RenderRequest(sourceURL: source, plan: plan,
+            output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 500_000))
+
+        let request = try RenderCallerInputs.prepare(base, project: project, clipID: clip.id, dataRoot: media)
+        let graph = try await CompositionBuilder().build(request, includesSourceAudio: false)
+        let windows = graph.videoComposition.instructions.compactMap { ($0 as? RenderInstruction)?.storyLayer?.output }
+        let transition = try #require(windows.first)
+        let seam = Double(try #require(plan.partSeams.last)) / plan.sampleRate
+        #expect(abs(transition.start.seconds - (seam - 0.2)) < 0.001 && abs(transition.duration.seconds - 0.4) < 0.001,
+                "Window: \(transition.start.seconds), duration: \(transition.duration.seconds)")
+        let report = await MediaTimelineCheck.run(project: project, clipID: clip.id, names: [], shared: nil, projectURL: nil)
+        let warnings = report[ai: "lines"].aiArray.filter { $0[ai: "rule"].aiString == "shortened_transition" }
+        let texts = warnings.compactMap { $0[ai: "text"].aiString }
+        #expect(texts == ["Not enough footage for a dissolve at 0:01; used 0 s"])
+    }
+
     @Test func shortMiddlePartFinishesItsFirstDissolveBeforeTheSecond() async throws {
         let data = try FixtureLoader.data("fixtures/agent-chat/check-cases.json")
         let checkCases = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "cases"].aiArray
@@ -166,7 +200,7 @@ import Testing
             return Self.bytes(CIImage(cgImage: try await generator.image(at: CMTime(value: 34, timescale: 30)).image)).pixels
         }
         var secondOnly = request
-        secondOnly.storyPictureJoins.removeFirst()
+        secondOnly.storyPictureJoins = Array(StoryJoins.resolve(clip, clock: ProjectClock.build(project), plan: plan).dropFirst())
         var plain = request
         plain.storyPictureJoins = []
         let both = try await picture(request)

@@ -242,10 +242,23 @@ short_middle["edits"]["clips"][0]["parts"] = [
 short_middle_check = check_case("dissolves-with-short-middle", short_middle)
 short_middle_check["lines"] = [dict(rule="shortened_transition", severity="note", fix="Shorten the transition",
     text=f"Not enough footage for a dissolve at 0:0{second}; used 0.3 s") for second in (0, 1)]
+cut_before_dissolve = project_from([
+    dict(key="short-picture", duration=4, words=[join_word("First", 3.26, 3.96)]),
+    dict(key="next-picture", duration=12, words=[join_word("Middle", 0.6, 0.9), join_word("Last", 2, 2.6)]),
+], clip=True, captions=False)
+cut_before_dissolve["edits"]["clips"][0]["endWordId"] = "r2.w2"
+cut_before_dissolve["edits"]["clips"][0]["parts"] = [
+    dict(id="first", startWordId="w1", endWordId="w1"),
+    dict(id="middle", startWordId="r2.w1", endWordId="r2.w1", transition="dissolve"),
+    dict(id="last", startWordId="r2.w2", endWordId="r2.w2", transition="dissolve"),
+]
+cut_before_dissolve_check = check_case("cut-before-dissolve", cut_before_dissolve, "shortened_transition",
+    "Not enough footage for a dissolve at 0:00; used 0 s", "Shorten the transition", severity="note")
 write(ROOT / "agent-chat/check-cases.json", dict(cases=[
     check_case("clean", clean),
     surviving_check,
     short_middle_check,
+    cut_before_dissolve_check,
     check_case("portrait-caption", caption, "caption_band", "Captions reach into the 9:16 bottom band.",
                "Centre captions", targets=["9:16"]),
     check_case("portrait-title", title, "title_band", "A title reaches into the 9:16 bottom band.",

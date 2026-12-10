@@ -164,6 +164,8 @@ When two picture transitions would overlap on a short middle part, split the ava
 
 A transition uses each part's own framing for its entire handle, even when it shows frames beyond that part's kept range.
 
+Fit each transition to the available picture before sharing space between neighbouring transitions. A transition that falls back to a plain cut leaves the next transition its full window if it fits.
+
 Preview and export use the same picture composition for joins on both platforms. The transition is centred on the edit point and takes the same amount of handle footage from each recording. Shorten it to fit and use a plain cut below 0.1 seconds. Push shifts the picture by the cubic smoothstep of the transition's progress; Whip uses quintic smoothstep. Both round the horizontal shift to a whole pixel and do not blur it. The shared `story-join-pictures.json` vectors give the offset fractions and reference pixels. Mac FCPXML hands off a supported dissolve as Cross Dissolve and describes other transitions at the incoming part's marker. Audio lead or lag is a note, not a split edit, in this interchange format.
 
 In the recorded voice path, J/L offsets use the quiet handle on one side of the edit, with an equal-power crossfade up to 10 ms in place of the usual seam fade. The recording bounds, kept spans, neighboring words and seated cut edges constrain the handle so a join neither restores a removed word nor replaces kept speech. Picture timing and total duration stay the same. `check` notes when a picture transition or audio offset is shorter than requested. The intended fields remain saved so the author can change the join or its parts without losing those settings.

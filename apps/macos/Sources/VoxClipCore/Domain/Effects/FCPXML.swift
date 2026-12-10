@@ -126,7 +126,8 @@ public enum FCPXML {
             asset("music-bed", url: music.assetURL, duration: seconds(duration), audio: musicAudio, in: resources)
         }
         let effects = render.effects?.effects.filter { $0.kind == .title || $0.kind == .lowerThird } ?? []
-        if render.storyPictureJoins.contains(where: { $0.kind == .dissolve && $0.halfLength > 0 }) {
+        let pictureJoins = StoryJoins.nonOverlapping(render.storyPictureJoins, rate: render.plan.sampleRate)
+        if pictureJoins.contains(where: { $0.kind == .dissolve && $0.halfLength > 0 }) {
             append("effect", ["id": "cross-dissolve", "name": "Cross Dissolve", "uid": "FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"], to: resources)
         }
         if !effects.isEmpty || !render.captions.pages.isEmpty {
@@ -151,7 +152,7 @@ public enum FCPXML {
         for cut in cuts {
             guard let picture = pictures[cut.picture] else { throw VoxClipError.exportFailed("A picture source is missing.") }
             let seam = Int64((cut.edited.lowerBound * render.plan.sampleRate).rounded())
-            let join = render.storyPictureJoins.first { $0.seam == seam }
+            let join = pictureJoins.first { $0.seam == seam }
             if let join, join.kind == .dissolve, join.halfLength > 0 {
                 let before = grid.frame(timing.rendered(Double(seam - join.halfLength) / render.plan.sampleRate))
                 let after = grid.frame(timing.rendered(Double(seam + join.halfLength) / render.plan.sampleRate))

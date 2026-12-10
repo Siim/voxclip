@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- A dissolve that falls back to a cut no longer shortens the next dissolve.
 - Stopping an agent turn during its final media check leaves it stopped and keeps any edits already made.
 - Story joins stay in place when cuts remove an unrelated part.
 - Edit picture transitions and J/L cuts right on the story timeline. Agent chat can propose joins and check where they're shortened.

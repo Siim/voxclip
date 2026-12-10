@@ -19,18 +19,23 @@ struct StoryPictureLayer {
                        primaryKey: String, into composition: AVMutableComposition) throws -> [Self] {
         let scale = Int32(request.plan.sampleRate)
         let timing = request.speedTiming
-        return try request.storyPictureJoins.compactMap { join in
+        var sides: [Int64: (before: CompositionVideoSpan, after: CompositionVideoSpan, left: CompositionRecording, right: CompositionRecording)] = [:]
+        let fitted: [StoryJoins.Picture] = request.storyPictureJoins.compactMap { join in
             guard join.halfLength > 0 else { return nil }
             let seam = CMTime(value: join.seam, timescale: scale)
             guard let before = spans.last(where: { $0.output.end == seam }), let after = spans.first(where: { $0.output.start == seam }),
                   let left = sources[before.recordingKey ?? primaryKey], let right = sources[after.recordingKey ?? primaryKey] else { return nil }
             let leftOffset = join.outgoing.endSample - CMTimeConvertScale(before.localSource.end, timescale: scale, method: .default).value
             let rightOffset = join.incoming.startSample - CMTimeConvertScale(after.localSource.start, timescale: scale, method: .default).value
-            let fitted = join.fittingPictureBounds(outgoingBounds: pictureBounds(left.videoRange, scale: scale, offset: leftOffset),
-                                                   incomingBounds: pictureBounds(right.videoRange, scale: scale, offset: rightOffset),
-                                                   rate: request.plan.sampleRate)
-            guard fitted.halfLength > 0 else { return nil }
-            let half = CMTime(value: fitted.halfLength, timescale: scale)
+            sides[join.seam] = (before, after, left, right)
+            return join.fittingPictureBounds(outgoingBounds: pictureBounds(left.videoRange, scale: scale, offset: leftOffset),
+                                             incomingBounds: pictureBounds(right.videoRange, scale: scale, offset: rightOffset),
+                                             rate: request.plan.sampleRate)
+        }
+        return try StoryJoins.nonOverlapping(fitted, rate: request.plan.sampleRate).compactMap { join in
+            guard join.halfLength > 0, let (before, after, left, right) = sides[join.seam] else { return nil }
+            let seam = CMTime(value: join.seam, timescale: scale)
+            let half = CMTime(value: join.halfLength, timescale: scale)
             let output = CMTimeRange(start: seam - half, duration: half + half)
             let outgoingRange = CMTimeRange(start: before.localSource.end - half, duration: output.duration)
             let incomingRange = CMTimeRange(start: after.localSource.start - half, duration: output.duration)

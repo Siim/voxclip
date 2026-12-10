@@ -129,7 +129,7 @@ public enum RenderCallerInputs {
             result.partReframes = zip(StoryClips.times(clip, words: words), parts).compactMap { source, part in
                 part.reframe.map { StoryPartReframe(source: source, reframe: $0) }
             }
-            result.storyPictureJoins = StoryJoins.resolve(clip, clock: clock, plan: result.plan)
+            result.storyPictureJoins = StoryJoins.pictureCandidates(clip, clock: clock, plan: result.plan)
             result.storyAudioJoins = StoryJoins.audio(clip, clock: clock, plan: result.plan, edits: project.edits)
             if result.plan.partSeams.count == parts.count - 1 {
                 result.storyJoinAudioOffsets = Dictionary(uniqueKeysWithValues: zip(result.plan.partSeams, parts.dropFirst()).compactMap { seam, part in

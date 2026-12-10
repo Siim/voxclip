@@ -126,6 +126,15 @@ public enum StoryJoins {
     }
 
     public static func resolve(_ clip: ClipRange, clock: ProjectClock, plan: EditPlan, pictureBounds: [String: MediaInterval] = [:]) -> [Picture] {
+        let fitted = pictureCandidates(clip, clock: clock, plan: plan).map { join in
+            let tail = clock.region(at: Int(join.outgoing.endSample - 1)).flatMap { pictureBounds[$0.key] }
+            let head = clock.region(at: Int(join.incoming.startSample)).flatMap { pictureBounds[$0.key] }
+            return join.fittingPictureBounds(outgoingBounds: tail, incomingBounds: head, rate: plan.sampleRate)
+        }
+        return nonOverlapping(fitted, rate: plan.sampleRate)
+    }
+
+    static func pictureCandidates(_ clip: ClipRange, clock: ProjectClock, plan: EditPlan) -> [Picture] {
         guard let parts = clip.parts,
               parts.dropFirst().contains(where: { $0.transition != nil && $0.transition != .cut }) else { return [] }
         var result: [Picture] = []
@@ -146,19 +155,20 @@ public enum StoryJoins {
             result.append(.init(kind: kind, seam: offset, halfLength: 2 * Double(half) / plan.sampleRate >= 0.1 ? half : 0,
                                 requestedHalfLength: desired, outgoing: outgoing, incoming: incoming))
         }
-        for index in result.indices.dropFirst() {
-            let left = result[index - 1], right = result[index]
+        return result
+    }
+
+    package static func nonOverlapping(_ candidates: [Picture], rate: Double) -> [Picture] {
+        var result = candidates
+        let drawing = result.indices.filter { result[$0].halfLength > 0 }
+        for (leftIndex, rightIndex) in zip(drawing, drawing.dropFirst()) {
+            let left = result[leftIndex], right = result[rightIndex]
             let gap = right.seam - left.seam
             guard left.halfLength + right.halfLength > gap else { continue }
             let leftHalf = min(left.halfLength, max(gap / 2, gap - right.halfLength))
-            result[index - 1] = left.fitting(halfLength: leftHalf, rate: plan.sampleRate)
-            result[index] = right.fitting(halfLength: gap - leftHalf, rate: plan.sampleRate)
+            result[leftIndex] = left.fitting(halfLength: leftHalf, rate: rate)
+            result[rightIndex] = right.fitting(halfLength: gap - leftHalf, rate: rate)
         }
-        guard !pictureBounds.isEmpty else { return result }
-        return result.map { join in
-            let tail = clock.region(at: Int(join.outgoing.endSample - 1)).flatMap { pictureBounds[$0.key] }
-            let head = clock.region(at: Int(join.incoming.startSample)).flatMap { pictureBounds[$0.key] }
-            return join.fittingPictureBounds(outgoingBounds: tail, incomingBounds: head, rate: plan.sampleRate)
-        }
+        return result
     }
 }
