@@ -39,7 +39,7 @@ public sealed class ClipGradeExportTests(ITestOutputHelper output)
         var directory = Directory.CreateTempSubdirectory("voxclip-camera-stack-");
         try
         {
-            var library = new ImportedLutLibrary();
+            var library = new ImportedLutLibrary(directory.FullName);
             ImportedLutLibrary.Entry Import(string name, string property)
             {
                 var filename = Path.Combine(directory.FullName, name + ".cube");
@@ -59,7 +59,8 @@ public sealed class ClipGradeExportTests(ITestOutputHelper output)
             {
                 Clip = new(controls, null), PrimaryRecordingKey = recording,
                 RecordingLogChoices = RecordingLogChoice.Read(RecordingLogChoice.Setting("d-log-m", recording, null)),
-                DLogMLut = new ImportedLutLibrary().DLogMDefault,
+                DLogMLut = new ImportedLutLibrary(directory.FullName).DLogMDefault,
+                LutDataRoot = directory.FullName,
             };
             await using var preview = new PreviewEngine();
             await preview.LoadAsync(snapshot, null, ct);

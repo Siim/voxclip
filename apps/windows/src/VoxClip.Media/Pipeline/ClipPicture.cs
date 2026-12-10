@@ -19,9 +19,9 @@ internal static class ClipPicture
 {
     private static readonly Dictionary<(string Root, string Id), CubeLut> ImportedTables = [];
 
-    private static CubeLut ImportedTable(string id)
+    private static CubeLut ImportedTable(string id, string? lutDataRoot)
     {
-        var key = (DataLocations.Resolve().Root, id);
+        var key = (Root: lutDataRoot ?? DataLocations.Resolve().Root, Id: id);
         lock (ImportedTables)
         {
             if (ImportedTables.TryGetValue(key, out var saved)) return saved;
@@ -31,10 +31,10 @@ internal static class ClipPicture
         }
     }
 
-    internal static void NormalizeCameraLog(PixelBuffer frame, string? profile, CancellationToken ct)
+    internal static void NormalizeCameraLog(PixelBuffer frame, string? profile, CancellationToken ct, string? lutDataRoot = null)
     {
         if (profile != "apple-log" && !ImportedLutLibrary.IsId(profile)) return;
-        var table = profile == "apple-log" ? null : ImportedTable(profile!);
+        var table = profile == "apple-log" ? null : ImportedTable(profile!, lutDataRoot);
         Parallel.For(0, (frame.Height + BlockRows - 1) / BlockRows, new ParallelOptions { CancellationToken = ct }, block =>
         {
             for (var row = block * BlockRows; row < Math.Min(frame.Height, (block + 1) * BlockRows); row++)
@@ -107,10 +107,10 @@ internal static class ClipPicture
     /// Amount's mix over the Fix's output f then run four pixels at a time on each row. Without a Fix, without T and at full amount
     /// the arithmetic, and so every byte, is exactly that of the look and adjustments alone. A recipe that changes no colour leaves
     /// the frame untouched.</summary>
-    internal static void Grade(PixelBuffer frame, ClipGradeRecipe recipe, CancellationToken ct)
+    internal static void Grade(PixelBuffer frame, ClipGradeRecipe recipe, CancellationToken ct, string? lutDataRoot = null)
     {
         if (!recipe.ChangesColor) return;
-        var lut = recipe.Amount > 0 && recipe.ImportedLutId is { } id ? ImportedTable(id) : null;
+        var lut = recipe.Amount > 0 && recipe.ImportedLutId is { } id ? ImportedTable(id, lutDataRoot) : null;
         var plan = new GradePlan(recipe, lut);
         var memory = frame.Pixels;
         var stride = frame.Stride;

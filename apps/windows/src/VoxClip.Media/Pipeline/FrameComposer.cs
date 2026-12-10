@@ -216,7 +216,7 @@ public sealed class FrameComposer : IFrameComposer
                 var pixels = normalized.AsMemory(0, length);
                 decoded.Pixels[..length].CopyTo(pixels);
                 decoded = new PixelBuffer(pixels, decoded.Width, decoded.Height, decoded.Stride);
-                ClipPicture.NormalizeCameraLog(decoded, conversion, ct);
+                ClipPicture.NormalizeCameraLog(decoded, conversion, ct, snapshot.LutDataRoot);
             }
             if (rotation != 0)
             {
@@ -337,7 +337,7 @@ public sealed class FrameComposer : IFrameComposer
         var timedReplacesLut = ImportedLutLibrary.IsId(grade?.Preset) && timedLook?.Look is "warm" or "muted" or "bw" or "original";
         var timedGrade = timedReplacesLut ? grade! with { Preset = null } : grade;
         void Grade(PixelBuffer frame, ClipLook value, ClipColorGrade? colorGrade) =>
-            ClipPicture.Grade(frame, new ClipGradeRecipe(value, adjustments, colorGrade), ct);
+            ClipPicture.Grade(frame, new ClipGradeRecipe(value, adjustments, colorGrade), ct, snapshot.LutDataRoot);
         if ((look != baseLook || timedReplacesLut) && timedLook is { } effect && (effect.FadeInSeconds.HasValue || effect.FadeOutSeconds.HasValue))
             DrawBlended(output, effect.ExplicitFadeOpacityAt(sourceTime), frame => Grade(frame, look, timedGrade), frame => Grade(frame, baseLook, grade));
         else Grade(output, look, timedGrade);

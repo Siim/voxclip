@@ -38,22 +38,21 @@ public sealed class ClipGradeComposeTests
         var vector = vectors.RootElement.GetProperty("extendedLook");
         var input = vector.GetProperty("input");
         var expected = vector.GetProperty("expected");
-        NativeTest.EnsureIsolatedData();
         var directory = Directory.CreateTempSubdirectory("voxclip-extended-lut-");
-        string id;
         try
         {
             var source = Path.Combine(directory.FullName, "extended.cube");
             File.WriteAllText(source, vector.GetProperty("cube").GetString());
-            id = new ImportedLutLibrary().ImportFile(source).Id;
+            var id = new ImportedLutLibrary(directory.FullName).ImportFile(source).Id;
+            var frame = new PixelBuffer(new byte[] { input[2].GetByte(), input[1].GetByte(), input[0].GetByte(), 255 }, 1, 1, 4);
+            var controls = ClipGradeMediaTests.Basis with
+            { ColorGrade = new() { Preset = id, Amount = vector.GetProperty("amount").GetInt32() } };
+            var snapshot = Snapshot(new(controls, null), new PixelSize(1, 1)) with { LutDataRoot = directory.FullName };
+            var finished = Finished(frame, snapshot, 0);
+            for (var channel = 0; channel < 3; channel++)
+                Assert.InRange(Math.Abs(finished.Pixels.Span[2 - channel] - expected[channel].GetInt32()), 0, 1);
         }
         finally { directory.Delete(true); }
-        var frame = new PixelBuffer(new byte[] { input[2].GetByte(), input[1].GetByte(), input[0].GetByte(), 255 }, 1, 1, 4);
-        var recipe = new ClipGradeRecipe(ClipLook.Original, null, new ClipColorGrade
-        { Preset = id, Amount = vector.GetProperty("amount").GetInt32() });
-        ClipPicture.Grade(frame, recipe, CancellationToken.None);
-        for (var channel = 0; channel < 3; channel++)
-            Assert.InRange(Math.Abs(frame.Pixels.Span[2 - channel] - expected[channel].GetInt32()), 0, 1);
     }
 
     [Fact]
