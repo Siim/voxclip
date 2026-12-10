@@ -12,6 +12,7 @@ internal sealed partial class AgentChatViewModel
     private string? skillDraftError;
     private bool skillDraftBusy;
     private AgentSkillDraft.Prepared? skillDraftQuote;
+    private readonly Dictionary<ConnectorId, bool?> cliUsesApiKey = [];
 
     internal Func<AgentTurn, CancellationToken, Task<AgentSkillDraft.Prepared>>? PrepareSkill { get; set; }
     internal Action<string>? OpenSkill { get; set; }
@@ -41,7 +42,7 @@ internal sealed partial class AgentChatViewModel
         if (Approval?.Connector == connector) return AgentSkillDraft.KeyApprovalReason;
         bool? usesKey = connector switch
         {
-            ConnectorId.ClaudeCode or ConnectorId.Codex => Provider?.Id == connector ? Provider.UsesApiKey : null,
+            ConnectorId.ClaudeCode or ConnectorId.Codex => cliUsesApiKey.GetValueOrDefault(connector),
             ConnectorId.Ollama or ConnectorId.LmStudio or ConnectorId.AppleFoundation => false,
             _ => true,
         };

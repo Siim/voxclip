@@ -35,7 +35,17 @@ internal sealed partial class AgentChatViewModel
     private bool skillsDismissed;
     private int skillIndex;
 
-    internal AgentChatAgent? Provider { get; set; }
+    private AgentChatAgent? provider;
+    internal AgentChatAgent? Provider
+    {
+        get => provider;
+        set
+        {
+            provider = value;
+            if (value is { Id: ConnectorId.ClaudeCode or ConnectorId.Codex })
+                cliUsesApiKey[value.Id] = value.UsesApiKey;
+        }
+    }
     internal Func<AgentMode> DefaultMode { get; set; } = () => AgentMode.Propose;
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;

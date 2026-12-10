@@ -91,6 +91,9 @@ public sealed class AgentChatTests
             var cancellation = TestContext.Current.CancellationToken;
             await chat.PrepareSkillAsync(running, cancellation);
             Assert.Empty(connector.Requests);
+            chat.Provider = new(ConnectorId.Codex, "Codex", "billed to your key", UsesApiKey: true);
+            chat.Refresh();
+            Assert.Null(Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == finished.Id).SkillDraft).Reason);
             await chat.PrepareSkillAsync(finished, cancellation);
             Assert.Single(connector.Requests);
             Assert.True(settings.IsEditing && settings.HasUnsaved);
