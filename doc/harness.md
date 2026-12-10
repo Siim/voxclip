@@ -182,6 +182,8 @@ Claude Code and Codex use this live endpoint. Both must list the tools before ca
 
 Both hosts dispatch through Core's `HarnessTools`. The live host supplies the open project snapshot; the CLI still reads one saved file and is the only host that stages a `.voxclip.proposal.json` sidecar. The CLI's tool list and timeline schema do not change.
 
+On Windows, the CLI starts inside a job that Stop closes, so even a launcher that immediately starts another process cannot leave it running.
+
 A successful session read refreshes the proposal baseline to the snapshot it returned. If the creator changes the words again, proposals are refused until the session rereads the project.
 
 Claude Code must initialize and list VoxClip's tools before it can call them or finish a turn. A reply that skips tool discovery shows “Claude Code couldn't connect to VoxClip's tools. Try again.” inline and does not save a turn.

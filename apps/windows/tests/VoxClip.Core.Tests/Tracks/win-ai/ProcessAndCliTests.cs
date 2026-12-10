@@ -37,10 +37,7 @@ public sealed class ProcessAndCliTests
         var generationCount = 0;
         using var runner = new FixtureProcessRunner(id, Catalog(), new());
         var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
-        var executable = OperatingSystem.IsWindows() ? "python.exe" : "python3";
-        var python = Assert.IsType<string>((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
-            .Where(directory => Path.IsPathFullyQualified(directory.Trim('"')) && !directory.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase))
-            .Select(directory => Path.Combine(directory.Trim('"'), executable)).FirstOrDefault(File.Exists));
+        var python = PythonPath();
         var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", id == ConnectorId.Codex ? "fake-codex.py" : "fake-claude.py");
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
         runner.Generate = async (command, cancellation) =>
@@ -648,6 +645,56 @@ public sealed class ProcessAndCliTests
             Assert.True(string.IsNullOrWhiteSpace(status.StandardOutput) || status.StandardOutput.TrimStart().StartsWith('Z'), "Grandchild is still running after tree termination.");
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public async Task WindowsStopKillsGrandchildSpawnedAtLaunch()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Windows Job Object verification requires Windows.");
+        var ct = TestContext.Current.CancellationToken;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var spawned = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var command = new ProcessRequest(PythonPath(), ["-c", """
+            import subprocess, sys
+            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print(child.pid, flush=True)
+            child.wait()
+            """], Path.GetTempPath(), null, TimeSpan.FromSeconds(15))
+        {
+            OnOutputLine = line =>
+            {
+                if (int.TryParse(line.Span, out var pid)) spawned.TrySetResult(pid);
+                return ValueTask.CompletedTask;
+            }
+        };
+        var running = new ProcessRunner().RunAsync(command, null, cancellation.Token);
+        System.Diagnostics.Process? grandchild = null;
+        try
+        {
+            grandchild = System.Diagnostics.Process.GetProcessById(await spawned.Task.WaitAsync(TimeSpan.FromSeconds(10), ct));
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+            await grandchild.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            if (grandchild is not null)
+            {
+                try { if (!grandchild.HasExited) grandchild.Kill(); }
+                finally { grandchild.Dispose(); }
+            }
+            try { await running; } catch (OperationCanceledException) { }
+        }
+    }
+
+    private static string PythonPath()
+    {
+        var executable = OperatingSystem.IsWindows() ? "python.exe" : "python3";
+        return Assert.IsType<string>((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Where(directory => Path.IsPathFullyQualified(directory.Trim('"')) && !directory.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase))
+            .Select(directory => Path.Combine(directory.Trim('"'), executable)).FirstOrDefault(File.Exists));
     }
 
     [Theory]
