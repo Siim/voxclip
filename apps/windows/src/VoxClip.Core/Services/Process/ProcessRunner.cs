@@ -73,7 +73,9 @@ public sealed partial class ProcessRunner
         }
     }
 
-    private static Child StartChild(ProcessRequest request, Action checkLaunchDeadline) => OperatingSystem.IsWindows()
+    internal static Child StartChild(ProcessRequest request) => StartChild(request, null);
+
+    private static Child StartChild(ProcessRequest request, Action? checkLaunchDeadline) => OperatingSystem.IsWindows()
         ? NativeWindows.Start(request, checkLaunchDeadline)
         : OperatingSystem.IsMacOS() ? Child.StartMac(request) : Child.StartManaged(request);
 
