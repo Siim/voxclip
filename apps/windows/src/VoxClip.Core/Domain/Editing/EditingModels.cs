@@ -28,10 +28,31 @@ public enum StoryClipKind
     [JsonStringEnumMemberName("showreel")] Showreel
 }
 
+/// <summary>Picture transition into a story part. A missing value is a cut.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<JoinTransition>))]
+public enum JoinTransition
+{
+    /// <summary>A plain cut, omitted from saved projects.</summary>
+    [JsonStringEnumMemberName("cut")] Cut,
+    /// <summary>Blend directly into the next part.</summary>
+    [JsonStringEnumMemberName("dissolve")] Dissolve,
+    /// <summary>Fade through black.</summary>
+    [JsonStringEnumMemberName("dipBlack")] DipBlack,
+    /// <summary>Fade through white.</summary>
+    [JsonStringEnumMemberName("dipWhite")] DipWhite,
+    /// <summary>Push the outgoing picture aside.</summary>
+    [JsonStringEnumMemberName("push")] Push,
+    /// <summary>Accelerate the push around the join.</summary>
+    [JsonStringEnumMemberName("whip")] Whip
+}
+
 /// <summary>One inclusive source range in play order, with stable identity and optional face reframe.</summary>
 public sealed record ClipPart(string Id, string StartWordId, string EndWordId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReframeSettings? Reframe = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TakeReason = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TakeReason = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JoinTransition? Transition = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? TransitionSeconds = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? AudioOffsetSeconds = null);
 
 /// <summary>One inclusive range in a persisted AI suggestion.</summary>
 public sealed record ClipWordRange(string StartWordId, string EndWordId,
