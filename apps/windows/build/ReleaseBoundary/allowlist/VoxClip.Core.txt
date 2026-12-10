@@ -978,6 +978,7 @@ literal "PUP_LIMITED_DISABLED"
 literal "SMALL_EN"
 literal "VOXCLIP_DATA_DIR"
 literal "VOXCLIP_ELEVENLABS_API_KEY"
+literal "VOXCLIP_HARNESS_BEARER"
 literal "VOXCLIP_LOG_LEVEL"
 literal "VOXCLIP_SHARED_DIR does not contain caption-styles and data/share-text.json."
 literal "VOXCLIP_SHARED_DIR"
@@ -19983,8 +19984,8 @@ member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method inter
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private get_EqualityContract()
-member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public .ctor(string,long,int,System.Nullable`1<long>,System.Nullable`1<long>,System.Nullable`1<long>,System.Nullable`1<long>)
-member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Deconstruct(string&,long&,int&,System.Nullable`1<long>&,System.Nullable`1<long>&,System.Nullable`1<long>&,System.Nullable`1<long>&)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public .ctor(string,long,int,System.Nullable`1<long>,System.Nullable`1<long>,System.Nullable`1<long>,System.Nullable`1<long>,bool)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Deconstruct(string&,long&,int&,System.Nullable`1<long>&,System.Nullable`1<long>&,System.Nullable`1<long>&,System.Nullable`1<long>&,bool&)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Equals(VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Equals(object)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public GetHashCode()
@@ -19992,6 +19993,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method publi
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_CacheReadTokens()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_CacheWriteTokens()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_ElapsedMs()
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_InputIncludesCache()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_InputTokens()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_Loop()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_OutputTokens()
@@ -20001,6 +20003,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method publi
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_CacheReadTokens(System.Nullable`1<long>)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_CacheWriteTokens(System.Nullable`1<long>)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_ElapsedMs(long)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_InputIncludesCache(bool)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_InputTokens(System.Nullable`1<long>)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_Loop(string)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_OutputTokens(System.Nullable`1<long>)
@@ -20387,6 +20390,7 @@ member VoxClip.Core.Services.LLM.CliDetectionInfo :: method public set_Path(stri
 member VoxClip.Core.Services.LLM.CliDetectionInfo :: method public set_UsesApiKey(bool)
 member VoxClip.Core.Services.LLM.CliDetectionInfo :: method public set_Version(string)
 member VoxClip.Core.Services.LLM.CliLlmAdapter :: field internal DefaultNetworkErrorMarkers
+member VoxClip.Core.Services.LLM.CliLlmAdapter :: field private HarnessBearerVariable
 member VoxClip.Core.Services.LLM.CliLlmAdapter :: field private PathGate
 member VoxClip.Core.Services.LLM.CliLlmAdapter :: field private cachedModels
 member VoxClip.Core.Services.LLM.CliLlmAdapter :: field private defaultEfforts
