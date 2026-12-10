@@ -31,3 +31,6 @@ of answering the old question. Any edits from the earlier turn remain reviewable
 
 Settings edits the creator library, never the shipped files. See the [skill
 library spec](../spec/skills.md) for preferences, history, and fallback rules.
+The resolved-path check stops accidental links and junctions; VoxClip runs with
+the creator's rights, so a process that can swap folders between the check and
+the write can already write there directly.
