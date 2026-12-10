@@ -239,6 +239,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         var current = project();
         if (ReferenceEquals(current, presentedProject)) return;
+        ValidateWordAim();
         if (effectRedo is { } redo && !SameProjectIgnoringScope(current, redo.From)) effectRedo = null;
         session?.UpdateProject(current);
         Refresh();
@@ -462,13 +463,17 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    internal Task SendAsync(string text, CancellationToken ct = default) => SendAsync(new AgentRequest(text, [], CurrentAim), ct: ct);
+    internal Task SendAsync(string text, CancellationToken ct = default)
+    {
+        ValidateWordAim();
+        return SendAsync(new AgentRequest(text, [], CurrentAim), ct: ct);
+    }
 
     internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
     {
         if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
         request = request with { Text = request.Text.Trim() };
-        localNotice = null;
+        if (localNotice?.Text != MissingWordsNotice) localNotice = null;
         if (dispatching)
         {
             if (!IsRunning) return Task.CompletedTask;

@@ -58,6 +58,18 @@ import CoreImage
         #expect(shell.editor?.agentChat.currentAim.wordIds == ["w1", "w3"])
     }
 
+    @Test func removingTheAimedWordsReturnsTheComposerToTheClip() async throws {
+        let (_, editor, _) = try await open(project: aimProject(), selection: .clip("clip-aim"))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = try #require(editor.chatWordAim(["w2"]))
+        var next = editor.project
+        next.transcript?.words.removeAll { $0.id == "w2" }
+        _ = try #require(editor.replace(next, name: "Remove the word"))
+        #expect(chat.currentAim == .clip("clip-aim"))
+        #expect(chat.notice == "The words you pointed at are gone. Aiming at the clip.")
+    }
+
     @Test func doubleClickOpensTheTimelineEffectAdjustRow() async throws {
         let (shell, editor, undo) = try await open()
         defer { editor.close() }

@@ -55,6 +55,22 @@ public sealed class AskClaudeAppTests
 
     private static void Select(EditorViewModel editor, int first, int last) { editor.Select(first); editor.Select(last, extend: true); }
 
+    private static Project AimProject() => ProjectSerialization.Deserialize(
+        JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "fixtures/agent-chat/replays/aim-range.json")))!["project"]!.ToJsonString());
+
+    [Fact]
+    public void RemovingTheAimedWordsReturnsTheComposerToTheClip()
+    {
+        var project = AimProject();
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        chat.SetAim(Assert.IsType<AgentAim>(chat.WordAim(["w2"])));
+        var transcript = project.Transcript!;
+        project = project with { Transcript = transcript with { Words = transcript.Words.Where(word => word.Id != "w2").ToArray() } };
+        chat.UpdateProject();
+        Assert.Equal(AgentAim.Clip("clip-aim"), chat.CurrentAim);
+        Assert.Equal("The words you pointed at are gone. Aiming at the clip.", chat.Notice?.Text);
+    }
+
     [Fact]
     public void AskAboutSelectedWordsChangesTheComposerPlaceholder()
     {

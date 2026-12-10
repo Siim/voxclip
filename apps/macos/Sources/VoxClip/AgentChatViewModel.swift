@@ -40,7 +40,12 @@ import VoxClipCore
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
     var draft = ""
-    var aim: AgentAim?
+    private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
+    var aim: AgentAim? {
+        didSet {
+            if aim != oldValue, notice == Self.missingWordsNotice { notice = nil }
+        }
+    }
     var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
     var draftSelection: NSRange?
     private(set) var timeInsertionRevision = 0
@@ -312,8 +317,16 @@ import VoxClipCore
     }
 
     func syncProject() {
+        validateWordAim()
         session?.updateProject(editor.project)
         if effectAdjustment != nil && adjustingEffectCard == nil { endEffectAdjustment() }
+    }
+
+    private func validateWordAim() {
+        guard let aim, aim.kind == .words else { return }
+        if let available = editor.chatWordAim(aim.wordIds ?? []), available.recordingKey == aim.recordingKey { return }
+        self.aim = nil
+        notice = Self.missingWordsNotice
     }
 
     func resetOnReload() {
@@ -331,7 +344,7 @@ import VoxClipCore
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
-        notice = nil
+        if notice != Self.missingWordsNotice { notice = nil }
         sending += 1
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: currentAim)

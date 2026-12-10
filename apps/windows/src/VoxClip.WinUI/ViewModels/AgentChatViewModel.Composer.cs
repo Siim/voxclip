@@ -35,6 +35,7 @@ internal sealed partial class AgentChatViewModel
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
     internal string Draft { get; set; } = "";
+    private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
     internal AgentAim? Aim { get; private set; }
     internal AgentAim CurrentAim => Aim ?? AgentAim.Clip(project().Edits.ActiveClipId);
     internal IReadOnlyList<AgentContext> Attachments => attachments;
@@ -191,6 +192,7 @@ internal sealed partial class AgentChatViewModel
     internal AgentRequest? TakeDraft()
     {
         if (DraftReason is not null) return null;
+        ValidateWordAim();
         var request = new AgentRequest(Draft.Trim(), attachments.ToArray(), CurrentAim);
         Draft = "";
         attachments.Clear();
@@ -257,7 +259,16 @@ internal sealed partial class AgentChatViewModel
     {
         if (Aim == aim) return;
         Aim = aim;
+        if (localNotice?.Text == MissingWordsNotice) localNotice = null;
         Refresh();
+    }
+
+    private void ValidateWordAim()
+    {
+        if (Aim is not { Kind: AgentAimKind.Words } aim) return;
+        if (WordAim(aim.WordIds ?? []) is { } available && available.RecordingKey == aim.RecordingKey) return;
+        Aim = null;
+        localNotice = new(MissingWordsNotice);
     }
 
     internal void PointAtPause(string? clipId, double seconds)
