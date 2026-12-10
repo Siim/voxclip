@@ -33,7 +33,7 @@ internal static class ProjectValidation
         var supportsFrame = schemaVersion >= ProjectSerialization.FrameVersion;
         var supportsSpokenSources = schemaVersion == ProjectSerialization.SpokenSourcesVersion ||
             (supportsFrame && root.TryGetProperty("media", out var mediaFields) && mediaFields.ValueKind == JsonValueKind.Object && mediaFields.TryGetProperty("spokenSources", out _));
-        Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : ""), path: "/");
+        Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle styleKit" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : ""), path: "/");
         if (root.TryGetProperty("agentThread", out var thread)) ExpectObject(thread, "agentThread");
         if (root.GetProperty("format").ValueKind != JsonValueKind.String || root.GetProperty("format").GetString() != "voxclip-project")
             throw Problem("format", "invalid value");

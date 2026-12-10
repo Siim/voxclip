@@ -74,6 +74,8 @@ Keep accepts the pending turn; Keep All accepts every pending turn. Undo targets
 
 ## Effect cards (macOS and Windows, issue #71)
 
+Keeping or undoing a Look card affects the look only, even when the same proposal first adds other controls such as speed.
+
 Chat shows separate cards for blur, pixelate, overlay text (title and lower third), zoom, emoji and bundled or library sound effects. Each card shows its title, state badge (`Preview`, `Kept`, `Undone`, `Changed`, or `Removed`), source time range, detail line, and per-card actions: **▶ Play**, **Keep**, **Undo**, and **Adjust** (**Done** while open). **▶ Play** switches to the effect's clip scope, uses the clip's edited clock with up to 0.75 seconds of context on either side, and respects the same recording playback hold as Play. **Keep** and **Undo** affect only that card. **Undo all** removes the turn's remaining actionable effects in one undo step without removing its clips or other changes; **Edit › Redo** (inline and via the Edit menu) restores that batch if the project has not changed since. Under any effect turn, **Ask again** reattaches the turn's context and focuses the chat composer; **Done** closes inline Adjust when open.
 
 If an effect or motion cue is edited outside the chat after it was proposed, its card switches to **Changed** (keeping the proposed values visible) and refuses Play, Keep, Undo, Undo all, Adjust and Zoom handoff with “This effect changed outside the chat.” If it is removed outside the chat, its card switches to **Removed** (distinct from **Undone**) with “This effect was removed outside the chat.” Both the UI and Core reducers enforce these stale-card guards so an older card can never overwrite or delete a later manual edit.

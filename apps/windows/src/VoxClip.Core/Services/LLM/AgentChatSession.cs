@@ -137,12 +137,12 @@ public sealed partial class AgentChatSession
     {
         if (!active && Status is SessionStatus.Waiting)
         {
-            if (request.Skill is null && suspended is not null)
+            if (request.Skill is null && request.StyleKit is null && suspended is not null)
             {
                 await ResumeAsync(request, ct);
                 return;
             }
-            if (request.Skill is not null)
+            if (request.Skill is not null || request.StyleKit is not null)
             {
                 if (Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } last && last.Id == suspended?.Turn.Id)
                     Save(last with { State = AgentTurnState.Stopped });
@@ -397,7 +397,7 @@ public sealed partial class AgentChatSession
         try
         {
             var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id), AimContext(run), run.Steering,
-                ReviewLevel, Mode == AgentMode.Claude);
+                ReviewLevel, Mode == AgentMode.Claude, Project.StyleKit);
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
@@ -633,7 +633,8 @@ public sealed partial class AgentChatSession
 
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request,
+        var message = run.Turn.Request with { StyleKit = run.Turn.Request.StyleKit ?? Project.StyleKit };
+        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), message,
             AimContext(run), run.Results, run.Steering, run.Feedback, ReviewLevel, Mode == AgentMode.Claude);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };

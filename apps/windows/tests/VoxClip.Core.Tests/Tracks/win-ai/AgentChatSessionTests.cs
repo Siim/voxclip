@@ -7,6 +7,7 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 using VoxClip.Tests.Support;
 using Xunit;
 
@@ -15,6 +16,200 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class AgentChatSessionTests
 {
+    [Fact]
+    public async Task CarriesTheSelectedStyleKitInTheRequest()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var connector = new ScriptedConnector([Reply("Here is the opening.", true, replay["tool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        var before = session.Project;
+        await session.SendAsync(request, Cancellation);
+        var instruction = Assert.Single(connector.Requests).Instruction;
+        Assert.Contains(replay["expectedHeading"]!.GetValue<string>(), instruction);
+        Assert.Contains(replay["expectedMusicTaste"]!.GetValue<string>(), instruction);
+        var saved = JsonSerializer.SerializeToNode(session.Project, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal("weekly-tips", saved["styleKit"]?["id"]?.GetValue<string>());
+        Assert.Equal(30, saved["clipStyle"]?["maxLengthSec"]?.GetValue<int>());
+        var target = Assert.Single(session.Project.Edits.Clips, clip => !before.Edits.Clips.Any(original => original.Id == clip.Id));
+        Assert.Equal(replay["expectedTargetCaption"]!.GetValue<string>(), session.Project.ClipStyle!.CaptionPicks[target.Id].StyleId);
+        Assert.Equal(before.Captions, session.Project.Captions);
+        foreach (var clip in before.Edits.Clips)
+            Assert.Equal(before.CaptionsFor(clip.Id), session.Project.CaptionsFor(clip.Id));
+    }
+
+    [Fact]
+    public async Task UnchangedTimelineRecordsKitInOneUndoableChange()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var kit = request.StyleKit!;
+        var connector = new ScriptedConnector([Reply("Kept the cut.", true, replay["unchangedTool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        var before = kit.Applying(session.Project, new HashSet<string>()) with { StyleKit = null };
+        session.UpdateProject(before);
+        await session.SendAsync(request, Cancellation);
+        Assert.Equal(kit, session.Project.StyleKit);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.True(Assert.Single(turn.Steps).Ok);
+        Assert.Single(turn.Changes);
+        Assert.True(before.ClipStyle!.SameAs(session.Project.ClipStyle));
+        Assert.Equal(before.Edits, session.Project.Edits);
+        Assert.Null(AgentTurns.Undo(session.Project, AgentTurns.PlanUndo(session.Project, turn.Id)).StyleKit);
+    }
+
+    [Fact]
+    public async Task LookCardKeepsAndUndoesOnlyTheLookWhenSpeedAlsoChanges()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var connector = new ScriptedConnector([Reply("Softened the light and sped up the tip.", true, replay["lookAndSpeedTool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        Assert.Empty(session.Project.ClipControls);
+        await session.SendAsync(new AgentRequest("Soften the light and speed up the tip.", []), Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var card = Assert.Single(AgentEffectCard.ForTurn(turn, session.Project));
+        var applied = Assert.Single(session.Project.ClipControls);
+        Assert.Equal(1.25, applied.Speed);
+        Assert.Equal("softSkin", applied.ColorGrade?.Preset);
+        var removed = AgentTurns.UndoEffects(session.Project, [card]);
+        Assert.Equal(applied.Speed, removed.ClipControls.FirstOrDefault()?.Speed);
+        Assert.Null(Assert.Single(removed.ClipControls).ColorGrade);
+        var kept = AgentTurns.KeepEffect(session.Project, card);
+        Assert.True(Assert.Single(kept.AgentThread!.Turns).IsPending);
+        var remaining = AgentTurns.Undo(kept, AgentTurns.PlanUndo(kept, turn.Id));
+        Assert.Equal(1, Assert.Single(remaining.ClipControls).Speed);
+        Assert.Equal(applied.ColorGrade, Assert.Single(remaining.ClipControls).ColorGrade);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CatalogueLookCanBeSavedFromAnEffectCard(bool existingLook)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var tool = replay["catalogueLookTool"]!;
+        var connector = new ScriptedConnector([Reply("Softened the light.", true, tool.DeepClone())]);
+        var session = SyntheticSession(connector);
+        if (existingLook && session.Project.Edits.ActiveClipId is { } clipId)
+            session.UpdateProject(ClipControlsProject.SettingLook(ClipLook.Warm, clipId, session.Project));
+        var before = session.Project.ClipControls;
+        await session.SendAsync(new AgentRequest("Soften the light.", []), Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.True(Assert.Single(turn.Steps).Ok);
+        var card = Assert.Single(AgentEffectCard.ForTurn(turn, session.Project));
+        Assert.Equal("look", StyleKit.EffectPart(card));
+        Assert.NotNull(AgentEffectCard.Actionable(session.Project, card));
+        var saved = request.StyleKit!.Saving(card);
+        Assert.Equal(tool["args"]?["look"]?["id"]?.GetValue<string>(), saved.Look);
+        Assert.Equal(tool["args"]?["look"]?["amount"]?.GetValue<int>(), saved.EffectTemplates?["look"].GetProperty("amount").GetInt32());
+        Assert.Equal(saved.Data(), StyleKit.Read(saved.Data()).Data());
+        Assert.Equal(before, AgentTurns.UndoEffects(session.Project, [card]).ClipControls);
+    }
+
+    [Fact]
+    public void OversizedKitFileIsRefusedOnImportAndReload()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var kit = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!.StyleKit!;
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("D"));
+        var library = new StyleKitLibrary(root);
+        try
+        {
+            library.Save(kit);
+            var file = Path.Combine(root, "import.voxclipkit");
+            var stored = Path.Combine(root, "kits", $"{kit.Id}.json");
+            File.WriteAllBytes(file, kit.Data());
+            Assert.Equal(kit.Name, library.ImportFile(file, TestContext.Current.CancellationToken).Name);
+            foreach (var path in new[] { file, stored })
+            {
+                using var handle = File.OpenWrite(path);
+                handle.SetLength(replay["maxFileBytes"]!.GetValue<long>() + 1);
+            }
+            Assert.Equal("file size", Assert.Throws<StyleKitException>(() => library.ImportFile(file, TestContext.Current.CancellationToken)).Field);
+            Assert.Equal("file size", Assert.Throws<StyleKitException>(() => library.Kit(kit.Id)).Field);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void KitRejectsExplicitNullInsteadOfTreatingItAsOmitted()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var fields = replay["rejectNullFields"]!.AsArray();
+        Assert.Equal(2, fields.Count);
+        foreach (var item in fields)
+        {
+            var field = item!.GetValue<string>();
+            var kit = replay["request"]!["styleKit"]!.DeepClone();
+            if (field == "clipStyle.tone") kit["clipStyle"]!["tone"] = null;
+            else kit[field] = null;
+            Assert.Equal(field, Assert.Throws<StyleKitException>(() => StyleKit.Read(System.Text.Encoding.UTF8.GetBytes(kit.ToJsonString()))).Field);
+        }
+    }
+
+    [Fact]
+    public async Task UntrustedKitNoteStaysInsideRequestData()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var safety = replay["untrustedKitReplay"]!;
+        var length = safety["templateLength"]!.GetValue<int>();
+        var kit = request.StyleKit! with
+        {
+            Name = safety["name"]!.GetValue<string>(), MusicTaste = safety["musicNote"]!.GetValue<string>(),
+            EffectTemplates = new Dictionary<string, JsonElement> { ["title"] = JsonSerializer.SerializeToElement(new { text = new string('z', length) }) }
+        };
+        var connector = new ScriptedConnector([Reply("Listed the clips.", true, safety["tool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        var before = session.Project.Edits;
+        await session.SendAsync(new AgentRequest(safety["request"]!.GetValue<string>(), [], StyleKit: kit), Cancellation);
+        var sent = Assert.Single(connector.Requests);
+        var heading = safety["heading"]!.GetValue<string>() + "\n";
+        var block = Assert.Single(sent.Instruction.Split("\n\n"), part => part.StartsWith(heading, StringComparison.Ordinal));
+        var message = JsonSerializer.Deserialize<AgentRequest>(block[heading.Length..], new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(kit.Name, message.StyleKit?.Name);
+        Assert.Equal(kit.MusicTaste, message.StyleKit?.MusicTaste);
+        Assert.Null(message.StyleKit?.EffectTemplates);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(block) < length);
+        Assert.Contains(safety["guidance"]!.GetValue<string>(), sent.System);
+        Assert.DoesNotContain("The creator's style kit:", sent.Instruction);
+        Assert.Equal("read_clips", Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Steps).Tool);
+        Assert.Equal(before, session.Project.Edits);
+        Assert.Null(session.Project.StyleKit);
+    }
+
+    [Fact]
+    public void StyleKitLibraryKeepsProjectSnapshotsStable()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var kit = StyleKit.Read(System.Text.Encoding.UTF8.GetBytes(replay["request"]!["styleKit"]!.ToJsonString()));
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(kit.ClipStyle);
+            var initial = Assert.IsType<StyleKit>(library.Kit(StyleKit.MigrationId));
+            Assert.Equal(initial.Id, library.DefaultId);
+            Assert.Equal("My style", initial.Name);
+            Assert.True(initial.ClipStyle.SameAs(kit.ClipStyle));
+            var imported = library.Import(kit.Data());
+            var project = SyntheticSession(new ScriptedConnector(Array.Empty<JsonNode?>())).Project;
+            var applied = imported.Applying(project, new HashSet<string>());
+            var latest = library.Update(imported with { Name = replay["newName"]!.GetValue<string>() });
+            Assert.Equal(latest.Name, library.Kit(latest.Id)?.Name);
+            Assert.Equal(imported.Name, applied.StyleKit?.Name);
+            Assert.True(latest.IsNewerThan(applied.StyleKit));
+            var updated = latest.Applying(applied, new HashSet<string>());
+            Assert.Equal(latest, updated.StyleKit);
+            Assert.Equal(kit.ClipStyle.MaxLengthSec, updated.ClipStyle?.MaxLengthSec);
+            var bad = replay["request"]!["styleKit"]!.AsObject();
+            bad["intro"] = replay["invalidIntro"]!.GetValue<string>();
+            Assert.Equal("intro", Assert.Throws<StyleKitException>(() => library.Import(System.Text.Encoding.UTF8.GetBytes(bad.ToJsonString()))).Field);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
     [Fact]
     public void SharedAimValidationAndLabels()
     {
@@ -77,6 +272,28 @@ public sealed class AgentChatSessionTests
         Assert.True(turn.Steps[1].Ok);
         Assert.False(session.Project.Edits.Corrections.ContainsKey("w17"));
         Assert.Equal("orbit", session.Project.Edits.Corrections.GetValueOrDefault("w11"));
+    }
+
+    [Fact]
+    public async Task NarrowAimRefusesTheWholeClipKitEvenWithAnInScopeEdit()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-proposals.json"))!;
+        var requests = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim.json"))!.AsArray();
+        var kits = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = requests[3].Deserialize<AgentRequest>(JsonSerializerOptions.Web)! with
+        {
+            StyleKit = kits["request"]!["styleKit"].Deserialize<StyleKit>(JsonSerializerOptions.Web),
+        };
+        var connector = new ScriptedConnector([Reply("Checking.", true, fixture["inside"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        await session.SendAsync(request, Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var step = Assert.Single(turn.Steps);
+        Assert.False(step.Ok);
+        Assert.Contains("Outside what the creator pointed at", step.Digest);
+        Assert.Empty(turn.Changes);
+        Assert.Null(session.Project.StyleKit);
+        Assert.False(session.Project.Edits.Corrections.ContainsKey("w11"));
     }
 
     [Fact]

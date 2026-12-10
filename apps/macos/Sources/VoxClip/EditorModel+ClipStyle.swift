@@ -3,6 +3,7 @@ import VoxClipCore
 
 /// The editor's clip style card and caption pick state (design.md §6.6).
 @MainActor @Observable final class ClipStyleState {
+    var kitNotice: String?
     /// The card was reopened from the status bar after a choice.
     var reopened = false
     var picking = false
@@ -45,7 +46,38 @@ extension EditorModel {
     /// What the card shows: the project's clip style, else the one a new project starts with (nothing is stored until
     /// the user chooses).
     var cardClipStyle: ClipStyle? {
-        project.clipStyle ?? clipStyles?.initial(saved: savedClipStyle)
+        project.clipStyle ?? defaultStyleKit?.clipStyle ?? clipStyles?.initial(saved: savedClipStyle)
+    }
+
+    var defaultStyleKit: StyleKit? {
+        guard let library = try? app.openStyleKitLibrary(), let id = library.defaultID else { return nil }
+        return try? library.kit(id: id)
+    }
+
+    var latestStyleKit: StyleKit? {
+        guard let snapshot = project.styleKit, let library = try? app.openStyleKitLibrary(),
+              let kit = try? library.kit(id: snapshot.id), kit.isNewer(than: snapshot) else { return nil }
+        return kit
+    }
+
+    func styleKitUpdateBlockReason(_ kit: StyleKit?) -> String? {
+        kit?.look != nil && activeClip == nil ? "Select a clip to update it" : nil
+    }
+
+    func updateToLatestStyleKit() {
+        guard capabilities.edit, let snapshot = project.styleKit, let kit = latestStyleKit,
+              styleKitUpdateBlockReason(kit) == nil else { return }
+        do {
+            let updated = try applyStyleKit(kit)
+            let notice = kit.updateNotice(from: snapshot, before: project, after: updated)
+            replace(updated, name: "Update to latest kit")
+            clipStyleState.kitNotice = notice
+        } catch { clipStyleState.kitNotice = error.localizedDescription }
+    }
+
+    private func applyStyleKit(_ kit: StyleKit) throws -> Project {
+        let looks = kit.look == nil ? nil : try app.shared.map { try ClipLookLibrary.load(shared: $0) }
+        return try kit.applying(to: project, captionStyles: Set(app.styles.map(\.id)), looks: looks)
     }
 
     /// The card shows once above the clip list, the first time the project has clips, until the user chooses; the
@@ -82,7 +114,15 @@ extension EditorModel {
 
     /// Done: keeps what the card shows, storing it if the user had not chosen yet.
     func collapseClipStyleCard() {
-        if project.clipStyle == nil, let style = cardClipStyle { commitClipStyle(style, name: "Choose clip style", collapse: true) }
+        if capabilities.edit, project.clipStyle == nil {
+            if let kit = defaultStyleKit {
+                do {
+                    replace(try applyStyleKit(kit), name: "Choose clip style")
+                } catch { clipStyleState.kitNotice = error.localizedDescription; return }
+            } else if let style = cardClipStyle {
+                commitClipStyle(style, name: "Choose clip style", collapse: true)
+            }
+        }
         clipStyleState.reopened = false
     }
 
@@ -110,6 +150,14 @@ extension EditorModel {
             value["captionPicks"] = nil
             app.set("clipStyle.default", .object(value))
         }
+        do {
+            let library = try app.openStyleKitLibrary()
+            if library.defaultID == StyleKit.migrationID, var kit = try library.kit(id: StyleKit.migrationID), kit.clipStyle != style.settingsDefault {
+                kit.clipStyle = style.settingsDefault
+                _ = try library.update(kit)
+                app.styleKitRevision += 1
+            }
+        } catch { clipStyleState.kitNotice = error.localizedDescription }
         if collapse { clipStyleState.reopened = false }
     }
 

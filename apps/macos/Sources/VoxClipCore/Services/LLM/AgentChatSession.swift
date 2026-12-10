@@ -147,8 +147,8 @@ import Foundation
         if active { queue.append(request); return }
         if case .approvalRequired = status { queue.append(request); return }
         if case .question = status {
-            if request.skill == nil, suspended != nil { await resume(with: request); return }
-            if request.skill != nil {
+            if request.skill == nil, request.styleKit == nil, suspended != nil { await resume(with: request); return }
+            if request.skill != nil || request.styleKit != nil {
                 if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
                     last.state = .stopped
                     do { try save(last) }
@@ -416,7 +416,7 @@ import Foundation
         guard !stopping else { throw LLMError.cancelled }
         var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
             instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aimContext(run), steering: run.steering,
-                                                   reviewLevel: reviewLevel, claude: mode == .claude),
+                                                   reviewLevel: reviewLevel, claude: mode == .claude, projectKit: project.styleKit),
             schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
             timeout: .seconds(120), tag: "agent-chat-session-v1")
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
@@ -605,8 +605,10 @@ import Foundation
     public var reviewLevel: AgentReviewLevel = .balanced
 
     private func makeRequest(_ run: Run) async -> LLMRequest {
+        var message = run.turn.request
+        if message.styleKit == nil { message.styleKit = project.styleKit }
         let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
-                                             message: run.turn.request, aim: aimContext(run), results: run.results,
+                                             message: message, aim: aimContext(run), results: run.results,
                                              steering: run.steering, feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude)
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),

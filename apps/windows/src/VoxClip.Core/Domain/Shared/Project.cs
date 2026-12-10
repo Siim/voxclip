@@ -56,6 +56,9 @@ public sealed record Project(string Format, int SchemaVersion, string Id, DateTi
     /// <summary>How clips should be made (design §6.6); absent until the user chooses on the clip style card.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ClipStyle? ClipStyle { get; init; }
+    /// <summary>The saved revision of the style kit applied to this project.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StyleKit? StyleKit { get; init; }
     /// <summary>Unknown reverse-DNS fork entries preserved unchanged; editing §10.7.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, JsonElement>? Extensions { get; init; }

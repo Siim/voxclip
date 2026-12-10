@@ -115,6 +115,106 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void MalformedKitImportExplainsTheFieldInline()
+    {
+        var replay = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures/agent-chat/replays/style-kit-request.json")))!;
+        var scenario = replay["importErrorReplay"]!;
+        var kit = replay["request"]!["styleKit"]!;
+        kit["clipStyle"]!["maxLengthSec"] = scenario["maxLengthSec"]!.DeepClone();
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(directory.FullName, "test.voxclipkit");
+            File.WriteAllText(file, kit.ToJsonString());
+            var library = new StyleKitLibrary(directory.FullName);
+            var error = Assert.Throws<VoxClipException>(() => library.ImportFile(file, TestContext.Current.CancellationToken));
+            Assert.Equal(scenario["expected"]!.GetValue<string>(), StyleKitSettingsModel.ImportErrorMessage(error));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void SettingsDescribeSavedEffects()
+    {
+        var kit = new StyleKit("weekend", "Weekend", 1, new ClipStyle("auto", "auto", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()),
+            EffectTemplates: new Dictionary<string, JsonElement>
+            {
+                ["overlay-text"] = JsonSerializer.SerializeToElement(new { text = "Copper lantern", position = "bottom", animation = "fade" }),
+                ["look"] = JsonSerializer.SerializeToElement(new { look = "softSkin", amount = 65 })
+            });
+        Assert.Equal(new[] { ("Look", "Look: softSkin · Amount: 65%"), ("Overlay text", "Copper lantern · Position: bottom · Animation: fade") },
+            StyleKitSettingsModel.SavedEffects(kit));
+    }
+
+    [Fact]
+    public void StaleStyleKitSaveReloadsAndKeepsTheTypedName()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            var loaded = new StyleKit("weekend", "Weekend", 1, new ClipStyle("auto", "auto", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            library.Save(loaded);
+            var latest = library.Update(loaded with { MusicTaste = "Soft bells" });
+            var result = StyleKitSettingsModel.Save(library, loaded, "  Evening  ", "");
+            Assert.Equal(latest.Version, result.Kit.Version);
+            Assert.Equal("  Evening  ", result.Name);
+            Assert.Equal("This kit changed elsewhere. Reloaded it.", result.Notice);
+            var saved = StyleKitSettingsModel.Save(library, result.Kit, result.Name, result.Kit.MusicTaste!);
+            Assert.Equal("Evening", saved.Kit.Name);
+            Assert.Equal("Soft bells", saved.Kit.MusicTaste);
+            Assert.Equal(latest.Version + 1, saved.Kit.Version);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public void StyleKitMentionSelectsAndSendsTheSavedVersion()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false) { OpenStyleKits = () => library };
+            var original = library.Kit(StyleKit.MigrationId)!;
+            library.Import((original with { Id = "weekend", Name = "Weekend" }).Data());
+            chat.Draft = "Edit @";
+            var kits = chat.StyleKitMatches("");
+            Assert.Equal(2, kits.Count);
+            var spoken = new List<string>();
+            chat.Announced += (_, message) => spoken.Add(message.Text);
+            chat.MoveStyleKitHighlight(1);
+            Assert.Equal(kits[1].Id, chat.HighlightedStyleKit?.Id);
+            Assert.Equal($"Weekend, Not current, {kits[1].Summary()}", Assert.Single(spoken));
+            chat.MoveStyleKitHighlight(-1);
+            Assert.Equal(kits[0].Id, chat.HighlightedStyleKit?.Id);
+            Assert.Equal($"{kits[0].Name}, Current kit, {kits[0].Summary()}", chat.StyleKitAccessibilityName(kits[0]));
+            Assert.Equal(chat.StyleKitAccessibilityName(kits[0]), spoken.Last());
+            spoken.Clear();
+            chat.Draft = "Edit @Week";
+            Assert.Equal(kits[1].Id, chat.HighlightedStyleKit?.Id);
+            Assert.Equal(chat.StyleKitAccessibilityName(kits[1]), Assert.Single(spoken));
+            chat.Draft = "Edit @Weeke";
+            Assert.Single(spoken);
+            var kit = chat.HighlightedStyleKit!;
+            chat.PickStyleKit(kit);
+            Assert.Equal("Edit ", chat.Draft);
+            Assert.Equal(kits[1].Id, chat.ChosenStyleKit?.Id);
+            var request = Assert.IsType<AgentRequest>(chat.TakeDraft());
+            Assert.Equal("Edit", request.Text);
+            Assert.Equal(kit.Version, request.StyleKit?.Version);
+            Assert.Null(chat.ChosenStyleKit);
+            chat.Draft = "Edit @";
+            Assert.True(chat.DismissMentions());
+            Assert.Null(chat.MentionQuery);
+            Assert.Equal("Edit @", chat.Draft);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void SlashDraftSendsUnchangedAfterDismissingSkillPicker()
     {
         var (editor, _) = AskClaudeAppTests.Open();
@@ -1843,6 +1943,62 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void InvalidDefaultStyleKitShowsReadErrorOnTheCard()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var file = Path.Combine(directory, "kits", $"{StyleKit.MigrationId}.json");
+            var invalid = JsonNode.Parse(File.ReadAllText(file))!;
+            invalid["clipStyle"]!["maxLengthSec"] = 4;
+            File.WriteAllText(file, invalid.ToJsonString());
+            var state = editor.ReadStyleKitsForCard(() => library);
+            Assert.Null(state.Default);
+            Assert.Null(state.Latest);
+            Assert.Equal("Couldn't read the style kit: clipStyle.maxLengthSec.", state.Error);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public async Task SavingEffectRefreshesAppliedKitImmediately()
+    {
+        var source = Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI");
+        Assert.Contains("StyleKitSettingsModel.Delete(library, current.Id)", File.ReadAllText(Path.Combine(source, "SettingsWindow.StyleKits.cs")));
+        var chatView = File.ReadAllText(Path.Combine(source, "Controls/AgentChatView.xaml.cs"));
+        Assert.Contains("StyleKitSettingsModel.KitDeleted += RefreshSaveReason", chatView);
+        Assert.Contains("StyleKitSettingsModel.KitDeleted -= RefreshSaveReason", chatView);
+        var (editor, chat) = await OpenEffectChatAsync([EffectProposal("motionTitle", "text", "Copper lantern")]);
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var snapshot = Assert.IsType<StyleKit>(library.Kit(StyleKit.MigrationId));
+            var project = editor.Project with { StyleKit = snapshot };
+            StyleKit? update = null;
+            var saving = new AgentChatViewModel(() => project, (_, _) => false)
+            {
+                OpenStyleKits = () => library,
+                StyleKitSaved = () =>
+                {
+                    var stored = library.Kit(snapshot.Id);
+                    update = stored?.IsNewerThan(snapshot) == true ? stored : null;
+                }
+            };
+            Assert.False(library.Kit(snapshot.Id)!.IsNewerThan(snapshot));
+            var overlay = Assert.Single(Assert.Single(chat.Turns).EffectCards);
+            Assert.Equal("Saved to My style", saving.SaveToStyleKit(overlay));
+            Assert.Equal(snapshot.Version + 1, update?.Version);
+            Assert.Equal(snapshot.Version, project.StyleKit?.Version);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public async Task EffectCardsFollowScriptedTimelineProposals()
     {
         var (editor, chat) = await OpenEffectChatAsync([
@@ -1853,6 +2009,37 @@ public sealed class AgentChatTests
         Assert.Equal(["Overlay text", "Zoom"], cards.Select(card => card.Title).Order());
         Assert.All(cards, card => { Assert.Equal(AgentEffectCardState.Preview, card.State); Assert.True(card.Start < card.End); });
         Assert.Equal("Copper lantern", cards.Single(card => card.Title == "Overlay text").Effect?.Text);
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var projectBeforeSaving = editor.Project;
+            var saving = new AgentChatViewModel(() => editor.Project, (_, _) => false) { OpenStyleKits = () => library };
+            Assert.Equal("Saved to My style", saving.SaveToStyleKit(cards.Single(card => card.Title == "Overlay text")));
+            var saved = Assert.IsType<StyleKit>(library.Kit(StyleKit.MigrationId));
+            Assert.Equal(2, saved.Version);
+            Assert.Contains(saved.EffectTemplates!.Values, part => part.GetProperty("text").GetString() == "Copper lantern");
+            Assert.Same(projectBeforeSaving, editor.Project);
+            var secondary = saved with { Id = "evening" };
+            library.Save(secondary);
+            var useKit = new AgentChatViewModel(() => editor.Project with { StyleKit = secondary }, (_, _) => false) { OpenStyleKits = () => library };
+            var overlay = cards.Single(card => card.Title == "Overlay text");
+            Assert.Null(useKit.StyleKitSaveReason(overlay));
+            string? observedReason = null;
+            void ObserveDeletion(string id)
+            {
+                if (id == secondary.Id) observedReason = useKit.StyleKitSaveReason(overlay);
+            }
+            StyleKitSettingsModel.KitDeleted += ObserveDeletion;
+            try { StyleKitSettingsModel.Delete(library, secondary.Id); }
+            finally { StyleKitSettingsModel.KitDeleted -= ObserveDeletion; }
+            Assert.Equal("Your style kit was deleted. Pick a kit to save to.", observedReason);
+            Assert.NotNull(StyleKit.EffectPart(overlay));
+            Assert.Equal("Your style kit was deleted. Pick a kit to save to.", useKit.StyleKitSaveReason(overlay));
+            Assert.Equal(useKit.StyleKitSaveReason(overlay), useKit.SaveToStyleKit(overlay));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
     [Fact]

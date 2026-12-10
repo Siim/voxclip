@@ -197,7 +197,7 @@ public struct ClipStyle: Codable, Sendable, Hashable {
         return next
     }
 
-    private enum CodingKeys: String, CodingKey { case preset, captions, music, maxLengthSec, shapes, rewording, captionPicks, tone }
+    enum CodingKeys: String, CodingKey, CaseIterable { case preset, captions, music, maxLengthSec, shapes, rewording, captionPicks, tone }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)

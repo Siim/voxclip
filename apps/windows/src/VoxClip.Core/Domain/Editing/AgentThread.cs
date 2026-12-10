@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using VoxClip.Core.Domain.Clips;
 
 namespace VoxClip.Core.Domain.Editing;
 
@@ -51,14 +52,16 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
         ? AgentReviewState.Undone : State == AgentTurnState.Kept || WasKept == true || IsIndividuallyKept(change)
             ? AgentReviewState.Kept : change.Review ?? AgentReviewState.Applied;
 
-    internal bool IsIndividuallyKept(AgentPatch patch) => patch.BeforeMissing == true &&
-        (ProposedClips?.Any(clip => clip.WasKept && patch.Path == $"/edits/clips[id={AgentPatchPath.Escape(clip.Id)}]") == true ||
-         Events.Any(item => item.Kind == AgentEventKind.Keep && item.UndoName == AgentTurns.EffectKeepName(patch.Path)));
+    internal bool IsIndividuallyKept(AgentPatch patch) =>
+        patch.BeforeMissing == true && ProposedClips?.Any(clip => clip.WasKept && patch.Path == $"/edits/clips[id={AgentPatchPath.Escape(clip.Id)}]") == true ||
+        (patch.BeforeMissing == true || AgentEffectCard.CatalogueLookClip(patch) is not null) &&
+        Events.Any(item => item.Kind == AgentEventKind.Keep && item.UndoName == AgentTurns.EffectKeepName(patch.Path));
 }
 
 public sealed record AgentRequest(string Text, IReadOnlyList<AgentContext> Context,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentAim? Aim = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ResolvedSkill? Skill = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ResolvedSkill? Skill = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StyleKit? StyleKit = null);
 public sealed record AgentContext(AgentContextKind Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ClipId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Part = null,

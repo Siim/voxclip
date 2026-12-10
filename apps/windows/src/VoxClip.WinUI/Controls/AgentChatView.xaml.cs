@@ -441,6 +441,31 @@ public sealed partial class AgentChatView : UserControl
         panel.Children.Add(Line($"{card.Title} · {card.State}", strong: true));
         panel.Children.Add(Line(range, small: true));
         panel.Children.Add(Line(EffectDetail(card, range), small: true));
+        if (StyleKit.EffectPart(card) is not null)
+        {
+            var saveReason = model.StyleKitSaveReason(card);
+            var feedback = Line(saveReason ?? "", small: true);
+            var saveButton = ActionButton("Save this to my style", saveReason,
+                () => feedback.Text = model.SaveToStyleKit(card), "Save this to my style");
+            void RefreshSaveReason(string? kitId)
+            {
+                if (kitId is not null && kitId != model.CurrentStyleKitId) return;
+                var reason = model.StyleKitSaveReason(card);
+                if (reason == saveReason) return;
+                saveReason = reason;
+                saveButton.IsEnabled = reason is null;
+                AutomationProperties.SetHelpText(saveButton, reason ?? "");
+                feedback.Text = reason ?? "";
+            }
+            saveButton.Loaded += (_, _) =>
+            {
+                StyleKitSettingsModel.KitDeleted += RefreshSaveReason;
+                RefreshSaveReason(null);
+            };
+            saveButton.Unloaded += (_, _) => StyleKitSettingsModel.KitDeleted -= RefreshSaveReason;
+            panel.Children.Add(saveButton);
+            panel.Children.Add(feedback);
+        }
         var retargeted = row.RetargetedEffectPaths.Contains(card.Path);
         if (card.Effect is { Kind: "blur" or "pixelate" } tracked)
         {
@@ -654,6 +679,7 @@ public sealed partial class AgentChatView : UserControl
     private static string EffectDetail(AgentEffectCard card, string range)
     {
         if (card.State == AgentEffectCardState.Undone) return "Removed from this turn. Use Edit › Redo to bring it back.";
+        if (card.ActionReason is null && card.CatalogueLook is { } look) return $"{look.Id} · {look.Amount}%";
         if (card.ActionReason is { } reason) return reason;
         if (card.Effect is { } effect)
         {

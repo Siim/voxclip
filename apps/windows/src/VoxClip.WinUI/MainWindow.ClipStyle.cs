@@ -4,6 +4,7 @@ using VoxClip.App.Controls;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Services.Settings;
+using VoxClip.Core.Services.Project;
 
 namespace VoxClip.App;
 
@@ -13,6 +14,7 @@ public sealed partial class MainWindow
     private ClipStyleCatalog? clipStyles;
     private IReadOnlyList<CaptionStyle> clipStyleLibrary = [];
     private ClipStyleCardPanel? clipStyleCard;
+    private StyleKit? clipStyleCardDefaultKit;
     private ClaudeModeCard? claudeModeCard;
     private RewriteToneCatalog? rewriteTones;
 
@@ -40,9 +42,16 @@ public sealed partial class MainWindow
         catch (Exception) { return null; }
     }
 
+    internal static StyleKitLibrary OpenStyleKitLibrary()
+    {
+        var library = new StyleKitLibrary(DataLocations.Resolve().Root);
+        if (library.DefaultId is null) library.Migrate(ClipStyleCatalog.Load(SharedResources.ResolveRoot()).Initial(SavedClipStyle()));
+        return library;
+    }
+
     /// <summary>Called with every shell update: shows or folds the card and the status item. Each clip's caption pick applies
     /// where it renders (ClipCaptionStyles), never by rewriting the project's style.</summary>
-    private void RefreshClipStyle()
+    internal void RefreshClipStyle()
     {
         var model = !ShowingHome ? editor?.ViewModel : null;
         if (model is null || !LoadClipStyles())
@@ -67,18 +76,27 @@ public sealed partial class MainWindow
             clipStyleCard.CapChosen += cap => _ = ClaudeModeChangedAsync(model => model.SetClaudeSpendCapAsync(cap));
             ClipStyleHost.Content = clipStyleCard;
         }
-        clipStyleCard.Show(ClipStyleCard.Showing(model.Project, clipStyles!, SavedClipStyle()), clipStyles!, clipStyleLibrary, SavedClipStyle(),
+        var (defaultKit, latest, kitError) = model.ReadStyleKitsForCard(OpenStyleKitLibrary);
+        clipStyleCardDefaultKit = defaultKit;
+        var saved = defaultKit?.ClipStyle ?? SavedClipStyle();
+        var updateBlock = model.StyleKitUpdateBlockReason(latest);
+        clipStyleCard.Show(ClipStyleCard.Showing(model.Project, clipStyles!, saved), clipStyles!, clipStyleLibrary, saved,
             App.Services.Settings.GetClipsAutopilot(), rewriteTones is null ? null : rewriteTones.Tones.Concat(SavedRewriteTones()).ToArray(),
-            ClaudeTranscriptionChoice.ForWindows(App.Services.Get("transcription.engineMode", "local")).Label);
+            ClaudeTranscriptionChoice.ForWindows(App.Services.Get("transcription.engineMode", "local")).Label, model.Project.StyleKit,
+            latest is { } update && !model.Busy && updateBlock is null
+                ? () => model.UpdateToLatestStyleKit(update, clipStyleLibrary.Select(item => item.Id).ToHashSet(), App.Services.Looks) : null,
+            kitError ?? model.StyleKitNotice, updateBlock);
         ClipStyleHost.Visibility = Visibility.Visible;
     }
 
     private async void ClipStyleChosen(ClipStyle style, bool collapse)
     {
         if (editor?.ViewModel is not { } model) return;
-        model.ChooseClipStyle(style, clipStyleLibrary.Select(caption => caption.Id).ToHashSet(StringComparer.Ordinal), collapse);
+        var defaultKit = clipStyleCardDefaultKit;
+        model.ChooseClipStyle(style, clipStyleLibrary.Select(caption => caption.Id).ToHashSet(StringComparer.Ordinal), collapse, defaultKit, App.Services.Looks);
         // Settings keeps the style without its picks (settings schema clipStyle.default).
         var saved = style.SettingsDefault;
+        model.SaveMigratedStyleKitForCard(defaultKit, saved, OpenStyleKitLibrary);
         var buffer = new System.Buffers.ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {

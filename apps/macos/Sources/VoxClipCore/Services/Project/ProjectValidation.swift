@@ -38,7 +38,8 @@ enum ProjectValidation {
         let isV6 = isV8 || hasSpokenSources || wireVersion == .number(6)
         let isV5 = isV6 || wireVersion == .number(5)
         let isV4 = isV5 || wireVersion == .number(4)
-        let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : ""), at: "/")
+        let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle styleKit" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : ""), at: "/")
+        if let kit = root["styleKit"] { _ = try StyleKit.read(JSONEncoder().encode(kit)) }
         if let thread = root["agentThread"] { try AgentThreadWire.validate(thread) }
         if let clipStyle = root["clipStyle"] {
             let style = try object(clipStyle, required: "preset captions music maxLengthSec shapes rewording captionPicks", optional: "tone", at: "clipStyle")
@@ -476,6 +477,7 @@ enum ProjectValidation {
             }
         }
         try text(project.captions.styleId, pattern: slugPattern, at: "captions/styleId")
+        try project.styleKit?.validate()
         if let clipStyle = project.clipStyle {
             try clipStyle.validate()
             for id in clipStyle.captionPicks.keys { try text(id, pattern: idPattern, at: "clipStyle/captionPicks") }

@@ -4,6 +4,9 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
+- A style kit's caption choice affects only the clip you apply it to.
+- Name a clip style, pick it with `@` in chat, and save effects you like back to the kit.
 - Codex keeps one session open per chat request, with live steps and thoughts as it works on the open project.
 - On Windows, Stop no longer waits for an unrelated process to close a Codex session’s output pipes.
 - Keep Codex's live project connection working even when a personal Codex environment file defines an older connection variable.
