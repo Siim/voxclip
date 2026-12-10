@@ -200,7 +200,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         #expect(chat.turns.isEmpty)
         #expect(chat.chips.filter { !$0.prompt.isEmpty && !$0.id.hasPrefix("shape-") }.count == 4)
-        #expect(chat.chips.filter { $0.id.hasPrefix("shape-") }.count == 4)
+        #expect(chat.chips.filter { $0.id.hasPrefix("shape-") }.count == 5)
         #expect(chat.disabledReason == "Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one.")
         #expect(editor.project == before)
         #expect(!editor.document.isDocumentEdited)
@@ -513,7 +513,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         let ideas = catalog[ai: "ideas"].aiArray
         let chips = chat.chips.filter { $0.id.hasPrefix("shape-") }
         #expect(chips.map(\.id) == ideas.compactMap { $0[ai: "id"].aiString })
-        #expect(chips.map(\.label) == ideas.compactMap { $0[ai: "label"].aiString })
+        #expect(chips.first { $0.id == "shape-story" }?.label == "Story · story-clip")
+        #expect(chips.first { $0.id == "shape-showreel" }?.label == "Showreel · showreel")
+        #expect(chips.first { $0.id == "shape-single" }?.label == "Single stretch · single-stretch")
         #expect(chips.allSatisfy { !$0.enabled && $0.reason?.hasPrefix("Choose an AI") == true })
 
         editor.app.connectorOverride = { _ in connector }
@@ -521,7 +523,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         let story = try #require(chat.chips.first { $0.id == "shape-story" })
         #expect(story.enabled)
         await chat.useChip(story)
-        #expect(chat.turns.last?.request.text == story.label)
+        #expect(chat.turns.last?.request.text == "Make a story from the whole take")
+        #expect(chat.turns.last?.request.skill?.name == "story-clip")
+        #expect(chat.turns.last?.request.skill?.text.contains("Use a transition only where time or place changes between parts.") == true)
 
         var empty = editor.project
         empty.transcript?.words = []

@@ -28,6 +28,11 @@ import VoxClipCore
                 Picker("Spend per video", selection: Binding(get: { settings.capUSD }, set: { app.set(ClipsMode.capKey, .number(Double($0))) })) {
                     ForEach(ClipsMode.capsUSD, id: \.self) { Text(ClipStyleCard.spendLabel($0)).tag($0) }
                 }
+                if let shared = app.shared {
+                    let library = SkillLibrary.load(shared: shared.root, data: app.locations.root)
+                    skillChoices("Claude mode skill", key: ClipsMode.claudeSkillKey, run: .claudeMode, library: library)
+                    skillChoices("Make it postable skill", key: ClipsMode.postSkillKey, run: .makeItPostable, library: library)
+                }
             } header: { Text("Who makes the clips") } footer: {
                 Text("✦ Claude does it all: after a new video is transcribed and its clips found, Claude (Opus, extra high) makes the top clips postable by itself: cuts, rewording in your voice, captions, music and shape. The spend cap is your approval for ElevenLabs voice and generated music; Claude never spends past it and asks inline for more. I'll pick: Claude suggests clips and you press ✦ Make it postable on the ones you want.")
             }
@@ -46,6 +51,21 @@ import VoxClipCore
         }
         .formStyle(.grouped)
         .accessibilityIdentifier("voxclip.settings.clips")
+    }
+
+    @ViewBuilder private func skillChoices(_ label: String, key: String, run: SkillLibrary.Run, library: SkillLibrary) -> some View {
+        let choices = library.choices(for: run)
+        let stored = app.string(key)
+        let selected = choices.contains { $0.name == stored } ? stored : ""
+        Picker(label, selection: Binding(get: { selected }, set: { app.set(key, .string($0)) })) {
+            Text("Default").tag("")
+            ForEach(choices, id: \.name) { Text($0.name).tag($0.name) }
+        }
+        .pickerStyle(.radioGroup)
+        .disabled(choices.isEmpty)
+        if let notice = library.binding(for: run, preferred: stored.isEmpty ? nil : stored)?.notice {
+            Text(notice).font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     private func row(_ tone: RewriteTone) -> some View {

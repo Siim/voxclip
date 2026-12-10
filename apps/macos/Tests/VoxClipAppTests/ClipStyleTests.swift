@@ -46,6 +46,20 @@ private actor PickFixtureConnector: LLMConnector {
         return (shell, editor)
     }
 
+    @Test func savedClipSkillsReachTheirActionsWithoutAnotherQuestion() async throws {
+        let (shell, editor) = try await open()
+        defer { editor.close(); _ = shell }
+        #expect(editor.app.set(ClipsMode.claudeSkillKey, .string("my-discovery")))
+        #expect(editor.app.set(ClipsMode.postSkillKey, .string("my-post")))
+        let transcript = try #require(editor.project.transcript)
+        let claude = editor.makeStoryRequest(transcript, claudeRun: true)
+        #expect(claude.discoveryRun == .claudeMode)
+        #expect(claude.discoverySkill == "my-discovery")
+        #expect(editor.makeStoryRequest(transcript).discoverySkill == nil)
+        let clip = try #require(editor.project.edits.clips.first)
+        #expect(editor.makeItRequest(clip.id)?.postSkill == "my-post")
+    }
+
     @Test func theCardShowsOnceCollapsesToTheStatusBarAndReopensInline() async throws {
         let (shell, editor) = try await open()
         defer { editor.close() }

@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Choose the recipes Claude mode and Make it postable use in Settings › Clips; chat’s shape chips show which skill they run.
 - Transitions keep each recording's camera color instead of flashing flat Log footage.
 - A dissolve that falls back to a cut no longer shortens the next dissolve.
 - Stopping an agent turn during its final media check leaves it stopped and keeps any edits already made.

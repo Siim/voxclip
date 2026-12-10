@@ -2505,9 +2505,11 @@ extension EditorModel {
                     if !comparesRecordings {
                         do {
                             let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
-                            var input = makeStoryRequest(transcript, findNote: storyCount == nil ? instructions : nil)
+                            var input = makeStoryRequest(transcript, findNote: storyCount == nil ? instructions : nil,
+                                                         claudeRun: storyCount != nil && !postAfterFind)
                             input.edits = edits
                             input.edits.cutWordIds = requestCuts.sorted()
+                            let skillNotice = clipSkillNotice(input.discoveryRun, preferred: input.discoverySkill)
                             let selection = try await service.pickMoments(input, connector: connector, model: selectedModel)
                             var moments = selection.result.series.moments
                             var answeredModel = selection.result.model, usedFallback = selection.result.usedFallback
@@ -2540,6 +2542,7 @@ extension EditorModel {
                             let selectedMoments = storyCount.map { Array(moments.prefix($0)) } ?? moments
                             picked = installStoryMoments(selectedMoments, transcript: input.transcript, provider: provider,
                                                          model: answeredModel, selectedModel: selectedModel, digest: digest, usedFallback: usedFallback)
+                            if let skillNotice { fallbackNote = [fallbackNote, skillNotice].compactMap { $0 }.joined(separator: "\n") }
                             return
                         } catch ClipAutopilotRequestBuilder.StorySelectionError.transcriptTooLong {
                             fallbackClipIDs = []
@@ -2547,7 +2550,10 @@ extension EditorModel {
                             announce(findProgressLine)
                         }
                     }
-                    let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
+                    let inClaudeMode = storyCount != nil && !postAfterFind
+                    let discovery = inClaudeMode ? app.string(ClipsMode.claudeSkillKey) : ""
+                    let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared,
+                                            skillRun: inClaudeMode ? .claudeMode : .findClips, preferredSkill: discovery.isEmpty ? nil : discovery)
                     let presets = try await finder.presets()
                     guard let preset = presets.first(where: { $0.id == selectedPreset }) else { throw ClipFinderGateError.needInstructions(message: "Choose a clip preset.") }
                     let found = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison), connector: connector, model: selectedModel)
@@ -2618,6 +2624,9 @@ extension EditorModel {
                     focusedSuggestion = added.min { (index($0.startWordId) ?? .max) < (index($1.startWordId) ?? .max) }?.id
                     let codexFallback = provider.id == "codex" ? app.codexFallbackMessage(for: selectedModel) : nil
                     fallbackNote = usedFallback ? codexFallback ?? "Answered by \(result.model) because \(selectedModel) was busy." : nil
+                    if let notice = clipSkillNotice(inClaudeMode ? .claudeMode : .findClips, preferred: discovery.isEmpty ? nil : discovery) {
+                        fallbackNote = [fallbackNote, notice].compactMap { $0 }.joined(separator: "\n")
+                    }
                     announce([added.count == 1 ? "Found 1 clip." : "Found \(added.count) clips.", fallbackNote].compactMap { $0 }.joined(separator: " "))
                 } catch is CancellationError {} catch LLMError.cancelled {} catch VoxClipError.cancelled {} catch {
                     if let draft {

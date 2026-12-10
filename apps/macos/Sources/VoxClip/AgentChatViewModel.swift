@@ -253,7 +253,7 @@ import VoxClipMedia
     }
 
     private struct ShapeIdeas: Decodable {
-        struct Idea: Decodable { let id: String; let label: String }
+        struct Idea: Decodable { let id: String; let label: String; let prompt: String?; let runs: SkillLibrary.Run? }
         let noWordsReason: String
         let ideas: [Idea]
     }
@@ -277,7 +277,12 @@ import VoxClipMedia
                                                        transcribing: transcription, next: next), skillBindings: skillBindings)
         if let shapeIdeas {
             let reason = shapeReason(shapeIdeas)
-            chips += shapeIdeas.ideas.map { AgentSuggestions.chip($0.id, $0.label, reason: reason) }
+            let library = loadSkills()
+            chips += shapeIdeas.ideas.map { idea in
+                let skill = idea.runs.flatMap { library.binding(for: $0)?.skill }
+                let label = skill.map { "\(idea.label) · \($0.name)" } ?? idea.label
+                return AgentSuggestions.chip(idea.id, label, prompt: idea.prompt ?? idea.label, reason: reason, skill: skill?.name)
+            }
         }
         for action in AgentSuggestions.WorkspaceAction.allCases {
             let chip = action.chip(reason: workspaceActionReason(action))
@@ -302,6 +307,12 @@ import VoxClipMedia
     func useChip(_ chip: AgentSuggestions.Chip) async {
         guard !closed, chipReason(chip) == nil else { return }
         guard let action = AgentSuggestions.WorkspaceAction(rawValue: chip.id) else {
+            if let run = shapeIdeas?.ideas.first(where: { $0.id == chip.id })?.runs {
+                let binding = loadSkills().binding(for: run)
+                await send(chip.prompt, skill: binding?.skill)
+                notice = binding?.notice
+                return
+            }
             let request = chip.request(using: loadSkills())
             await send(request.text, skill: request.skill)
             return

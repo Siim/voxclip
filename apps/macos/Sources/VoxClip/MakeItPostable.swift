@@ -583,10 +583,24 @@ extension EditorModel {
         launchPostableSeries(ranked, budget: budget, clock: clock, storyFirst: false)
     }
 
-    func makeStoryRequest(_ transcript: Transcript, findNote: String? = nil) -> ClipAutopilotRequest {
-        ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
+    func makeStoryRequest(_ transcript: Transcript, findNote: String? = nil, claudeRun: Bool = false) -> ClipAutopilotRequest {
+        var request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
                              captionPreference: makeItStyle.captionPreference, note: findNote ?? makeItNoteText(), tone: makeItPlannerTone(),
                              footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
+        request.discoveryRun = claudeRun ? .claudeMode : .findClips
+        request.discoverySkill = claudeRun ? clipSkillChoice(ClipsMode.claudeSkillKey) : nil
+        request.postSkill = clipSkillChoice(ClipsMode.postSkillKey)
+        return request
+    }
+
+    private func clipSkillChoice(_ key: String) -> String? {
+        let name = app.string(key)
+        return name.isEmpty ? nil : name
+    }
+
+    func clipSkillNotice(_ run: SkillLibrary.Run, preferred: String? = nil) -> String? {
+        guard let shared = app.shared else { return nil }
+        return SkillLibrary.load(shared: shared.root, data: app.locations.root).binding(for: run, preferred: preferred)?.notice
     }
 
     func makeStoryPostable(_ story: [MakeItSeriesMoment], budget: MakeItBudget? = nil, clock: ClaudeModeClock? = nil) {
@@ -613,7 +627,8 @@ extension EditorModel {
                                          videoBudget: budget == nil ? videoSpendBudget : nil) }
         for run in runs.reversed() { makeIt.insert(run); run.line("Waiting for Claude…") }
         onShowMakeIt?()
-        var request = makeStoryRequest(transcript)
+        var request = makeStoryRequest(transcript, claudeRun: clock != nil)
+        if let notice = clipSkillNotice(.makeItPostable, preferred: request.postSkill) { runs.first?.line(notice) }
         if !storyFirst { request.mode = .clips(ranked.map(\.span)) }
         request.moments = ranked.map(\.moment)
         request.creativeShapes = true
@@ -895,6 +910,7 @@ extension EditorModel {
         defer { endUndoGroup(); if run.running { run.phase = .stopped } }
         run.line("Reading the clip…")
         guard let request = makeItRequest(run.clipID) else { run.phase = .failed("This clip has no words to plan."); return }
+        if let notice = clipSkillNotice(.makeItPostable, preferred: request.postSkill) { run.line(notice) }
         run.proposalInput = request
         let series: ClipAutopilotSeries
         do { series = try await services.plan(request, self, makeItFrameSource([run.clipID]), progress([run])) }
@@ -951,6 +967,7 @@ extension EditorModel {
                                     tone: consumesNote ? makeItPlannerTone() : nil,
                                     footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
         request.creativeShapes = true
+        request.postSkill = clipSkillChoice(ClipsMode.postSkillKey)
         if clip.parts != nil {
             request.selectedParts = clip.playPartIndices(in: transcript.words)?.map { .init(startWord: $0.lowerBound, endWord: $0.upperBound) }
             request.selectedKind = clip.kind == .showreel ? .showreel : .story

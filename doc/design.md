@@ -2065,6 +2065,12 @@ The Director will run an AI session that proposes cuts, clips, rewrites and capt
 
 ### 6.6 Clip style ("How should clips be made?")
 
+Settings › Clips also shows **Claude mode skill** and **Make it postable skill**
+as inline choices. Default follows the shipped binding and its available
+override. If a preference can’t run, one inline line names the shipped recipe
+being used. Chat shape chips show the recipe alongside the shape, such as
+**Story · story-clip**; tapping one sends its recipe with the request.
+
 One small card decides how clips are made: who makes them (the mode), caption type, music, length, shapes and rewording. Claude fills in what is left on Auto. The choices are data in `shared/data/clip-styles.json`, a project stores them as `clipStyle` (project schema), and Settings keeps the last choice as `clipStyle.default`. Both Cores expose `ClipStyle` and `ClipStyleCatalog`, so the clip autopilot planner reads the same values the card writes.
 
 **Who makes the clips (the mode).** User, 2026-11-05: "it should always be clear / understandable to select if we want that opus does the full loop of clipping and rewriting since i don't wanna click the options all the time". One remembered choice, Settings `clips.mode`:
