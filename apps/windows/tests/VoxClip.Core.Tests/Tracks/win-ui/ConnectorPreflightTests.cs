@@ -178,8 +178,8 @@ public sealed class ConnectorPreflightTests
         Assert.Contains("var (firstUse, paid) = SendNeeds(chosen, connector);", find);
         var retry = find[find.IndexOf("internal Task RetryAsync()", StringComparison.Ordinal)..
             find.IndexOf("internal event EventHandler<Task>? Started", StringComparison.Ordinal)];
-        Assert.Contains(": Start();", retry);
-        Assert.Contains("var task = FindAsync();", find);
+        Assert.Contains(": Start(retrying: true);", retry);
+        Assert.Contains("var task = FindAsync(retrying: retrying);", find);
         Assert.Contains("ConnectorConsentAction.FindClips", find);
         // Find Clips replies name whole sentence lines (clip-finder prompt version 2), so the old "Snap clip edges to sentence boundaries"
         // setting changes nothing: Settings no longer shows it and Find Clips never reads it. The key stays readable in settings.json.
