@@ -66,6 +66,20 @@ import Testing
         #expect(pane.text.selectionBarVisible)
     }
 
+    /// Even a compact bar can be wider than a narrow Stage (hosted macOS 26 measures it over 343 pt at the 360 pt
+    /// Stage). The bar then folds Ask Claude and the selection edits into its menu instead of disappearing.
+    @Test func aRangeSelectionBarTooWideEvenWhenCompactFoldsIntoItsMenu() throws {
+        _ = NSApplication.shared
+        let model = try editor(); defer { model.close() }
+        model.select("w3")
+        model.select("w4", extend: true)
+        try #require(model.selectedIDs.count == 2)
+        let pane = try TranscriptPane(model: model, size: NSSize(width: 250, height: 360)); defer { pane.close() }
+        _ = pane.window.makeFirstResponder(pane.text)
+        pane.text.showSelectionBar(focus: true)
+        #expect(pane.text.selectionBarVisible)
+    }
+
     @Test func compactToolbarEditsInPlaceAndRangeOrUnfocusedKeysKeepTheirMeaning() throws {
         _ = NSApplication.shared
         let model = try editor(); defer { model.close() }
