@@ -400,7 +400,7 @@
           "help": {
             "args": ["--help"],
             "requiredFlags": ["--print", "--output-format", "--json-schema", "--tools", "--system-prompt", "--model", "--no-session-persistence", "--safe-mode"],
-            "optionalFlags": ["--strict-mcp-config", "--disable-slash-commands", "--effort", "--fallback-model", "--input-format", "--verbose"]
+            "optionalFlags": ["--strict-mcp-config", "--disable-slash-commands", "--effort", "--fallback-model", "--input-format", "--verbose", "--mcp-config", "--allowedTools", "--setting-sources", "--include-partial-messages"]
           },
           "auth": { "args": ["auth", "status", "--json"], "signedInField": "loggedIn", "authMethodField": "authMethod", "signedOutExitCode": 1 }
         },

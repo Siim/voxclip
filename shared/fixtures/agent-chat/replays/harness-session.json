@@ -1,0 +1,38 @@
+{
+  "message": "Make a cut from the opening and show where to adjust captions.",
+  "calls": [
+    {"tool": "read_clips", "args": {}, "ok": true},
+    {"tool": "read_clips", "args": {"project": "other"}, "ok": false},
+    {"tool": "propose_timeline", "args": {"newClip": {"kind": "stretch", "title": "Opening cut"}, "parts": [{"startWord": 14, "endWord": 15}], "reason": "Use the opening."}, "ok": true},
+    {"tool": "point_to", "args": {"panel": "captions"}, "ok": true}
+  ],
+  "result": {"say": "Here is the opening cut. Open Captions to adjust captions.", "done": true, "question": null, "next": ["Review captions"]},
+  "noConnection": {"message": "Skip the VoxClip tools.", "error": "Claude Code couldn't connect to VoxClip's tools. Try again."},
+  "partial": {
+    "message": "Show partial activity for the opening.",
+    "deltas": [
+      {"index": 0, "delta": {"type": "thinking_delta", "thinking": "Checking "}},
+      {"index": 0, "delta": {"type": "thinking_delta", "thinking": "the opening. sk-"}},
+      {"index": 0, "delta": {"type": "thinking_delta", "thinking": "fake"}},
+      {"index": 1, "delta": {"type": "text_delta", "text": "The opening is ready."}}
+    ],
+    "visible": ["Checking the opening. [REDACTED]", "The opening is ready."]
+  },
+  "staleRead": {
+    "message": "Retry after a live word edit.",
+    "cutWordIndex": 0,
+    "afterStep": 1,
+    "calls": [
+      {"tool": "read_transcript", "args": {}, "ok": true},
+      {"tool": "propose_timeline", "args": {"newClip": {"kind": "stretch", "title": "Opening cut"}, "parts": [{"startWord": 14, "endWord": 15}], "reason": "Use the opening."}, "ok": false},
+      {"tool": "read_transcript", "args": {}, "ok": true},
+      {"tool": "propose_timeline", "args": {"newClip": {"kind": "stretch", "title": "Opening cut"}, "parts": [{"startWord": 14, "endWord": 15}], "reason": "Use the opening."}, "ok": true}
+    ]
+  },
+  "usage": {"input_tokens": 240, "output_tokens": 38, "cache_read_input_tokens": 71, "cache_creation_input_tokens": 13},
+  "stepUsage": {"input_tokens": 300, "output_tokens": 20, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 10},
+  "toolNames": ["read_transcript", "read_clips", "read_takes", "read_decisions", "read_frames", "propose_timeline", "check", "find_music", "offer", "point_to"],
+  "requiredFlags": ["--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"],
+  "forbiddenFlags": ["--safe-mode"],
+  "disabledValueFlags": ["--tools", "--setting-sources"]
+}

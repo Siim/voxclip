@@ -37,7 +37,8 @@ public sealed partial class AgentChatSession
             JsonSerializer.SerializeToElement(snapshot, typeof(T), ProjectJsonContext.Default),
             JsonSerializer.SerializeToElement(current, typeof(T), ProjectJsonContext.Default));
 
-    private async Task<ClipProject?> PerformAsync(AgentChatReply.Call call, Run run, ClipProject expectedProposalInputs, CancellationToken ct)
+    private async Task<ClipProject?> PerformAsync(AgentChatReply.Call call, Run run, ClipProject expectedProposalInputs,
+        CancellationToken ct, bool advanceOnRead = false)
     {
         var stopwatch = Stopwatch.StartNew();
         var snapshot = Project;
@@ -135,9 +136,11 @@ public sealed partial class AgentChatSession
         var digest = string.Concat(AgentChatPrompt.Text(output).EnumerateRunes().Take(240).Select(rune => rune.ToString()));
         turn = turn with { Steps = [.. turn.Steps, new(call.Tool, ok, digest, (int)Math.Min(int.MaxValue, stopwatch.ElapsedMilliseconds))] };
         run.Results.Add((JsonNode)new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = ok });
-        var savedProposal = Save(turn, candidate, appliedProposal);
+        var saved = Save(turn, candidate, appliedProposal);
         run.Turn = turn;
-        return savedProposal;
+        if (advanceOnRead && ok && call.Tool.StartsWith("read_", StringComparison.Ordinal))
+            return ProposalInputsMatch(snapshot, candidate) ? saved : snapshot;
+        return appliedProposal ? saved : null;
     }
 
     private (ClipProject Project, AgentTurn Turn) Apply(HarnessProposal proposal, HarnessResult result, JsonObject fields, ClipProject basis,
