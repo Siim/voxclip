@@ -23,7 +23,7 @@ public sealed record AgentEffectCard(string TurnId, string ChangeId, string Path
     public string Title => Effect?.Kind switch
     {
         "blur" => "Blur", "pixelate" => "Pixelate", "title" or "lowerThird" => "Overlay text",
-        "sticker" => "Emoji", "sound" => "Sound effect", _ => "Zoom"
+        "sticker" => "Emoji", "sound" => "Sound effect", "colourLook" => "Look", "motionTemplate" => "Motion template", _ => "Zoom"
     };
 
     public static AgentEffectCard[] ForTurn(AgentTurn turn, Project project) => turn.Changes
@@ -54,7 +54,7 @@ public sealed record AgentEffectCard(string TurnId, string ChangeId, string Path
             if (root.Name == "motionCues") motion = state == AgentEffectCardState.Changed || motion is null ? patch.After.Deserialize(ProjectJsonContext.Default.MotionCue) : motion;
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException) { return null; }
-        if (motion is null && effect?.Kind is not ("blur" or "pixelate" or "title" or "lowerThird" or "sticker" or "sound")) return null;
+        if (motion is null && effect?.Kind is not ("blur" or "pixelate" or "title" or "lowerThird" or "sticker" or "sound" or "colourLook" or "motionTemplate")) return null;
         return new(turn.Id, change.Id, patch.Path, effect, motion, state);
     }
 }

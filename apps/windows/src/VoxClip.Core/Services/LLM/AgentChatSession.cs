@@ -119,12 +119,12 @@ public sealed partial class AgentChatSession
     {
         if (!active && Status is SessionStatus.Waiting)
         {
-            if (request.Skill is null && suspended is not null)
+            if (request.Skill is null && request.StyleKit is null && suspended is not null)
             {
                 await ResumeAsync(request, ct);
                 return;
             }
-            if (request.Skill is not null)
+            if (request.Skill is not null || request.StyleKit is not null)
             {
                 if (Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } last && last.Id == suspended?.Turn.Id)
                     Save(last with { State = AgentTurnState.Stopped });

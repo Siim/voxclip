@@ -2,7 +2,7 @@ import Foundation
 
 enum AgentPatchPath {
     enum Token: Equatable { case key(String), member(String) }
-    static let roots: Set<String> = ["edits", "captions", "clipStyle", "clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "voiceLab", "export"]
+    static let roots: Set<String> = ["edits", "captions", "clipStyle", "styleKit", "clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "voiceLab", "export"]
     static let optionalCollections: Set<String> = ["clipControls", "clipEffects", "music", "motionCues", "captionTranslations"]
     static let voiceUses: Set<String> = ["segments", "cleanAudio", "wholeClipRevoices"]
 

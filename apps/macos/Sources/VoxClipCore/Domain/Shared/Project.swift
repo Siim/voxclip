@@ -1008,6 +1008,7 @@ public struct Project: Codable, Sendable, Equatable {
     public var captions: CaptionSettings
     /// How clips should be made (design.md §6.6); nil until the user chooses on the clip style card.
     public var clipStyle: ClipStyle?
+    public var styleKit: StyleKit?
     /// export; doc/architecture.md §3; shared/schemas/project.schema.json
     public var export: ProjectExport
     /// Share-helper state; publishing §2.1 and project schema.
@@ -1086,6 +1087,7 @@ public struct Project: Codable, Sendable, Equatable {
         self.clipControls = clipControls
         self.captionTranslations = captionTranslations
         self.clipStyle = nil
+        self.styleKit = nil
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1101,6 +1103,7 @@ public struct Project: Codable, Sendable, Equatable {
         case edits
         case captions
         case clipStyle
+        case styleKit
         case export
         case share
         case ai
@@ -1129,6 +1132,7 @@ public struct Project: Codable, Sendable, Equatable {
         self.edits = try values.decode(ProjectEdits.self, forKey: .edits)
         self.captions = try values.decode(CaptionSettings.self, forKey: .captions)
         self.clipStyle = try values.decodeIfPresent(ClipStyle.self, forKey: .clipStyle)
+        self.styleKit = try values.decodeIfPresent(StyleKit.self, forKey: .styleKit)
         self.export = try values.decode(ProjectExport.self, forKey: .export)
         self.share = try values.decode(ProjectShare.self, forKey: .share)
         self.ai = try values.decode(ProjectAI.self, forKey: .ai)
@@ -1174,6 +1178,7 @@ public struct Project: Codable, Sendable, Equatable {
         try values.encode(self.edits, forKey: .edits)
         try values.encode(self.captions, forKey: .captions)
         try values.encodeIfPresent(self.clipStyle, forKey: .clipStyle)
+        try values.encodeIfPresent(self.styleKit, forKey: .styleKit)
         try values.encode(self.export, forKey: .export)
         try values.encode(self.share, forKey: .share)
         try values.encode(self.ai, forKey: .ai)

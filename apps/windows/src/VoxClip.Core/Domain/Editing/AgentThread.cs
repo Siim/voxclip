@@ -1,6 +1,7 @@
 #pragma warning disable CS1591
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using VoxClip.Core.Domain.Clips;
 
 namespace VoxClip.Core.Domain.Editing;
 
@@ -47,7 +48,8 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
 }
 
 public sealed record AgentRequest(string Text, IReadOnlyList<AgentContext> Context,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ResolvedSkill? Skill = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ResolvedSkill? Skill = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StyleKit? StyleKit = null);
 public sealed record AgentContext(AgentContextKind Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ClipId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Part = null,

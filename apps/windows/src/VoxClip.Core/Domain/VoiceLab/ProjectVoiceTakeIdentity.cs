@@ -62,6 +62,7 @@ public static class ProjectVoiceTakeIdentity
             ContextDemo = null,
             AgentThread = null,
             ClipStyle = null,
+            StyleKit = null,
             MotionCues = [],
             Music = [],
             ClipEffects = [],

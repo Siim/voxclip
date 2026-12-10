@@ -109,6 +109,55 @@ import VoxClipTestSupport
         return session
     }
 
+    @Test func carriesTheSelectedStyleKitInTheRequest() async throws {
+        struct Replay: Decodable {
+            let request: AgentTurn.Request
+            let tool: JSONValue
+            let expectedHeading: String
+            let expectedMusicTaste: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let connector = ScriptedConnector(replies: [reply("Here is the opening.", calls: [replay.tool])])
+        let session = try syntheticSession(connector)
+        await session.send(replay.request)
+        let request = try #require(await connector.requests.first)
+        #expect(request.instruction.contains(replay.expectedHeading))
+        #expect(request.instruction.contains(replay.expectedMusicTaste))
+        let saved = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(session.project))
+        #expect(saved[ai: "styleKit"][ai: "id"] == .string("weekly-tips"))
+        #expect(saved[ai: "clipStyle"][ai: "maxLengthSec"] == .number(30))
+    }
+
+    @Test func styleKitLibraryKeepsProjectSnapshotsStable() throws {
+        struct Replay: Decodable {
+            let request: AgentTurn.Request
+            let newName: String
+            let invalidIntro: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let kit = try #require(replay.request.styleKit)
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = StyleKitLibrary(data: directory)
+        try library.migrate(kit.clipStyle)
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        let initial = try #require(migrated)
+        #expect(library.defaultID == initial.id && initial.name == "My style" && initial.clipStyle == kit.clipStyle)
+        let imported = try library.importing(kit.data())
+        let project = try syntheticSession(ScriptedConnector(replies: [])).project
+        let applied = try imported.applying(to: project, captionStyles: [])
+        var renamed = imported
+        renamed.name = replay.newName
+        let latest = try library.update(renamed)
+        #expect(try library.kit(id: latest.id) == latest)
+        #expect(applied.styleKit?.name == imported.name && latest.isNewer(than: applied.styleKit))
+        let updated = try latest.applying(to: applied, captionStyles: [])
+        #expect(updated.styleKit == latest && updated.clipStyle == kit.clipStyle)
+        var bad = imported
+        bad.intro = replay.invalidIntro
+        #expect(throws: StyleKitError(field: "intro")) { try library.importing(JSONEncoder().encode(bad)) }
+    }
+
     /// The editor rebuilds cuts from sets, so a round trip can reorder them without changing what is cut.
     @Test func reorderedCutsDoNotMakeAProposalStale() async throws {
         let (entered, start) = AsyncStream<Void>.makeStream()

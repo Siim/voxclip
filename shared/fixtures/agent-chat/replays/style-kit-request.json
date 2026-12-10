@@ -1,0 +1,18 @@
+{
+  "request": {
+    "text": "Make the opening into a clip.",
+    "context": [],
+    "styleKit": {
+      "id": "weekly-tips",
+      "name": "Weekly tips",
+      "version": 2,
+      "clipStyle": {"preset":"mine","captions":"off","music":"auto","maxLengthSec":30,"shapes":["9:16"],"rewording":"off","captionPicks":{}},
+      "musicTaste": "Soft muted percussion"
+    }
+  },
+  "tool": {"tool":"propose_timeline","args":{"newClip":{"kind":"stretch","title":"A short tip"},"parts":[{"startWord":14,"endWord":15}],"reason":"Use the opening.","captionStyle":"off"}},
+  "expectedHeading": "The creator's style kit: Weekly tips",
+  "expectedMusicTaste": "Soft muted percussion",
+  "newName": "Short weekly tips",
+  "invalidIntro": "../take.mp4"
+}

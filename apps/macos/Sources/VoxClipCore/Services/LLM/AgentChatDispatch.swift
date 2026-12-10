@@ -9,7 +9,7 @@ extension AgentChatSession {
         snapshotEdits.cutPauseIds.sort(); currentEdits.cutPauseIds.sort()
         return snapshot.id == current.id && snapshot.transcript == current.transcript
             && snapshotEdits == currentEdits && snapshot.media == current.media
-            && snapshot.captions == current.captions && snapshot.clipStyle == current.clipStyle
+            && snapshot.captions == current.captions && snapshot.clipStyle == current.clipStyle && snapshot.styleKit == current.styleKit
             && snapshot.clipControls == current.clipControls && snapshot.motionCues == current.motionCues
             && snapshot.clipEffects == current.clipEffects && snapshot.music == current.music
             && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
@@ -119,10 +119,15 @@ extension AgentChatSession {
             let pinned = try proposal.pin(to: edited)
             let transcript = timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: DataLocations().cache) }
             let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript, preparedMusic: result.preparedMusic)
-            if revision == nil, let change = try AgentTurns.change(from: edited, to: review.project,
+            let target = try pinned.clipID(at: index)
+            let reviewed: Project
+            if let kit = turn.request.styleKit, review.project != edited {
+                let captionStyles = try CaptionStyleLibrary(shared: shared).styles
+                reviewed = try kit.applying(to: review.project, captionStyles: Set(captionStyles.map(\.id)), clipID: target)
+            } else { reviewed = review.project }
+            if revision == nil, let change = try AgentTurns.change(from: edited, to: reviewed,
                 id: "\(turn.id)-c\(turn.changes.count + 1)", label: labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason,
                 undoName: "Agent edit") { turn.changes.append(change) }
-            let target = try pinned.clipID(at: index)
             clipIDs.append(target)
             var rewrites = review.pending.filter { $0.decision == .rewrite }.makeIterator()
             for action in result.fields["pricedActions"]?.aiArray ?? [] where action[ai: "timelineIndex"].aiInt == index {
@@ -142,7 +147,7 @@ extension AgentChatSession {
                 }
                 turn.offers.append(try AgentOfferCatalog.make(id: "\(turn.id)-o\(turn.offers.count + 1)", fields: fields, project: review.project))
             }
-            edited = review.project
+            edited = reviewed
         }
         let existingClips = Set(live.edits.clips.map(\.id))
         turn.addClipReferences(clipIDs.filter { !existingClips.contains($0) }, in: edited)

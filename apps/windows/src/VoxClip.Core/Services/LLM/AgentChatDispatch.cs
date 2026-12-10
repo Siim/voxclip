@@ -7,6 +7,7 @@ using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
 
 namespace VoxClip.Core.Services.LLM;
@@ -20,7 +21,7 @@ public sealed partial class AgentChatSession
         snapshot.Id == current.Id && SameValue(snapshot.Transcript, current.Transcript) &&
         SameValue(Unordered(snapshot.Edits with { ActiveClipId = current.Edits.ActiveClipId }), Unordered(current.Edits)) &&
         SameValue(snapshot.Media, current.Media) && SameValue(snapshot.Captions, current.Captions) &&
-        SameValue(snapshot.ClipStyle, current.ClipStyle) && SameValue(snapshot.ClipControls, current.ClipControls) &&
+        SameValue(snapshot.ClipStyle, current.ClipStyle) && SameValue(snapshot.StyleKit, current.StyleKit) && SameValue(snapshot.ClipControls, current.ClipControls) &&
         SameValue(snapshot.MotionCues, current.MotionCues) && SameValue(snapshot.ClipEffects, current.ClipEffects) &&
         SameValue(snapshot.Music, current.Music) && SameValue(snapshot.Share.Captions, current.Share.Captions) &&
         SameValue(snapshot.VoiceLab, current.VoiceLab);
@@ -156,10 +157,13 @@ public sealed partial class AgentChatSession
             var single = proposal.PinTimeline(index, edited);
             var transcript = proposal.RecordingKeyAt(index) is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
             var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic);
-            var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
-            if (revision is null && AgentTurns.Change(edited, review.Project, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit") is { } change)
-                turn = turn with { Changes = [.. turn.Changes, change] };
             var target = proposal.ClipIdAt(index);
+            var reviewed = turn.Request.StyleKit is { } kit && review.Project != edited
+                ? kit.Applying(review.Project, CaptionStyleLibrary.Load(sharedRoot).Styles.Select(style => style.Id).ToHashSet(), target)
+                : review.Project;
+            var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
+            if (revision is null && AgentTurns.Change(edited, reviewed, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit") is { } change)
+                turn = turn with { Changes = [.. turn.Changes, change] };
             targets.Add(target);
             using var rewrites = review.Pending.Select(operation => operation.Action).OfType<ClipAutopilotAction.Rewrite>().GetEnumerator();
             foreach (var action in fields["pricedActions"] as JsonArray ?? [])
@@ -179,7 +183,7 @@ public sealed partial class AgentChatSession
                 try { turn = turn with { Offers = [.. turn.Offers, AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", offerFields, review.Project)] }; }
                 catch (HarnessException) when (kind != "rewrite") { }
             }
-            edited = review.Project;
+            edited = reviewed;
         }
         fields["clipIds"] = new JsonArray([.. targets.Select(target => JsonValue.Create(target))]);
         var existingClips = basis.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);

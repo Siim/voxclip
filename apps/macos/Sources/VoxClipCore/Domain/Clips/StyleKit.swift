@@ -1,0 +1,173 @@
+import Foundation
+
+public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
+    public static let migrationID = "my-style"
+    private static let maxBytes = 262_144
+    public var id: String
+    public var name: String
+    public var version: Int
+    public var clipStyle: ClipStyle
+    public var look: String?
+    public var titleTemplateId: String?
+    public var motionTemplateId: String?
+    public var musicTaste: String?
+    public var soundEffectIds: [String]?
+    public var intro: String?
+    public var outro: String?
+    public var effectTemplates: [String: JSONValue]?
+
+    public init(id: String, name: String, clipStyle: ClipStyle) {
+        self.id = id
+        self.name = name
+        self.version = 1
+        self.clipStyle = clipStyle
+        self.clipStyle.captionPicks = [:]
+    }
+
+    public var summary: String {
+        ([clipStyle.captions.raw, look, musicTaste].compactMap { $0 } + ["\(clipStyle.maxLengthSec) s"]).joined(separator: " · ")
+    }
+
+    public var mentionName: String {
+        let slug = name.lowercased().split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.joined(separator: "-")
+        return slug.isEmpty ? id : slug
+    }
+
+    public func validate() throws {
+        func check(_ condition: Bool, _ field: String) throws {
+            if !condition { throw StyleKitError(field: field) }
+        }
+        try check(Self.validID(id), "id")
+        try check(!name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.unicodeScalars.count <= 80 &&
+                  name.rangeOfCharacter(from: .controlCharacters) == nil, "name")
+        try check((1...Int(Int32.max)).contains(version), "version")
+        try clipStyle.validate()
+        try check(clipStyle.captionPicks.isEmpty, "clipStyle.captionPicks")
+        for (field, value) in [("look", look), ("titleTemplateId", titleTemplateId), ("motionTemplateId", motionTemplateId),
+                               ("intro", intro), ("outro", outro)] {
+            if let value { try check(Self.validID(value), field) }
+        }
+        if let musicTaste { try check(musicTaste.unicodeScalars.count <= 1000, "musicTaste") }
+        if let soundEffectIds {
+            try check(soundEffectIds.count <= 32 && Set(soundEffectIds).count == soundEffectIds.count &&
+                      soundEffectIds.allSatisfy(Self.validID), "soundEffectIds")
+        }
+        if let effectTemplates {
+            try check(Set(effectTemplates.keys).isSubset(of: ["title", "overlay-text", "look", "zoom", "sound"]), "effectTemplates")
+            for (key, value) in effectTemplates {
+                guard case .object = value else { throw StyleKitError(field: "effectTemplates.\(key)") }
+            }
+        }
+    }
+
+    static func validID(_ value: String) -> Bool { value.utf8.count <= 80 && ClipStyle.isSlug(value) }
+
+    public static func read(_ data: Data) throws -> Self {
+        guard data.count <= maxBytes else { throw StyleKitError(field: "file size") }
+        let fields: [String: JSONValue]
+        do {
+            guard case .object(let object) = try JSONDecoder().decode(JSONValue.self, from: data) else { throw StyleKitError(field: "JSON") }
+            fields = object
+        } catch { throw StyleKitError(field: "JSON") }
+        let required = Set(["id", "name", "version", "clipStyle"])
+        try Self.checkFields(fields, required: required,
+                             optional: ["look", "titleTemplateId", "motionTemplateId", "musicTaste", "soundEffectIds", "intro", "outro", "effectTemplates"])
+        if case .object(let style) = fields["clipStyle"] {
+            try Self.checkFields(style, required: ["preset", "captions", "music", "maxLengthSec", "shapes", "rewording", "captionPicks"],
+                                 optional: ["tone"], prefix: "clipStyle.")
+        }
+        let value: Self
+        do { value = try JSONDecoder().decode(Self.self, from: data) }
+        catch DecodingError.keyNotFound(let key, let context) {
+            throw StyleKitError(field: (context.codingPath + [key]).map(\.stringValue).joined(separator: "."))
+        } catch DecodingError.typeMismatch(_, let context), DecodingError.valueNotFound(_, let context),
+                DecodingError.dataCorrupted(let context) {
+            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+            throw StyleKitError(field: path.isEmpty ? "JSON" : path)
+        }
+        try value.validate()
+        return value
+    }
+
+    public func data() throws -> Data {
+        try validate()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let bytes = try encoder.encode(self)
+        guard bytes.count <= Self.maxBytes else { throw StyleKitError(field: "file size") }
+        return bytes
+    }
+
+    private static func checkFields(_ fields: [String: JSONValue], required: Set<String>, optional: Set<String>, prefix: String = "") throws {
+        if let missing = required.subtracting(fields.keys).sorted().first { throw StyleKitError(field: prefix + missing) }
+        if let invalid = fields.keys.sorted().first(where: { !required.contains($0) && !optional.contains($0) || fields[$0] == .null }) {
+            throw StyleKitError(field: prefix + invalid)
+        }
+    }
+
+    public func recording(in project: Project) throws -> Project {
+        try validate()
+        var next = project
+        next.styleKit = self
+        return next
+    }
+
+    public func applying(to project: Project, captionStyles: Set<String>, clipID: String? = nil) throws -> Project {
+        var next = try recording(in: project)
+        var style = clipStyle
+        style.captionPicks = project.clipStyle?.captionPicks ?? [:]
+        next.clipStyle = style
+        if let caption = style.fixedCaptionStyle, caption == "off" || captionStyles.contains(caption) { next.captions.styleId = caption }
+        if let look, let choice = ClipLook(rawValue: look), let clipID = clipID ?? project.edits.activeClipId,
+           project.edits.clips.contains(where: { $0.id == clipID }) {
+            next = try ClipControlsProject.settingLook(choice, clipId: clipID, in: next)
+        }
+        return next
+    }
+
+    public func isNewer(than snapshot: Self?) -> Bool {
+        guard let snapshot else { return false }
+        return id == snapshot.id && version > snapshot.version
+    }
+
+    public static func effectPart(_ card: AgentEffectCard) -> String? {
+        switch card.effect?.kind {
+        case .title: "title"
+        case .lowerThird, .sticker: "overlay-text"
+        case .colourLook: "look"
+        case .motionTemplate: "zoom"
+        case .sound: "sound"
+        default: card.motion == nil ? nil : "zoom"
+        }
+    }
+
+    public func saving(_ card: AgentEffectCard) throws -> Self {
+        guard let part = Self.effectPart(card) else { throw StyleKitError(field: "effect") }
+        var next = self
+        var values: [String: JSONValue] = [:]
+        if let effect = card.effect {
+            let json = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(effect))
+            for key in ["kind", "text", "position", "animation", "scale", "template", "look", "gainDb"] {
+                if let value = json.aiObject?[key] { values[key] = value }
+            }
+            if part == "title" || part == "overlay-text" { next.titleTemplateId = part }
+            if part == "look" { next.look = effect.look?.rawValue }
+            if part == "zoom" { next.motionTemplateId = "motion-template" }
+            if let sound = effect.sound, sound.source == .bundled, let id = sound.id, Self.validID(id) {
+                next.soundEffectIds = Array(Set((soundEffectIds ?? []) + [id])).sorted()
+                values["id"] = .string(id)
+            }
+        } else if let motion = card.motion {
+            next.motionTemplateId = "zoom"
+            values["keyframes"] = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(motion.keyframes))
+        }
+        if next.effectTemplates == nil { next.effectTemplates = [:] }
+        next.effectTemplates?[part] = .object(values)
+        return next
+    }
+}
+
+public struct StyleKitError: LocalizedError, Equatable, Sendable {
+    public let field: String
+    public var errorDescription: String? { "Couldn't read the style kit: \(field)." }
+}

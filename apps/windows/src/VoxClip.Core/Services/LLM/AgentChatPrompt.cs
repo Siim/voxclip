@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -18,7 +19,7 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 2 || String(prompt["system"]) is not { } system ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 3 || String(prompt["system"]) is not { } system ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
@@ -36,11 +37,12 @@ internal sealed class AgentChatPrompt
         var sections = new (string Key, string Content)[]
         {
             ("tools", tools), ("project", Text(digest)), ("thread", Text(thread)),
-            ("message", Text(JsonSerializer.SerializeToNode(message with { Skill = null }, AgentChatJsonContext.Default.AgentRequest)!)),
+            ("message", Text(JsonSerializer.SerializeToNode(message with { Skill = null, StyleKit = null }, AgentChatJsonContext.Default.AgentRequest)!)),
             ("results", Text(results))
         };
         var blocks = sections.Select(section => $"{String(headings[section.Key]) ?? section.Key}\n{section.Content}").ToList();
         if (message.Skill is { } skill) blocks.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
+        if (message.StyleKit is { } kit) blocks.Add($"{String(headings["styleKit"])} {kit.Name}\n{Encoding.UTF8.GetString(kit.Data())}\n{String(headings["styleKitGuidance"])}");
         if (String(headings["strictArgs"]) is { } strictArgs) blocks.Add(strictArgs);
         if (steering.Count > 0) blocks.Add($"{String(headings["steer"]) ?? "Steer:"}\n{Text(steering)}");
         if (feedback is not null) blocks.Add(feedback);

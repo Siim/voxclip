@@ -6,7 +6,7 @@ namespace VoxClip.Core.Domain.Editing;
 internal static class AgentPatchPath
 {
     internal readonly record struct Token(string Name, bool Member = false);
-    internal static readonly string[] Roots = ["edits", "captions", "clipStyle", "clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "voiceLab", "export"];
+    internal static readonly string[] Roots = ["edits", "captions", "clipStyle", "styleKit", "clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "voiceLab", "export"];
     internal static readonly string[] OptionalCollections = ["clipControls", "clipEffects", "music", "motionCues", "captionTranslations"];
     internal static readonly string[] VoiceUses = ["segments", "cleanAudio", "wholeClipRevoices"];
     private static readonly Token Order = new("@order");

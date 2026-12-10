@@ -1171,6 +1171,14 @@ Regenerate `shared/fixtures/recordings/command-cases.json` with `python3 tools/f
 
 ## 14. Agent turns
 
+### Style kits
+
+A style kit names the existing clip style and adds a look, title and motion template IDs, a music taste note, sound effect IDs, and optional intro and outro media IDs. Kit files live at `<data dir>/kits/<id>.json`; `.default` stores the default kit ID. The first use copies the previous default clip style into **My style**, without its project-specific caption picks. A `.voxclipkit` is one JSON file matching `shared/schemas/style-kit.schema.json`. Imports never replace an existing kit with the same ID or retrieve assets.
+
+A project saves the complete applied kit, including its ID and version, in `styleKit`. The snapshot is part of the undoable proposal alongside the clip style. Library edits and **Save this to my style** only create a new library version; they don't change a project. **Update to latest kit** replaces the project's snapshot and applies the new values in one step. Saved effects reuse appearance and settings, not source time ranges or local media paths.
+
+Type `@` in chat to pick a kit. The request keeps the resolved values under **The creator's style kit:**, not a reference that can change while a request waits. An editing proposal uses the existing `propose_timeline` tool. A kit never authorizes a paid action or an asset download.
+
 A clip card in a pending turn can be kept independently. Its reference records `wasKept` only when kept separately; the other cards remain pending, and one editor Undo restores the card's previous state.
 
 [ADR-R55](../adr/R55-the-agent-thread-is-part-of-the-project.md) stores one `agentThread` in the same file as the edits. The writer promotes to v8 only when a thread or cut edges exist (§10.4); the thread is optional at v8, and v8 can have zero or more spoken companions. A v7 reader refuses a v8 file. Pending turns are persisted applied, so reopening does not replay them. The project loader marks interrupted running turns stopped and leaves any applied changes available to Keep or Undo.

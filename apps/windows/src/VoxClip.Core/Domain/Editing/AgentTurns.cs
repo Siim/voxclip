@@ -413,6 +413,7 @@ public static class AgentTurns
                 Edits = roots.Contains("edits") ? rebased.Edits : snapshot.Edits,
                 Captions = roots.Contains("captions") ? rebased.Captions : snapshot.Captions,
                 ClipStyle = roots.Contains("clipStyle") ? rebased.ClipStyle : snapshot.ClipStyle,
+                StyleKit = roots.Contains("styleKit") ? rebased.StyleKit : snapshot.StyleKit,
                 ClipControls = roots.Contains("clipControls") ? rebased.ClipControls : snapshot.ClipControls,
                 ClipEffects = roots.Contains("clipEffects") ? rebased.ClipEffects : snapshot.ClipEffects,
                 Music = roots.Contains("music") ? rebased.Music : snapshot.Music,

@@ -119,8 +119,8 @@ import Foundation
         if active { queue.append(request); return }
         if case .approvalRequired = status { queue.append(request); return }
         if case .question = status {
-            if request.skill == nil, suspended != nil { await resume(with: request); return }
-            if request.skill != nil {
+            if request.skill == nil, request.styleKit == nil, suspended != nil { await resume(with: request); return }
+            if request.skill != nil || request.styleKit != nil {
                 if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
                     last.state = .stopped
                     do { try save(last) }

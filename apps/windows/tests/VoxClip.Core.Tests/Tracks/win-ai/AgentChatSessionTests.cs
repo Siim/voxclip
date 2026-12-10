@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
@@ -5,6 +6,7 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 using VoxClip.Tests.Support;
 using Xunit;
 
@@ -13,6 +15,53 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class AgentChatSessionTests
 {
+    [Fact]
+    public async Task CarriesTheSelectedStyleKitInTheRequest()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var connector = new ScriptedConnector([Reply("Here is the opening.", true, replay["tool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        await session.SendAsync(request, Cancellation);
+        var instruction = Assert.Single(connector.Requests).Instruction;
+        Assert.Contains(replay["expectedHeading"]!.GetValue<string>(), instruction);
+        Assert.Contains(replay["expectedMusicTaste"]!.GetValue<string>(), instruction);
+        var saved = JsonSerializer.SerializeToNode(session.Project, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal("weekly-tips", saved["styleKit"]?["id"]?.GetValue<string>());
+        Assert.Equal(30, saved["clipStyle"]?["maxLengthSec"]?.GetValue<int>());
+    }
+
+    [Fact]
+    public void StyleKitLibraryKeepsProjectSnapshotsStable()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var kit = StyleKit.Read(System.Text.Encoding.UTF8.GetBytes(replay["request"]!["styleKit"]!.ToJsonString()));
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(kit.ClipStyle);
+            var initial = Assert.IsType<StyleKit>(library.Kit(StyleKit.MigrationId));
+            Assert.Equal(initial.Id, library.DefaultId);
+            Assert.Equal("My style", initial.Name);
+            Assert.True(initial.ClipStyle.SameAs(kit.ClipStyle));
+            var imported = library.Import(kit.Data());
+            var project = SyntheticSession(new ScriptedConnector(Array.Empty<JsonNode?>())).Project;
+            var applied = imported.Applying(project, new HashSet<string>());
+            var latest = library.Update(imported with { Name = replay["newName"]!.GetValue<string>() });
+            Assert.Equal(latest.Name, library.Kit(latest.Id)?.Name);
+            Assert.Equal(imported.Name, applied.StyleKit?.Name);
+            Assert.True(latest.IsNewerThan(applied.StyleKit));
+            var updated = latest.Applying(applied, new HashSet<string>());
+            Assert.Equal(latest, updated.StyleKit);
+            Assert.True(kit.ClipStyle.SameAs(updated.ClipStyle));
+            var bad = replay["request"]!["styleKit"]!.AsObject();
+            bad["intro"] = replay["invalidIntro"]!.GetValue<string>();
+            Assert.Equal("intro", Assert.Throws<StyleKitException>(() => library.Import(System.Text.Encoding.UTF8.GetBytes(bad.ToJsonString()))).Field);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
     [Fact]
     public async Task ASkillSentWhileWaitingStartsASavedTurn()
     {

@@ -31,6 +31,8 @@ public struct AgentEffectCard: Identifiable, Sendable, Equatable {
         case .title, .lowerThird: "Overlay text"
         case .sticker: "Emoji"
         case .sound: "Sound effect"
+        case .colourLook: "Look"
+        case .motionTemplate: "Motion template"
         default: "Zoom"
         }
     }
@@ -59,7 +61,7 @@ public struct AgentEffectCard: Identifiable, Sendable, Equatable {
                 let proposedMotion: MotionCue? = root == "motionCues" ? proposed() : nil
                 guard proposedEffect != nil || proposedMotion != nil else { return nil }
                 if let proposedEffect {
-                    guard [.blur, .pixelate, .title, .lowerThird, .sticker, .sound].contains(proposedEffect.kind) else { return nil }
+                    guard [.blur, .pixelate, .title, .lowerThird, .sticker, .sound, .colourLook, .motionTemplate].contains(proposedEffect.kind) else { return nil }
                 }
                 let matchesProposal = (liveEffect.flatMap(wireValue) == patch.after) || (liveMotion.flatMap(wireValue) == patch.after)
                 let state: State = if liveEffect == nil && liveMotion == nil {
