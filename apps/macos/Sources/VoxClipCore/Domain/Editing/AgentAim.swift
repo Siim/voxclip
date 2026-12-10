@@ -13,6 +13,9 @@ public struct AgentAim: Codable, Sendable, Equatable {
     public private(set) var turnId: String?
     public private(set) var changeId: String?
     public private(set) var shape: FrameMark?
+    /// A mark's frame as local seconds on `recordingKey`'s recording. With the source-space `shape`, this is the whole mark;
+    /// `seconds` is only where that frame sits on the clip clock, refreshed by `resolvingMark(in:)`.
+    public private(set) var sourceSeconds: Double?
 
     public static func clip(_ id: String?) -> Self { .init(kind: .clip, clipId: id) }
     public static func moment(_ id: String?, seconds: Double) -> Self { .init(kind: .moment, clipId: id, seconds: seconds) }
@@ -38,7 +41,9 @@ public struct AgentAim: Codable, Sendable, Equatable {
             return .moment(clipId, seconds: min(duration, max(0, seconds)))
         case .mark:
             guard let seconds, seconds.isFinite, duration.isFinite, duration > 0, let shape, shape.region != nil else { return nil }
-            return .mark(clipId, seconds: min(duration, max(0, seconds)), shape: shape)
+            var result = self
+            result.seconds = min(duration, max(0, seconds))
+            return result
         case .range:
             guard let start, let end, start.isFinite, end.isFinite, duration.isFinite, duration >= 0,
                   frameRate.isFinite, frameRate > 0, sampleRate.isFinite, sampleRate > 0 else { return nil }
@@ -69,5 +74,46 @@ public struct AgentAim: Codable, Sendable, Equatable {
             return "“\(quote)” · \(count) \(count == 1 ? "word" : "words")"
         case .change: return change ?? "Change"
         }
+    }
+}
+
+extension AgentAim {
+    /// A mark drawn at `seconds` on `clipId`'s clock, recorded as one source frame: the recording, its local time and the
+    /// source-space `shape` (ADR-R48). Nil when that moment has no source frame.
+    public static func mark(_ clipId: String?, seconds: Double, shape: FrameMark, project: Project) -> Self? {
+        guard seconds.isFinite, let timeline = timeline(project, clipID: clipId),
+              let local = ProjectClock.build(project).localTime(timeline.sourceTime(seconds)) else { return nil }
+        var aim = mark(clipId, seconds: seconds, shape: shape)
+        aim.recordingKey = local.key
+        aim.sourceSeconds = local.localSeconds
+        return aim.resolvingMark(in: project)
+    }
+
+    /// The mark with `seconds` moved to where its source frame now sits on the aimed clip's clock, or nil when a trim or
+    /// delete cut that frame from the clip (or the mark has no source frame).
+    public func resolvingMark(in project: Project) -> Self? {
+        guard kind == .mark, let recordingKey, let sourceSeconds, shape?.region != nil,
+              let timeline = Self.timeline(project, clipID: clipId),
+              let clock = ProjectClock.build(project).clockTime(key: recordingKey, localSeconds: sourceSeconds) else { return nil }
+        let edited = timeline.mapTime(clock)
+        // A cut frame maps to the nearest kept time, which maps back to a different source frame.
+        guard abs(timeline.sourceTime(edited) - clock) < Self.markFrameTolerance else { return nil }
+        var result = self
+        result.seconds = edited
+        return result
+    }
+
+    /// The same marked frame and shape, wherever it now sits on the clip clock.
+    public func isSameMark(_ other: AgentAim?) -> Bool {
+        guard let other, kind == .mark, other.kind == .mark else { return false }
+        return clipId == other.clipId && recordingKey == other.recordingKey && sourceSeconds == other.sourceSeconds && shape == other.shape
+    }
+
+    static let markFrameTolerance = 0.002
+
+    /// The aimed clip's timeline, or the project's with no clip; nil when the clip is gone.
+    static func timeline(_ project: Project, clipID: String?) -> RenderTimeline? {
+        if let clipID, !project.edits.clips.contains(where: { $0.id == clipID }) { return nil }
+        return try? RenderCallerInputs.timeline(project: project, clipID: clipID)
     }
 }

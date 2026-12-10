@@ -17,7 +17,8 @@ public sealed record AgentAim(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? WordIds = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TurnId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ChangeId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FrameMark? Shape = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FrameMark? Shape = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? SourceSeconds = null)
 {
     public static AgentAim Clip(string? clipId) => new(AgentAimKind.Clip, ClipId: clipId);
     public static AgentAim Moment(string clipId, double seconds) => new(AgentAimKind.Moment, ClipId: clipId, Seconds: seconds);
@@ -25,6 +26,40 @@ public sealed record AgentAim(
     public static AgentAim Words(string recordingKey, IReadOnlyList<string> wordIds) => new(AgentAimKind.Words, RecordingKey: recordingKey, WordIds: wordIds);
     public static AgentAim Change(string turnId, string changeId) => new(AgentAimKind.Change, TurnId: turnId, ChangeId: changeId);
     public static AgentAim Mark(string? clipId, double seconds, FrameMark shape) => new(AgentAimKind.Mark, ClipId: clipId, Seconds: seconds, Shape: shape);
+
+    /// <summary>A mark drawn at <paramref name="seconds"/> on the clip clock, recorded as one source frame: the recording,
+    /// its local time and the source-space shape (ADR-R48). Null when that moment has no source frame.</summary>
+    public static AgentAim? Mark(string? clipId, double seconds, FrameMark shape, VoxClip.Core.Domain.Shared.Project project)
+    {
+        if (!double.IsFinite(seconds) || Timeline(project, clipId) is not { } timeline ||
+            ProjectClock.Build(project).LocalTime(timeline.SourceTime(seconds)) is not { } local) return null;
+        return (Mark(clipId, seconds, shape) with { RecordingKey = local.Key, SourceSeconds = local.LocalSeconds }).ResolvingMark(project);
+    }
+
+    /// <summary>The mark with <see cref="Seconds"/> moved to where its source frame now sits on the aimed clip's clock, or
+    /// null when a trim or delete cut that frame from the clip (or the mark has no source frame).</summary>
+    public AgentAim? ResolvingMark(VoxClip.Core.Domain.Shared.Project project)
+    {
+        if (Kind != AgentAimKind.Mark || RecordingKey is not { } key || SourceSeconds is not { } source || Shape?.Region() is null ||
+            Timeline(project, ClipId) is not { } timeline || ProjectClock.Build(project).ClockTime(key, source) is not { } clock) return null;
+        var edited = timeline.MapTime(clock);
+        // A cut frame maps to the nearest kept time, which maps back to a different source frame.
+        return Math.Abs(timeline.SourceTime(edited) - clock) < MarkFrameTolerance ? this with { Seconds = edited } : null;
+    }
+
+    /// <summary>The same marked frame and shape, wherever it now sits on the clip clock.</summary>
+    public bool IsSameMark(AgentAim? other) => other is not null && Kind == AgentAimKind.Mark && other.Kind == AgentAimKind.Mark &&
+        ClipId == other.ClipId && RecordingKey == other.RecordingKey && SourceSeconds == other.SourceSeconds && Equals(Shape, other.Shape);
+
+    internal const double MarkFrameTolerance = 0.002;
+
+    /// <summary>The aimed clip's timeline, or the project's with no clip; null when the clip is gone.</summary>
+    internal static VoxClip.Core.Domain.VoiceLab.RenderTimeline? Timeline(VoxClip.Core.Domain.Shared.Project project, string? clipId)
+    {
+        if (clipId is not null && !project.Edits.Clips.Any(clip => clip.Id == clipId)) return null;
+        try { return VoxClip.Core.Domain.Shared.RenderCallerInputs.Timeline(project, clipId); }
+        catch (VoxClip.Core.Domain.Shared.VoxClipException) { return null; }
+    }
 
     public static string Time(double seconds)
     {

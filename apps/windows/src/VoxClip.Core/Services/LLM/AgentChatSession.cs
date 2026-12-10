@@ -232,7 +232,7 @@ public sealed partial class AgentChatSession
                 }
                 if (ct.IsCancellationRequested) break;
                 var request = queue.Dequeue();
-                request = request with { Aim = request.Aim ?? AgentAim.Clip(OpenClipId) };
+                request = request with { Aim = Sendable(request.Aim ?? AgentAim.Clip(OpenClipId)) };
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
@@ -625,11 +625,18 @@ public sealed partial class AgentChatSession
 
     private void Retarget(Run run, bool publish = true)
     {
-        if (steering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } aim || aim == run.Turn.Request.Aim) return;
+        if (steering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } steered) return;
+        var aim = Sendable(steered);
+        if (aim == run.Turn.Request.Aim) return;
         run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
         run.Range = AgentAimBounds.ResolveRange(aim, Project);
         if (publish) Save(run.Turn);
     }
+
+    /// <summary>A mark goes out at its source frame's place on the clip clock; a mark whose frame was cut goes out as the
+    /// clip aim, with no image or coordinates (ADR-R48).</summary>
+    private AgentAim Sendable(AgentAim aim) =>
+        aim.Kind != AgentAimKind.Mark ? aim : aim.ResolvingMark(Project) ?? AgentAim.Clip(aim.ClipId);
 
     private JsonNode AimContext(Run run) =>
         run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(OpenClipId), Project);

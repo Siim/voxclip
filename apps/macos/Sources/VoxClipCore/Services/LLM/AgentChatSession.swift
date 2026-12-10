@@ -221,7 +221,7 @@ import Foundation
                 break
             }
             var request = queue.removeFirst()
-            request.aim = request.aim ?? .clip(openClipID)
+            request.aim = sendable(request.aim ?? .clip(openClipID))
             let turns = project.agentThread?.turns ?? []
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
             let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
@@ -596,10 +596,19 @@ import Foundation
     }
 
     func retarget(_ run: inout Run, publish: Bool = true) throws {
-        guard let aim = steering.reversed().compactMap(\.aim).first, aim != run.turn.request.aim else { return }
+        guard let steered = steering.reversed().compactMap(\.aim).first else { return }
+        let aim = sendable(steered)
+        guard aim != run.turn.request.aim else { return }
         run.turn.request.aim = aim
         run.range = AgentAimBounds.resolveRange(aim, project: project)
         if publish { try save(run.turn) }
+    }
+
+    /// A mark goes out at its source frame's place on the clip clock; a mark whose frame was cut goes out as the clip aim,
+    /// with no image or coordinates (ADR-R48).
+    private func sendable(_ aim: AgentAim) -> AgentAim {
+        guard aim.kind == .mark else { return aim }
+        return aim.resolvingMark(in: project) ?? .clip(aim.clipId)
     }
 
     private func aimContext(_ run: Run) -> JSONValue {

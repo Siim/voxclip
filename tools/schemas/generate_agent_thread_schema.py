@@ -75,7 +75,8 @@ def populate(schema):
         obj({'kind': choice('range'), 'start': {'type': 'number'}, 'end': {'type': 'number'}}, {'clipId': identifier}),
         obj({'kind': choice('words'), 'recordingKey': identifier, 'wordIds': arr(identifier, minItems=1, uniqueItems=True)}),
         obj({'kind': choice('change'), 'turnId': identifier, 'changeId': identifier}),
-        obj({'kind': choice('mark'), 'seconds': {'type': 'number'}, 'shape': ref('frameMark')}, {'clipId': identifier}),
+        obj({'kind': choice('mark'), 'seconds': {'type': 'number'}, 'shape': ref('frameMark')},
+            {'clipId': identifier, 'recordingKey': identifier, 'sourceSeconds': {'type': 'number', 'minimum': 0}}),
     ]}
     defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel', 'laneItem', 'timeRange')}, {
         'clipId': nullable(text), 'part': nullable(positive), 'sourceKey': nullable(text), 'startWordId': nullable(text),

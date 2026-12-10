@@ -102,9 +102,13 @@ public sealed class AgentChatSessionTests
         var unchosen = new ScriptedConnector([Reply("Not selected.")]) { SupportsImages = true };
         var session = SyntheticSession(selected);
         var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
-        session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(aim == request.Aim ? image : null);
+        session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(aim.IsSameMark(request.Aim) ? image : null);
+        var placed = request.Aim!.ResolvingMark(session.Project)!.Seconds;
+        Assert.NotEqual(request.Aim.Seconds, placed);
         await session.SendAsync(request, TestContext.Current.CancellationToken);
         Assert.Contains("\"kind\":\"mark\"", selected.Requests[0].Instruction);
+        Assert.DoesNotContain("\"seconds\":9.9", selected.Requests[0].Instruction);
+        Assert.Equal(placed, session.Project.AgentThread!.Turns[^1].Request.Aim!.Seconds);
         Assert.Contains("\"shape\":", selected.Requests[0].Instruction);
         Assert.Same(image, Assert.Single(selected.Requests[0].Images));
         Assert.Empty(unchosen.Requests);
@@ -117,6 +121,26 @@ public sealed class AgentChatSessionTests
         var text = Assert.Single(fallback.Requests);
         Assert.Empty(text.Images);
         Assert.Contains("\"region\":", text.Instruction);
+    }
+
+    [Fact]
+    public async Task MarkWhoseFrameWasCutIsDroppedAndNoImageGoesOut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var connector = new ScriptedConnector([Reply("Which part should I blur?")]) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var project = session.Project;
+        session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+            ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+        session.MarkedFrame = (_, _) => throw new InvalidOperationException("A cut mark should not read a frame");
+        Assert.Null(request.Aim!.ResolvingMark(session.Project));
+        await session.SendAsync(request, TestContext.Current.CancellationToken);
+        var prompt = Assert.Single(connector.Requests);
+        Assert.Empty(prompt.Images);
+        Assert.DoesNotContain("\"kind\":\"mark\"", prompt.Instruction);
+        Assert.Equal(AgentAim.Clip(clipId), session.Project.AgentThread!.Turns[^1].Request.Aim);
     }
 
     [Fact]

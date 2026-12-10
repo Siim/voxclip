@@ -6599,6 +6599,14 @@
             "clipId": {
               "type": "string",
               "minLength": 1
+            },
+            "recordingKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sourceSeconds": {
+              "type": "number",
+              "minimum": 0
             }
           }
         }

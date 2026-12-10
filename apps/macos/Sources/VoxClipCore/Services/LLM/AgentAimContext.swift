@@ -1,10 +1,7 @@
 import Foundation
 
 enum AgentAimContext {
-    static func timeline(_ project: Project, clipID: String?) -> RenderTimeline? {
-        if let clipID, !project.edits.clips.contains(where: { $0.id == clipID }) { return nil }
-        return try? RenderCallerInputs.timeline(project: project, clipID: clipID)
-    }
+    static func timeline(_ project: Project, clipID: String?) -> RenderTimeline? { AgentAim.timeline(project, clipID: clipID) }
 
     static func build(_ aim: AgentAim, project: Project) -> JSONValue {
         var result: [String: JSONValue] = ["kind": .string(aim.kind.rawValue)]

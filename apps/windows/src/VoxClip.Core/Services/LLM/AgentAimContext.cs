@@ -9,12 +9,7 @@ namespace VoxClip.Core.Services.LLM;
 
 internal static class AgentAimContext
 {
-    internal static RenderTimeline? Timeline(ClipProject project, string? clipId)
-    {
-        if (clipId is not null && !project.Edits.Clips.Any(clip => clip.Id == clipId)) return null;
-        try { return RenderCallerInputs.Timeline(project, clipId); }
-        catch (VoxClipException) { return null; }
-    }
+    internal static RenderTimeline? Timeline(ClipProject project, string? clipId) => AgentAim.Timeline(project, clipId);
 
     internal static JsonObject Build(AgentAim aim, ClipProject project)
     {

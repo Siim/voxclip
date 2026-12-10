@@ -88,16 +88,20 @@ import VoxClipTestSupport
         await unchosen.setImageSupport(true)
         let session = try syntheticSession(selected)
         let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
-        session.markedFrame = { aim in aim == replay.request.aim ? image : nil }
+        session.markedFrame = { aim in aim.isSameMark(replay.request.aim) ? image : nil }
+        let placed = try #require(replay.request.aim?.resolvingMark(in: session.project)?.seconds)
+        #expect(placed != replay.request.aim?.seconds)
         await session.send(replay.request)
         let prompt = try #require(await selected.requests.first, "Chat stopped at \(session.status)")
         #expect(prompt.instruction.contains("\"kind\":\"mark\""))
+        #expect(!prompt.instruction.contains("\"seconds\":9.9"))
+        #expect(session.project.agentThread?.turns.last?.request.aim?.seconds == placed)
         #expect(prompt.instruction.contains("\"shape\":{\"h\":0.25"))
         #expect(prompt.images == [image])
         #expect(await unchosen.requests.isEmpty)
         #expect(session.project.clipEffects.first(where: { $0.kind == .blur })?.rect == replay.region)
         let persisted = try ProjectJSON.decode(ProjectJSON.encode(session.project))
-        #expect(persisted.agentThread?.turns.last?.request.aim == replay.request.aim)
+        #expect(persisted.agentThread?.turns.last?.request.aim?.isSameMark(replay.request.aim) == true)
 
         let fallback = ScriptedConnector(id: .ollama, replies: [reply("I see the coordinates.")])
         let textSession = try syntheticSession(fallback)
@@ -106,6 +110,26 @@ import VoxClipTestSupport
         let text = try #require(await fallback.requests.first)
         #expect(text.images.isEmpty)
         #expect(text.instruction.contains("\"region\":"))
+    }
+
+    @Test func markWhoseFrameWasCutIsDroppedAndNoImageGoesOut() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let connector = ScriptedConnector(replies: [reply("Which part should I blur?")])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        var project = session.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        project.edits.clips[index].startWordId = replay.cut.startWordId
+        session.updateProject(project)
+        session.markedFrame = { _ in Issue.record("A cut mark should not read a frame"); return nil }
+        #expect(replay.request.aim?.resolvingMark(in: session.project) == nil)
+        await session.send(replay.request)
+        let prompt = try #require(await connector.requests.first, "Chat stopped at \(session.status)")
+        #expect(prompt.images.isEmpty)
+        #expect(!prompt.instruction.contains("\"kind\":\"mark\""))
+        #expect(session.project.agentThread?.turns.last?.request.aim == .clip(replay.cut.clipId))
     }
 
     @Test func markedZoomPunchInAndBRollSaveAndReopenWithTheirRegion() async throws {

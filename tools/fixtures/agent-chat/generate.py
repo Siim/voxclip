@@ -442,7 +442,11 @@ write(replays / "spend-attempts.json", spend)
 
 live_harness = json.loads((replays / "harness-session.json").read_text(encoding="utf-8"))
 aim_requests = json.loads((replays / "aim.json").read_text(encoding="utf-8"))
-mark_aim = dict(aim_requests[1]["aim"], kind="mark", shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25))
+long_take = json.loads((ROOT / "projects/clip-from-long-take.voxclip").read_text(encoding="utf-8"))
+# A mark is one source frame: the recording, its local time (inside "w12") and the source-space shape. Its clip-clock
+# `seconds` is stale on purpose: Send places the frame from its source time.
+mark_aim = dict(aim_requests[1]["aim"], kind="mark", seconds=9.9, shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25),
+                recordingKey=long_take["media"]["source"]["contentKey"], sourceSeconds=6.5)
 mark_region = dict(x=0.25, y=0.125, width=0.5, height=0.25)
 footage_cases = json.loads((ROOT / "clip-effects/footage-project-cases.json").read_text(encoding="utf-8"))
 companion = footage_cases["companion"]
@@ -451,6 +455,8 @@ write(replays / "mark.json", dict(
     region=mark_region,
     call=dict(tool="propose_timeline", args=dict(clipId=mark_aim["clipId"], reason="Hide the marked screen.",
         effects=[dict(kind="blur", startWord=10, endWord=11, reason="Hide the marked screen.", region=mark_region)])),
+    # Trimming the clip start past the marked frame cuts it: the mark is dropped and no image goes out (S1).
+    cut=dict(clipId=mark_aim["clipId"], startWordId="w13", notice="The marked frame was cut. Mark it again."),
     # A marked zoom, punch-in and B-roll apply, save and reopen with their region (S4).
     placed=dict(
         recordingHash=footage_cases["recordingHash"], companion=companion,
