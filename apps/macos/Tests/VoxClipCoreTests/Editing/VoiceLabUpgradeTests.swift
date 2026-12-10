@@ -122,6 +122,15 @@ import Testing
         try VoiceLabProject.validate(reopened)
     }
 
+    /// Rewrite calibrates the speaking rate without any Voice Lab segment, so an ordinary save's upgrade must keep it.
+    @Test func upgradeKeepsSpeakingRateSamples() throws {
+        let rates = ["eleven_v3": [VoiceLabRateSample(id: "take-1", ratio: 1.08), VoiceLabRateSample(id: "take-2", ratio: 0.97)]]
+        for var legacy in [try voiceLabV1(), try segmentFreeV2()] {
+            legacy.voiceLab.speakingRateSamples = rates
+            #expect(try VoiceLabProject.upgradeToV3(legacy).voiceLab.speakingRateSamples == rates)
+        }
+    }
+
     @Test func segmentFreeV2KeepsAssetsAndV3IsUnchanged() throws {
         let v2 = try segmentFreeV2()
         let upgraded = try VoiceLabProject.upgradeToV3(v2)
