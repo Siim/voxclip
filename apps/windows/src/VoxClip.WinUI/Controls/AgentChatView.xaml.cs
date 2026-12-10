@@ -447,8 +447,25 @@ public sealed partial class AgentChatView : UserControl
         {
             var saveReason = model.StyleKitSaveReason(card);
             var feedback = Line(saveReason ?? "", small: true);
-            panel.Children.Add(ActionButton("Save this to my style", saveReason,
-                () => feedback.Text = model.SaveToStyleKit(card), "Save this to my style"));
+            var saveButton = ActionButton("Save this to my style", saveReason,
+                () => feedback.Text = model.SaveToStyleKit(card), "Save this to my style");
+            void RefreshSaveReason(string? kitId)
+            {
+                if (kitId is not null && kitId != model.CurrentStyleKitId) return;
+                var reason = model.StyleKitSaveReason(card);
+                if (reason == saveReason) return;
+                saveReason = reason;
+                saveButton.IsEnabled = reason is null;
+                AutomationProperties.SetHelpText(saveButton, reason ?? "");
+                feedback.Text = reason ?? "";
+            }
+            saveButton.Loaded += (_, _) =>
+            {
+                StyleKitSettingsModel.KitDeleted += RefreshSaveReason;
+                RefreshSaveReason(null);
+            };
+            saveButton.Unloaded += (_, _) => StyleKitSettingsModel.KitDeleted -= RefreshSaveReason;
+            panel.Children.Add(saveButton);
             panel.Children.Add(feedback);
         }
         var retargeted = row.RetargetedEffectPaths.Contains(card.Path);

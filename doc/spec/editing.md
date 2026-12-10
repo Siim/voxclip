@@ -1189,7 +1189,7 @@ Settings saves against the version it opened. If another edit saved a newer vers
 
 Settings lists saved effects with their kind, any captured text, and the main saved values, such as position, animation, or look amount.
 
-If the applied kit was deleted, **Save this to my style** stays visible on eligible effect cards but is disabled until the creator picks an available kit.
+Deleting the applied kit disables **Save this to my style** immediately on open effect cards and shows the reason. The button stays visible until the creator picks an available kit.
 
 A successful effect save refreshes **Update to latest kit** immediately without changing the project's applied snapshot.
 

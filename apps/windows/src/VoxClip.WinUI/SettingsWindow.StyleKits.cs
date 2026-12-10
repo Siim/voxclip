@@ -80,7 +80,7 @@ public sealed partial class SettingsWindow
             var useDefault = Action("Set as default", () => library.SetDefault(current.Id));
             useDefault.IsEnabled = library.DefaultId != current.Id;
             details.Children.Add(useDefault);
-            var delete = Action("Delete", () => { library.Remove(current.Id); selected = null; });
+            var delete = Action("Delete", () => { StyleKitSettingsModel.Delete(library, current.Id); selected = null; });
             delete.IsEnabled = library.List().Count > 1;
             ToolTipService.SetToolTip(delete, "Keep at least one style kit.");
             details.Children.Add(delete);

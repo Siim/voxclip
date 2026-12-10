@@ -168,6 +168,8 @@ extension AgentChatViewModel {
     @State private var styleKitNotice: String?
 
     var body: some View {
+        let canSaveToStyleKit = StyleKit.effectPart(card) != nil
+        let saveReason = canSaveToStyleKit ? chat.styleKitSaveReason(card) : nil
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Label(card.title, systemImage: icon).font(.callout.weight(.semibold))
@@ -196,13 +198,12 @@ extension AgentChatViewModel {
             }
             if isAdjusting && !chat.isRunning && chat.editor.capabilities.edit { inlineControls }
             else if card.motion != nil { motionLink }
-            if StyleKit.effectPart(card) != nil {
-                let reason = chat.styleKitSaveReason(card)
+            if canSaveToStyleKit {
                 Button("Save this to my style") {
                     styleKitNotice = chat.saveToStyleKit(card)
-                }.buttonStyle(.link).font(.caption).disabled(reason != nil)
-                    .help(reason ?? "Save the settings of this effect to the current kit.")
-                if let notice = reason ?? styleKitNotice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                }.buttonStyle(.link).font(.caption).disabled(saveReason != nil)
+                    .help(saveReason ?? "Save the settings of this effect to the current kit.")
+                if let notice = saveReason ?? styleKitNotice { Text(notice).font(.caption).foregroundStyle(.secondary) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

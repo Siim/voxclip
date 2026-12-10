@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
 @testable import VoxClipCore
 @testable import VoxClipMedia
@@ -658,7 +659,11 @@ private struct ChatTestKeys: ProviderKeyStore {
         useKit.styleKit = secondary
         editor.replace(useKit, name: "Use style kit")
         #expect(chat.styleKitSaveReason(overlay) == nil)
+        let invalidated = Mutex(false)
+        withObservationTracking { _ = chat.styleKitSaveReason(overlay) } onChange: { invalidated.withLock { $0 = true } }
         try library.remove(id: secondary.id)
+        editor.app.styleKitRevision += 1
+        #expect(invalidated.withLock { $0 })
         #expect(StyleKit.effectPart(overlay) != nil)
         #expect(chat.styleKitSaveReason(overlay) == "Your style kit was deleted. Pick a kit to save to.")
         #expect(chat.saveToStyleKit(overlay) == chat.styleKitSaveReason(overlay))

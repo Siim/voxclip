@@ -1875,6 +1875,11 @@ public sealed class AgentChatTests
     [Fact]
     public async Task SavingEffectRefreshesAppliedKitImmediately()
     {
+        var source = Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI");
+        Assert.Contains("StyleKitSettingsModel.Delete(library, current.Id)", File.ReadAllText(Path.Combine(source, "SettingsWindow.StyleKits.cs")));
+        var chatView = File.ReadAllText(Path.Combine(source, "Controls/AgentChatView.xaml.cs"));
+        Assert.Contains("StyleKitSettingsModel.KitDeleted += RefreshSaveReason", chatView);
+        Assert.Contains("StyleKitSettingsModel.KitDeleted -= RefreshSaveReason", chatView);
         var (editor, chat) = await OpenEffectChatAsync([EffectProposal("motionTitle", "text", "Copper lantern")]);
         var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
         try
@@ -1930,7 +1935,15 @@ public sealed class AgentChatTests
             var useKit = new AgentChatViewModel(() => editor.Project with { StyleKit = secondary }, (_, _) => false) { OpenStyleKits = () => library };
             var overlay = cards.Single(card => card.Title == "Overlay text");
             Assert.Null(useKit.StyleKitSaveReason(overlay));
-            library.Remove(secondary.Id);
+            string? observedReason = null;
+            void ObserveDeletion(string id)
+            {
+                if (id == secondary.Id) observedReason = useKit.StyleKitSaveReason(overlay);
+            }
+            StyleKitSettingsModel.KitDeleted += ObserveDeletion;
+            try { StyleKitSettingsModel.Delete(library, secondary.Id); }
+            finally { StyleKitSettingsModel.KitDeleted -= ObserveDeletion; }
+            Assert.Equal("Your style kit was deleted. Pick a kit to save to.", observedReason);
             Assert.NotNull(StyleKit.EffectPart(overlay));
             Assert.Equal("Your style kit was deleted. Pick a kit to save to.", useKit.StyleKitSaveReason(overlay));
             Assert.Equal(useKit.StyleKitSaveReason(overlay), useKit.SaveToStyleKit(overlay));

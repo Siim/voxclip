@@ -7,6 +7,14 @@ namespace VoxClip.App.ViewModels;
 
 internal static class StyleKitSettingsModel
 {
+    internal static event Action<string>? KitDeleted;
+
+    internal static void Delete(StyleKitLibrary library, string id)
+    {
+        library.Remove(id);
+        KitDeleted?.Invoke(id);
+    }
+
     internal static string ImportErrorMessage(Exception error)
     {
         var field = error switch
