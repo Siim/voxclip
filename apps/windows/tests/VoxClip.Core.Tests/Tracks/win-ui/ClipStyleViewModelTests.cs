@@ -1,5 +1,6 @@
 #if WIN_UI_TESTS
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
@@ -36,6 +37,35 @@ public sealed class ClipStyleViewModelTests
         model.Undo();
         Assert.Null(model.Project.StyleKit);
         Assert.Null(model.Project.ClipStyle);
+    }
+
+    [Fact]
+    public void DoneKeepsTheFallbackForAMalformedMigratedDefault()
+    {
+        var (model, catalog, styles) = Open();
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var fallback = catalog.Find("auto").Style;
+            var library = new StyleKitLibrary(directory.FullName);
+            library.Migrate(fallback);
+            var file = Path.Combine(directory.FullName, "kits", $"{StyleKit.MigrationId}.json");
+            var invalid = JsonNode.Parse(File.ReadAllText(file))!;
+            invalid["clipStyle"]!["maxLengthSec"] = 4;
+            var malformed = invalid.ToJsonString();
+            File.WriteAllText(file, malformed);
+            var shown = model.ReadStyleKitsForCard(() => library);
+            Assert.Equal("Couldn't read the style kit: clipStyle.maxLengthSec.", shown.Error);
+            model.ChooseClipStyle(fallback, styles, collapse: true, defaultKit: shown.Default);
+            var reopened = false;
+            model.SaveMigratedStyleKitForCard(shown.Default, fallback.SettingsDefault, () => { reopened = true; return library; });
+            Assert.False(reopened);
+            Assert.True(fallback.SameAs(Assert.IsType<ClipStyle>(model.Project.ClipStyle)));
+            Assert.Null(model.Project.StyleKit);
+            Assert.Equal(malformed, File.ReadAllText(file));
+            Assert.Equal(shown.Error, model.ReadStyleKitsForCard(() => library).Error);
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]

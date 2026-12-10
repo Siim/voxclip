@@ -56,6 +56,18 @@ public sealed partial class EditorViewModel
         }
     }
 
+    internal void SaveMigratedStyleKitForCard(StyleKit? loadedDefault, ClipStyle saved, Func<StyleKitLibrary> openStyleKits)
+    {
+        if (loadedDefault is not { Id: StyleKit.MigrationId } kit || saved.SameAs(kit.ClipStyle)) return;
+        try
+        {
+            var kits = openStyleKits();
+            if (kits.DefaultId == kit.Id)
+                kits.Update(kit with { ClipStyle = saved });
+        }
+        catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException or VoxClipException) { }
+    }
+
     internal string? StyleKitUpdateBlockReason(StyleKit? kit) => kit?.Look is not null && project.Edits.ActiveClipId is null
         ? "Select a clip to update it" : null;
 

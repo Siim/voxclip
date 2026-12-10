@@ -92,16 +92,11 @@ public sealed partial class MainWindow
     private async void ClipStyleChosen(ClipStyle style, bool collapse)
     {
         if (editor?.ViewModel is not { } model) return;
-        model.ChooseClipStyle(style, clipStyleLibrary.Select(caption => caption.Id).ToHashSet(StringComparer.Ordinal), collapse, clipStyleCardDefaultKit, App.Services.Looks);
+        var defaultKit = clipStyleCardDefaultKit;
+        model.ChooseClipStyle(style, clipStyleLibrary.Select(caption => caption.Id).ToHashSet(StringComparer.Ordinal), collapse, defaultKit, App.Services.Looks);
         // Settings keeps the style without its picks (settings schema clipStyle.default).
         var saved = style.SettingsDefault;
-        try
-        {
-            var kits = OpenStyleKitLibrary();
-            if (kits.DefaultId == StyleKit.MigrationId && kits.Kit(StyleKit.MigrationId) is { } kit && !saved.SameAs(kit.ClipStyle))
-                kits.Update(kit with { ClipStyle = saved });
-        }
-        catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException) { }
+        model.SaveMigratedStyleKitForCard(defaultKit, saved, OpenStyleKitLibrary);
         var buffer = new System.Buffers.ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {

@@ -1181,6 +1181,8 @@ Omit unset kit notes and clip tones from a kit file rather than writing JSON `nu
 
 Updating a kit pins its fixed caption choice on the selected clip. Switching the kit to Auto removes the matching old pin so the clip follows the project default again. Undo restores the previous caption choice and kit snapshot together.
 
+If the migrated default kit cannot be read, the clip style card shows the error and uses the fallback style. Done still saves that clip style without retrying the bad kit or recording it as the project's kit.
+
 In the `@` list, Up and Down move the style kit highlight, Enter picks the highlighted kit, and Escape closes the list without changing the draft. Opening the list, moving the highlight, or filtering to a different highlighted kit announces the kit name, whether it is current, and its summary.
 
 On Mac, selected skill and kit tags share a row inside the composer, above the message text.
