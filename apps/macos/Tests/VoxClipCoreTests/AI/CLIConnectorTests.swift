@@ -11,15 +11,16 @@ func printAgentChatBenchmark(_ metric: AgentChatSession.RequestMetrics) {
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
-    @Test(arguments: ["", "staleRead", "noConnection", "partial", "rangeAim", "review"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
+    @Test(arguments: ["", "staleRead", "noConnection", "partial", "rangeAim", "review", "aimReview"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
         let catalog = try cliTestCatalog()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
         let replay = switch scenario {
         case "rangeAim": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-range-aim.json"))
         case "review": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-review.json"))
+        case "aimReview": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-aim-review.json"))
         default: scenario.isEmpty ? fixture : fixture[ai: scenario]
         }
-        let calls = (["staleRead", "rangeAim", "review"].contains(scenario) ? replay : fixture)[ai: "calls"].aiArray
+        let calls = (replay[ai: "calls"].aiArray.isEmpty ? fixture : replay)[ai: "calls"].aiArray
         let (entered, ready) = AsyncStream<Void>.makeStream()
         let (released, proceed) = AsyncStream<Void>.makeStream()
         let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
@@ -36,7 +37,7 @@ struct CLIConnectorTests {
         let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
-        if scenario == "review" { session.reviewLevel = .more }
+        if replay[ai: "check"].aiString != nil { session.reviewLevel = .more }
         var thoughts: [String] = []
         if scenario == "partial" {
             session.onChange = { [weak session] in
@@ -55,7 +56,7 @@ struct CLIConnectorTests {
         }
         let message = try #require(replay[ai: "message"].aiString)
         let aim = scenario == "rangeAim" ? try JSONDecoder().decode(AgentAim.self, from: replay[ai: "aim"].aiEncoded()) : nil
-        let initialAim = aim == nil ? nil : try JSONDecoder().decode(AgentAim.self, from: replay[ai: "initialAim"].aiEncoded())
+        let initialAim = replay[ai: "initialAim"].aiObject == nil ? nil : try JSONDecoder().decode(AgentAim.self, from: replay[ai: "initialAim"].aiEncoded())
         let sending = Task {
             defer { ready.finish() }
             await session.send(.init(text: message, aim: initialAim))
@@ -86,9 +87,17 @@ struct CLIConnectorTests {
             #expect(session.project.edits.clips.count == project.edits.clips.count)
             return
         }
-        if scenario == "review" {
+        if scenario == "aimReview" {
+            let refusal = try #require(replay[ai: "refusal"].aiString)
+            #expect(turn.request.aim == initialAim)
+            #expect(turn.steps.first?.digest.contains(refusal) == true)
+            #expect(!session.project.edits.cutWordIds.contains("w17"))
+            #expect(session.project.edits.cutWordIds.contains("w11"))
+        }
+        if let check = replay[ai: "check"].aiString {
+            #expect(turn.changes.count == 1)
             let change = try #require(turn.changes.first)
-            #expect(turn.reviewState(for: change) == .needsYou && change.check == replay[ai: "check"].aiString
+            #expect(turn.reviewState(for: change) == .needsYou && change.check == check
                     && change.reviewVersion == replay[ai: "version"].aiInt)
             return
         }

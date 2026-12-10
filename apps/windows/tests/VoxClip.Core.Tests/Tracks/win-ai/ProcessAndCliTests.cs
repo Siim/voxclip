@@ -21,6 +21,7 @@ public sealed class ProcessAndCliTests
     [InlineData("partial")]
     [InlineData("rangeAim")]
     [InlineData("review")]
+    [InlineData("aimReview")]
     [InlineData("stop")]
     public async Task ClaudeChatReplaysLiveToolsInOneTurn(string name)
     {
@@ -30,13 +31,15 @@ public sealed class ProcessAndCliTests
         {
             "rangeAim" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-range-aim.json"))!,
             "review" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-review.json"))!,
+            "aimReview" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-aim-review.json"))!,
             "" or "stop" => fixture,
             _ => fixture[name]!
         };
-        var calls = (name is "staleRead" or "rangeAim" or "review" ? scenario : fixture)["calls"]!.AsArray();
+        var calls = (scenario["calls"] ?? fixture["calls"])!.AsArray();
         var aim = scenario["aim"]?.Deserialize<AgentAim>(JsonSerializerOptions.Web);
         var initialAim = scenario["initialAim"]?.Deserialize<AgentAim>(JsonSerializerOptions.Web);
         Func<Task>? steerOnce = null;
+        string? replayError = null;
         var generationCount = 0;
         using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
         var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
@@ -53,14 +56,14 @@ public sealed class ProcessAndCliTests
             var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
             var result = await new ProcessRunner().RunAsync(command with
                 { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
-            Assert.True(result.ExitCode == 0, result.StandardError);
+            if (result.ExitCode != 0) replayError = result.StandardError;
             return result;
         };
         var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
         if (aim is not null) steerOnce = () => session.SteerAsync(new(scenario["message"]!.GetValue<string>(), [], aim), ct);
-        if (name == "review") session.ReviewLevel = AgentReviewLevel.More;
+        if (scenario["check"] is not null) session.ReviewLevel = AgentReviewLevel.More;
         var thoughts = new HashSet<string>();
         if (name == "partial") session.OnChange = () => thoughts.Add(session.Activity.ThoughtSummary);
         if (name == "staleRead")
@@ -104,6 +107,7 @@ public sealed class ProcessAndCliTests
             return;
         }
         await Send(scenario["message"]!.GetValue<string>());
+        Assert.True(replayError is null, replayError);
         if (name == "noConnection")
         {
             Assert.Equal(new AgentChatSession.SessionStatus.Failed(scenario["error"]!.GetValue<string>()), session.Status);
@@ -122,10 +126,17 @@ public sealed class ProcessAndCliTests
             Assert.Equal(project.Edits.Clips.Count, session.Project.Edits.Clips.Count);
             return;
         }
-        if (name == "review")
+        if (name == "aimReview")
+        {
+            Assert.Equal(initialAim, turn.Request.Aim);
+            Assert.Contains(scenario["refusal"]!.GetValue<string>(), turn.Steps[0].Digest);
+            Assert.DoesNotContain("w17", session.Project.Edits.CutWordIds);
+            Assert.Contains("w11", session.Project.Edits.CutWordIds);
+        }
+        if (scenario["check"] is { } check)
         {
             var change = Assert.Single(turn.Changes);
-            Assert.Equal((AgentReviewState.NeedsYou, scenario["check"]!.GetValue<string>(), scenario["version"]!.GetValue<int>()),
+            Assert.Equal((AgentReviewState.NeedsYou, check.GetValue<string>(), scenario["version"]!.GetValue<int>()),
                 (turn.ReviewState(change), change.Check, change.ReviewVersion));
             return;
         }

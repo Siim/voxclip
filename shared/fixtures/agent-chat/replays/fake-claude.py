@@ -76,8 +76,15 @@ if review['message'] in prompt:
     replay = review
     if all(guidance in prompt for guidance in review['guidance']):
         review['calls'][0]['args']['newClip']['check'] = review['check']
+aim_review = json.loads(Path(__file__).with_name('harness-aim-review.json').read_text(encoding='utf-8'))
+if aim_review['message'] in prompt:
+    replay = aim_review
+    if all(guidance in prompt for guidance in aim_review['guidance']):
+        for call in aim_review['calls']:
+            for cut in call['args'].get('cuts', []):
+                cut['check'] = aim_review['check']
 for call in replay['calls']:
     reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
     if replay is not range_aim:
-        assert (not reply.get('isError', False)) == call['ok']
-finish(range_aim['result'] if replay is range_aim else None)
+        assert (not reply.get('isError', False)) == call['ok'], reply
+finish(replay.get('result'))
