@@ -44,9 +44,11 @@ import VoxClipMedia
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
     private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
+    static let markCutNotice = "The marked frame was cut. Mark it again."
+    private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
     var aim: AgentAim? {
         didSet {
-            if aim != oldValue, notice == Self.missingWordsNotice { notice = nil }
+            if aim != oldValue, aimNotice { notice = nil }
         }
     }
     var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
@@ -389,6 +391,7 @@ import VoxClipMedia
 
     func syncProject() {
         validateWordAim()
+        validateMarkAim()
         session?.updateProject(editor.project)
         if effectAdjustment != nil && adjustingEffectCard == nil { endEffectAdjustment() }
     }
@@ -398,6 +401,17 @@ import VoxClipMedia
         if let available = editor.chatWordAim(aim.wordIds ?? []), available.recordingKey == aim.recordingKey { return }
         self.aim = nil
         notice = Self.missingWordsNotice
+    }
+
+    /// A mark follows its source frame on the clip clock; a trim or delete that cuts the frame drops it (ADR-R48).
+    private func validateMarkAim() {
+        guard let aim, aim.kind == .mark else { return }
+        if let placed = aim.resolvingMark(in: editor.project) {
+            if placed != aim { self.aim = placed }
+            return
+        }
+        self.aim = nil
+        notice = Self.markCutNotice
     }
 
     func resetOnReload() {
@@ -417,7 +431,7 @@ import VoxClipMedia
         session.reviewLevel = editor.app.agentReviewLevel
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
-        if notice != Self.missingWordsNotice { notice = nil }
+        if !aimNotice { notice = nil }
         sending += 1
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: currentAim, skill: skill)

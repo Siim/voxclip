@@ -70,6 +70,20 @@ import CoreImage
         #expect(chat.notice == "The words you pointed at are gone. Aiming at the clip.")
     }
 
+    @Test func trimmingPastTheMarkedFrameReturnsTheComposerToTheClip() async throws {
+        let (_, editor, _) = try await open(project: aimProject(), selection: .clip("clip-aim"))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        chat.aim = try #require(AgentAim.mark("clip-aim", seconds: 0.5, shape: shape, project: editor.project))
+        var next = editor.project
+        let index = try #require(next.edits.clips.firstIndex { $0.id == "clip-aim" })
+        next.edits.clips[index].startWordId = "w2"
+        _ = try #require(editor.replace(next, name: "Trim the start"))
+        #expect(chat.currentAim == .clip("clip-aim"))
+        #expect(chat.notice == "The marked frame was cut. Mark it again.")
+    }
+
     @Test func crossRecordingWordsKeepAskClaudeVisibleWithAReason() async throws {
         let file = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
         let project = try JSONProjectStore.decode(Data(contentsOf: file))

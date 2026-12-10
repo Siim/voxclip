@@ -20,17 +20,17 @@ import VoxClipMedia
     }
 
     func undo(current: AgentAim?) -> Entry? {
-        guard let last = entries.last, last.aim == current else { return nil }
+        guard let last = entries.last, last.aim.isSameMark(current) else { return nil }
         return entries.popLast()
     }
 
     func shown(_ aim: AgentAim?, clip: String?, time: Double) -> FrameMark? {
         guard let aim, aim.clipId == clip, let seconds = aim.seconds, abs(time - seconds) < 0.02 else { return nil }
-        return entries.last(where: { $0.aim == aim })?.shown
+        return entries.last(where: { $0.aim.isSameMark(aim) })?.shown
     }
 
     func image(for aim: AgentAim) async -> LLMImage? {
-        guard let capture = entries.last(where: { $0.aim == aim })?.capture else { return nil }
+        guard let capture = entries.last(where: { $0.aim.isSameMark(aim) })?.capture else { return nil }
         do { return try await capture().markedImage(aim) }
         catch { return nil }
     }
@@ -161,7 +161,8 @@ struct PictureMarkTool: View {
         let ticket = revision, clip = editor.renderedActiveClipID, time = editor.playhead, project = editor.projectRevision
         let previous = editor.agentChat.aim
         Task { @MainActor in
-            guard let still = try? await capture(), let aim = try? still.markAim(shape, clipId: clip, seconds: time),
+            guard let still = try? await capture(), let source = try? still.markAim(shape, clipId: clip, seconds: time)?.shape,
+                  let aim = AgentAim.mark(clip, seconds: time, shape: source, project: editor.project),
                   ticket == revision, !editor.isPlaying, clip == editor.renderedActiveClipID, time == editor.playhead,
                   project == editor.projectRevision, editor.agentChat.aim == previous else { return }
             let chat = editor.agentChat
