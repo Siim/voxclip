@@ -26,7 +26,7 @@ settings = dict(overrides)
 assert len(overrides) == len(settings)
 assert set(settings) <= set(codex['configs']) | {'mcp_servers', 'developer_instructions', 'model_reasoning_effort'}
 assert all(settings[key] == value for key, value in codex['configs'].items())
-server = re.fullmatch(r'\{voxclip=\{url="(http://127\.0\.0\.1:[0-9]+/mcp)",bearer_token_env_var="(VOXCLIP_HARNESS_BEARER)"\}\}', settings['mcp_servers'])
+server = re.fullmatch(r'\{voxclip=\{url="(http://127\.0\.0\.1:[0-9]+/mcp)",bearer_token_env_var="(VOXCLIP_HARNESS_BEARER)",default_tools_approval_mode="approve"\}\}', settings['mcp_servers'])
 assert server is not None, 'Expected exactly the VoxClip loopback MCP server'
 secret = os.environ[server[2]]
 assert secret and not any(secret in arg for arg in args)

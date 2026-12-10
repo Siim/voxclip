@@ -263,7 +263,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 IEnumerable<string> supported = model == "default" ? defaultEfforts ?? (IEnumerable<string>)catalog.EffortLevels(id) : efforts.GetValueOrDefault(model) ?? [];
                 if (EffortLevel.Resolve(request.Effort, supported) is { } codexEffort) args.AddRange(new[] { "-c", "model_reasoning_effort=" + Toml(codexEffort.Wire()) });
                 var servers = request.HarnessConnection is { } connection
-                    ? $"{{voxclip={{url={Toml(connection.Url.AbsoluteUri)},bearer_token_env_var={Toml(HarnessBearerVariable)}}}}}"
+                    ? $"{{voxclip={{url={Toml(connection.Url.AbsoluteUri)},bearer_token_env_var={Toml(HarnessBearerVariable)},default_tools_approval_mode=\"approve\"}}}}"
                     : "{}";
                 args.AddRange(new[] { "-c", "web_search=\"disabled\"", "-c", "approval_policy=\"never\"", "-c", "mcp_servers=" + servers, "-c", "developer_instructions=" + Toml(request.System) });
                 foreach (var feature in Strings(settings["disableFeatures"]).Where(detection.Features.Contains)) args.AddRange(new[] { "--disable", feature });

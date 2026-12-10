@@ -652,7 +652,7 @@ public actor CLIConnector: LLMConnector {
             arguments += ["-c", "model_reasoning_effort=\"\(effort.rawValue)\""]
         }
         let servers = request.harnessConnection.map {
-            "{voxclip={url=\(cliTOMLString($0.url.absoluteString)),bearer_token_env_var=\(cliTOMLString(Self.harnessBearerVariable))}}"
+            "{voxclip={url=\(cliTOMLString($0.url.absoluteString)),bearer_token_env_var=\(cliTOMLString(Self.harnessBearerVariable)),default_tools_approval_mode=\"approve\"}}"
         } ?? "{}"
         arguments += ["-c", "web_search=\"disabled\"", "-c", "approval_policy=\"never\"", "-c", "mcp_servers=" + servers,
                       "-c", "developer_instructions=" + cliTOMLString(request.system)]

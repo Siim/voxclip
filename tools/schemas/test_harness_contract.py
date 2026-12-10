@@ -44,7 +44,7 @@ class ProposalSchema(unittest.TestCase):
             cwd.mkdir()
             schema, output = root / "schema.json", root / "last.json"
             schema.write_text('{"type":"object","properties":{}}', encoding="utf-8")
-            server = 'mcp_servers={voxclip={url="http://127.0.0.1:1/mcp",bearer_token_env_var="VOXCLIP_HARNESS_BEARER"}}'
+            server = 'mcp_servers={voxclip={url="http://127.0.0.1:1/mcp",bearer_token_env_var="VOXCLIP_HARNESS_BEARER",default_tools_approval_mode="approve"}}'
             args = []
             for entry in codex["invocation"]["args"]:
                 if isinstance(entry, str):
