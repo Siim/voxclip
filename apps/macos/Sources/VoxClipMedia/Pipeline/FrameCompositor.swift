@@ -131,7 +131,8 @@ public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sen
         let controls = instruction.request.clipControls
         // Captions, motion, effects and Voice Lab layers keep edited times; a clip's speed scales the rendered clock.
         let editedTime = instruction.request.speedTiming.edited(request.compositionTime.seconds)
-        let cameraImage = try Self.cameraImage(source, profile: instruction.sourceLogProfile)
+        let cameraImage = try Self.cameraImage(source, profile: instruction.sourceLogProfile, choice: instruction.sourceLogChoice,
+            dLogMLUT: instruction.request.dLogMLUT, library: instruction.request.cameraLUTLibrary)
         var image = ClipPicture.orient(cameraImage.oriented(instruction.orientation), controls: controls)
         let sourceExtent = image.extent
         let aspectCrop = Self.aspectCrop(source: image.extent, output: size, controls: controls, part: instruction.partReframe)
@@ -182,11 +183,17 @@ public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sen
         return FramedPicture(image: image, sourceExtent: sourceExtent, crop: crop, editedTime: editedTime, sourceTime: sourceTime)
     }
 
-    private static func cameraImage(_ source: CVPixelBuffer, profile: CameraLogProfile? = nil) throws -> CIImage {
+    private static func cameraImage(_ source: CVPixelBuffer, profile: CameraLogProfile? = nil, choice: String? = nil,
+                                    dLogMLUT: String? = nil, library: ImportedLUTLibrary? = nil) throws -> CIImage {
         let attachment = CVBufferCopyAttachment(source, kCVImageBufferLogTransferFunctionKey, nil) as? String
         let detected = CameraLogProfile.detect(transfer: attachment, primaries: nil, makerProfile: nil)
-        guard (profile ?? detected) == .appleLog else { return CIImage(cvPixelBuffer: source) }
+        guard let conversion = RecordingLogChoice.resolve(choice, detected: profile ?? detected, dLogMLUT: dLogMLUT) else {
+            return CIImage(cvPixelBuffer: source)
+        }
         let encoded = CIImage(cvPixelBuffer: source, options: [.colorSpace: NSNull()])
+        if conversion != CameraLogProfile.appleLog.rawValue {
+            return try ClipPicture.applyImportedLUT(conversion, to: encoded, from: library ?? ImportedLUTLibrary())
+        }
         let kernel = try ClipGradeKernels.require().appleLog
         guard let normalized = kernel.apply(extent: encoded.extent, arguments: [encoded]) else {
             throw VoxClipError.decodeFailed("Apple Log could not be converted to standard color")
@@ -416,6 +423,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
     public let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
     let orientation: CGImagePropertyOrientation
     let sourceLogProfile: CameraLogProfile?
+    let sourceLogChoice: String?
     let recordingLogProfiles: [String: CameraLogProfile]
     let rasterizer: CoreTextCaptionRasterizer?
     let legacyRasterizer: (any CaptionRasterizer)?
@@ -443,7 +451,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
     }
     init(timeRange: CMTimeRange, sourceTrackID: CMPersistentTrackID, request: RenderRequest,
          orientation: CGImagePropertyOrientation, rasterizer: CoreTextCaptionRasterizer?,
-         sourceLogProfile: CameraLogProfile? = nil, recordingLogProfiles: [String: CameraLogProfile] = [:],
+         sourceLogProfile: CameraLogProfile? = nil, sourceLogChoice: String? = nil, recordingLogProfiles: [String: CameraLogProfile] = [:],
          legacyRasterizer: (any CaptionRasterizer)? = nil, disclosure: VoiceLabDisclosureOverlay? = nil,
          demoLayer: CompositionDemoLayer? = nil, contextDemoLease: ContextDemoCompositionLease? = nil,
          videoZoom: Double = 1, videoAnchorX: Double = 0.5, videoAnchorY: Double = 0.5, partReframe: ReframeSettings? = nil,
@@ -463,6 +471,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
         self.footage = footage
         self.stillCapture = stillCapture
         self.sourceLogProfile = sourceLogProfile
+        self.sourceLogChoice = sourceLogChoice
         self.recordingLogProfiles = recordingLogProfiles
         super.init()
     }
@@ -471,7 +480,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
     /// preview failure reports, so a still never marks the player's item as failed.
     func forStill(request: RenderRequest? = nil, capture: ClipStillCapture? = nil) -> RenderInstruction {
         RenderInstruction(timeRange: timeRange, sourceTrackID: sourceTrackID, request: request ?? self.request, orientation: orientation,
-            rasterizer: rasterizer, sourceLogProfile: sourceLogProfile, recordingLogProfiles: recordingLogProfiles,
+            rasterizer: rasterizer, sourceLogProfile: sourceLogProfile, sourceLogChoice: sourceLogChoice, recordingLogProfiles: recordingLogProfiles,
             legacyRasterizer: legacyRasterizer, disclosure: disclosure, demoLayer: demoLayer,
             contextDemoLease: contextDemoLease, videoZoom: videoZoom, videoAnchorX: videoAnchorX, videoAnchorY: videoAnchorY,
             partReframe: partReframe, lipsyncLayers: lipsyncLayers, colorCorrection: colorCorrection, effects: effects,

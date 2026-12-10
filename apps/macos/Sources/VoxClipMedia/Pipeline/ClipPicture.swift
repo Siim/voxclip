@@ -56,6 +56,10 @@ enum ClipPicture {
 
     private static let importedTables = Mutex<[LUTCacheKey: PreparedLUT]>([:])
 
+    static func applyImportedLUT(_ id: String, to image: CIImage, from library: ImportedLUTLibrary) throws -> CIImage {
+        try importedTable(id, from: library).apply(image)
+    }
+
     private static func importedTable(_ id: String, from library: ImportedLUTLibrary) throws -> PreparedLUT {
         try importedTables.withLock { cache in
             let key = LUTCacheKey(library: library, id: id)

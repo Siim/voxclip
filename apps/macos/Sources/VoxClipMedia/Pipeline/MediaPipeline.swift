@@ -4,6 +4,10 @@ import ImageIO
 import VoxClipCore
 
 public actor AVMediaProbe: MediaProbe {
+    public static func cameraLogProfile(at source: URL) async -> CameraLogProfile? {
+        guard source.isFileURL else { return nil }
+        return try? await CompositionRecording(url: source, includesAudio: false).cameraLogProfile
+    }
     private let allowsDJIPreviews: Bool
 
     public init(allowsDJIPreviews: Bool = false) { self.allowsDJIPreviews = allowsDJIPreviews }
@@ -356,6 +360,7 @@ public struct CompositionBuilder: Sendable {
             return RenderInstruction(timeRange: range, sourceTrackID: trackID,
                 request: request, orientation: span?.recordingKey.flatMap { recordingOrientations[$0] } ?? orientation, rasterizer: captionRasterizer,
                 sourceLogProfile: recordingLogProfiles[span?.recordingKey ?? request.sourceContentKey ?? ""],
+                sourceLogChoice: request.recordingLogChoices[span?.recordingKey ?? request.sourceContentKey ?? ""],
                 recordingLogProfiles: recordingLogProfiles,
                 legacyRasterizer: rasterizer, disclosure: disclosure, demoLayer: layer,
                 contextDemoLease: contextDemoLease, videoZoom: span?.zoom ?? 1,
@@ -395,12 +400,20 @@ struct CompositionRecording {
         self.video = video
         audio = includesAudio ? try await MediaSupport.audioTrack(in: asset) : nil
         orientation = MediaSupport.orientation(transform)
+        var makerProfile: String?
+        for item in (try? await asset.load(.metadata)) ?? [] {
+            let key = item.identifier?.rawValue.split(separator: "/").last
+            if key == "camera_profile" || key == "picture_profile" || key == "com.apple.quicktime.colorProfile" {
+                makerProfile = try? await item.load(.stringValue)
+                if makerProfile != nil { break }
+            }
+        }
         let formats = (try? await video.load(.formatDescriptions)) ?? []
-        cameraLogProfile = formats.lazy.compactMap { format in
+        cameraLogProfile = formats.compactMap { format in
             let transfer = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_LogTransferFunction)
                 ?? CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction)
             let primaries = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries)
-            return CameraLogProfile.detect(transfer: transfer as? String, primaries: primaries as? String, makerProfile: nil)
+            return CameraLogProfile.detect(transfer: transfer as? String, primaries: primaries as? String, makerProfile: makerProfile)
         }.first
         trackRange = range
         videoRange = pictures

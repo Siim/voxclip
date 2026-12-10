@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import VoxClipCore
+import VoxClipMedia
 
 struct RecordingFeedback: Equatable {
     let text: String
@@ -33,12 +34,17 @@ struct RecordingFeedback: Equatable {
     let editor: EditorModel
 
     var body: some View {
-        HStack(spacing: 6) {
-            ScrollView(.horizontal) {
-                recordingChips
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ScrollView(.horizontal) {
+                    recordingChips
+                }
+                .scrollIndicators(.hidden)
+                AddRecordingMenu(editor: editor)
             }
-            .scrollIndicators(.hidden)
-            AddRecordingMenu(editor: editor)
+            if let recording = editor.colorRecording, recording.video != nil {
+                RecordingColorRow(editor: editor, recording: recording).id(recording.contentKey)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .dropDestination(for: URL.self) { urls, _ in
@@ -104,6 +110,92 @@ struct RecordingFeedback: Equatable {
             .buttonStyle(.bordered)
             .tint(selected ? Color(nsColor: DesignValues.accentFill) : nil)
             .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+@MainActor private struct RecordingColorRow: View {
+    let editor: EditorModel
+    let recording: MediaReference
+    @State private var detected: CameraLogProfile?
+    @State private var importing = false
+    @State private var useForDLogM = false
+    @State private var error: String?
+
+    private var library: ImportedLUTLibrary { ImportedLUTLibrary(dataDirectory: editor.app.locations.root) }
+    private var choice: String? { editor.recordingLogChoice(for: recording.contentKey) }
+    private var conversion: String {
+        switch RecordingLogChoice.resolve(choice, detected: detected, dLogMLUT: library.dLogMDefault) {
+        case "apple-log": return "Apple Log → Rec.709"
+        case .some: return "LUT → Rec.709"
+        case nil where choice == "d-log-m" || (choice == nil && detected == .dLogM): return "D-Log M · Add a conversion LUT"
+        default: return "As filmed"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("Shot in Log?")
+            Picker("Shot in Log?", selection: Binding(get: { choice ?? "auto" }, set: {
+                _ = editor.setRecordingLog($0 == "auto" ? nil : $0, for: recording.contentKey)
+            })) {
+                Text("Auto").tag("auto")
+                Text("None").tag("none")
+                Text("Apple Log").tag("apple-log")
+                Text("D-Log M").tag("d-log-m")
+                if let choice, ImportedLUTLibrary.isID(choice) { Text("LUT").tag(choice) }
+            }
+            .labelsHidden().pickerStyle(.segmented).fixedSize()
+            Text(conversion).foregroundStyle(.secondary)
+            Button(importing ? "Cancel LUT import" : "Use a LUT…") { importing.toggle(); error = nil }
+                .disabled(!editor.capabilities.edit)
+        }
+        .controlSize(.small)
+        if importing {
+            HStack {
+                Text("Drop a .cube conversion LUT here")
+                    .padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                    .dropDestination(for: URL.self) { urls, _ in
+                        guard let url = urls.first, url.isFileURL else { return false }
+                        do {
+                            let entry = try library.importFile(at: url)
+                            if useForDLogM { try library.setDLogMDefault(entry.id) }
+                            if !editor.setRecordingLog(useForDLogM ? "d-log-m" : entry.id, for: recording.contentKey) {
+                                editor.schedulePreviewUpdate(mediaChanged: false)
+                            }
+                            importing = false
+                            return true
+                        } catch let failure {
+                            error = failure.localizedDescription
+                            return false
+                        }
+                    }
+                Toggle("Use for every D-Log M recording", isOn: $useForDLogM)
+            }
+        }
+        if let error { Text(error).foregroundStyle(.secondary) }
+        Color.clear.frame(height: 0).task(id: editor.recordingURL(recording)) {
+            let profile = await AVMediaProbe.cameraLogProfile(at: editor.recordingURL(recording))
+            if !Task.isCancelled { detected = profile }
+        }
+    }
+}
+
+extension EditorModel {
+    var colorRecording: MediaReference? {
+        if case let .recording(key) = transcriptRecordingScope, key != project.media.source.contentKey {
+            return project.media.additionalSources.first { $0.contentKey == key }
+        }
+        return project.media.source
+    }
+
+    func recordingLogChoice(for key: String) -> String? { RecordingLogChoice.read(project.extensions)[key] }
+
+    @discardableResult func setRecordingLog(_ choice: String?, for key: String) -> Bool {
+        guard capabilities.edit, recordingLogChoice(for: key) != choice else { return false }
+        var next = project
+        let extensions = RecordingLogChoice.setting(choice, for: key, in: project.extensions)
+        next.extensions = extensions.isEmpty ? nil : extensions
+        return replace(next, name: "Change recording color") != nil
     }
 }
 

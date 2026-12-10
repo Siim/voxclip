@@ -236,6 +236,9 @@ public struct RenderRequest: Sendable, Equatable {
     public var captionLayout: CaptionLayoutResult?
     /// Current source identity supplied by the Project/media binding.
     public var sourceContentKey: String?
+    public var recordingLogChoices: [String: String] = [:]
+    public var dLogMLUT: String?
+    public var cameraLUTLibrary: ImportedLUTLibrary?
     /// Immutable, scoped silent demo placement plan; never resolved from a path alone.
     public var contextDemo: ContextDemoRenderInput?
     /// Canonical data root containing context-demo/<projectId>/<assetId>.mp4.
