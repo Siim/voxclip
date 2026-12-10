@@ -152,12 +152,11 @@ public struct SkillEditorStore: Sendable {
     }
 
     private func checkLinks(_ file: URL) throws {
-        let target = try Self.finalPath(file)
+        let target = (try Self.finalPath(file) as NSString).pathComponents
         let creator = try Self.finalPath(root)
         let shipped = try Self.finalPath(shippedRoot)
         func contains(_ parent: String) -> Bool {
-            target.caseInsensitiveCompare(parent) == .orderedSame ||
-                target.range(of: parent + "/", options: [.anchored, .caseInsensitive]) != nil
+            target.starts(with: (parent as NSString).pathComponents) { $0.caseInsensitiveCompare($1) == .orderedSame }
         }
         guard !contains(shipped) else {
             throw EditError(message: "The creator library must not be the shipped skills folder.")

@@ -130,6 +130,21 @@ import VoxClipTestSupport
         #expect(try FileManager.default.contentsOfDirectory(atPath: real.appending(path: vector.aliasedData).path).isEmpty)
     }
 
+    @Test func refusesWritesWhenTheShippedSkillsLinkResolvesToTheFilesystemRoot() throws {
+        struct Vector: Decodable { let own: String }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let shared = root.appending(path: "shared")
+        let data = root.appending(path: "data")
+        try files.createDirectory(at: shared, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: shared.appending(path: "skills"), withDestinationURL: URL(fileURLWithPath: "/", isDirectory: true))
+        let store = SkillEditorStore(shared: shared, data: data)
+        #expect(throws: SkillEditorStore.EditError.self) { try store.save(vector.own, creating: true) }
+        #expect(!files.fileExists(atPath: data.appending(path: "skills").path))
+    }
+
     @Test func inheritsTheShippedBindingAndFallsBackForAnUnavailableOverride() throws {
         struct Vector: Decodable {
             let shipped: String
