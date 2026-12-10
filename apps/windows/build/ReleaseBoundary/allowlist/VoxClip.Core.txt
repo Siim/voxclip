@@ -1149,6 +1149,7 @@ literal "remove_background_noise"
 literal "request_id"
 literal "requires_verification"
 literal "response_format"
+literal "s_createProcessLock"
 literal "scribe_v2"
 literal "scribe_v3"
 literal "segment_character_range"
@@ -22082,6 +22083,7 @@ member VoxClip.Core.Services.Process.ProcessResult :: method public set_OutputTr
 member VoxClip.Core.Services.Process.ProcessResult :: method public set_StandardError(string)
 member VoxClip.Core.Services.Process.ProcessResult :: method public set_StandardOutput(string)
 member VoxClip.Core.Services.Process.ProcessRunner :: field private ProtectedEnvironment
+member VoxClip.Core.Services.Process.ProcessRunner :: method internal StartChild(VoxClip.Core.Services.Process.ProcessRequest)
 member VoxClip.Core.Services.Process.ProcessRunner :: method private .cctor()
 member VoxClip.Core.Services.Process.ProcessRunner :: method private ReadAsync(System.IO.Stream,int,System.Action`1<long>,System.Threading.CancellationToken,System.Func`2<System.ReadOnlyMemory`1<byte>,System.Threading.Tasks.ValueTask>)
 member VoxClip.Core.Services.Process.ProcessRunner :: method private RunCoreAsync(VoxClip.Core.Services.Process.ProcessRequest,System.IProgress`1<VoxClip.Core.Services.Process.ProcessProgress>,System.Threading.CancellationToken)
@@ -22143,19 +22145,22 @@ member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field privat
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private ExtendedStartupInfoPresent
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private HandleList
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private JobList
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private ManagedCreateProcessLock
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private UseStdHandles
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal CreateJob()
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal Start(VoxClip.Core.Services.Process.ProcessRequest)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal WaitAsync(Microsoft.Win32.SafeHandles.SafeFileHandle)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private .cctor()
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private AddAttribute(nint,int,System.Runtime.InteropServices.GCHandle,int)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private AppendArgument(System.Text.StringBuilder,string)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private CreateJobObjectW(nint,string)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private CreateProcessW(string,System.Text.StringBuilder,nint,nint,bool,uint,nint,string,VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfoEx&,VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ProcessInformation&)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private DeleteProcThreadAttributeList(nint)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private EnvironmentBlock(System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private FindManagedCreateProcessLock()
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private GetExitCodeProcess(Microsoft.Win32.SafeHandles.SafeFileHandle,int&)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private InitializeProcThreadAttributeList(nint,int,int,nuint&)
-member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private Launch(VoxClip.Core.Services.Process.ProcessRequest,nint[],Microsoft.Win32.SafeHandles.SafeFileHandle)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private Launch(VoxClip.Core.Services.Process.ProcessRequest,System.Text.StringBuilder,string,nint[],Microsoft.Win32.SafeHandles.SafeFileHandle)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private SetInformationJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle,int,VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ExtendedLimits&,uint)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private UpdateProcThreadAttribute(nint,uint,nuint,nint,nuint,nint,nint)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private WaitForSingleObject(Microsoft.Win32.SafeHandles.SafeFileHandle,uint)
