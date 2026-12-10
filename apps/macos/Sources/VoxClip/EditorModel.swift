@@ -1389,6 +1389,8 @@ struct EditorRenderSnapshot {
         #endif
         }
         document.replaceProject(changed)
+        if let mode = recordingNotesMode, let saved = mode.saved,
+           !changed.notes.contains(where: { $0.id == saved.id }) { mode.saved = nil }
         agentChat.clearEffectEditRedo()
         // The open Rewrite session follows: an edit outside its scope moves it on, one inside shows R3 (design.md R3).
         if !notesOnly { openRewrite?.follow(changed, name: name) }

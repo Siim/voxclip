@@ -12,6 +12,14 @@ public sealed class RecordingNotesModeTests
         "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.RecordingNotes.cs"));
 
     [Fact]
+    public void RefreshingNotesDismissesTheNoticeWhenItsNoteWasUndone()
+    {
+        var source = NotesPage();
+        var refresh = source.Split("private void RefreshRecordingNoteRows()", 2)[1].Split("foreach", 2)[0];
+        Assert.Contains("savedNoteId is { } id && !notes.Any(note => note.Id == id)) DismissSavedNote()", refresh);
+    }
+
+    [Fact]
     public void NotesHeaderGivesOnlyTheFileNameFlexibleWidth()
     {
         var source = NotesPage();

@@ -179,6 +179,7 @@ public sealed partial class EditorPage
     {
         if (noteRows is null || noteCount is null) return;
         var notes = ViewModel.CurrentRecordingNotes;
+        if (savedNoteId is { } id && !notes.Any(note => note.Id == id)) DismissSavedNote();
         noteCount.Text = $"· {notes.Count} {(notes.Count == 1 ? "note" : "notes")}";
         noteRows.Children.Clear(); noteRowById.Clear();
         foreach (var note in notes)
