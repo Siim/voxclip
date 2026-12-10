@@ -1,5 +1,7 @@
 # Agent chat proposals
 
+An agent change row can store a one-line model `check` reason (at most 140 characters), a `review` state and a positive `version`. The review metadata is optional in the v8 project wire. For older rows, the review state follows the original apply, Keep and Undo decisions, and the version is 1. Review metadata does not change or replace the row's undo patch.
+
 Each proposal in a chat reply checks for edits made outside the reply before it applies. Once the editor saves a proposal, the next proposal compares against that saved project, including any cut edges seated during the save.
 
 ## Paid offers (macOS and Windows)

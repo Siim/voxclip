@@ -24,6 +24,14 @@ take_cases = {case["id"]: case["recordings"] for case in
 thread = json.loads((ROOT / "agent-chat/pending-turn.voxclip").read_text())["agentThread"]
 track = json.loads((ROOT / "music/music-project.voxclip").read_text())["music"][0]
 
+write(ROOT / "agent-chat/review-wire-cases.json", [
+    dict(name="legacy pending", state="pending", fields={}, review="applied"),
+    dict(name="legacy kept", state="kept", fields={}, review="kept"),
+    dict(name="flagged", state="pending", fields=dict(
+        check="Listen to whether the join still makes sense.", review="needsYou", version=1), review="needsYou"),
+    dict(name="revising", state="pending", fields=dict(review="revising", version=2), review="revising"),
+])
+
 
 def project_from(recordings, **options):
     project = deepcopy(reference)

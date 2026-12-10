@@ -65,7 +65,11 @@ def populate(schema):
         'itemId': nullable(text), 'itemKind': nullable(text),
         'startSeconds': nullable({'type': 'number'}), 'endSeconds': nullable({'type': 'number'}),
     })
-    defs['agentChange'] = obj({'id': identifier, 'label': text, 'undoName': text, 'state': choice('applied', 'undone'), 'patch': patch})
+    defs['agentChange'] = obj({'id': identifier, 'label': text, 'undoName': text, 'state': choice('applied', 'undone'), 'patch': patch}, {
+        'check': {'type': 'string', 'minLength': 1, 'maxLength': 140},
+        'review': choice('needsYou', 'applied', 'kept', 'undone', 'revising'),
+        'version': positive,
+    })
     defs['agentPatch'] = obj({'path': path, 'before': {}, 'after': {}}, {
         'beforeMissing': nullable({'const': True}), 'afterMissing': nullable({'const': True}),
         'beforeIndex': nullable(integer), 'afterIndex': nullable(integer), 'previousId': nullable(text), 'nextId': nullable(text),

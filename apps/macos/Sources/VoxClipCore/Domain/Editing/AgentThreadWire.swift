@@ -35,7 +35,7 @@ enum AgentThreadWire {
                 for link in try ProjectValidation.array(links) { _ = try fields(link, "panel label", "target") }
             }
             for item in try ProjectValidation.array(turn["changes"]) {
-                let change = try fields(item, "id label undoName state patch")
+                let change = try fields(item, "id label undoName state patch", "check review version")
                 try patch(change["patch"])
             }
             for offer in try ProjectValidation.array(turn["offers"]) { _ = try fields(offer, "id kind label quoteUSD state", "assetId target brief words") }
@@ -60,6 +60,8 @@ enum AgentThreadWire {
                 try require(ids(clips.map(\.id)) && clips.allSatisfy { $0.number > 0 }, "Invalid proposed clip references")
             }
             try require(ids(turn.changes.map(\.id)) && ids(turn.offers.map(\.id)), "Invalid change or offer id")
+            try require(turn.changes.allSatisfy { $0.reviewVersion > 0 && $0.check.map(AgentChange.isValidCheck) != false },
+                        "Invalid change review metadata")
             try require(turn.request.context.allSatisfy { context in
                 (context.part ?? 1) > 0 && (context.line ?? 1) > 0 &&
                 context.itemId.map { !$0.isEmpty } != false &&

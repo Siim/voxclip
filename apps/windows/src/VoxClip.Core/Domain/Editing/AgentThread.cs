@@ -14,6 +14,9 @@ public enum AgentTurnState { Running, Pending, Kept, Undone, Partial, Stopped, F
 public enum AgentContextKind { Clip, Part, Recording, Words, Line, Panel, LaneItem, TimeRange }
 [JsonConverter(typeof(AgentEnumConverter<AgentChangeState>))]
 public enum AgentChangeState { Applied, Undone }
+
+[JsonConverter(typeof(AgentEnumConverter<AgentReviewState>))]
+public enum AgentReviewState { NeedsYou, Applied, Kept, Undone, Revising }
 [JsonConverter(typeof(AgentEnumConverter<AgentOfferKind>))]
 public enum AgentOfferKind { GenerateMusic, Revoice, Illustration, LipSync, MakeItPostable }
 [JsonConverter(typeof(AgentEnumConverter<AgentOfferState>))]
@@ -41,6 +44,10 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
 
     public bool IsIndividuallyKept(AgentChange change) => change.Patch.Count != 0 && change.Patch.All(IsIndividuallyKept);
 
+    public AgentReviewState ReviewState(AgentChange change) => change.State == AgentChangeState.Undone || State == AgentTurnState.Undone
+        ? AgentReviewState.Undone : State == AgentTurnState.Kept || WasKept == true || IsIndividuallyKept(change)
+            ? AgentReviewState.Kept : change.Review ?? AgentReviewState.Applied;
+
     internal bool IsIndividuallyKept(AgentPatch patch) => patch.BeforeMissing == true &&
         (ProposedClips?.Any(clip => clip.WasKept && patch.Path == $"/edits/clips[id={AgentPatchPath.Escape(clip.Id)}]") == true ||
          Events.Any(item => item.Kind == AgentEventKind.Keep && item.UndoName == AgentTurns.EffectKeepName(patch.Path)));
@@ -62,7 +69,15 @@ public sealed record AgentContext(AgentContextKind Kind,
 public sealed record AgentStep(string Tool, bool Ok, string Digest, int Ms);
 public sealed record AgentLink(string Panel, string Label,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Target = null);
-public sealed record AgentChange(string Id, string Label, string UndoName, AgentChangeState State, IReadOnlyList<AgentPatch> Patch);
+public sealed record AgentChange(string Id, string Label, string UndoName, AgentChangeState State, IReadOnlyList<AgentPatch> Patch,
+    string? Check = null, AgentReviewState? Review = null, int? Version = null)
+{
+    [JsonIgnore]
+    public int ReviewVersion => Version ?? 1;
+
+    internal static bool IsValidCheck(string reason) => !string.IsNullOrWhiteSpace(reason) && reason.EnumerateRunes().Count() <= 140 &&
+        !reason.Any(character => character < ' ' || character is '\u0085' or '\u2028' or '\u2029');
+}
 public sealed record AgentPatch(string Path, JsonElement Before, JsonElement After,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? BeforeMissing = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AfterMissing = null,
