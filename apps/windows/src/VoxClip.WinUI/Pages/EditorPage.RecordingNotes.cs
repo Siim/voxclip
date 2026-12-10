@@ -34,6 +34,7 @@ public sealed partial class EditorPage
     private CancellationTokenSource? noteLifetime;
     private readonly Dictionary<string, StackPanel> noteRowById = new(StringComparer.Ordinal);
     private bool notePreviousChat, notePreviousViewer, syncingNoteClock, noteCapturing, noteDecoding;
+    private (WorkspaceCanvasTab Tab, bool Viewer, bool Timeline) notePreviousCanvas;
     private double noteMicTime;
     private string? savedNoteId;
     private DateTimeOffset savedNoteUntil;
@@ -51,6 +52,7 @@ public sealed partial class EditorPage
         var path = ViewModel.ResolvedRecordingPath(source) ?? (source.ContentKey == ViewModel.Project.Media.Source.ContentKey ? MediaPath : null) ?? source.AbsolutePath;
         notePreviousChat = ChatOn;
         notePreviousViewer = Viewer.IsChecked == true;
+        notePreviousCanvas = (canvasTab, canvasViewerVisible, canvasTimelineVisible);
         ShowChatColumn(true);
         SetViewerVisible(true);
         UpdateCanvasPresentation();
@@ -289,6 +291,10 @@ public sealed partial class EditorPage
         notePlayer?.Pause(); notePlayer?.Dispose(); notePlayer = null;
         DismissSavedNote(); noteRowById.Clear();
         ChatHost.Content = chatView;
-        if (!disposed) { ShowChatColumn(notePreviousChat); SetViewerVisible(notePreviousViewer); UpdateCanvasPresentation(); }
+        if (disposed) return;
+        ShowChatColumn(notePreviousChat);
+        (canvasTab, canvasViewerVisible, canvasTimelineVisible) = notePreviousCanvas;
+        if (!workspaceVariant.TimelineInCanvas()) SetViewerVisible(notePreviousViewer);
+        UpdateCanvasPresentation();
     }
 }

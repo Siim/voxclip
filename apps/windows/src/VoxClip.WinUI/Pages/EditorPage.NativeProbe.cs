@@ -89,6 +89,13 @@ public sealed partial class EditorPage
             ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
             NativeRequire(canvasTab == WorkspaceCanvasTab.Transcript && TranscriptPane.Visibility == Visibility.Visible
                 && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), chatFocus), "Entering the canvas must retain Transcript and Chat focus.");
+            var beforeNotes = (canvasTab, canvasViewerVisible, canvasTimelineVisible, ChatOn);
+            OpenRecordingNotes(ViewModel.Project.Media.Source.ContentKey);
+            NativeRequire(ViewModel.NotesMode is not null && PreviewPane.Visibility == Visibility.Visible,
+                "Notes must show the raw Stage from the Transcript tab.");
+            CloseRecordingNotes();
+            NativeRequire(beforeNotes == (canvasTab, canvasViewerVisible, canvasTimelineVisible, ChatOn)
+                && TranscriptPane.Visibility == Visibility.Visible, "Leaving Notes must restore Transcript and the previous panes.");
             SelectCanvasTab(WorkspaceCanvasTab.Viewer);
             UpdateLayout();
             var splitMaximized = timelineMaximized;
