@@ -316,6 +316,7 @@ struct MakeItRow: Identifiable, Equatable {
     var phase = Phase.planning
     /// Progress lines, newest last: "Reading the clip…", "Cutting 6 fillers…", "Voicing 2 fixes…", "Picking music…".
     var lines: [String] = []
+    var skillNotices: [String] = []
     var plan: ClipAutopilotPlan?
     var seriesColourPending = false
     var rows: [MakeItRow] = []
@@ -598,11 +599,6 @@ extension EditorModel {
         return name.isEmpty ? nil : name
     }
 
-    func clipSkillNotice(_ run: SkillLibrary.Run, preferred: String? = nil) -> String? {
-        guard let shared = app.shared else { return nil }
-        return SkillLibrary.load(shared: shared.root, data: app.locations.root).binding(for: run, preferred: preferred)?.notice
-    }
-
     func makeStoryPostable(_ story: [MakeItSeriesMoment], budget: MakeItBudget? = nil, clock: ClaudeModeClock? = nil) {
         launchPostableSeries(story.filter { canMakeItPostable($0.id) }.map { ($0.id, $0.moment.startWord...$0.moment.endWord, $0.moment) }, budget: budget,
                              clock: clock, storyFirst: true)
@@ -628,7 +624,6 @@ extension EditorModel {
         for run in runs.reversed() { makeIt.insert(run); run.line("Waiting for Claude…") }
         onShowMakeIt?()
         var request = makeStoryRequest(transcript, claudeRun: clock != nil)
-        if let notice = clipSkillNotice(.makeItPostable, preferred: request.postSkill) { runs.first?.line(notice) }
         if !storyFirst { request.mode = .clips(ranked.map(\.span)) }
         request.moments = ranked.map(\.moment)
         request.creativeShapes = true
@@ -865,7 +860,7 @@ extension EditorModel {
         { event in
             Task { @MainActor in
                 switch event {
-                case .skillNotice(let notice): runs.first?.line(notice)
+                case .skillNotice(let notice): for run in runs { run.skillNotices.append(notice) }
                 case .pickingMoments: runs.first?.line("Finding the best moments…")
                 case .picked(let moments): runs.first?.line("Picked \(moments.count) \(moments.count == 1 ? "moment" : "moments")…")
                 case .planning(let clip, let total):
@@ -911,7 +906,6 @@ extension EditorModel {
         defer { endUndoGroup(); if run.running { run.phase = .stopped } }
         run.line("Reading the clip…")
         guard let request = makeItRequest(run.clipID) else { run.phase = .failed("This clip has no words to plan."); return }
-        if let notice = clipSkillNotice(.makeItPostable, preferred: request.postSkill) { run.line(notice) }
         run.proposalInput = request
         let series: ClipAutopilotSeries
         do { series = try await services.plan(request, self, makeItFrameSource([run.clipID]), progress([run])) }

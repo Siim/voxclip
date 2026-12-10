@@ -54,7 +54,7 @@ import VoxClipCore
     }
 
     @ViewBuilder private func skillChoices(_ label: String, key: String, run: SkillLibrary.Run, library: SkillLibrary) -> some View {
-        let choices = library.choices(for: run)
+        let choices = library.creatorChoices(for: run)
         let stored = app.string(key)
         let selected = choices.contains { $0.name == stored } ? stored : ""
         Picker(label, selection: Binding(get: { selected }, set: { app.set(key, .string($0)) })) {

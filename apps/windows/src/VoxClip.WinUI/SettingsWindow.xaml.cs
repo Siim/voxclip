@@ -273,7 +273,7 @@ public sealed partial class SettingsWindow : Window
 
     private void AddClipSkillChoice(string label, string key, string run, string? selected, SkillLibrary library)
     {
-        var choices = library.Choices(run).Select(skill => skill.Name).Prepend("").ToArray();
+        var choices = library.CreatorChoices(run).Select(skill => skill.Name).Prepend("").ToArray();
         var picker = Ui.Radios(label, choices.Select(name => name.Length == 0 ? "Default" : name).ToArray(),
             Math.Max(0, Array.IndexOf(choices, selected)));
         picker.IsEnabled = choices.Length > 1;

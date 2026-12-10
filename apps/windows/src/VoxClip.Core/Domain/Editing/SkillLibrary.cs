@@ -27,6 +27,7 @@ public sealed partial class SkillLibrary
     private sealed record Resolution(string? Text, string? Reason, HashSet<string>? Cycle = null);
     public IReadOnlyList<Entry> Entries { get; }
     private readonly IReadOnlyList<Entry> shippedEntries;
+    private readonly HashSet<string> creatorNames;
 
     public static SkillLibrary Load(string shared, string? data) => new(Read(Path.Combine(shared, "skills")),
         data is null ? new Dictionary<string, string>() : Read(Path.Combine(data, "skills")));
@@ -52,6 +53,7 @@ public sealed partial class SkillLibrary
 
     public SkillLibrary(IReadOnlyDictionary<string, string> shipped, IReadOnlyDictionary<string, string> creator)
     {
+        creatorNames = creator.Select(pair => Parse(pair.Key, pair.Value).Name).ToHashSet(StringComparer.Ordinal);
         shippedEntries = ResolveEntries(shipped, new Dictionary<string, string>());
         Entries = creator.Count == 0 ? shippedEntries : ResolveEntries(shipped, creator);
     }
@@ -59,6 +61,9 @@ public sealed partial class SkillLibrary
     public IReadOnlyList<ResolvedSkill> Choices(string run) => !Runs.Contains(run) ? [] :
         EffectiveChoices(Entries, run).Concat(EffectiveChoices(shippedEntries, run))
             .DistinctBy(skill => skill.Name, StringComparer.Ordinal).OrderBy(skill => skill.Name, StringComparer.Ordinal).ToArray();
+
+    public IReadOnlyList<ResolvedSkill> CreatorChoices(string run) => !Runs.Contains(run) ? [] :
+        EffectiveChoices(Entries, run).Where(skill => creatorNames.Contains(skill.Name)).OrderBy(skill => skill.Name, StringComparer.Ordinal).ToArray();
 
     public Binding? Bind(string run, string? preferred = null)
     {
@@ -69,7 +74,7 @@ public sealed partial class SkillLibrary
             ?? choices.FirstOrDefault(choice => choice.Name == shipped.FirstOrDefault()?.Name) ?? choices.FirstOrDefault();
         if (skill is null) return null;
         var effective = EffectiveChoices(Entries, run).Any(choice => choice.Name == skill.Name);
-        if (!effective || (preferred is not null && preferred != skill.Name))
+        if (!effective || (preferred is not null && (preferred != skill.Name || !creatorNames.Contains(skill.Name))))
         {
             var fallback = shipped.FirstOrDefault(choice => choice.Name == skill.Name) ?? shipped.FirstOrDefault();
             if (fallback is not null) return new(fallback, $"Using the shipped skill {fallback.Name} because your skill is unavailable.");

@@ -1,7 +1,8 @@
 {
   "runs": ["Claude mode", "Find clips", "Showreel shape", "Single stretch shape", "Make it postable", "Look choices", "B-roll choices"],
   "shipped": {
-    "default-recipe": "---\nname: default-recipe\ndescription: A shipped recipe.\ncategory: Clips\nruns: Claude mode, Find clips\n---\nKeep the first payoff."
+    "default-recipe": "---\nname: default-recipe\ndescription: A shipped recipe.\ncategory: Clips\nruns: Claude mode, Find clips\n---\nKeep the first payoff.",
+    "looks": "---\nname: looks\ndescription: A shipped look recipe.\ncategory: Picture and captions\nruns: Look choices\n---\nKeep the natural color."
   },
   "cases": [
     {"creator": {}, "action": "Claude mode", "text": "Keep the first payoff.", "fallback": false},
@@ -9,6 +10,12 @@
     {"creator": {"default-recipe": "---\nname: default-recipe\ndescription: A broken override.\ncategory: Clips\nruns: Unknown action\n---\nDo not send this."}, "action": "Claude mode", "text": "Keep the first payoff.", "fallback": true, "invalid": "default-recipe"},
     {"creator": {"my-recipe": "---\nname: my-recipe\ndescription: My alternate recipe.\ncategory: Clips\nruns: Claude mode\n---\nKeep both payoffs."}, "action": "Claude mode", "preferred": "my-recipe", "text": "Keep both payoffs.", "fallback": false},
     {"creator": {}, "action": "Claude mode", "preferred": "deleted-recipe", "text": "Keep the first payoff.", "fallback": true},
+    {"creator": {}, "action": "Claude mode", "preferred": "default-recipe", "text": "Keep the first payoff.", "fallback": true},
+    {"creator": {"looks": "---\nname: looks\ndescription: A broken look override.\ncategory: Picture and captions\nruns: Unknown action\n---\nDo not send this."}, "action": "Look choices", "text": "Keep the natural color.", "fallback": true, "invalid": "looks"},
     {"creator": {}, "action": "Unknown action", "fallback": false}
+  ],
+  "plannerNotices": [
+    "Using the shipped skill default-recipe because your skill is unavailable.",
+    "Using the shipped skill looks because your skill is unavailable."
   ]
 }

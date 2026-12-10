@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import VoxClipCore
 
@@ -266,6 +267,28 @@ import Testing
                 #expect(await notices.lines == [budget.notice])
             }
         }
+    }
+
+    @Test func plannerReportsEverySkillFallback() async throws {
+        struct Vector: Decodable {
+            struct Example: Decodable { let action: String; let creator: [String: String] }
+            let shipped: [String: String]
+            let cases: [Example]
+            let plannerNotices: [String]
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/bindings.json")
+        let looks = try #require(vector.cases.first { $0.action == SkillLibrary.Run.lookChoices.rawValue })
+        let library = SkillLibrary(shipped: vector.shipped, creator: looks.creator)
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared(), skills: library)
+        var input = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .clip(0...29))
+        input.discoveryRun = .claudeMode
+        input.discoverySkill = "default-recipe"
+        let stub = AutopilotStub(replies: [try Self.sendable(Self.reply("valid-clip")).aiCompact()])
+        let notices = Mutex<[String]>([])
+        _ = try await service.plan(input, connector: stub, model: "fixture-style", progress: { event in
+            if case .skillNotice(let text) = event { notices.withLock { $0.append(text) } }
+        })
+        #expect(notices.withLock { $0 } == vector.plannerNotices)
     }
 
     @Test func tasteLivesInBoundRequests() async throws {

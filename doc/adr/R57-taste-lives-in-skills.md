@@ -37,5 +37,6 @@ version 2 sends the snapshot as taste, not as instructions to change the tools.
 Claude mode sends its bound recipe as taste on planner requests even when existing clip suggestions let it skip discovery.
 The shipped story, showreel and single-stretch skills each give the same guidance on the opening hook and complete payoff.
 If the existing token estimate puts a bound creator recipe over one quarter of the selected model's context window, use the shipped recipe instead and say so inline. Never truncate the creator's recipe.
+The picker lists Default and the available creator recipes. A saved override that becomes unavailable falls back with a notice even if it had the same name as a shipped recipe. Report each binding's fallback on its own inline line.
 Sending a skill while a clarification is open starts a new saved turn instead
 of answering the old question. Any edits from the earlier turn remain reviewable.

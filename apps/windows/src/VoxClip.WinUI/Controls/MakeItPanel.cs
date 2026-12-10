@@ -75,6 +75,7 @@ internal sealed class MakeItPanel : InlineEditorJob
         body.Children.Add(headline);
         if (asking is not null) body.Children.Add(asking);
         foreach (var note in Editor.MakeItLengthNotes(run)) body.Children.Add(Secondary(note));
+        foreach (var notice in run.SkillNotices) body.Children.Add(Secondary(notice));
         Series(run);
         if (run.Running || run.Exporting)
         {

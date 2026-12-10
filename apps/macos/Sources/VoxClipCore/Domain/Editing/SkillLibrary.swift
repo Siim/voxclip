@@ -58,6 +58,7 @@ public struct SkillLibrary: Sendable {
 
     public let entries: [Entry]
     private let shippedEntries: [Entry]
+    private let creatorNames: Set<String>
 
     public static func load(shared: URL, data: URL?) -> Self {
         Self(shipped: read(shared.appending(path: "skills")), creator: data.map { read($0.appending(path: "skills")) } ?? [:])
@@ -74,6 +75,7 @@ public struct SkillLibrary: Sendable {
     }
 
     public init(shipped: [String: String], creator: [String: String]) {
+        creatorNames = Set(creator.map { Self.parse(folder: $0.key, markdown: $0.value).name })
         shippedEntries = Self.resolveEntries(shipped: shipped, creator: [:])
         entries = creator.isEmpty ? shippedEntries : Self.resolveEntries(shipped: shipped, creator: creator)
     }
@@ -84,13 +86,18 @@ public struct SkillLibrary: Sendable {
         return (effective + shippedChoices(for: run).filter { !names.contains($0.name) }).sorted { $0.name < $1.name }
     }
 
+    public func creatorChoices(for run: Run) -> [ResolvedSkill] {
+        entries.filter { creatorNames.contains($0.name) && Self.actions($0.runs).contains(run.rawValue) }
+            .compactMap(\.resolved).sorted { $0.name < $1.name }
+    }
+
     public func binding(for run: Run, preferred: String? = nil) -> Binding? {
         let choices = choices(for: run)
         let shipped = shippedChoices(for: run)
         guard let skill = choices.first(where: { $0.name == preferred })
             ?? choices.first(where: { $0.name == shipped.first?.name }) ?? choices.first else { return nil }
         let effective = entries.contains { $0.name == skill.name && $0.resolved != nil && Self.actions($0.runs).contains(run.rawValue) }
-        if !effective || (preferred != nil && preferred != skill.name) {
+        if !effective || (preferred != nil && (preferred != skill.name || !creatorNames.contains(skill.name))) {
             let fallback = shipped.first(where: { $0.name == skill.name }) ?? shipped.first
             if let fallback {
                 return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")

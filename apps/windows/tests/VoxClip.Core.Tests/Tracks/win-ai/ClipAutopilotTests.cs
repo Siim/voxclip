@@ -477,6 +477,23 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
+    public async Task PlannerReportsEverySkillFallback()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/bindings.json"))!;
+        var shipped = vector["shipped"]!.AsObject().ToDictionary(pair => pair.Key, pair => (string)pair.Value!);
+        var looks = vector["cases"]!.AsArray().First(example => (string)example!["action"]! == SkillLibrary.LookChoices)!["creator"]!;
+        var library = new SkillLibrary(shipped, looks.AsObject().ToDictionary(pair => pair.Key, pair => (string)pair.Value!));
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29)))
+        {
+            DiscoveryRun = SkillLibrary.ClaudeMode, DiscoverySkill = "default-recipe"
+        };
+        var notices = new List<string>();
+        await Service(library).PlanAsync(input, Stub(Sendable(Reply("valid-clip")).ToJsonString()), "fixture-style",
+            progress: update => { if (update is ClipAutopilotProgress.SkillNotice notice) notices.Add(notice.Text); }, ct: TestContext.Current.CancellationToken);
+        Assert.Equal(vector["plannerNotices"]!.AsArray().Select(value => (string)value!), notices);
+    }
+
+    [Fact]
     public async Task TasteLivesInBoundRequests()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;

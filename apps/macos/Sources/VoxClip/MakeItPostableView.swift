@@ -24,6 +24,9 @@ import VoxClipCore
                         if run.running || run.rows.isEmpty { progress }
                         if !run.rows.isEmpty { decisions }
                     }
+                    ForEach(Array(run.skillNotices.enumerated()), id: \.offset) { _, notice in
+                        Text(notice).font(VCType.small.font()).foregroundStyle(DesignValues.color("text.secondary"))
+                    }
                     if run.phase == .ready, !run.illustrationSuggestions.isEmpty {
                         MakeItIllustrationReview(model: model, run: run)
                     }

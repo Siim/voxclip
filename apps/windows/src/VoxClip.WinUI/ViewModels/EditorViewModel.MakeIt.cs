@@ -389,17 +389,6 @@ public sealed partial class EditorViewModel
             DiscoverySkill = claudeRun ? ClipsAutopilot.ClaudeSkill : null, PostSkill = ClipsAutopilot.PostSkill
         };
 
-    internal static string? ClipSkillNotice(string run, string? preferred)
-    {
-        try
-        {
-            var data = TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR"))
-                ? null : DataLocations.Resolve().Root;
-            return SkillLibrary.Load(SharedResources.ResolveRoot(), data).Bind(run, preferred)?.Notice;
-        }
-        catch (VoxClipException) { return null; }
-    }
-
     internal IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> InstallStoryMoments(IReadOnlyList<ClipAutopilotMoment> moments,
         string provider, string model, string digest)
     {
@@ -447,7 +436,6 @@ public sealed partial class EditorViewModel
                 Mode = storyFirst ? new ClipAutopilotMode.Series(null) : new ClipAutopilotMode.Clips(spans),
                 Moments = ranked.Select(item => item.Moment).ToArray()
             };
-            if (ClipSkillNotice(SkillLibrary.MakeItPostable, request.PostSkill) is { } notice) runs[0].Line(notice);
             return PerformSeriesAsync(runs, spans, request, services, clock, project, offerTracks);
         });
         foreach (var run in runs) run.Task = task;
@@ -692,7 +680,9 @@ public sealed partial class EditorViewModel
     {
         switch (progress)
         {
-            case ClipAutopilotProgress.SkillNotice notice: runs[0].Line(notice.Text); break;
+            case ClipAutopilotProgress.SkillNotice notice:
+                foreach (var run in runs) run.SkillNotices.Add(notice.Text);
+                break;
             case ClipAutopilotProgress.PickingMoments: runs[0].Line("Finding the best moments…"); break;
             case ClipAutopilotProgress.Picked picked: runs[0].Line($"Picked {picked.Moments.Count} {(picked.Moments.Count == 1 ? "moment" : "moments")}…"); break;
             case ClipAutopilotProgress.Planning planning when planning.Clip < runs.Count:
@@ -732,7 +722,6 @@ public sealed partial class EditorViewModel
             run.Line("Reading the clip…");
             MakeItNotify();
             if (MakeItRequest(run.ClipId) is not { } request) { Fail(run, "This clip has no words to plan."); return; }
-            if (ClipSkillNotice(SkillLibrary.MakeItPostable, request.PostSkill) is { } notice) run.Line(notice);
             ClipAutopilotSeries series;
             try { series = await services.Plan(request, Progress([run]), MakeItFrameSource([run.ClipId]), run.Cancellation.Token); }
             catch (Exception exception) when (Cancelled(exception)) { run.Phase = MakeItPhase.Stopped; return; }
