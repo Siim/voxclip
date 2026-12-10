@@ -84,12 +84,17 @@ import VoxClipMedia
     private(set) var hasMusicKey: Bool?
     @ObservationIgnored private var session: AgentChatSession?
     @ObservationIgnored private var sessionKey: String?
+    @ObservationIgnored private var syncedSessionProjectRevision: UInt64 = 0
 
     init(editor: EditorModel) { self.editor = editor }
 
     var turns: [AgentTurn] { _ = editor.projectRevision; return editor.project.agentThread?.turns ?? [] }
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
-    var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
+    var isRunning: Bool {
+        if let session, session.isRunning { return true }
+        if case .running = status { return true }
+        return sending > 0 && !status.isApprovalRequired && openQuestions.isEmpty
+    }
     var stopAvailable: Bool { isRunning }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
@@ -465,18 +470,19 @@ import VoxClipMedia
     }
 
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], skill: ResolvedSkill? = nil,
-              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil) async {
+              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil, spendQuote: Decimal? = nil) async {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         session.reviewLevel = editor.app.agentReviewLevel
+        editor.videoSpendBudget.syncCap()
         syncProject()
-        if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
+        session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft)
         if notice != Self.missingWordsNotice { notice = nil }
         sending += 1
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: currentAim, skill: skill, styleKit: styleKit)
         if steer { await session.steer(request) }
-        else { await session.send(request) }
+        else { await session.send(request, spendQuote: spendQuote) }
     }
 
     func submitDraft(steer: Bool = false) async {
@@ -630,12 +636,35 @@ import VoxClipMedia
     func close() {
         closed = true
         endEffectAdjustment()
+        editor.videoSpendBudget.onSpendChange = nil
         session?.stop()
         session = nil
         activity = .idle()
     }
 
     func stop() { session?.stop() }
+
+    func stop(turnID: String) { session?.stop(turnID: turnID) }
+
+    @discardableResult
+    func removeQueued(id: String) -> Bool {
+        session?.removeQueued(id: id) ?? false
+    }
+
+    func answerQuestion(turnID: String, answer: String) async {
+        guard !closed, let session else { return }
+        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let pausedScope = session.openQuestions.first(where: { $0.turnID == turnID })?.scope
+        let answerAim: AgentAim = pausedScope?.clipID.map(AgentAim.clip) ?? currentAim
+        sending += 1
+        defer { sending -= 1 }
+        await session.answer(turnID: turnID, answer: AgentTurn.Request(text: text, aim: answerAim))
+    }
+
+    func waitUntilIdle() async {
+        await session?.waitUntilIdle()
+    }
 
     func respond(_ approval: AgentChatApproval, allow: Bool) async {
         guard let session else { return }
@@ -660,7 +689,7 @@ import VoxClipMedia
     }
 
     private func currentSession() -> AgentChatSession? {
-        if isRunning || status.isApprovalRequired { return session }
+        if isRunning || status.isApprovalRequired || !openQuestions.isEmpty { return session }
         guard let shared = editor.app.shared, let provider else { return nil }
         let model = editor.app.effectiveModel(for: provider)
         let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)")].joined(separator: "\n")
@@ -674,9 +703,14 @@ import VoxClipMedia
                 estimatedUSD: estimate, projectURL: projectURL,
                 check: { project, clipID, names in
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
-                }, agentWorkers: editor.makeIt.agentWorkers)
+                }, agentWorkers: editor.makeIt.agentWorkers, spendBudget: editor.videoSpendBudget.spendBudget)
+            self.syncedSessionProjectRevision = session.projectRevision
+            editor.videoSpendBudget.onSpendChange = { [weak self] in
+                self?.session?.recheckQueue()
+            }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
+                self.syncedSessionProjectRevision = session.projectRevision
                 return self.update(project, name: "Chat proposal")
             }
             session.onChange = { [weak self, weak session] in
@@ -686,7 +720,10 @@ import VoxClipMedia
                 self.status = session.status
                 self.refreshActivity()
                 self.next = session.next
-                self.update(session.project, name: "Chat proposal")
+                if session.projectRevision != self.syncedSessionProjectRevision {
+                    self.syncedSessionProjectRevision = session.projectRevision
+                    self.update(session.project, name: "Chat proposal")
+                }
                 if let turn = self.turns.last {
                     self.announceProgress(turn, from: previousStatus)
                     for offer in turn.offers where offer.state == .offered && !knownOffers.contains(offer.id) {

@@ -2050,4 +2050,302 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.map(\.request.text) == ["Start", "Queued separately"])
         #expect(chat.draft.isEmpty)
     }
+
+    private final class ParallelGate: Sendable {
+        struct State: Sendable {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+        }
+        private let state = Mutex(State())
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                let ready = state.withLock { s -> Bool in
+                    if s.opened { return true }
+                    s.waiters.append(continuation)
+                    return false
+                }
+                if ready { continuation.resume() }
+            }
+        }
+
+        func open() {
+            let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+                s.opened = true
+                let list = s.waiters
+                s.waiters.removeAll()
+                return list
+            }
+            for waiter in waiters { waiter.resume() }
+        }
+    }
+
+    private nonisolated static func currentPromptMessage(_ instruction: String) -> String {
+        let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+        guard let range = instruction.range(of: marker) else { return instruction }
+        let tail = instruction[range.upperBound...]
+        return String(tail.prefix { $0 != "\n" })
+    }
+
+    private func openFiveQuestions(_ connector: ScriptedConnector) throws -> EditorModel {
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        let project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        return editor
+    }
+
+    @Test func parallelClipsShowWorkingRowsQueuedBubblesWithRemoveAndPerTurnStop() async throws {
+        let entered = Mutex(0)
+        let bothIn = ParallelGate()
+        let releaseClip1 = ParallelGate()
+        let releaseClip2 = ParallelGate()
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let okReply = reply([])
+
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                let message = Self.currentPromptMessage(request.instruction)
+                if message.contains("First on Clip 1") {
+                    if entered.withLock({ n -> Int in n += 1; return n }) == 2 { bothIn.open() }
+                    await releaseClip1.wait()
+                    return .init(object: okReply, model: model, stop: .complete)
+                }
+                if message.contains("Work on Clip 2") {
+                    if entered.withLock({ n -> Int in n += 1; return n }) == 2 { bothIn.open() }
+                    await releaseClip2.wait()
+                    return .init(object: okReply, model: model, stop: .complete)
+                }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseClip1.open(); releaseClip2.open() }
+        let chat = editor.agentChat
+
+        chat.aim = .clip(clip1)
+        let running = Task { await chat.send("First on Clip 1") }
+        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        chat.aim = .clip(clip2)
+        await chat.send("Work on Clip 2")
+        await bothIn.wait()
+
+        #expect(chat.disabledReason == nil)
+        #expect(chat.workingRows.count == 2)
+        #expect(Set(chat.workingRows.map(\.scopeLabel)) == ["Clip 1", "Clip 2"])
+        #expect(chat.activeWorkerClipIDs.contains(clip1))
+        #expect(chat.activeWorkerClipIDs.contains(clip2))
+
+        // Queue two follow-ups on Clip 1 while both clips run; remove the second before it starts.
+        chat.aim = .clip(clip1)
+        await chat.send("Second on Clip 1")
+        await chat.send("Third on Clip 1")
+        #expect(chat.queuedBubbles.map(\.text) == ["Second on Clip 1", "Third on Clip 1"])
+        #expect(chat.queuedBubbles.map(\.statusLabel) == ["Up next", "Queued"])
+        #expect(chat.queuedBubbles.first?.workingRowLabel == "Queued · Clip 1")
+
+        let third = try #require(chat.queuedBubbles.last)
+        #expect(chat.removeQueued(id: third.id))
+        #expect(chat.queuedBubbles.map(\.text) == ["Second on Clip 1"])
+
+        // Stop ONLY Clip 1: Clip 2 keeps running, and Second on Clip 1 starts and completes.
+        let clip1Row = try #require(chat.workingRows.first { $0.scopeLabel == "Clip 1" })
+        chat.stop(turnID: clip1Row.id)
+        releaseClip1.open()
+        try #require(await TestDeadline.until { chat.queuedBubbles.isEmpty })
+        #expect(chat.workingRows.contains { $0.scopeLabel == "Clip 2" })
+
+        releaseClip2.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(chat.workingRows.isEmpty)
+        #expect(chat.turns.contains { $0.request.text == "First on Clip 1" && $0.state == .stopped })
+        #expect(chat.turns.contains { $0.request.text == "Second on Clip 1" && $0.state == .kept })
+        #expect(chat.turns.contains { $0.request.text == "Work on Clip 2" && $0.state == .kept })
+        #expect(!chat.turns.contains { $0.request.text == "Third on Clip 1" })
+    }
+
+    @Test func spendHoldSharesVideoSpendBudgetAndWakesQueuedTurnOnRelease() async throws {
+        let entered = Mutex(0)
+        let twoIn = ParallelGate()
+        let releaseFirst = ParallelGate()
+        let releaseSecond = ParallelGate()
+        let okReply = reply([])
+
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                let message = Self.currentPromptMessage(request.instruction)
+                if message.contains("Plan Clip 1") {
+                    if entered.withLock({ n -> Int in n += 1; return n }) == 2 { twoIn.open() }
+                    await releaseFirst.wait()
+                } else if message.contains("Plan Clip 2") {
+                    if entered.withLock({ n -> Int in n += 1; return n }) == 2 { twoIn.open() }
+                    await releaseSecond.wait()
+                }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseFirst.open(); releaseSecond.open() }
+        editor.app.set("clips.autopilot.capUSD", .number(2.0))
+        let chat = editor.agentChat
+        #expect(chat.spendCap == 2)
+        #expect(chat.capLeft == 2)
+
+        chat.aim = .clip("fq-clip-1")
+        let running = Task { await chat.send("Plan Clip 1", spendQuote: Decimal(string: "1.20")!) }
+        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        chat.aim = .clip("fq-clip-2")
+        await chat.send("Plan Clip 2", spendQuote: Decimal(string: "0.80")!)
+        await twoIn.wait()
+
+        chat.aim = .clip("fq-clip-3")
+        await chat.send("Plan Clip 3", spendQuote: Decimal(string: "0.50")!)
+
+        #expect(chat.workingRows.count == 2)
+        #expect(chat.capLeft == 0)
+        let waiting = try #require(chat.queuedBubbles.first)
+        #expect(waiting.text == "Plan Clip 3")
+        #expect(waiting.statusLabel == "Waiting for cap")
+        #expect(waiting.statusDetail?.contains("$0.50") == true)
+        #expect(waiting.workingRowLabel == "Waiting for cap · Clip 3")
+
+        releaseFirst.open()
+        try #require(await TestDeadline.until { chat.queuedBubbles.isEmpty })
+        releaseSecond.open()
+        await running.value
+        await chat.waitUntilIdle()
+
+        #expect(chat.capLeft == 2)
+        #expect(chat.turns.count == 3)
+    }
+
+    @Test func parallelTurnsOnOtherClipsDoNotPausePlaybackOrRebuildActiveClipPreview() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2", clip3 = "fq-clip-3"
+        let entered = Mutex(0)
+        let bothIn = ParallelGate()
+        let release = ParallelGate()
+
+        let clip2Call = call("propose_timeline", ["clipId": .string(clip2), "reason": .string("Speed up Clip 2"), "speed": .object(["rate": .number(1.2)])])
+        let clip3Call = call("propose_timeline", ["clipId": .string(clip3), "reason": .string("Warm up Clip 3"), "look": .object(["id": .string("softSkin"), "amount": .number(60)])])
+        let clip1Call = call("propose_timeline", ["clipId": .string(clip1), "reason": .string("Speed up Clip 1"), "speed": .object(["rate": .number(1.15)])])
+        let clip2Reply = reply([clip2Call])
+        let clip3Reply = reply([clip3Call])
+        let clip1Reply = reply([clip1Call])
+
+        let perfStep: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Edit Clip 2") || message.contains("Edit Clip 3") {
+                let isClip2 = message.contains("Edit Clip 2")
+                for index in 1...20 {
+                    await request.thoughtObserver?.publish("Streaming \(isClip2 ? "Clip 2" : "Clip 3") step \(index)")
+                }
+                if entered.withLock({ n -> Int in n += 1; return n }) == 2 { bothIn.open() }
+                await release.wait()
+                return .init(object: isClip2 ? clip2Reply : clip3Reply, model: model, stop: .complete)
+            }
+            return .init(object: clip1Reply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: perfStep, count: 3))
+
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); release.open() }
+        await editor.start()
+        editor.setScope(clip1)
+        await editor.waitForPendingPreviewForAudit()
+        try #require(editor.preview.installedTimeline != nil)
+        editor.isPlaying = true
+
+        let baselinePreviewRevision = editor.previewRevision
+        let baselineTranscriptRevision = editor.transcriptLayoutRevision
+        let startedAt = ContinuousClock.now
+
+        let chat = editor.agentChat
+        chat.aim = .clip(clip2)
+        let running = Task { await chat.send("Edit Clip 2") }
+        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        chat.aim = .clip(clip3)
+        await chat.send("Edit Clip 3")
+        await bothIn.wait()
+        release.open()
+        await running.value
+        await chat.waitUntilIdle()
+
+        let elapsed = startedAt.duration(to: .now)
+        #expect(elapsed < .seconds(5))
+        // Parallel edits and 40 streamed thoughts on Clip 2 and Clip 3 must NOT pause Clip 1 or rebuild its preview/transcript.
+        #expect(editor.isPlaying)
+        #expect(editor.previewRevision == baselinePreviewRevision)
+        #expect(editor.transcriptLayoutRevision == baselineTranscriptRevision)
+        #expect(editor.project.clipControls.first { $0.clipId == clip2 }?.speed == 1.2)
+        #expect(editor.project.clipControls.first { $0.clipId == clip3 } != nil)
+
+        // Editing the active playing clip itself MUST still pause and schedule a preview rebuild.
+        chat.aim = .clip(clip1)
+        await chat.send("Edit Clip 1")
+        await chat.waitUntilIdle()
+        #expect(!editor.isPlaying)
+        #expect(editor.previewRevision > baselinePreviewRevision)
+        #expect(editor.project.clipControls.first { $0.clipId == clip1 }?.speed == 1.15)
+    }
+
+    @Test func questionOnClipOneKeepsInboxNeedsYouAccurateWhileClipTwoRuns() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let qReply: JSONValue = .object([
+            "say": .string("Which tone?"),
+            "calls": .array([]),
+            "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let okReply = reply([])
+        let clip1Seen = Mutex(0)
+        let connector = ScriptedConnector(script: (0..<4).map { _ in
+            { request, model in
+                let message = Self.currentPromptMessage(request.instruction)
+                if message.contains("Tighten Clip 1") {
+                    if clip1Seen.withLock({ n -> Int in n += 1; return n }) == 1 {
+                        return .init(object: qReply, model: model, stop: .complete)
+                    }
+                    return .init(object: okReply, model: model, stop: .complete)
+                }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        let library = SkillLibrary.load(shared: try SharedResources.locate().root, data: dataRoot)
+        let skill = try #require(library.entries.first { $0.resolved != nil }?.resolved)
+        let chat = editor.agentChat
+
+        chat.aim = .clip(clip1)
+        await chat.send("Tighten Clip 1")
+        #expect(chat.openQuestions.count == 1)
+        #expect(chat.needsYouCount == 1)
+
+        // Send a /skill on Clip 1 while Question 1 is open -> queued, never answers or stops Question 1.
+        await chat.send("/\(skill.name)", skill: skill)
+        #expect(chat.openQuestions.count == 1)
+        #expect(chat.queuedBubbles.count == 1)
+        #expect(chat.queuedBubbles.first?.skillName == skill.name)
+
+        // Clip 2 runs and completes in parallel while Clip 1 waits on its question.
+        chat.aim = .clip(clip2)
+        await chat.send("Polish Clip 2")
+        await chat.waitUntilIdle()
+        #expect(chat.turns.contains { $0.request.text == "Polish Clip 2" && $0.state == .kept })
+        #expect(chat.openQuestions.count == 1)
+
+        // Answer Question 1 -> Clip 1 finishes and then the queued /skill runs.
+        let paused = try #require(chat.openQuestions.first)
+        await chat.answerQuestion(turnID: paused.turnID, answer: "Crisp")
+        await chat.waitUntilIdle()
+        #expect(chat.openQuestions.isEmpty)
+        #expect(chat.queuedBubbles.isEmpty)
+        #expect(chat.turns.last?.request.skill == skill)
+    }
 }

@@ -38,8 +38,17 @@ import VoxClipCore
                             }.font(.callout).padding(.leading, 12)
                         }
                     }
+                    ForEach(chat.queuedBubbles) { item in
+                        AgentQueuedRequestBubble(chat: chat, item: item)
+                    }
                     AgentWorkingActivity(chat: chat)
-                    if let question = chat.reviewQuestion { AgentChatQuestion(chat: chat, question: question) }
+                    if !chat.openQuestions.isEmpty {
+                        ForEach(chat.openQuestions) { paused in
+                            AgentChatQuestion(chat: chat, question: paused.question, turnID: paused.turnID, scopeLabel: chat.scopeLabel(paused.scope))
+                        }
+                    } else if let question = chat.reviewQuestion {
+                        AgentChatQuestion(chat: chat, question: question)
+                    }
                     if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
                 }
                 .padding(12)
@@ -78,6 +87,8 @@ import VoxClipCore
     }
 
     @ViewBuilder private func activity(at time: Date) -> some View {
+        let runningRows = chat.workingRows
+        let queuedRows = chat.queuedBubbles
         if let header = chat.workingHeader(at: time, reduceMotion: reduceMotion) {
             VStack(alignment: .leading, spacing: 5) {
                 if let title = header.title, let spokenLabel = header.spokenLabel {
@@ -90,7 +101,10 @@ import VoxClipCore
                     .font(.callout.weight(.semibold))
                     .accessibilityLabel(spokenLabel)
                 }
-                if let step = header.step { Text(step).font(.callout) }
+                ForEach(runningRows) { row in
+                    AgentWorkingTurnRowView(chat: chat, row: row, reduceMotion: reduceMotion)
+                }
+                if runningRows.isEmpty, let step = header.step { Text(step).font(.callout) }
                 if let thought = header.thought { Text(thought).font(.caption).foregroundStyle(.secondary) }
                 if let count = header.agentCount { Text(count).font(.caption).foregroundStyle(.secondary) }
                 ForEach(header.workers) { worker in
@@ -104,8 +118,50 @@ import VoxClipCore
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(worker.spokenLabel)
                 }
+                ForEach(queuedRows) { item in
+                    AgentQueuedWorkingRowView(chat: chat, item: item)
+                }
             }
         }
+    }
+}
+
+@MainActor private struct AgentQueuedRequestBubble: View {
+    let chat: AgentChatViewModel
+    let item: AgentChatViewModel.QueuedBubble
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let skill = item.skillName {
+                    Text("/\(skill)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                if let kit = item.styleKitName {
+                    Text("@\(kit)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                Text(item.text).font(.callout)
+                Spacer(minLength: 4)
+                Button {
+                    _ = chat.removeQueued(id: item.id)
+                } label: {
+                    Image(systemName: "xmark").font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove queued request")
+            }
+            HStack(spacing: 6) {
+                Text(item.statusLabel).font(.caption.weight(.medium))
+                    .foregroundStyle(item.statusDetail != nil ? Color.orange : Color.secondary)
+                Text("·").font(.caption).foregroundStyle(.secondary)
+                Text(item.scopeLabel).font(.caption).foregroundStyle(.secondary)
+            }
+            if let detail = item.statusDetail {
+                Text(detail).font(.caption2).foregroundStyle(.orange)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

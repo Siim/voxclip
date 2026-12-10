@@ -39,8 +39,15 @@ extension AgentChatViewModel {
     var safeReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .applied && $0.change.check == nil } }
     var waitingReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .needsYou } }
     var doneReviewRows: [ReviewRow] { reviewRows.filter { $0.state != .needsYou && ($0.state != .applied || $0.change.check != nil) } }
-    var reviewQuestion: AgentChatSession.Question? { if case .question(let question) = status { question } else { nil } }
-    var needsYouCount: Int { waitingReviewRows.count + (reviewQuestion == nil ? 0 : 1) }
+    var reviewQuestion: AgentChatSession.Question? {
+        if let first = openQuestions.first { return first.question }
+        if case .question(let question) = status { return question }
+        return nil
+    }
+    var needsYouCount: Int {
+        let questionCount = openQuestions.isEmpty ? (reviewQuestion == nil ? 0 : 1) : openQuestions.count
+        return waitingReviewRows.count + questionCount
+    }
     var reviewEditReason: String? { isRunning ? Self.runningEditReason : editor.capabilities.edit ? nil : "This project can't be edited." }
 
     func openReviewRow(_ row: ReviewRow) { revealProposal(turnID: row.turnID, change: row.change) }
@@ -121,7 +128,14 @@ extension AgentChatViewModel {
                     Text("Nothing waits on you.").font(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(chat.waitingReviewRows) { row($0) }
-                if let question = chat.reviewQuestion { AgentChatQuestion(chat: chat, question: question, inbox: true) }
+                if !chat.openQuestions.isEmpty {
+                    ForEach(chat.openQuestions) { paused in
+                        AgentChatQuestion(chat: chat, question: paused.question, inbox: true,
+                                          turnID: paused.turnID, scopeLabel: chat.scopeLabel(paused.scope))
+                    }
+                } else if let question = chat.reviewQuestion {
+                    AgentChatQuestion(chat: chat, question: question, inbox: true)
+                }
                 Divider()
                 HStack {
                     heading("Safe · Applied", chat.safeReviewRows.count)
@@ -132,34 +146,7 @@ extension AgentChatViewModel {
                     }
                 }
                 ForEach(chat.safeReviewRows) { row($0) }
-                if case .running(let label, _) = chat.status {
-                    heading("Working", 1)
-                    HStack {
-                        Text("All").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        Text(label).font(.callout)
-                            .foregroundStyle(reduceMotion ? Color.primary : Color.secondary)
-                            .overlay {
-                                if !reduceMotion {
-                                    GeometryReader { geometry in
-                                        LinearGradient(colors: [.clear, .primary, .clear],
-                                                       startPoint: .leading, endPoint: .trailing)
-                                            .frame(width: geometry.size.width / 2)
-                                            .phaseAnimator([false, true]) { stripe, arrived in
-                                                stripe.offset(x: geometry.size.width * (arrived ? 1 : -0.5))
-                                            } animation: { arrived in
-                                                arrived ? .linear(duration: 1.7) : .linear(duration: 0)
-                                            }
-                                    }
-                                    .mask { Text(label).font(.callout) }
-                                    .accessibilityHidden(true)
-                                    .allowsHitTesting(false)
-                                }
-                            }
-                        Spacer()
-                        ProgressView().controlSize(.small)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
+                workingSection
                 DisclosureGroup(isExpanded: $doneOpen) {
                     ForEach(chat.doneReviewRows) { row($0) }
                 } label: { heading("Done", chat.doneReviewRows.count) }
@@ -170,6 +157,29 @@ extension AgentChatViewModel {
         .accessibilityLabel("Changes")
         .onKeyPress(.upArrow) { step(-1) }
         .onKeyPress(.downArrow) { step(1) }
+    }
+
+    @ViewBuilder private var workingSection: some View {
+        let running = chat.workingRows
+        let queued = chat.queuedBubbles
+        if !running.isEmpty || !queued.isEmpty {
+            heading("Working", running.count)
+            ForEach(running) { item in
+                AgentWorkingTurnRowView(chat: chat, row: item, reduceMotion: reduceMotion)
+            }
+            ForEach(queued) { item in
+                AgentQueuedWorkingRowView(chat: chat, item: item)
+            }
+        } else if case .running(let label, _) = chat.status {
+            heading("Working", 1)
+            HStack {
+                Text("All").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                AgentShimmerText(text: label.isEmpty ? "Working…" : label, reduceMotion: reduceMotion)
+                Spacer()
+                ProgressView().controlSize(.small)
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 
     private func heading(_ title: String, _ count: Int) -> some View {
@@ -228,21 +238,104 @@ extension AgentChatViewModel {
     }
 }
 
+@MainActor struct AgentShimmerText: View {
+    let text: String
+    let reduceMotion: Bool
+
+    var body: some View {
+        Text(text).font(.callout)
+            .foregroundStyle(reduceMotion ? Color.primary : Color.secondary)
+            .overlay {
+                if !reduceMotion {
+                    GeometryReader { geometry in
+                        LinearGradient(colors: [.clear, .primary, .clear],
+                                       startPoint: .leading, endPoint: .trailing)
+                            .frame(width: geometry.size.width / 2)
+                            .phaseAnimator([false, true]) { stripe, arrived in
+                                stripe.offset(x: geometry.size.width * (arrived ? 1 : -0.5))
+                            } animation: { arrived in
+                                arrived ? .linear(duration: 1.7) : .linear(duration: 0)
+                            }
+                    }
+                    .mask { Text(text).font(.callout) }
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+@MainActor struct AgentWorkingTurnRowView: View {
+    let chat: AgentChatViewModel
+    let row: AgentChatViewModel.WorkingTurnRow
+    let reduceMotion: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(row.scopeLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            AgentShimmerText(text: row.label, reduceMotion: reduceMotion)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            ProgressView().controlSize(.small)
+            Button(row.stopping ? "Stopping…" : "Stop") {
+                chat.stop(turnID: row.id)
+            }
+            .controlSize(.small)
+            .disabled(row.stopping)
+            .accessibilityLabel("Stop \(row.scopeLabel)")
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+@MainActor struct AgentQueuedWorkingRowView: View {
+    let chat: AgentChatViewModel
+    let item: AgentChatViewModel.QueuedBubble
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(item.workingRowLabel).font(.caption.weight(.medium))
+                    .foregroundStyle(item.statusDetail != nil ? Color.orange : Color.secondary)
+                Text(item.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    _ = chat.removeQueued(id: item.id)
+                } label: {
+                    Image(systemName: "xmark").font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(item.workingRowLabel)")
+            }
+            if let detail = item.statusDetail {
+                Text(detail).font(.caption2).foregroundStyle(.orange)
+            }
+        }
+    }
+}
+
 @MainActor struct AgentChatQuestion: View {
     let chat: AgentChatViewModel
     let question: AgentChatSession.Question
     var inbox = false
+    var turnID: String? = nil
+    var scopeLabel: String = "All"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                if inbox { Text("All").font(.caption.monospacedDigit()).foregroundStyle(.orange) }
+                if inbox || turnID != nil {
+                    Text(scopeLabel).font(.caption.monospacedDigit()).foregroundStyle(.orange)
+                }
                 Text(question.text).font(.callout.weight(.medium))
                 if inbox { Spacer(); Text("Needs your answer").font(.caption).foregroundStyle(.orange) }
             }
             ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
                 ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.disabledReason) {
-                    Task { await chat.send(answer) }
+                    Task {
+                        if let turnID { await chat.answerQuestion(turnID: turnID, answer: answer) }
+                        else { await chat.send(answer) }
+                    }
                 }
             }
         }

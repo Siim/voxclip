@@ -827,7 +827,7 @@ struct EditorRenderSnapshot {
     @ObservationIgnored let exporter: any Exporter
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var updateTask: Task<Void, Never>?
-    @ObservationIgnored private var previewRevision: UInt64 = 0
+    @ObservationIgnored private(set) var previewRevision: UInt64 = 0
     var stagedTimelineDucking: (revision: Int, contour: TimelineDuckingContour)?
     @ObservationIgnored var workTask: Task<Void, Never>?
     @ObservationIgnored var exportTask: Task<Void, Never>?
@@ -1151,7 +1151,7 @@ struct EditorRenderSnapshot {
         let edits = project.edits
         return EditState(transcript: transcript, pauses: pauses, pauseThresholdSeconds: edits.pauseThresholdSeconds, pauseKeepSeconds: edits.pauseKeepSeconds, cutWordIds: Set(edits.cutWordIds), cutPauseIds: Set(edits.cutPauseIds), corrections: edits.corrections, clips: edits.clips, activeClipId: edits.activeClipId, cutEdges: edits.cutEdges)
     }
-    func refresh() {
+    func refresh(activeClipAffected: Bool = true) {
         let project = project
         dropRestoredSpokenRetakeCuts(keeping: project.edits.cutWordIds)
         agentChat.syncProject()
@@ -1180,6 +1180,26 @@ struct EditorRenderSnapshot {
             || (project.media.spokenSources?.isEmpty == false && renderedMedia?.additionalSources != project.media.additionalSources)
         let transcriptChanged = renderedTranscript != project.transcript || clockChanged
         let editChanged = renderedEdits != edits
+        if !activeClipAffected, !transcriptChanged, !editChanged,
+           renderedMedia == project.media,
+           renderedContextDemo == project.contextDemo, renderedEdits != nil {
+            let controlsChanged = renderedClipControls != project.clipControls
+            let motionChanged = renderedMotionCues != project.motionCues
+            let musicChanged = renderedMusic != project.music
+            let voiceLabChanged = renderedVoiceLab != project.voiceLab
+            if voiceLabChanged { renderedVoiceLab = project.voiceLab }
+            if controlsChanged { renderedClipControls = project.clipControls }
+            if motionChanged { renderedMotionCues = project.motionCues }
+            if musicChanged { renderedMusic = project.music }
+            if controlsChanged || motionChanged || musicChanged {
+                scopeDurations.removeAll(keepingCapacity: true)
+                scopeCards.removeAll(keepingCapacity: true)
+            }
+            if clipEffectsChanged || agentThreadChanged || controlsChanged || motionChanged || musicChanged || voiceLabChanged {
+                projectRevision += 1
+            }
+            return
+        }
         guard transcriptChanged || editChanged || renderedMedia != project.media || renderedVoiceLab != project.voiceLab || renderedContextDemo != project.contextDemo || renderedMotionCues != project.motionCues || renderedMusic != project.music || renderedClipControls != project.clipControls || renderedEdits == nil else {
             if clipEffectsChanged || agentThreadChanged { projectRevision += 1 }
             return
@@ -1362,7 +1382,11 @@ struct EditorRenderSnapshot {
                 target: target, at: Date(), openClipID: renderedActiveClipID)) ?? newProject
         }
         guard newProject != project else { return project }
-        preview.pause(); isPlaying = false
+        let previewAffected = !fromAgentChat || beforePreviewTimeline != nil || agentPreviewMode == .before
+            || !AgentChatSession.clipInputsMatch(project, newProject, clipID: renderedActiveClipID)
+        if previewAffected {
+            preview.pause(); isPlaying = false
+        }
         let previous = project
         let mediaChanged = previous.media.source != newProject.media.source
         if restoringSnapshot, let group = undoGroup {
@@ -1406,8 +1430,10 @@ struct EditorRenderSnapshot {
         if mediaChanged { holdCacheEntry() }
         if let onCardProjectChange { onCardProjectChange(changed) } else { recordDocumentChange() }
         error = nil
-        refresh()
-        schedulePreviewUpdate(mediaChanged: mediaChanged)
+        refresh(activeClipAffected: previewAffected)
+        if previewAffected {
+            schedulePreviewUpdate(mediaChanged: mediaChanged)
+        }
         return changed
     }
     /// Updates the preview a moment after a project change, after checking a changed video first.

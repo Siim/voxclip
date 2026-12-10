@@ -21,8 +21,83 @@ extension AgentChatViewModel {
         let announcement: String
     }
 
-    var activeWorkerClipIDs: Set<String> { Set(activity.workers.lazy.filter { $0.endedAt == nil }.map(\.id)) }
-    var showsWorkingActivity: Bool { isRunning || !activeWorkerClipIDs.isEmpty }
+    struct WorkingTurnRow: Identifiable, Equatable {
+        let id: String
+        let requestID: String
+        let scopeLabel: String
+        let label: String
+        let stopping: Bool
+        let spokenLabel: String
+    }
+
+    struct QueuedBubble: Identifiable, Equatable {
+        let id: String
+        let text: String
+        let scopeLabel: String
+        let statusLabel: String
+        let statusDetail: String?
+        let workingRowLabel: String
+        let skillName: String?
+        let styleKitName: String?
+    }
+
+    func scopeLabel(_ scope: AgentChatScope) -> String {
+        if case .clip(let id) = scope,
+           let index = editor.project.edits.clips.firstIndex(where: { $0.id == id }) {
+            return "Clip \(index + 1)"
+        }
+        return "All"
+    }
+
+    var workingRows: [WorkingTurnRow] {
+        activity.runningTurns.map { turn in
+            let scope = scopeLabel(turn.scope)
+            let progress = turn.progress.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = !progress.isEmpty ? progress : (!turn.requestText.isEmpty ? turn.requestText : "Working…")
+            let spoken = turn.stopping ? "\(scope), stopping" : "\(scope), \(text)"
+            return WorkingTurnRow(id: turn.id, requestID: turn.requestID, scopeLabel: scope, label: text,
+                                  stopping: turn.stopping, spokenLabel: spoken)
+        }
+    }
+
+    var queuedBubbles: [QueuedBubble] {
+        activity.queuedTurns.map { item in
+            let scope = scopeLabel(item.scope)
+            let statusLabel: String
+            let statusDetail: String?
+            let workingPrefix: String
+            switch item.placement {
+            case .upNext:
+                statusLabel = "Up next"
+                statusDetail = nil
+                workingPrefix = "Queued"
+            case .queued:
+                statusLabel = "Queued"
+                statusDetail = nil
+                workingPrefix = "Queued"
+            case .waitingForCap(let shortfall, let remaining, let cap):
+                statusLabel = "Waiting for cap"
+                statusDetail = "Needs \(EditorModel.makeItDollars(shortfall)) more — \(EditorModel.makeItDollars(remaining)) left of \(EditorModel.makeItDollars(cap)) cap"
+                workingPrefix = "Waiting for cap"
+            }
+            return QueuedBubble(id: item.id, text: item.request.text, scopeLabel: scope,
+                                statusLabel: statusLabel, statusDetail: statusDetail,
+                                workingRowLabel: "\(workingPrefix) · \(scope)",
+                                skillName: item.request.skill?.name,
+                                styleKitName: item.request.styleKit?.mentionName)
+        }
+    }
+
+    var openQuestions: [AgentChatActivity.PausedQuestion] { activity.pausedQuestions }
+
+    var activeWorkerClipIDs: Set<String> {
+        var ids = Set(activity.workers.lazy.filter { $0.endedAt == nil }.map(\.id))
+        for turn in activity.runningTurns {
+            if let clipID = turn.scope.clipID { ids.insert(clipID) }
+        }
+        return ids
+    }
+    var showsWorkingActivity: Bool { isRunning || !activeWorkerClipIDs.isEmpty || !queuedBubbles.isEmpty }
 
     func workingHeader(at time: Date, reduceMotion: Bool) -> WorkingHeader? {
         let running = showsWorkingActivity

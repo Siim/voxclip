@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import Synchronization
 import VoxClipCore
 import VoxClipMedia
 
@@ -203,18 +204,160 @@ struct MakeItRow: Identifiable, Equatable {
 /// the approval for paid voice and generated music; a step that needs more waits at the cap until Continue approves
 /// exactly the shortfall, or Stop. Nothing is ever spent past `approved`.
 @MainActor @Observable final class MakeItBudget {
+    private final class SpendCore: AgentSpendBudget {
+        private struct State: Sendable {
+            var cap: Decimal
+            var addedApproval: Decimal = 0
+            var spent: Decimal = 0
+            var reserved: Decimal = 0
+        }
+
+        private final class CoreHold: AgentSpendHold {
+            private let core: SpendCore
+            private let amount: Mutex<Decimal>
+
+            init(core: SpendCore, amount: Decimal) {
+                self.core = core
+                self.amount = Mutex(amount)
+            }
+
+            var held: Decimal { amount.withLock { $0 } }
+
+            func capture(_ actual: Decimal) {
+                let safeActual = max(0, actual)
+                let taken = amount.withLock { current -> Decimal in
+                    let used = min(current, safeActual)
+                    current -= used
+                    return used
+                }
+                core.settle(released: taken, charged: safeActual)
+            }
+
+            func release() {
+                let remaining = amount.withLock { current -> Decimal in
+                    let rest = current
+                    current = 0
+                    return rest
+                }
+                if remaining > 0 { core.releaseReserved(remaining) }
+            }
+        }
+
+        private let state: Mutex<State>
+        private let onChange: Mutex<(@Sendable () -> Void)?> = Mutex(nil)
+
+        init(cap: Decimal) {
+            state = Mutex(State(cap: max(0, cap)))
+        }
+
+        func setOnChange(_ handler: (@Sendable () -> Void)?) {
+            onChange.withLock { $0 = handler }
+        }
+
+        private func notify() {
+            let handler = onChange.withLock { $0 }
+            handler?()
+        }
+
+        var cap: Decimal { state.withLock { $0.cap } }
+        var approved: Decimal { state.withLock { $0.cap + $0.addedApproval } }
+        var spent: Decimal { state.withLock { $0.spent } }
+        var reserved: Decimal { state.withLock { $0.reserved } }
+        var remaining: Decimal { state.withLock { max(0, $0.cap + $0.addedApproval - $0.spent - $0.reserved) } }
+
+        func setCap(_ value: Decimal) {
+            let changed = state.withLock { s -> Bool in
+                let next = max(0, value)
+                if s.cap == next { return false }
+                s.cap = next
+                return true
+            }
+            if changed { notify() }
+        }
+
+        func addApproval(_ amount: Decimal) {
+            guard amount > 0 else { return }
+            state.withLock { $0.addedApproval += amount }
+            notify()
+        }
+
+        func charge(_ amount: Decimal) {
+            guard amount != 0 else { return }
+            state.withLock { $0.spent += amount }
+            notify()
+        }
+
+        func reserve(_ amount: Decimal) -> (any AgentSpendHold)? {
+            guard amount >= 0 else { return nil }
+            if amount == 0 { return CoreHold(core: self, amount: 0) }
+            let reserved = state.withLock { s -> Bool in
+                let available = max(0, s.cap + s.addedApproval - s.spent - s.reserved)
+                guard amount <= available else { return false }
+                s.reserved += amount
+                return true
+            }
+            guard reserved else { return nil }
+            notify()
+            return CoreHold(core: self, amount: amount)
+        }
+
+        func reserveAllowingExtra(_ amount: Decimal, extra: Decimal) -> (included: Decimal, ok: Bool) {
+            let result = state.withLock { s -> (Decimal, Bool) in
+                let available = max(0, s.cap + s.addedApproval - s.spent - s.reserved)
+                guard amount >= 0, amount <= available + extra else { return (available, false) }
+                s.reserved += amount
+                return (available, true)
+            }
+            if result.1 { notify() }
+            return result
+        }
+
+        func settlePurchase(usedExtra: Decimal, captured: Decimal, actual: Decimal) {
+            state.withLock { s in
+                s.addedApproval += usedExtra
+                s.reserved = max(0, s.reserved - captured)
+                s.spent += actual
+            }
+            notify()
+        }
+
+        func settle(released: Decimal, charged: Decimal) {
+            state.withLock { s in
+                s.reserved = max(0, s.reserved - released)
+                s.spent += charged
+            }
+            notify()
+        }
+
+        func releaseReserved(_ amount: Decimal) {
+            guard amount > 0 else { return }
+            state.withLock { $0.reserved = max(0, $0.reserved - amount) }
+            notify()
+        }
+    }
+
     /// The per-video cap the creator chose (Settings `clips.autopilot.capUSD`).
-    var cap: Decimal { configuredCap?() ?? initialCap }
+    var cap: Decimal {
+        let value = configuredCap?() ?? initialCap
+        core.setCap(value)
+        return value
+    }
     private let initialCap: Decimal
     private let configuredCap: (@MainActor () -> Decimal)?
     private let fixed: Bool
+    @ObservationIgnored private let core: SpendCore
+    private var revision: UInt64 = 0
+    @ObservationIgnored var onSpendChange: (@MainActor () -> Void)?
+    /// The shared core spend budget used by AgentChatSession holds.
+    var spendBudget: any AgentSpendBudget {
+        syncCap()
+        return core
+    }
     /// The cap plus every amount Continue approved.
-    var approved: Decimal { cap + addedApproval }
-    private var addedApproval: Decimal = 0
-    private(set) var spent: Decimal = 0
+    var approved: Decimal { _ = revision; syncCap(); return core.approved }
+    var spent: Decimal { _ = revision; return core.spent }
     private(set) var plannerSpent: Decimal = 0
     private var plannerReserved: Decimal = 0
-    private var purchaseReserved: Decimal = 0
     /// What the waiting step needs beyond what is left, in whole cents; nil while nothing waits.
     private(set) var needed: Decimal?
     @ObservationIgnored private var waiting: CheckedContinuation<Bool, Never>?
@@ -222,18 +365,37 @@ struct MakeItRow: Identifiable, Equatable {
     convenience init(cap: Decimal) { self.init(cap: cap, fixed: false) }
     init(cap: Decimal, fixed: Bool, configuredCap: (@MainActor () -> Decimal)? = nil) {
         initialCap = cap; self.fixed = fixed; self.configuredCap = configuredCap
+        core = SpendCore(cap: configuredCap?() ?? cap)
+        core.setOnChange { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.notifySpendChanged()
+            }
+        }
     }
 
-    var remaining: Decimal { max(0, approved - spent - purchaseReserved) }
+    func syncCap() {
+        core.setCap(configuredCap?() ?? initialCap)
+    }
+
+    private func notifySpendChanged() {
+        revision &+= 1
+        onSpendChange?()
+    }
+
+    var remaining: Decimal { _ = revision; syncCap(); return core.remaining }
     /// A $0 cap means no paid voice or music at all: fixes are cuts and wording only, and nothing asks for more.
     var paidAllowed: Bool { cap > 0 }
-    func charge(_ usd: Decimal) { spent += usd }
+    func charge(_ usd: Decimal) {
+        core.charge(usd)
+        revision &+= 1
+    }
 
     func reservePurchase(_ amount: Decimal, extra: Decimal) -> Purchase? {
-        guard amount >= 0, amount <= remaining + extra else { return nil }
-        let purchase = Purchase(budget: self, held: amount, included: remaining, extra: extra)
-        purchaseReserved += amount
-        return purchase
+        syncCap()
+        let result = core.reserveAllowingExtra(amount, extra: extra)
+        guard result.ok else { return nil }
+        revision &+= 1
+        return Purchase(budget: self, held: amount, included: result.included, extra: extra)
     }
 
     @MainActor final class Purchase {
@@ -250,17 +412,18 @@ struct MakeItRow: Identifiable, Equatable {
             let usedExtra = min(extra, max(0, actual - included))
             included = max(0, included - actual)
             extra -= usedExtra
-            budget.addedApproval += usedExtra
             let captured = min(held, actual)
-            budget.purchaseReserved -= captured
             held -= captured
-            budget.charge(actual)
+            budget.core.settlePurchase(usedExtra: usedExtra, captured: captured, actual: actual)
+            budget.revision &+= 1
             return usedExtra
         }
 
         func release() {
-            budget.purchaseReserved -= held
+            let rest = held
             held = 0
+            budget.core.releaseReserved(rest)
+            budget.revision &+= 1
         }
     }
 
@@ -287,7 +450,8 @@ struct MakeItRow: Identifiable, Equatable {
     /// Continue: approves exactly what the waiting step needs, and it goes on.
     func approveNeeded() {
         guard let needed, let waiting else { return }
-        addedApproval += needed
+        core.addApproval(needed)
+        revision &+= 1
         self.needed = nil
         self.waiting = nil
         waiting.resume(returning: true)
