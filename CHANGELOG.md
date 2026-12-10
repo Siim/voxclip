@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Charge a paid Save as skill request only once the connector starts it.
 - Keep an action's shipped recipe available when a custom override is off or invalid.
 - Keep all skill versions if saving a recipe fails.
 - Preserve smoother gradients on Mac when applying a Log conversion to untagged 10-bit footage in preview and export.

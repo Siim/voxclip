@@ -313,7 +313,10 @@ public sealed partial class LlmConnector
                     request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
                     request.Content.Headers.ContentType!.CharSet = null;
                 }
-                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+                deadline.Token.ThrowIfCancellationRequested();
+                var responseTask = http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+                canonical?.SkillDraftDispatch?.MarkSent();
+                using var response = await responseTask.ConfigureAwait(false);
                 if (keyDestination is not null && response.RequestMessage?.RequestUri is { } finalUri &&
                     (!AllowsStoredKey(finalUri) || finalUri.Port != request.RequestUri!.Port))
                     throw Error(LlmErrorKind.Unavailable, model, feature, detail: InvalidKeyDestination);

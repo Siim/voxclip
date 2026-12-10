@@ -59,6 +59,35 @@ public sealed class AgentChatSessionTests
             AgentSkillDraft.PrepareAsync(turn with { Connector = "codex" }, FixtureLoader.SharedRoot, codex, Cancellation));
         Assert.Equal("VoxClip can’t cap this request with a Codex API key.", uncapped.Message);
         Assert.Empty(codex.Requests);
+
+        foreach (var value in replay["paidConnectors"]!.AsArray())
+        {
+            var wireId = value!.GetValue<string>();
+            var id = Enum.GetValues<ConnectorId>().Single(candidate => LlmCatalog.WireId(candidate) == wireId);
+            var charges = 0;
+            var refused = new AgentSkillDraft.Dispatch(() => Interlocked.Increment(ref charges));
+            var started = new AgentSkillDraft.Dispatch(() => Interlocked.Increment(ref charges));
+            var paid = new ScriptedConnector(new ScriptedConnector.Reply[] { (_, _, _) =>
+            {
+                Assert.False(refused.WasSent);
+                throw new OperationCanceledException();
+            }, (request, model, _) =>
+            {
+                Assert.False(started.WasSent);
+                Assert.Same(started, request.SkillDraftDispatch);
+                request.SkillDraftDispatch!.MarkSent();
+                request.SkillDraftDispatch.MarkSent();
+                Assert.True(started.WasSent);
+                Assert.Equal(1, charges);
+                return Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("recipe") }, model,
+                    new StopKind.Complete(), null, null));
+            } }, id, "api_key");
+            var preparedPaid = await AgentSkillDraft.PrepareAsync(turn with { Connector = wireId }, FixtureLoader.SharedRoot, paid, Cancellation);
+            await Assert.ThrowsAsync<OperationCanceledException>(() => preparedPaid.SendAsync(true, Cancellation, refused));
+            Assert.False(refused.WasSent);
+            Assert.Equal(0, charges);
+            Assert.Equal(Text("recipe"), await preparedPaid.SendAsync(true, Cancellation, started));
+        }
     }
 
     [Fact]

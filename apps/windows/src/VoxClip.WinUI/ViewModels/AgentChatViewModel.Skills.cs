@@ -59,9 +59,19 @@ internal sealed partial class AgentChatViewModel
             await RunSkillDraftAsync(async () =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var dispatch = new AgentSkillDraft.Dispatch();
+                var ui = SynchronizationContext.Current;
+                var captured = 0;
+                void Capture()
+                {
+                    if (Interlocked.Exchange(ref captured, 1) == 0) hold.Capture(amount);
+                }
+                var dispatch = new AgentSkillDraft.Dispatch(() =>
+                {
+                    if (ui is null) Capture();
+                    else ui.Post(_ => Capture(), null);
+                });
                 try { await OpenDraftAsync(prepared, true, cancellationToken, dispatch); }
-                finally { if (dispatch.WasSent) hold.Capture(amount); }
+                finally { if (dispatch.WasSent) Capture(); }
             }, cancellationToken);
         }
     }

@@ -10,11 +10,14 @@ namespace VoxClip.Core.Services.LLM;
 #pragma warning disable CS1591
 public static class AgentSkillDraft
 {
-    public sealed class Dispatch
+    public sealed class Dispatch(Action? onSent = null)
     {
         private int sent;
         public bool WasSent => Volatile.Read(ref sent) != 0;
-        internal void MarkSent() => Interlocked.Exchange(ref sent, 1);
+        internal void MarkSent()
+        {
+            if (Interlocked.Exchange(ref sent, 1) == 0) onSent?.Invoke();
+        }
     }
 
     public static bool CanDraft(AgentTurn turn) => turn.Kind == AgentTurnKind.Agent && turn.CompletedAt is not null &&
@@ -41,12 +44,11 @@ public static class AgentSkillDraft
             RawCompletion response;
             try
             {
-                if (connector.Id != ConnectorId.ClaudeCode) dispatch?.MarkSent();
                 response = await connector.SendAsync(request with
                 {
                     AgentChatKeyApproved = approved && MaximumUsd is not null,
                     ClaudeBudgetUsd = connector.Id == ConnectorId.ClaudeCode ? MaximumUsd : null,
-                    SkillDraftDispatch = connector.Id == ConnectorId.ClaudeCode ? dispatch : null
+                    SkillDraftDispatch = MaximumUsd is not null ? dispatch : null
                 }, model, cancellationToken);
             }
             catch (LlmException error) when (connector.Id == ConnectorId.ClaudeCode && MaximumUsd is not null && error.Error.Kind == LlmErrorKind.CliTooOld)

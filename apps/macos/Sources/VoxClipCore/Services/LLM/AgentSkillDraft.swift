@@ -4,9 +4,17 @@ import os
 public enum AgentSkillDraft {
     public final class Dispatch: Sendable, Equatable {
         private let sent = OSAllocatedUnfairLock(initialState: false)
-        public init() {}
+        private let onSent: @Sendable () -> Void
+        public init(onSent: @escaping @Sendable () -> Void = {}) { self.onSent = onSent }
         public var wasSent: Bool { sent.withLock { $0 } }
-        func markSent() { sent.withLock { $0 = true } }
+        func markSent() {
+            let first = sent.withLock { sent in
+                let first = !sent
+                sent = true
+                return first
+            }
+            if first { onSent() }
+        }
         public static func == (left: Dispatch, right: Dispatch) -> Bool { left === right }
     }
     private struct Prompt: Decodable {
@@ -28,12 +36,8 @@ public enum AgentSkillDraft {
             if maximumUSD != nil && !approved { throw SkillEditorStore.EditError(message: "Confirm the price before drafting this skill.") }
             var request = request
             request.agentChatKeyApproved = approved && maximumUSD != nil
-            if connector.id == .claudeCode {
-                request.claudeBudgetUSD = maximumUSD
-                request.skillDraftDispatch = dispatch
-            } else {
-                dispatch?.markSent()
-            }
+            if connector.id == .claudeCode { request.claudeBudgetUSD = maximumUSD }
+            request.skillDraftDispatch = maximumUSD != nil ? dispatch : nil
             let response: RawCompletion
             do {
                 response = try await connector.send(request, model: model)

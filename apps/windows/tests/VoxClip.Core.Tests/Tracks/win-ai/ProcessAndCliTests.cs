@@ -13,6 +13,32 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class ProcessAndCliTests
 {
+    [Fact]
+    public async Task PaidWindowsProcessCannotRunIfItsJobRejectsIt()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var marker = Path.Combine(root.FullName, "started.txt");
+            var refused = new AgentSkillDraft.Dispatch();
+            var request = new ProcessRequest(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                ["/d", "/c", "echo started>started.txt"], root.FullName, null, TimeSpan.FromSeconds(10)) { SkillDraftDispatch = refused };
+            var refusal = new IOException("Scripted refusal to attach the job.");
+            var rejected = new ProcessRunner((_, _) => throw refusal);
+            Assert.Same(refusal, await Assert.ThrowsAsync<IOException>(() => rejected.RunAsync(request, null, CancellationToken.None)));
+            Assert.False(refused.WasSent);
+            Assert.False(File.Exists(marker));
+
+            var started = new AgentSkillDraft.Dispatch();
+            var result = await new ProcessRunner().RunAsync(request with { SkillDraftDispatch = started }, null, CancellationToken.None);
+            Assert.Equal(0, result.ExitCode);
+            Assert.True(started.WasSent);
+            Assert.Equal("started", File.ReadAllText(marker).Trim());
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("staleRead")]

@@ -226,9 +226,15 @@ import VoxClipCore
         skillDraftBusy = true
         skillDraftTask = Task { [weak self] in
             guard let self else { hold.release(); return }
-            let dispatch = AgentSkillDraft.Dispatch()
+            var captured = false
+            let capture: @MainActor @Sendable () -> Void = {
+                guard !captured else { return }
+                captured = true
+                _ = hold.capture(amount)
+            }
+            let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
             defer {
-                if dispatch.wasSent { _ = hold.capture(amount) }
+                if dispatch.wasSent { capture() }
                 hold.release()
                 skillDraftBusy = false
                 skillDraftTask = nil

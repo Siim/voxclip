@@ -6,7 +6,10 @@ import VoxClipTestSupport
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
     @Test func preparesAnUnsavedSkillFromAFinishedTurn() async throws {
-        struct Replay: Decodable { let message: String; let reply: String; let recipe: String; let invalid: String }
+        struct Replay: Decodable {
+            let message: String; let reply: String; let recipe: String; let invalid: String
+            let paidConnectors: [ConnectorID]
+        }
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/save-as-skill.json")
         let connector = ScriptedConnector(script: [
             { _, model in RawCompletion(object: .object(["say": .string(replay.reply), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
@@ -49,6 +52,31 @@ import VoxClipTestSupport
         }
         #expect(uncapped?.message == "VoxClip can’t cap this request with a Codex API key.")
         #expect(await codex.requests.isEmpty)
+
+        for id in replay.paidConnectors {
+            let charges = Mutex(0)
+            let refused = AgentSkillDraft.Dispatch { charges.withLock { $0 += 1 } }
+            let started = AgentSkillDraft.Dispatch { charges.withLock { $0 += 1 } }
+            let paid = ScriptedConnector(id: id, authMethod: "api_key", script: [{ _, _ in
+                #expect(!refused.wasSent)
+                throw LLMError.cancelled
+            }, { request, model in
+                #expect(!started.wasSent)
+                #expect(request.skillDraftDispatch === started)
+                request.skillDraftDispatch?.markSent()
+                request.skillDraftDispatch?.markSent()
+                #expect(started.wasSent)
+                #expect(charges.withLock { $0 } == 1)
+                return RawCompletion(object: .object(["markdown": .string(replay.recipe)]), model: model, stop: .complete)
+            }])
+            var paidTurn = turn
+            paidTurn.connector = id.rawValue
+            let prepared = try await AgentSkillDraft.prepare(paidTurn, shared: shared, connector: paid)
+            await #expect(throws: LLMError.self) { _ = try await prepared.send(approved: true, dispatch: refused) }
+            #expect(!refused.wasSent)
+            #expect(charges.withLock { $0 } == 0)
+            #expect(try await prepared.send(approved: true, dispatch: started) == replay.recipe)
+        }
     }
 
     @Test func aSkillSentWhileWaitingStartsASavedTurn() async throws {

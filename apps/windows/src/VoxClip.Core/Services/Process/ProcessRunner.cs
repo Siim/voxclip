@@ -13,13 +13,20 @@ public sealed partial class ProcessRunner
         "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"
     };
 
-    private static async Task<ProcessResult> RunCoreAsync(ProcessRequest request, IProgress<ProcessProgress>? progress, CancellationToken ct)
+    private readonly Action<SafeFileHandle, IntPtr> attachPaidWindowsJob;
+
+    /// <summary>Creates a runner that isolates each Windows child in a process job.</summary>
+    public ProcessRunner() : this(NativeWindows.AttachJob) { }
+
+    internal ProcessRunner(Action<SafeFileHandle, IntPtr> attachPaidWindowsJob) => this.attachPaidWindowsJob = attachPaidWindowsJob;
+
+    private async Task<ProcessResult> RunCoreAsync(ProcessRequest request, IProgress<ProcessProgress>? progress, CancellationToken ct)
     {
         Validate(request, ct);
         var stopwatch = Stopwatch.StartNew();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(request.Timeout);
-        using var child = OperatingSystem.IsMacOS() ? Child.StartMac(request) : Child.StartManaged(request);
+        using var child = OperatingSystem.IsMacOS() ? Child.StartMac(request) : Child.StartManaged(request, deadline.Token, attachPaidWindowsJob);
         request.SkillDraftDispatch?.MarkSent();
         using var drain = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         long stdoutBytes = 0;
@@ -129,7 +136,7 @@ public sealed partial class ProcessRunner
         internal Stream Input { get; } = input;
         internal Stream Output { get; } = output;
         internal Stream Error { get; } = error;
-        internal static Child StartManaged(ProcessRequest request)
+        internal static Child StartManaged(ProcessRequest request, CancellationToken ct = default, Action<SafeFileHandle, IntPtr>? attachPaidJob = null)
         {
             var start = new ProcessStartInfo(request.Executable)
             {
@@ -140,6 +147,8 @@ public sealed partial class ProcessRunner
             foreach (var argument in request.Arguments) start.ArgumentList.Add(argument);
             foreach (var pair in request.Environment ?? new Dictionary<string, string?>())
                 if (pair.Value is null) start.Environment.Remove(pair.Key); else start.Environment[pair.Key] = pair.Value;
+            if (OperatingSystem.IsWindows() && request.SkillDraftDispatch is not null)
+                return WindowsLaunch.Start(start, attachPaidJob ?? NativeWindows.AttachJob, ct);
             var process = new System.Diagnostics.Process { StartInfo = start };
             SafeFileHandle? job = OperatingSystem.IsWindows() ? NativeWindows.CreateJob() : null;
             try

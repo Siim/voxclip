@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public actor HTTPConnector: LLMConnector {
     public nonisolated let id: ConnectorID
@@ -139,7 +140,7 @@ public actor HTTPConnector: LLMConnector {
             let wire = try await makeRequest(request, model: model)
             let started = ContinuousClock.now
             do {
-                let (data, response) = try await transport(wire)
+                let (data, response) = try await transport(wire, dispatch: request.skillDraftDispatch)
                 guard let http = response as? HTTPURLResponse else { throw LLMError.network }
                 let value = CanonicalResponseParser.envelope(data) ?? .null
                 if (200..<300).contains(http.statusCode) {
@@ -259,10 +260,14 @@ public actor HTTPConnector: LLMConnector {
         catch is CancellationError { throw LLMError.cancelled }
     }
 
-    private func transport(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    private func transport(_ request: URLRequest, dispatch: AgentSkillDraft.Dispatch? = nil) async throws -> (Data, URLResponse) {
         let session = session
         return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
-            group.addTask { try await session.data(for: request, delegate: AINoRedirect()) }
+            group.addTask {
+                try Task.checkCancellation()
+                if let dispatch { return try await Self.dispatch(request, through: session, signal: dispatch) }
+                return try await session.data(for: request, delegate: AINoRedirect())
+            }
             group.addTask {
                 try await Task.sleep(for: .seconds(max(0, request.timeoutInterval) + 30))
                 throw URLError(.timedOut)
@@ -271,6 +276,34 @@ public actor HTTPConnector: LLMConnector {
             guard let result = try await group.next() else { throw URLError(.cancelled) }
             try Task.checkCancellation()
             return result
+        }
+    }
+
+    private static func dispatch(_ request: URLRequest, through session: URLSession, signal: AgentSkillDraft.Dispatch) async throws -> (Data, URLResponse) {
+        let state = OSAllocatedUnfairLock(initialState: (task: nil as URLSessionDataTask?, cancelled: false))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let started = state.withLock { state in
+                    guard !state.cancelled else { return false }
+                    let task = session.dataTask(with: request) { data, response, error in
+                        if let error { continuation.resume(throwing: error) }
+                        else if let data, let response { continuation.resume(returning: (data, response)) }
+                        else { continuation.resume(throwing: LLMError.network) }
+                    }
+                    task.delegate = AINoRedirect()
+                    state.task = task
+                    task.resume()
+                    return true
+                }
+                if started { signal.markSent() }
+                else { continuation.resume(throwing: CancellationError()) }
+            }
+        } onCancel: {
+            let task = state.withLock { state in
+                state.cancelled = true
+                return state.task
+            }
+            task?.cancel()
         }
     }
 
