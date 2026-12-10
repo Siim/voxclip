@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="VoxClip.Core.Tests" />
+    <InternalsVisibleTo Include="voxclip-cli" />
     <InternalsVisibleTo Include="VoxClip.Media.Tests" />
     <InternalsVisibleTo Include="VoxClip.Ui.Tests" />
   </ItemGroup>
