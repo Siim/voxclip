@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
@@ -122,6 +123,53 @@ public sealed class AgentChatSessionTests
         var turn = Assert.Single(session.Project.AgentThread!.Turns);
         Assert.Equal(steer.Aim, turn.Request.Aim);
         Assert.Equal([false, true, false], turn.Steps.Select(step => step.Ok));
+    }
+
+    [Fact]
+    public async Task SteeringDuringAssetPreparationRefusesThePendingProposal()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var steer = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var directory = Directory.CreateTempSubdirectory("voxclip-aim-music-");
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(directory.FullName, "Calm Piano.wav"), [], Cancellation);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var music = new HarnessMusicLibrary(folder: directory.FullName, materialize: async (track, projectId, ct) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(ct);
+                return new ProjectMusic(track.Id, null, new($"{projectId}/music-calm.wav", new('a', 64), 15),
+                    track.Source, track.Title, null, track.License, null, null, null, -18, true, 0, 0, 0);
+            });
+            var search = await HarnessTools.Call(HarnessTool.FindMusic, JsonElement.Parse("""{"mood":"calm piano","lengthSeconds":10}"""),
+                project, FixtureLoader.SharedRoot, musicLibrary: music, ct: Cancellation);
+            var trackId = Assert.Single(search.Fields["tracks"]!.AsArray())!["id"]!.GetValue<string>();
+            var pending = fixture["pendingCut"]!.DeepClone();
+            pending["args"]!["music"] = new JsonObject { ["trackId"] = trackId };
+            var connector = new ScriptedConnector([Reply("Editing.", false, pending),
+                Reply("Correcting.", false, fixture["cut"]!.DeepClone()), Reply("Done.")]);
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", music: music);
+            var sending = session.SendAsync(new("Edit the clip.", [], AgentAim.Clip(steer.Aim?.ClipId)), Cancellation);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+                await session.SteerAsync(steer, Cancellation);
+            }
+            finally
+            {
+                release.SetResult();
+                await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            }
+            var turn = Assert.Single(session.Project.AgentThread!.Turns);
+            Assert.Equal([false, true], turn.Steps.Select(step => step.Ok));
+            Assert.Contains("Outside what the creator pointed at", turn.Steps[0].Digest);
+            Assert.Equal(["w2"], session.Project.Edits.CutWordIds);
+            Assert.Empty(session.Project.Music);
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]

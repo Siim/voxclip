@@ -26,6 +26,8 @@
   "request": {"text": "Edit this range.", "context": [], "aim": {"kind": "range", "clipId": "clip-aim", "start": 42, "end": 51}},
   "cut": {"tool": "propose_timeline", "args": {"clipId": "clip-aim", "reason": "Remove the hesitation.",
     "cuts": [{"startWord": 1, "endWord": 1, "kind": "filler", "reason": "Remove the hesitation."}]}},
+  "pendingCut": {"tool": "propose_timeline", "args": {"clipId": "clip-aim", "reason": "Trim the ending and add music.",
+    "cuts": [{"startWord": 3, "endWord": 3, "kind": "tangent", "reason": "Trim the ending."}]}},
   "pauseRequest": {"text": "Tighten this silence.", "context": [], "aim": {"kind": "range", "clipId": "clip-aim", "start": 46.8, "end": 52}},
   "pause": {"tool": "propose_timeline", "args": {"clipId": "clip-aim", "reason": "Tighten the gap.",
     "pauseCuts": [{"afterWord": 1, "reason": "Tighten the gap."}]}},

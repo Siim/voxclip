@@ -41,10 +41,15 @@ extension AgentChatSession {
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
                                                      music: music, check: check, postableCap: context.capLeft)
             guard !stopping, !Task.isCancelled else { return nil }
+            if timeline != nil {
+                try retarget(&run)
+                turn = run.turn
+            }
             let live = project
             guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
+            if let timeline { try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0, revision: revision) }
             candidate = live
             let firstOffer = turn.offers.count
             var fields = result.fields

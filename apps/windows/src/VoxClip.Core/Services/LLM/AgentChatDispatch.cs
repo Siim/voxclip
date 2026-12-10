@@ -79,9 +79,15 @@ public sealed partial class AgentChatSession
             }
             var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct);
             if (stopping || ct.IsCancellationRequested) return null;
+            if (tool == HarnessTool.ProposeTimeline)
+            {
+                Retarget(run);
+                turn = run.Turn;
+            }
             var live = Project;
             if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, live))
                 throw new HarnessException("stale: the words changed");
+            if (tool == HarnessTool.ProposeTimeline) AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision);
             candidate = live;
             output = result.Fields;
             var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);

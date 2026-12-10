@@ -109,6 +109,50 @@ import VoxClipTestSupport
         #expect(turn.steps.map(\.ok) == [false, true, false])
     }
 
+    @Test func steeringDuringAssetPreparationRefusesThePendingProposal() async throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
+        let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
+        let steer = try JSONDecoder().decode(AgentTurn.Request.self, from: JSONEncoder().encode(fixture[ai: "request"]))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data().write(to: directory.appendingPathComponent("Calm Piano.wav"))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let music = HarnessMusicLibrary(folder: directory) { track, projectID in
+            started.yield(())
+            for await _ in released { break }
+            return ProjectMusic(id: track.id, clipId: nil,
+                                asset: .init(file: "\(projectID)/music-calm.wav", sha256: String(repeating: "a", count: 64), durationSeconds: 15),
+                                source: track.source, title: track.title, license: track.license)
+        }
+        let shared = try SharedResources.locate()
+        let search = try await HarnessTools.call(.findMusic, arguments: .object(["mood": .string("calm piano"), "lengthSeconds": .number(10)]),
+                                                 project: project, shared: shared, music: music)
+        let trackID = try #require(search.fields["tracks"]?.aiArray.first?[ai: "id"].aiString)
+        let pending = fixture[ai: "pendingCut"]
+        guard case var .object(arguments) = pending[ai: "args"] else { throw HarnessError.invalid("Missing proposal fixture.") }
+        arguments["music"] = .object(["trackId": .string(trackID)])
+        let proposal = JSONValue.object(["tool": pending[ai: "tool"], "args": .object(arguments)])
+        let connector = ScriptedConnector(replies: [reply("Editing.", done: false, calls: [proposal]),
+                                                     reply("Correcting.", done: false, calls: [fixture[ai: "cut"]]), reply("Done.")])
+        let session = try AgentChatSession(project: project, shared: shared, connector: connector, model: "fixture", music: music)
+        let sending = Task {
+            await session.send(.init(text: "Edit the clip.", aim: .clip(steer.aim?.clipId)))
+            started.finish()
+        }
+        var materializer = entered.makeAsyncIterator()
+        let didEnter = await materializer.next() != nil
+        if didEnter { await session.steer(steer) }
+        release.finish()
+        await sending.value
+        try #require(didEnter)
+        let turn = try #require(session.project.agentThread?.turns.first)
+        #expect(turn.steps.map(\.ok) == [false, true])
+        #expect(turn.steps.first?.digest.contains("Outside what the creator pointed at") == true)
+        #expect(session.project.edits.cutWordIds == ["w2"] && session.project.music.isEmpty)
+    }
+
     @Test func rangeAimCanTightenSilenceWithoutSelectingNeighboringWords() async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))

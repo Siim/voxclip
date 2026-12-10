@@ -443,7 +443,7 @@ import Foundation
         return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
     }
 
-    private func retarget(_ run: inout Run) throws {
+    func retarget(_ run: inout Run) throws {
         guard let aim = steering.reversed().compactMap(\.aim).first, aim != run.turn.request.aim else { return }
         run.turn.request.aim = aim
         run.range = AgentAimBounds.resolveRange(aim, project: project)
