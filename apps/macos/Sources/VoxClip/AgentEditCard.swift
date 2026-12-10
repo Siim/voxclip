@@ -22,6 +22,7 @@ extension AgentChatViewModel {
         let cursor = row.cursor
         if changeCard?.cursor != cursor { editor.endChangePreview(); cancelUndo() }
         changeCard = (cursor, source)
+        if !editor.app.shell.timelineShown { editor.app.shell.toggleTimeline() }
         revealProposal(turnID: row.turnID, change: row.change)
     }
 
@@ -125,7 +126,7 @@ extension AgentChatViewModel {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(title).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
-                if row.state == .revising { Text("Revising…").foregroundStyle(.secondary) }
+                if row.displayState == .revising { Text("Revising…").foregroundStyle(.secondary) }
                 if row.change.reviewVersion > 1 { Text("v\(row.change.reviewVersion)").foregroundStyle(.secondary) }
                 Spacer()
                 Text("↑ ↓ step · Esc closes").foregroundStyle(.secondary)

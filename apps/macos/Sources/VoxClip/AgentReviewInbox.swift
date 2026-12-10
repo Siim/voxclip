@@ -13,12 +13,14 @@ extension AgentChatViewModel {
         let turnID: String
         let change: AgentChange
         let state: AgentChange.Review
+        var revising = false
+        var displayState: AgentChange.Review { revising ? .revising : state }
 
         var id: String { "\(turnID)/\(change.id)" }
         var cursor: ProposalCursor { .init(turnID: turnID, changeID: change.id) }
 
         func accessibilityLabel(time: String, marker: String) -> String {
-            let status = switch state {
+            let status = switch displayState {
             case .needsYou: "Needs you"
             case .applied: "Applied"
             case .kept: "Kept"
@@ -33,8 +35,8 @@ extension AgentChatViewModel {
     var reviewRows: [ReviewRow] {
         turns.flatMap { turn in
             turn.changes.map { change in
-                let state = revisingChange == ProposalCursor(turnID: turn.id, changeID: change.id) ? .revising : turn.reviewState(for: change)
-                return ReviewRow(turnID: turn.id, change: change, state: state)
+                ReviewRow(turnID: turn.id, change: change, state: turn.reviewState(for: change),
+                          revising: revisingChange == ProposalCursor(turnID: turn.id, changeID: change.id))
             }
         }
     }
@@ -57,7 +59,7 @@ extension AgentChatViewModel {
     }
 
     func reviewMarker(_ row: ReviewRow) -> String {
-        switch row.state {
+        switch row.displayState {
         case .kept: return "Kept"
         case .undone: return "Undone"
         case .revising: return "Revising…"
