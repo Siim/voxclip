@@ -133,7 +133,7 @@ public sealed partial class EditorPage
         noteScrubber = new Slider { Maximum = Math.Max(0.001, source.DurationSeconds), Value = mode.Seconds };
         AutomationProperties.SetName(noteScrubber, "Recording playhead");
         noteScrubber.ValueChanged += (_, args) => { if (!syncingNoteClock) SeekRecordingNote(args.NewValue); };
-        noteMarks = new Canvas { Height = 10 };
+        noteMarks = new Canvas { Height = 20 };
         noteMarks.SizeChanged += (_, _) => RefreshNoteMarks();
         ruler.Children.Add(noteScrubber); ruler.Children.Add(noteMarks);
         transport.Children.Add(ruler); Grid.SetColumn(ruler, 1);
@@ -209,10 +209,16 @@ public sealed partial class EditorPage
         marks.Children.Clear();
         foreach (var note in ViewModel.CurrentRecordingNotes)
         {
-            var dot = new Ellipse { Width = 6, Height = 6, Fill = NotePurple };
-            Canvas.SetLeft(dot, Math.Max(0, Math.Clamp(note.Seconds / Math.Max(0.001, mode.Source.DurationSeconds), 0, 1) * (marks.ActualWidth - dot.Width)));
-            dot.PointerPressed += (_, _) => SeekRecordingNote(note.Seconds);
-            marks.Children.Add(dot);
+            var marker = new Button
+            {
+                Width = 20, Height = 20, MinWidth = 0, MinHeight = 0, BorderThickness = new Thickness(0), Padding = new Thickness(0),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), IsTabStop = true,
+                Content = new Ellipse { Width = 6, Height = 6, Fill = NotePurple },
+            };
+            AutomationProperties.SetName(marker, $"Seek to {RecordingNotes.Time(note.Seconds)}: {note.Text}");
+            Canvas.SetLeft(marker, Math.Max(0, Math.Clamp(note.Seconds / Math.Max(0.001, mode.Source.DurationSeconds), 0, 1) * (marks.ActualWidth - marker.Width)));
+            marker.Click += (_, _) => SeekRecordingNote(note.Seconds);
+            marks.Children.Add(marker);
         }
     }
 
@@ -254,7 +260,12 @@ public sealed partial class EditorPage
         {
             noteCapturing = false; noteDecoding = true;
             var take = recorder.Stop();
-            if (noteMic is { } button) { button.IsEnabled = false; button.Content = "🎙"; }
+            if (noteMic is { } button)
+            {
+                button.IsEnabled = false;
+                button.Content = "🎙";
+                AutomationProperties.SetName(button, "Record a spoken note");
+            }
             try
             {
                 var language = ViewModel.Project.Transcript?.Language ?? App.Services.Get("transcription.language", "en");
@@ -286,7 +297,11 @@ public sealed partial class EditorPage
             await recorder.StartAsync(30, active.Token);
             if (!ReferenceEquals(ViewModel.NotesMode, mode)) return;
             noteCapturing = true;
-            if (noteMic is { } button) button.Content = "Stop";
+            if (noteMic is { } button)
+            {
+                button.Content = "Stop";
+                AutomationProperties.SetName(button, "Stop recording the note");
+            }
         }
         catch (OperationCanceledException) when (active.IsCancellationRequested) { }
         catch (Exception error) when (error is UnauthorizedAccessException or MicrophoneException { Error: MicrophoneError.Permission })

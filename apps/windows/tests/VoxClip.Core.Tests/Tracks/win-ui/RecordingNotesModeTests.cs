@@ -12,6 +12,16 @@ public sealed class RecordingNotesModeTests
         "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.RecordingNotes.cs"));
 
     [Fact]
+    public void NotesControlsExposeTheRecordingStateAndSeekTargets()
+    {
+        var source = NotesPage();
+        Assert.Contains("SetName(button, \"Stop recording the note\")", source);
+        Assert.Contains("SetName(marker, $\"Seek to", source);
+        Assert.Contains("IsTabStop = true", source);
+        Assert.Contains("marker.Click += (_, _) => SeekRecordingNote(note.Seconds)", source);
+    }
+
+    [Fact]
     public void NotesMicOffersInlineSettingsWhenAccessIsDenied()
     {
         var source = NotesPage();
