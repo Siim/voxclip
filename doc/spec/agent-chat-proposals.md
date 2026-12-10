@@ -34,7 +34,7 @@ VoiceOver and Narrator read the row's time, change label, review state, distinct
 
 Open a Needs you or Changes row, a timeline mark, or a change line in a chat turn to see one card above the timeline. The card shows the edited time, the before and after text or values, and the check reason when there is one. Removed words are marked in the before line and announced by VoiceOver and Narrator. The timeline highlights the selected change.
 
-**Before / After** compares only that change. Before uses a temporary copy with the exact change undone; After uses the working project. Both play through the normal viewer, with about 1.5 seconds of context on each side on the playback clock. Neither selection saves anything. If the change cannot be restored by itself, the comparison is unavailable.
+**Before / After** compares only that change. Before uses a temporary copy with the exact change undone; After uses the working project. Core picks the playback span for both apps. A reorder plays through the first join whose order changed, in both versions, with about 1.5 seconds of context on each side. Neither selection saves anything. If the change cannot be restored by itself, the comparison is unavailable.
 
 **Keep** only keeps the selected change. When it was waiting for review, the next Needs you change opens, or the card closes if none remain. **Revise** focuses the composer with the change as its aim. The row says “Revising…” while the request runs, then shows the new version on success; hover over it to see the prior label. **Undo** applies the stored inverse without asking the agent. If later changes overlap, the confirmation appears inside the card and names what else would be undone.
 

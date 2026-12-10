@@ -147,6 +147,26 @@ import VoxClipTestSupport
         }
     }
 
+    @Test func reorderPreviewCoversTheFirstChangedJoin() throws {
+        struct Vector: Decodable { let parts: [ClipPart]; let after: [Int]; let start: Double; let end: Double }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/agent-chat/replays/reorder-preview.json")
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        var prior = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        prior.schemaVersion = 5
+        prior.edits.clips[0].parts = vector.parts
+        var after = prior
+        after.edits.clips[0].parts = vector.after.map { vector.parts[$0] }
+        let clipID = prior.edits.clips[0].id
+        let change = try #require(try AgentTurns.change(from: prior, to: after, id: "order", label: "Reorder", undoName: "Reorder"))
+        for before in [true, false] {
+            let project = before ? prior : after
+            let timeline = try RenderCallerInputs.timeline(project: project, clipID: clipID)
+            let span = AgentChangeContext.previewSpan(change, in: project, on: timeline, clipID: clipID)
+            #expect(abs(span.lowerBound - vector.start) < 0.001)
+            #expect(abs(span.upperBound - vector.end) < 0.001)
+        }
+    }
+
     @Test(arguments: [false, true]) func aimedRevisionCannotChangeAnotherClip(live: Bool) async throws {
         let scope = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/revision-scope.json")
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")

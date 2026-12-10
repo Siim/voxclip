@@ -12,7 +12,7 @@ internal sealed partial class AgentChatViewModel
     internal bool ChangeShowingBefore => changePreview is not null && ComparingBefore;
     internal event Action? ChangeComposerRequested;
     internal event Action? ChangePreviewEnded;
-    internal event Action<AgentProposalChange, AgentChangeContext>? ChangePreviewRequested;
+    internal event Action<AgentProposalChange>? ChangePreviewRequested;
 
     private (string Turn, string Change)? RevisingChange => IsRunning &&
         project().AgentThread?.Turns.LastOrDefault()?.Request.Aim is { Kind: AgentAimKind.Change, TurnId: { } turn, ChangeId: { } change }
@@ -122,7 +122,7 @@ internal sealed partial class AgentChatViewModel
         changePreview = Key(row.Entry);
         beforeSource = beforeProject = null;
         Changed?.Invoke(this, EventArgs.Empty);
-        ChangePreviewRequested?.Invoke(row.Entry, AgentChangeContext.Build(row.Change, project()));
+        ChangePreviewRequested?.Invoke(row.Entry);
     }
 
     private void EndChangePreview()

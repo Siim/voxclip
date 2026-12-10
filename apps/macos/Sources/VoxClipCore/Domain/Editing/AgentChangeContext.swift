@@ -12,6 +12,56 @@ public struct AgentChangeContext: Equatable, Sendable {
     public private(set) var sourceSpan: ClosedRange<Double>?
     public static let previewPadding = 1.5
 
+    public static func previewSpan(_ change: AgentChange, in project: Project, on timeline: RenderTimeline,
+                                   clipID: String?) -> ClosedRange<Double> {
+        func padded(_ first: Double, _ last: Double) -> ClosedRange<Double> {
+            max(0, min(first, last) - previewPadding)...min(timeline.duration, max(first, last) + previewPadding)
+        }
+        let source = build(change, in: project).sourceSpan
+        if let source { return padded(timeline.mapTime(source.lowerBound), timeline.mapTime(source.upperBound)) }
+        let seams: [Int64] = switch timeline {
+        case .legacy(let plan): plan.partSeams
+        case .voiceLab(let plan): plan.partSeams
+        }
+        let patches = change.patch.compactMap { patch in AgentPatchPath.tokens(patch.path).map { (patch, $0) } }
+        if let clipID {
+            let order: [AgentPatchPath.Token] = [.key("edits"), .key("clips"), .member(clipID), .key("parts"), .key("@order")]
+            for (patch, tokens) in patches where tokens == order {
+                let old = patch.before.aiArray, new = patch.after.aiArray
+                if let changed = zip(old, new).enumerated().first(where: { $0.element.0 != $0.element.1 })?.offset {
+                    let join = max(0, changed - 1)
+                    if seams.indices.contains(join) {
+                        let time = Double(seams[join]) / timeline.sampleRate
+                        return padded(time, time)
+                    }
+                }
+            }
+        }
+        let items: [TimelineItem] = (try? RenderCallerInputs.editPlan(project: project, clipID: clipID)).map {
+            TimelineItems.layout(project: project, plan: $0, scope: clipID, axis: .edited).items
+        } ?? []
+        func touches(_ item: TimelineItemID, _ tokens: [AgentPatchPath.Token]) -> Bool {
+            let prefix: [AgentPatchPath.Token]
+            switch item {
+            case .effect(let id): prefix = [.key("clipEffects"), .member(id)]
+            case .motion(let id): prefix = [.key("motionCues"), .member(id)]
+            case .music(let id): prefix = [.key("music"), .member(id)]
+            case .footage(let id): prefix = [.key("media"), .key("footage"), .member(id)]
+            case .clip(let id):
+                if tokens.starts(with: [.key("clipControls"), .member(id)]) { return true }
+                prefix = [.key("edits"), .key("clips"), .member(id)]
+            case .part(let id):
+                guard let clipID else { return false }
+                prefix = [.key("edits"), .key("clips"), .member(clipID), .key("parts"), .member(id)]
+            case .contextDemo, .voice: return false
+            }
+            return tokens.starts(with: prefix) || prefix.starts(with: tokens)
+        }
+        let anchor = items.filter { item in patches.contains { touches(item.id, $0.1) } }
+            .map { timeline.mapTime($0.sourceAnchor) }.min() ?? 0
+        return padded(anchor, anchor)
+    }
+
     public static func build(_ change: AgentChange, in project: Project) -> Self {
         let clock = ProjectClock.build(project)
         let words = clock.words.filter { $0.kind != .event }

@@ -89,10 +89,7 @@ extension AgentChatViewModel {
 
     func compareChangeCard(_ row: ReviewRow) {
         guard editor.changePreviewReason(for: row.cursor) == nil else { return }
-        let context = AgentChangeContext.build(row.change, in: editor.project)
-        let fallback = editor.renderTimeline.flatMap { timeline in affectedTime(for: row.change, on: timeline).map(timeline.sourceTime) }
-            ?? editor.sourceTime
-        editor.playChangePreview(row.cursor, span: context.sourceSpan ?? fallback...fallback)
+        editor.playChangePreview(row.cursor, change: row.change)
     }
 
     func handleChangeKey(_ key: String, editingText: Bool = false) -> Bool {

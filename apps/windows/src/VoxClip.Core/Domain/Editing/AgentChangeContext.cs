@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.VoiceLab;
 
 namespace VoxClip.Core.Domain.Editing;
 
@@ -11,6 +12,58 @@ namespace VoxClip.Core.Domain.Editing;
 public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment> Before,
     IReadOnlyList<AgentChangeContext.Segment> After, (double Start, double End)? SourceSpan)
 {
+    /// <summary>Find the affected span with context on the installed playback clock.</summary>
+    public static (double Start, double End) PreviewSpan(AgentChange change, Project project, RenderTimeline timeline, string? clipId)
+    {
+        (double, double) Padded(double first, double last) =>
+            (Math.Max(0, Math.Min(first, last) - PreviewPadding), Math.Min(timeline.Duration, Math.Max(first, last) + PreviewPadding));
+        if (Build(change, project).SourceSpan is { } span) return Padded(timeline.MapTime(span.Start), timeline.MapTime(span.End));
+        var seams = timeline switch
+        {
+            RenderTimeline.Legacy legacy => legacy.Plan.PartSeams,
+            RenderTimeline.VoiceLab voice => voice.Plan.PartSeams,
+            _ => [],
+        };
+        var patches = change.Patch.Select(patch => (Patch: patch, Tokens: AgentPatchPath.Tokens(patch.Path))).Where(item => item.Tokens is not null).ToArray();
+        foreach (var (patch, tokens) in patches)
+        {
+            if (clipId is null || tokens is not [{ Name: "edits" }, { Name: "clips" }, { Member: true } clip, { Name: "parts" }, { Name: "@order" }] ||
+                clip.Name != clipId || patch.Before.ValueKind != JsonValueKind.Array || patch.After.ValueKind != JsonValueKind.Array) continue;
+            var old = patch.Before.EnumerateArray().ToArray();
+            var current = patch.After.EnumerateArray().ToArray();
+            for (var index = 0; index < Math.Min(old.Length, current.Length); index++)
+            {
+                if (JsonElement.DeepEquals(old[index], current[index])) continue;
+                var join = Math.Max(0, index - 1);
+                if (join >= seams.Count) break;
+                var time = seams[join] / timeline.SampleRate;
+                return Padded(time, time);
+            }
+        }
+        if (clipId is not null && !project.Edits.Clips.Any(clip => clip.Id == clipId)) return Padded(0, 0);
+        var plan = RenderCallerInputs.PlacementPlan(project, clipId);
+        var items = TimelineItems.Layout(project, plan, clipId, TimelineAxis.Edited).Items;
+        var anchor = items.Where(item => patches.Any(patch => Touches(item.Id, patch.Tokens!)))
+            .Select(item => timeline.MapTime(item.SourceAnchor)).DefaultIfEmpty(0).Min();
+        return Padded(anchor, anchor);
+
+        bool Touches(TimelineItemId item, AgentPatchPath.Token[] tokens)
+        {
+            var member = new AgentPatchPath.Token(item.Value, Member: true);
+            if (item.Type == TimelineItemType.Clip && tokens is [{ Name: "clipControls" }, var controls, ..] && controls == member) return true;
+            AgentPatchPath.Token[] prefix = item.Type switch
+            {
+                TimelineItemType.Effect => [new("clipEffects"), member],
+                TimelineItemType.Motion => [new("motionCues"), member],
+                TimelineItemType.Music => [new("music"), member],
+                TimelineItemType.Footage => [new("media"), new("footage"), member],
+                TimelineItemType.Clip => [new("edits"), new("clips"), member],
+                TimelineItemType.Part when clipId is not null => [new("edits"), new("clips"), new(clipId, Member: true), new("parts"), member],
+                _ => [],
+            };
+            return prefix.Length != 0 && (tokens.AsSpan().StartsWith(prefix) || prefix.AsSpan().StartsWith(tokens));
+        }
+    }
     /// <summary>How the words or value contributed to the change.</summary>
     public enum Mark
     {

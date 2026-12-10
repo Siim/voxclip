@@ -28,6 +28,29 @@ public sealed class AgentChatReviewTests
         }
     }
 
+    [Fact]
+    public void ReorderPreviewCoversTheFirstChangedJoin()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/reorder-preview.json"))!;
+        var wire = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!["project"]!;
+        wire["schemaVersion"] = 5;
+        var parts = vector["parts"]!.AsArray();
+        wire["edits"]!["clips"]![0]!["parts"] = parts.DeepClone();
+        var prior = ProjectSerialization.Deserialize(wire.ToJsonString());
+        wire["edits"]!["clips"]![0]!["parts"] = new JsonArray(vector["after"]!.AsArray().Select(index => parts[index!.GetValue<int>()]!.DeepClone()).ToArray());
+        var after = ProjectSerialization.Deserialize(wire.ToJsonString());
+        var clipId = prior.Edits.Clips[0].Id;
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(prior, after, "order", "Reorder", "Reorder"));
+        foreach (var before in new[] { true, false })
+        {
+            var project = before ? prior : after;
+            var timeline = RenderCallerInputs.Timeline(project, clipId);
+            var span = AgentChangeContext.PreviewSpan(change, project, timeline, clipId);
+            Assert.Equal(vector["start"]!.GetValue<double>(), span.Start, 3);
+            Assert.Equal(vector["end"]!.GetValue<double>(), span.End, 3);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

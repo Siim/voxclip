@@ -1985,7 +1985,7 @@ struct EditorRenderSnapshot {
         }
     }
 
-    func playChangePreview(_ cursor: ProposalCursor, span: ClosedRange<Double>) {
+    func playChangePreview(_ cursor: ProposalCursor, change: AgentChange) {
         let before = changePreviewCursor != cursor || agentPreviewChoice != .before
         preview.pause()
         isPlaying = false
@@ -2001,8 +2001,8 @@ struct EditorRenderSnapshot {
             guard let self, isCurrentSeek(intent), changePreviewCursor == cursor,
                   agentPreviewChoice == (before ? .before : .proposed),
                   let timeline = before ? beforePreviewTimeline : renderTimeline else { return }
-            let start = max(0, timeline.mapTime(span.lowerBound) - AgentChangeContext.previewPadding)
-            let end = min(timeline.duration, timeline.mapTime(span.upperBound) + AgentChangeContext.previewPadding)
+            let span = AgentChangeContext.previewSpan(change, in: project, on: timeline, clipID: project.edits.activeClipId)
+            let start = span.lowerBound, end = span.upperBound
             guard end > start else { return }
             seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
         }

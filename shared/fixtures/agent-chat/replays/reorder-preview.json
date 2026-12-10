@@ -1,0 +1,11 @@
+{
+  "parts": [
+    {"id":"opening","startWordId":"w1","endWordId":"w9"},
+    {"id":"middle-a","startWordId":"w10","endWordId":"w11"},
+    {"id":"middle-b","startWordId":"w12","endWordId":"w13"},
+    {"id":"ending","startWordId":"w14","endWordId":"w15"}
+  ],
+  "after": [0, 2, 1, 3],
+  "start": 3.0,
+  "end": 6.0
+}

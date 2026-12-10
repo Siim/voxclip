@@ -133,7 +133,7 @@ public sealed partial class EditorPage
         return args.KeyStatus.WasKeyDown && key is not ("up" or "down") || chat.HandleChangeKey(key);
     }
 
-    private async Task PlayChangePreviewAsync(AgentProposalChange entry, AgentChangeContext context)
+    private async Task PlayChangePreviewAsync(AgentProposalChange entry)
     {
         var request = ++reviewRequest;
         previewStop = null;
@@ -145,10 +145,7 @@ public sealed partial class EditorPage
         {
             if (request != reviewRequest || preview is null || loadedSnapshot is null || !ReviewPreviewIsLoaded()) return;
             var timeline = loadedSnapshot.Timeline;
-            var anchor = entry.Focus(ViewModel.Project).Ghost?.Source ?? entry.FirstSpeechSource(ViewModel.State) ?? ViewModel.SourceTime;
-            var span = context.SourceSpan ?? (anchor, anchor);
-            var start = Math.Max(0, timeline.MapTime(span.Item1) - AgentChangeContext.PreviewPadding);
-            var end = Math.Min(timeline.Duration, timeline.MapTime(span.Item2) + AgentChangeContext.PreviewPadding);
+            var (start, end) = AgentChangeContext.PreviewSpan(entry.Change, ViewModel.Project, timeline, ViewModel.State?.ActiveClipId);
             if (end <= start) return;
             await preview.SeekAsync(start, true, token);
             if (request != reviewRequest) return;
