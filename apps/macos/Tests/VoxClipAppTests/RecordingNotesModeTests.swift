@@ -9,7 +9,13 @@ import VoxClipTestSupport
     @Test func notesModeKeepsAndEditsSourceLocalNotes() async throws {
         let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
         let project = try ProjectJSON.decode(Data(contentsOf: fixture))
-        let editor = try await PreviewFailureStageTests.editor(project, preview: PreviewFailureStageTests.FailingEngine())
+        let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-notes-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dataRoot) }
+        let locations = DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path])
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: locations)
+        let editor = try await PreviewFailureStageTests.editor(project, preview: PreviewFailureStageTests.FailingEngine(), app: app)
+        #expect(editor.app.locations.root == dataRoot)
         let undo = UndoManager()
         undo.groupsByEvent = false
         editor.undoManager = undo
