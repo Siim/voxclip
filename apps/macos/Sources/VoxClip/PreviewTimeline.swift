@@ -298,6 +298,14 @@ enum ViewerTag: Equatable {
             .columnLayoutEvidence("viewer.play")
             playbackTime(rate: rate).allowsHitTesting(false)
             Spacer(minLength: 4)
+            Button { model.openAskClaudeAtViewer() } label: {
+                Image(systemName: "sparkle").frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.canAskClaude || model.isPlaying)
+            .help(model.isPlaying ? "Pause to ask Claude about this moment" : model.canAskClaude ? "Ask Claude about this moment" : "Transcribe to ask Claude")
+            .accessibilityLabel("Ask Claude about this moment")
+            .accessibilityIdentifier("voxclip.viewer.askClaude")
             Picker("Timeline time", selection: $model.showsCuts) {
                 Text("Edited").tag(false); Text("Source").tag(true)
             }

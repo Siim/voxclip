@@ -61,13 +61,13 @@ import CoreImage
         let words = editor.words
         editor.askClaudeTimeRange = words[1].start...words[6].end
         editor.openAskClaudeOnTimeRange()
-        #expect(editor.agentChat.attachments.last?.kind == .timeRange)
-        #expect(editor.agentChat.attachments.last?.startSeconds == words[1].start)
+        #expect(editor.agentChat.currentAim.kind == .range)
+        #expect(editor.agentChat.placeholder == "Ask about this range…")
         #expect(editor.agentChat.focusRevision == 1)
         let clip = try #require(editor.project.edits.clips.first)
         shell.choose(.clip(clip.id), byClick: false)
         editor.openAskClaude(clip: clip.id)
-        #expect(editor.agentChat.attachments.last == .init(kind: .clip, clipId: clip.id))
+        #expect(editor.agentChat.currentAim == .clip(clip.id))
         #expect(editor.agentChat.focusRevision == 2)
         #expect(!PanelJob.allCases.map(\.rawValue).contains("askClaude"))
     }
@@ -81,8 +81,7 @@ import CoreImage
         #expect(editor.timelineRange == nil && editor.askClaudeWordSelection == nil)
         #expect(editor.timelineAskClaudeTimeRange == pause.start...pause.end && editor.timelineAskClaudeReason == nil)
         editor.askClaudeOnTimelineRange()
-        let attached = try #require(editor.agentChat.attachments.last)
-        #expect(attached.kind == .timeRange && attached.startSeconds == pause.start && attached.endSeconds == pause.end)
+        #expect(editor.agentChat.currentAim == editor.chatRangeAim(pause.start...pause.end, clipID: editor.activeClip?.id))
         // Words are asked about as words, not as time.
         select(editor, 2...5)
         #expect(editor.timelineAskClaudeTimeRange == nil && editor.timelineAskClaudeReason == nil)
@@ -94,8 +93,9 @@ import CoreImage
         editor.app.set("llm.connector", .string(""))
         select(editor, 2...5)
         #expect(editor.canAskClaude)
+        #expect(editor.agentChat.placeholder == "Say this more simply…")
         editor.openAskClaudeOnSelection()
-        #expect(editor.agentChat.attachments.last?.kind == .words)
+        #expect(editor.agentChat.attachments.isEmpty)
         #expect(editor.agentChat.focusRevision == 1)
         #expect(editor.agentChat.disabledReason != nil)
         // Read-only projects also route ✦ Ask Claude to Chat so the inline read-only gate shows.
@@ -103,6 +103,25 @@ import CoreImage
         #expect(!editor.capabilities.edit && editor.canAskClaude)
         editor.openAskClaudeOnSelection()
         #expect(editor.agentChat.focusRevision == 2)
+    }
+
+    @Test func pauseAndTimelineTimeInsertionPreserveAnExplicitAim() async throws {
+        let (_, editor, _) = try await open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        editor.isPlaying = true; editor.isPlaying = false
+        #expect(chat.currentAim.kind == .moment)
+        select(editor, 2...5)
+        let words = chat.currentAim
+        editor.isPlaying = true; editor.isPlaying = false
+        #expect(chat.currentAim == words)
+        chat.draft = "at  please"
+        chat.draftSelection = NSRange(location: 3, length: 0)
+        chat.insertTimelineTime(47.8)
+        #expect(chat.draft == "at 0:47 please")
+        #expect(chat.currentAim == words)
+        chat.aim = nil
+        #expect(chat.currentAim.kind == .clip)
     }
 
     @Test func mainWindowRedoPreservesTranscriptDocumentRedoAndFieldEditorRedo() async throws {
