@@ -1008,6 +1008,7 @@ literal "character_start_index"
 literal "character_start_times_seconds"
 literal "claude_ai"
 literal "completion_tokens"
+literal "content_block_delta"
 literal "content_filter"
 literal "content_type"
 literal "context_length_exceeded"
@@ -1078,6 +1079,7 @@ literal "max_tokens"
 literal "maximum_text_length_per_request"
 literal "mcp__voxclip__"
 literal "media_type"
+literal "message_start"
 literal "misalignment_policy_violation"
 literal "missing_footage"
 literal "missing_permission"
@@ -1150,6 +1152,7 @@ literal "start_line"
 literal "start_time_seconds"
 literal "stop_details"
 literal "stop_reason"
+literal "stream_event"
 literal "structured_output"
 literal "structured_outputs"
 literal "style_length"
@@ -1157,7 +1160,9 @@ literal "subscription_required"
 literal "sync_mode"
 literal "tag_audio_events"
 literal "take_reason"
+literal "text_delta"
 literal "text_to_speech"
+literal "thinking_delta"
 literal "timestamps_granularity"
 literal "title_band"
 literal "transcription_id"
@@ -19707,7 +19712,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private Finish(VoxCl
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private FinishActivityStep()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private History(string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private MakeRequestAsync(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Threading.CancellationToken)
-member VoxClip.Core.Services.LLM.AgentChatSession :: method private PerformAsync(VoxClip.Core.Services.LLM.AgentChatReply+Call,VoxClip.Core.Services.LLM.AgentChatSession+Run,VoxClip.Core.Domain.Shared.Project,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private PerformAsync(VoxClip.Core.Services.LLM.AgentChatReply+Call,VoxClip.Core.Services.LLM.AgentChatSession+Run,VoxClip.Core.Domain.Shared.Project,System.Threading.CancellationToken,bool)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private PreflightAsync(System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ProposalInputsMatch(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private QuoteResult(VoxClip.Core.Domain.Editing.AgentOffer)
@@ -19762,6 +19767,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession+Context :: method public set_C
 member VoxClip.Core.Services.LLM.AgentChatSession+Context :: method public set_ClipId(string)
 member VoxClip.Core.Services.LLM.AgentChatSession+Context :: method public set_Playhead(System.Nullable`1<double>)
 member VoxClip.Core.Services.LLM.AgentChatSession+Context :: method public set_Selection(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentContext>)
+member VoxClip.Core.Services.LLM.AgentChatSession+HarnessToolDiscoveryException :: method public .ctor()
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+Question)
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method private get_EqualityContract()
@@ -19777,15 +19783,18 @@ member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method public op_E
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatSession+Question,VoxClip.Core.Services.LLM.AgentChatSession+Question)
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method public set_Answers(System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method public set_Text(string)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method internal get_TotalTokens()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private get_EqualityContract()
-member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public .ctor(string,long,int,System.Nullable`1<long>,System.Nullable`1<long>)
-member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Deconstruct(string&,long&,int&,System.Nullable`1<long>&,System.Nullable`1<long>&)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public .ctor(string,long,int,System.Nullable`1<long>,System.Nullable`1<long>,System.Nullable`1<long>,System.Nullable`1<long>)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Deconstruct(string&,long&,int&,System.Nullable`1<long>&,System.Nullable`1<long>&,System.Nullable`1<long>&,System.Nullable`1<long>&)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Equals(VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Equals(object)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public GetHashCode()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public ToString()
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_CacheReadTokens()
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_CacheWriteTokens()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_ElapsedMs()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_InputTokens()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_Loop()
@@ -19793,6 +19802,8 @@ member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method publi
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_Replies()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public op_Equality(VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics,VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics,VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_CacheReadTokens(System.Nullable`1<long>)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_CacheWriteTokens(System.Nullable`1<long>)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_ElapsedMs(long)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_InputTokens(System.Nullable`1<long>)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_Loop(string)
@@ -20269,8 +20280,11 @@ member VoxClip.Core.Services.LLM.CliSignIn :: field public ApiKey
 member VoxClip.Core.Services.LLM.CliSignIn :: field public Plan
 member VoxClip.Core.Services.LLM.CliSignIn :: field public value__
 member VoxClip.Core.Services.LLM.CliThoughtStream :: field private KeyPrefix
+member VoxClip.Core.Services.LLM.CliThoughtStream :: field private partialIndex
+member VoxClip.Core.Services.LLM.CliThoughtStream :: field private partialText
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method internal Consume(System.ReadOnlyMemory`1<byte>)
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method private .cctor()
+member VoxClip.Core.Services.LLM.CliThoughtStream :: method private ConsumePartial(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method private Property(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method private Text(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.LLM.CliThoughtStream :: method private VisibleThought(string)
@@ -22258,9 +22272,11 @@ member VoxClip.Core.Services.Project.HarnessResult :: method public set_Prepared
 member VoxClip.Core.Services.Project.HarnessResult :: method public set_Proposal(System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Services.Project.HarnessRpc :: field private Versions
 member VoxClip.Core.Services.Project.HarnessRpc :: field private dispatchGate
+member VoxClip.Core.Services.Project.HarnessRpc :: field private hasListedTools
 member VoxClip.Core.Services.Project.HarnessRpc :: field private initialized
 member VoxClip.Core.Services.Project.HarnessRpc :: method internal Error(System.Nullable`1<System.Text.Json.JsonElement>,int,string)
 member VoxClip.Core.Services.Project.HarnessRpc :: method internal ReceiveAsync(System.ReadOnlyMemory`1<byte>,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Project.HarnessRpc :: method internal get_HasListedTools()
 member VoxClip.Core.Services.Project.HarnessRpc :: method private .cctor()
 member VoxClip.Core.Services.Project.HarnessRpc :: method private Refusal(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.Project.HarnessRpc :: method private Reply(System.Text.Json.JsonElement,System.Text.Json.Nodes.JsonObject)
@@ -25097,6 +25113,7 @@ type VoxClip.Core.Services.LLM.AgentChatReply
 type VoxClip.Core.Services.LLM.AgentChatReply+Call
 type VoxClip.Core.Services.LLM.AgentChatSession
 type VoxClip.Core.Services.LLM.AgentChatSession+Context
+type VoxClip.Core.Services.LLM.AgentChatSession+HarnessToolDiscoveryException
 type VoxClip.Core.Services.LLM.AgentChatSession+Question
 type VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics
 type VoxClip.Core.Services.LLM.AgentChatSession+Run
