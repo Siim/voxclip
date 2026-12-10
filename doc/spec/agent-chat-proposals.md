@@ -18,6 +18,8 @@ A proposal that revises a pending turn increments the replacement row's version.
 
 Opening a speech-change row seeks to its cut, correction or pause on the current timeline and reveals the affected words in the transcript. A cut on the Edited axis seeks to the join, not the clip's start or the current playhead.
 
+A Changes row shows the edited time of its affected speech or timed timeline item, including zoom and overlay effects. A row without a time anchor shows “All”.
+
 ## Paid offers (macOS and Windows)
 
 Chat purchases and automatic paid work in Claude mode and Make it postable hold their approved amounts before sending. All three see the video's remaining cap after subtracting live holds. A standalone Make it postable run also respects the price approved for that click. A rewrite that can make multiple paid requests holds its approved allowance until it returns.

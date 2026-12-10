@@ -29,8 +29,20 @@ internal sealed partial class AgentChatViewModel
     {
         var current = project();
         var state = EditingEngine.FromProject(current);
-        var time = row.Entry.FirstSpeechSource(state);
-        var label = time is { } source ? $"{(int)source / 60}:{(int)source % 60:00}" : "All";
+        var speech = row.Entry.FirstSpeechSource(state);
+        var (scope, ghost) = row.Entry.Focus(current);
+        double? time = null;
+        if (speech is not null || ghost?.Item is not null)
+        {
+            var timeline = RenderCallerInputs.Timeline(current, scope);
+            if (speech is { } source) time = timeline.MapTime(source);
+            if (ghost?.Item is not null)
+            {
+                var placed = ProposalGhost.SeekTime(ghost, ghost.Source, timeline, play: false);
+                time = time is { } edited ? Math.Min(edited, placed) : placed;
+            }
+        }
+        var label = time is { } anchor && double.IsFinite(anchor) ? $"{(int)anchor / 60}:{(int)anchor % 60:00}" : "All";
         var cut = row.Entry.CutSeconds(state);
         var marker = row.State switch
         {

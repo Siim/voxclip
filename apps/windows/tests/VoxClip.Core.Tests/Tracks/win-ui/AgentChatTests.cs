@@ -67,6 +67,25 @@ public sealed class AgentChatTests
         Assert.Contains("model.UndoReviewed(plan)", inbox);
     }
 
+    [Theory]
+    [InlineData("cut", "0:02")]
+    [InlineData("title", "0:01")]
+    [InlineData("zoom", "0:01")]
+    public void ChangesRowsShowTheEditedTimeOfTheirRevealAnchor(string kind, string expected)
+    {
+        var basis = TimelineBasis("full");
+        basis = basis with { Edits = basis.Edits with { CutWordIds = ["w2", "w3"] } };
+        var changed = kind switch
+        {
+            "cut" => basis with { Edits = basis.Edits with { CutWordIds = ["w2", "w3", "w7"] } },
+            "title" => basis with { ClipEffects = TimelineBasis(kind).ClipEffects },
+            _ => basis with { MotionCues = TimelineBasis(kind).MotionCues },
+        };
+        var (_, chat) = OpenReview(basis, changed);
+
+        Assert.Equal(expected, chat.ReviewRowDetails(Assert.Single(chat.ReviewRows)).Time);
+    }
+
     private sealed class ChipControl(AgentSuggestions.Chip chip)
     {
         internal AgentSuggestions.Chip Chip { get; set; } = chip;
