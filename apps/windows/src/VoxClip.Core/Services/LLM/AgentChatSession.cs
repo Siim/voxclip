@@ -85,8 +85,9 @@ public sealed partial class AgentChatSession
     private bool stopping;
     private Run? suspended;
 
-    private sealed class Run(AgentTurn turn)
+    private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range)
     {
+        public AgentAimBounds.Range? Range { get; set; } = range;
         internal AgentTurn Turn = turn;
         internal (ClipProject Project, string ClipId, IReadOnlyList<string> Targets)? Checked;
         internal JsonArray Results { get; } = [];
@@ -230,10 +231,11 @@ public sealed partial class AgentChatSession
                 }
                 if (ct.IsCancellationRequested) break;
                 var request = queue.Dequeue();
+                request = request with { Aim = request.Aim ?? AgentAim.Clip(OpenClipId) };
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
-                await ExecuteAsync(new(turn), ct);
+                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)), ct);
             }
         }
         finally { active = false; }
@@ -262,6 +264,7 @@ public sealed partial class AgentChatSession
             {
                 if (stopping || ct.IsCancellationRequested) break;
                 if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
+                Retarget(run);
                 foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
                 steering.Clear();
                 SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
@@ -302,6 +305,7 @@ public sealed partial class AgentChatSession
                     finally { FinishActivityStep(); }
                 }
                 if (stopping || ct.IsCancellationRequested) break;
+                Retarget(run);
                 if (reply.Question is { } question && !run.Asked && Mode != AgentMode.Claude)
                 {
                     run.Asked = true;
@@ -390,8 +394,7 @@ public sealed partial class AgentChatSession
         harnessCancellation = cancellation;
         try
         {
-            var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id),
-                JsonSerializer.SerializeToNode(run.Turn.Request with { Skill = null }, Wire.AgentRequest)!, run.Steering,
+            var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id), AimContext(run), run.Steering,
                 ReviewLevel, Mode == AgentMode.Claude);
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
@@ -609,12 +612,23 @@ public sealed partial class AgentChatSession
 
     private static void AppendCheck(Run run, string line) => run.Turn = run.Turn with { Check = new(false, [.. run.Turn.Check?.Lines ?? [], line]) };
 
+    private void Retarget(Run run, bool publish = true)
+    {
+        if (steering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } aim || aim == run.Turn.Request.Aim) return;
+        run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
+        run.Range = AgentAimBounds.ResolveRange(aim, Project);
+        if (publish) Save(run.Turn);
+    }
+
+    private JsonNode AimContext(Run run) =>
+        run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(OpenClipId), Project);
+
     public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
 
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
         var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request,
-            run.Results, run.Steering, run.Feedback, ReviewLevel, Mode == AgentMode.Claude);
+            AimContext(run), run.Results, run.Steering, run.Feedback, ReviewLevel, Mode == AgentMode.Claude);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }

@@ -423,6 +423,7 @@ import VoxClipCore
     }
     func updateNSView(_ view: TimelineCanvasView, context: Context) {
         view.compactChat = shell?.compactChat == true
+        view.setChatAim(model.agentChat.currentAim)
         view.overview.reduceWorkerMotion = reduceWorkerMotion
     }
     static func dismantleNSView(_ view: TimelineCanvasView, coordinator: ()) { view.tearDown() }

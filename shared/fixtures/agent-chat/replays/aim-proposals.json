@@ -1,0 +1,5 @@
+{
+  "outside": {"tool":"propose_timeline","args":{"clipId":"clip-2f1c","reason":"Fix the caption.","corrections":[{"word":16,"heard":"moon","text":"comet","reason":"Fix the spelling."}]}},
+  "inside": {"tool":"propose_timeline","args":{"clipId":"clip-2f1c","reason":"Fix the caption.","corrections":[{"word":10,"heard":"moon","text":"orbit","reason":"Fix the spelling."}]}},
+  "refusal": "Outside what the creator pointed at (0:00–0:00). Change only inside it, or ask."
+}

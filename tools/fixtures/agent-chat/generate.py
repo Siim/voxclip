@@ -412,6 +412,34 @@ spend = dict(project=paid, request="Show me what these changes would cost.", rep
     offered=["generateMusic", "generateMusic", "illustration", "revoice", "lipSync", "makeItPostable"])
 write(replays / "spend-attempts.json", spend)
 
+live_harness = json.loads((replays / "harness-session.json").read_text(encoding="utf-8"))
+aim_requests = json.loads((replays / "aim.json").read_text(encoding="utf-8"))
+range_request = next(request for request in aim_requests if request["aim"]["kind"] == "range")
+outside = next(deepcopy(tool) for tool in live_harness["calls"] if tool["tool"] == "propose_timeline")
+outside["ok"] = False
+write(replays / "harness-range-aim.json", dict(
+    message="Keep the opening edit inside the aim.", aim=range_request["aim"],
+    initialAim=dict(range_request["aim"], start=1.0, end=2.0), calls=[live_harness["calls"][0], outside],
+    refusal="Outside what the creator pointed at (0:00–0:00). Change only inside it, or ask.",
+    result=dict(say="No changes to review.", done=True, question=None, next=[])))
+
+words_request = next(request for request in aim_requests if request["aim"]["kind"] == "words")
+write(replays / "harness-aim-review.json", dict(
+    message="Trim only the words I selected and flag the cut for review.",
+    initialAim=words_request["aim"],
+    guidance=["The creator is pointing at:", "only when a doubt remains", "Check with me — More:"],
+    refusal="Outside what the creator pointed at",
+    check="Listen to whether the line still makes sense without that word.",
+    version=1,
+    calls=[
+        dict(call("propose_timeline", clipId="clip-2f1c", reason="Trim the end.",
+                  cuts=[dict(startWord=16, endWord=16, kind="other", reason="Shorten the line.")]), ok=False),
+        dict(call("read_clips"), ok=True),
+        dict(call("propose_timeline", clipId="clip-2f1c", reason="Trim just the selected word.",
+                  cuts=[dict(startWord=10, endWord=10, kind="other", reason="Tighten the line.")]), ok=True),
+    ],
+    result=dict(say="Check the cut on the selected word.", done=True, question=None, next=[])))
+
 join_clip = "clip-main"
 write(replays / "story-join.json", dict(
     request="Add a dissolve where these two moments meet, then check it.",

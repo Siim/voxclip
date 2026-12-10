@@ -103,6 +103,7 @@ import Foundation
 
     struct Run {
         var turn: AgentTurn
+        var range: AgentAimBounds.Range?
         var checkedInput: CheckInput?
         var results: [JSONValue] = []
         var images: [LLMImage] = []
@@ -215,11 +216,12 @@ import Foundation
                 setPreflightStatus(blocker)
                 break
             }
-            let request = queue.removeFirst()
+            var request = queue.removeFirst()
+            request.aim = request.aim ?? .clip(openClipID)
             let turns = project.agentThread?.turns ?? []
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
             let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
-            await execute(Run(turn: turn))
+            await execute(Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project)))
         }
     }
 
@@ -264,6 +266,7 @@ import Foundation
                     try finish(&run, status: blocker, resumable: true)
                     return
                 }
+                try retarget(&run)
                 run.steering += steering.map(AgentChatPrompt.json)
                 steering.removeAll()
                 let activeStep = index + 1
@@ -303,6 +306,7 @@ import Foundation
                     }
                 }
                 if stopping || Task.isCancelled { break }
+                try retarget(&run)
                 if let question = reply.question, !run.asked, mode != .claude {
                     run.asked = true
                     try finish(&run, status: .question(question), resumable: true)
@@ -406,7 +410,7 @@ import Foundation
         }
         guard !stopping else { throw LLMError.cancelled }
         var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
-            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), steering: run.steering,
+            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aimContext(run), steering: run.steering,
                                                    reviewLevel: reviewLevel, claude: mode == .claude),
             schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
             timeout: .seconds(120), tag: "agent-chat-session-v1")
@@ -577,11 +581,22 @@ import Foundation
         return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
     }
 
+    func retarget(_ run: inout Run, publish: Bool = true) throws {
+        guard let aim = steering.reversed().compactMap(\.aim).first, aim != run.turn.request.aim else { return }
+        run.turn.request.aim = aim
+        run.range = AgentAimBounds.resolveRange(aim, project: project)
+        if publish { try save(run.turn) }
+    }
+
+    private func aimContext(_ run: Run) -> JSONValue {
+        run.range?.context ?? AgentAimContext.build(run.turn.request.aim ?? .clip(openClipID), project: project)
+    }
+
     public var reviewLevel: AgentReviewLevel = .balanced
 
     private func makeRequest(_ run: Run) async -> LLMRequest {
         let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
-                                             message: run.turn.request, results: run.results,
+                                             message: run.turn.request, aim: aimContext(run), results: run.results,
                                              steering: run.steering, feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude)
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),

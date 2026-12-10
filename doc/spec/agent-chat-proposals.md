@@ -28,11 +28,24 @@ A Changes row shows the edited time of its affected speech or timed timeline ite
 
 VoiceOver and Narrator read the row's time, change label, review state, distinct end marker and check reason. When the marker repeats the state, they read it only once.
 
+## Request aim
+
+Chat saves a single aim with each new turn: the clip, a paused moment, a range on the edited clip clock (or the project clock in Full Take), transcript word IDs from one recording, or one change. Moment and range times clamp to the output, a range has to span at least a frame, and a word aim needs at least one word. Older turns without an aim still open. The prompt shows that aim separately from attachments, with timed words for ranges and word selections and before/after values for a change.
+
+For a range or words aim, the timeline tool checks every proposal before preparing assets or changing the project. Word-anchored cuts, pause cuts, corrections, rewrites and effects must stay entirely inside the aim. Whole-clip settings and revisions that would undo an earlier turn need a new request with a wider aim.
+
+A proposal refused by the aim check records no change row. In Propose mode, a checked edit inside the aim appears under **Needs you** with its reason.
+
+The live Claude Code session and the step loop check the latest aim before preparing a proposal. If the creator steers during preparation, both check it again before saving. A proposal outside the new aim is refused with the new range in the reason. In a live session, the steer's message still queues as a follow-up; its aim applies to the tools in the current session right away.
+
+A range that covers the whole of an untouched pause can tighten it without the neighboring words. If pacing or an earlier cut has already shortened the pause, in the aimed clip or in the story open while the edit runs, pointing at the remaining silence alone does not authorize changes to the pause; the range needs the words on both sides.
+
 ## Editing skills (macOS and Windows)
 
 Type `/` at the start of the composer to list recipes by category. Filter by
 name or description; use ↑ and ↓ to move, Return to pick, or Esc to close.
-Disabled recipes show why they cannot run. A picked recipe is a removable tag.
+Disabled recipes show why they cannot run. A picked recipe is a removable tag
+beside the aim tag. Picking or clearing a recipe leaves the aim in place.
 Send the tag on its own or add a message. Bound suggestion chips keep their
 labels and send the same kind of recipe snapshot. Without a recipe, the ordinary
 chat and built-in actions still work. See [ADR-R57](../adr/R57-taste-lives-in-skills.md).

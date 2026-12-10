@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Diagnostics;
 using VoxClip.Core.Domain.Editing;
@@ -18,7 +19,9 @@ public sealed class ProcessAndCliTests
     [InlineData("staleRead")]
     [InlineData("noConnection")]
     [InlineData("partial")]
+    [InlineData("rangeAim")]
     [InlineData("review")]
+    [InlineData("aimReview")]
     [InlineData("stop")]
     public async Task ClaudeChatReplaysLiveToolsInOneTurn(string name)
     {
@@ -26,11 +29,17 @@ public sealed class ProcessAndCliTests
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
         var scenario = name switch
         {
+            "rangeAim" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-range-aim.json"))!,
             "review" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-review.json"))!,
+            "aimReview" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-aim-review.json"))!,
             "" or "stop" => fixture,
             _ => fixture[name]!
         };
-        var calls = (name is "staleRead" or "review" ? scenario : fixture)["calls"]!.AsArray();
+        var calls = (scenario["calls"] ?? fixture["calls"])!.AsArray();
+        var aim = scenario["aim"]?.Deserialize<AgentAim>(JsonSerializerOptions.Web);
+        var initialAim = scenario["initialAim"]?.Deserialize<AgentAim>(JsonSerializerOptions.Web);
+        Func<Task>? steerOnce = null;
+        string? replayError = null;
         var generationCount = 0;
         using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
         var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
@@ -43,16 +52,18 @@ public sealed class ProcessAndCliTests
         runner.ClaudeTurn = async (command, cancellation) =>
         {
             generationCount++;
+            if (generationCount == 1 && steerOnce is not null) await steerOnce();
             var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
             var result = await new ProcessRunner().RunAsync(command with
                 { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
-            Assert.True(result.ExitCode == 0, result.StandardError);
+            if (result.ExitCode != 0) replayError = result.StandardError;
             return result;
         };
         var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
-        if (name == "review") session.ReviewLevel = AgentReviewLevel.More;
+        if (aim is not null) steerOnce = () => session.SteerAsync(new(scenario["message"]!.GetValue<string>(), [], aim), ct);
+        if (scenario["check"] is not null) session.ReviewLevel = AgentReviewLevel.More;
         var thoughts = new HashSet<string>();
         if (name == "partial") session.OnChange = () => thoughts.Add(session.Activity.ThoughtSummary);
         if (name == "staleRead")
@@ -67,7 +78,7 @@ public sealed class ProcessAndCliTests
         }
         async Task Send(string text)
         {
-            await session.SendAsync(new(text, []), ct);
+            await session.SendAsync(new(text, [], initialAim), ct);
             if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval) await session.RespondAsync(approval.Approval, true, ct);
         }
         if (name == "stop")
@@ -96,20 +107,36 @@ public sealed class ProcessAndCliTests
             return;
         }
         await Send(scenario["message"]!.GetValue<string>());
+        Assert.True(replayError is null, replayError);
         if (name == "noConnection")
         {
             Assert.Equal(new AgentChatSession.SessionStatus.Failed(scenario["error"]!.GetValue<string>()), session.Status);
             Assert.Equal(project, session.Project);
             return;
         }
-        var turn = session.Project.AgentThread!.Turns.Last();
+        var turn = aim is null ? session.Project.AgentThread!.Turns.Last() : session.Project.AgentThread!.Turns.First();
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
         Assert.Equal(calls.Select(call => call!["tool"]!.GetValue<string>()), turn.Steps.Select(step => step.Tool));
         Assert.Equal(calls.Select(call => call!["ok"]!.GetValue<bool>()), turn.Steps.Select(step => step.Ok));
-        if (name == "review")
+        if (aim is not null)
+        {
+            Assert.Equal(aim, turn.Request.Aim);
+            Assert.Equal(scenario["refusal"]!.GetValue<string>(), JsonNode.Parse(turn.Steps.Last().Digest)!["refusal"]!.GetValue<string>());
+            Assert.Empty(turn.Changes);
+            Assert.Equal(project.Edits.Clips.Count, session.Project.Edits.Clips.Count);
+            return;
+        }
+        if (name == "aimReview")
+        {
+            Assert.Equal(initialAim, turn.Request.Aim);
+            Assert.Contains(scenario["refusal"]!.GetValue<string>(), turn.Steps[0].Digest);
+            Assert.DoesNotContain("w17", session.Project.Edits.CutWordIds);
+            Assert.Contains("w11", session.Project.Edits.CutWordIds);
+        }
+        if (scenario["check"] is { } check)
         {
             var change = Assert.Single(turn.Changes);
-            Assert.Equal((AgentReviewState.NeedsYou, scenario["check"]!.GetValue<string>(), scenario["version"]!.GetValue<int>()),
+            Assert.Equal((AgentReviewState.NeedsYou, check.GetValue<string>(), scenario["version"]!.GetValue<int>()),
                 (turn.ReviewState(change), change.Check, change.ReviewVersion));
             return;
         }

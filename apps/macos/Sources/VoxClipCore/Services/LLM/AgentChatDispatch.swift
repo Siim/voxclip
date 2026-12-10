@@ -17,6 +17,7 @@ extension AgentChatSession {
 
     func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
                  advanceOnRead: Bool = false) async throws -> Project? {
+        try retarget(&run, publish: false)
         let start = ContinuousClock.now
         let snapshot = project
         var candidate = snapshot
@@ -30,7 +31,9 @@ extension AgentChatSession {
                 throw HarnessError.invalid("stale: the words changed")
             }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
-            let revision = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args).1 : nil
+            let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
+            if let timeline { try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0, revision: timeline.1) }
+            let revision = timeline?.1
             if let revision {
                 guard snapshot.agentThread?.turns.first(where: { $0.id == revision })?.isPending == true else {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
@@ -40,10 +43,15 @@ extension AgentChatSession {
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
                                                      music: music, check: check, postableCap: context.capLeft)
             guard !stopping, !Task.isCancelled else { return nil }
+            if timeline != nil {
+                try retarget(&run, publish: false)
+                turn = run.turn
+            }
             let live = project
             guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
+            if let timeline { try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0, revision: revision) }
             candidate = live
             let firstOffer = turn.offers.count
             var fields = result.fields

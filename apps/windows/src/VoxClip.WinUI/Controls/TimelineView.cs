@@ -82,6 +82,15 @@ public sealed partial class TimelineView : UserControl
     /// sample ends one part and starts another (<see cref="TimelineStory.Playhead"/>).</summary>
     private double? ShowCutsPlayhead => model?.ShowCutsPlayhead;
     public event EventHandler? PlayRequested;
+    internal event EventHandler<double>? ChatTimeRequested;
+    private AgentAim? chatAim;
+
+    internal void SetChatAim(AgentAim aim)
+    {
+        if (chatAim == aim) return;
+        chatAim = aim;
+        Draw();
+    }
     private bool edited = true;
     private bool Edited => edited;
     private TimelineStory? story;
@@ -679,6 +688,14 @@ public sealed partial class TimelineView : UserControl
         if (!args.GetCurrentPoint(slider).Properties.IsLeftButtonPressed) return;
         if (model is null || renderingBlocked || model.IsReadOnly) return;
         var point = args.GetCurrentPoint(track).Position;
+        if (point.Y >= TimelineLayout.OverviewHeight && point.Y < TimelineLayout.OverviewHeight + TimelineLayout.RulerHeight &&
+            InputState.Down(VirtualKey.Shift) && !InputState.Down(VirtualKey.Control) && ChatTimeRequested is { } insert)
+        {
+            var origin = Edited && ClipBounds() is { } clip ? ToDisplay(clip.Start) : 0;
+            insert(this, Math.Max(0, view.Time(point.X, track.ActualWidth) - origin));
+            args.Handled = true;
+            return;
+        }
         if (ItemPressed(point, args)) return;
         ClearItemSelection();
         scrubOrigin = CaptureDragPosition();
@@ -1306,7 +1323,18 @@ public sealed partial class TimelineView : UserControl
     {
         // The exact range draws its own band and carries ✦ Ask Claude in the edit bar (issue #41).
         var exact = model?.ExactRange is not null;
-        if (model?.AskClaudeTimeRange is { } range && !exact)
+        (double Start, double End)? aimed = null;
+        if (model is not null && chatAim is { Kind: AgentAimKind.Range, Start: { } start, End: { } end } &&
+            chatAim.ClipId == model.Project.Edits.ActiveClipId)
+        {
+            try
+            {
+                var axis = RenderCallerInputs.Timeline(model.Project, chatAim.ClipId);
+                aimed = (axis.SourceTime(start), axis.SourceTime(end));
+            }
+            catch (VoxClipException) { }
+        }
+        if ((aimed ?? (exact ? null : model?.AskClaudeTimeRange)) is { } range)
         {
             var left = Math.Clamp(rendered.X(ToDisplay(range.Start), width), 0, width);
             var right = Math.Clamp(rendered.X(ToDisplay(range.End), width), 0, width);

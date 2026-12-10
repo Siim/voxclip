@@ -40,6 +40,7 @@ public sealed partial class AgentChatSession
     private async Task<ClipProject?> PerformAsync(AgentChatReply.Call call, Run run, ClipProject expectedProposalInputs,
         CancellationToken ct, bool advanceOnRead = false)
     {
+        Retarget(run, publish: false);
         var stopwatch = Stopwatch.StartNew();
         var snapshot = Project;
         var candidate = snapshot;
@@ -55,6 +56,7 @@ public sealed partial class AgentChatSession
             if (tool == HarnessTool.ProposeTimeline && Mode == AgentMode.AskFirst) throw new HarnessException("Waiting for Go.");
             var arguments = JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject);
             var timeline = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments) : default;
+            if (tool == HarnessTool.ProposeTimeline) AgentAimBounds.Require(run.Turn.Request.Aim, run.Range, snapshot, timeline.Arguments, timeline.Revises);
             var revision = timeline.Revises;
             var basis = snapshot;
             if (revision is not null)
@@ -79,9 +81,15 @@ public sealed partial class AgentChatSession
             }
             var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct);
             if (stopping || ct.IsCancellationRequested) return null;
+            if (tool == HarnessTool.ProposeTimeline)
+            {
+                Retarget(run, publish: false);
+                turn = run.Turn;
+            }
             var live = Project;
             if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, live))
                 throw new HarnessException("stale: the words changed");
+            if (tool == HarnessTool.ProposeTimeline) AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision);
             candidate = live;
             output = result.Fields;
             var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);

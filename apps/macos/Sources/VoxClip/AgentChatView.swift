@@ -172,6 +172,9 @@ import VoxClipCore
     private var message: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(turn.request.text).textSelection(.enabled)
+            if let aim = turn.request.aim, let label = chat.aimLabel(aim) {
+                Text("about \(label)").font(.caption).foregroundStyle(.secondary)
+            }
             ForEach(Array(turn.request.context.enumerated()), id: \.offset) { _, context in
                 Text(chat.attachmentLabel(context)).font(.caption).foregroundStyle(.secondary)
             }

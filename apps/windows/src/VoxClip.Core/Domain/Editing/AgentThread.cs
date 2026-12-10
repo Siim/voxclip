@@ -57,6 +57,7 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
 }
 
 public sealed record AgentRequest(string Text, IReadOnlyList<AgentContext> Context,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentAim? Aim = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ResolvedSkill? Skill = null);
 public sealed record AgentContext(AgentContextKind Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ClipId = null,

@@ -5635,6 +5635,9 @@
                 "$ref": "#/$defs/agentContext"
               }
             },
+            "aim": {
+              "$ref": "#/$defs/agentAim"
+            },
             "skill": {
               "type": "object",
               "additionalProperties": false,
@@ -6438,6 +6441,129 @@
           ]
         }
       }
+    },
+    "agentAim": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "clip"
+              ]
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "seconds"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "moment"
+              ]
+            },
+            "seconds": {
+              "type": "number"
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "range"
+              ]
+            },
+            "start": {
+              "type": "number"
+            },
+            "end": {
+              "type": "number"
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "recordingKey",
+            "wordIds"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "words"
+              ]
+            },
+            "recordingKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "wordIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "turnId",
+            "changeId"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "change"
+              ]
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "changeId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
     }
   }
 }

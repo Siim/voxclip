@@ -56,10 +56,12 @@ public struct AgentTurn: Codable, Sendable, Equatable {
     public struct Request: Codable, Sendable, Equatable {
         public var text: String
         public var context: [Context]
+        public var aim: AgentAim?
         public var skill: ResolvedSkill?
-        public init(text: String, context: [Context] = [], skill: ResolvedSkill? = nil) {
+        public init(text: String, context: [Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil) {
             self.text = text
             self.context = context
+            self.aim = aim
             self.skill = skill
         }
     }
