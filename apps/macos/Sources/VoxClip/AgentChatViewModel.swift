@@ -50,6 +50,21 @@ import VoxClipMedia
         }
     }
     var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
+    let frameMarks = FrameMarkComposer()
+
+    var markSendNote: String? {
+        guard currentAim.kind == .mark, let provider, let shared = editor.app.shared,
+              let id = ConnectorID(rawValue: provider.id), let catalogue = try? LLMCatalog(shared: shared) else { return nil }
+        guard catalogue.supportsImages(for: id) else { return "On send: only the mark’s time and coordinates go to this connector." }
+        return "On send: one small marked frame goes to this connector if it accepts images. Otherwise, only the time and coordinates go."
+    }
+
+    func clearAim() { aim = nil }
+
+    func undoMark() {
+        guard let entry = frameMarks.undo(current: aim) else { return }
+        aim = entry.previous
+    }
     var draftSelection: NSRange?
     private(set) var timeInsertionRevision = 0
     var draft = "" {
@@ -195,7 +210,7 @@ import VoxClipMedia
     }
 
     func providerReason(_ provider: ProviderChoice) -> String? {
-        optionReason ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+        optionReason ?? localChatReason(provider) ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
     }
 
     func billing(_ provider: ProviderChoice) -> String {
@@ -205,6 +220,7 @@ import VoxClipMedia
         case .claudeCode: return "on your plan"
         case .codex: return "on your ChatGPT plan"
         case .anthropic, .openai: return "billed to your key"
+        case .ollama, .lmstudio: return "on this Mac"
         default: return ""
         }
     }
@@ -238,15 +254,20 @@ import VoxClipMedia
     var connectorDisabledReason: String? {
         guard let provider else { return nil }
         guard Self.supports(provider) else {
-            return "The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Find Clips still uses \(editor.app.harnessModelName(provider))."
+            return "Choose a chat connector in Settings › AI. Find Clips still uses \(editor.app.harnessModelName(provider))."
         }
+        if let reason = localChatReason(provider) { return reason }
         if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
         if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
         return nil
     }
 
     static func supports(_ provider: ProviderChoice) -> Bool {
-        [ConnectorID.claudeCode, .codex, .anthropic, .openai].contains { $0.rawValue == provider.id }
+        [ConnectorID.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains { $0.rawValue == provider.id }
+    }
+
+    private func localChatReason(_ provider: ProviderChoice) -> String? {
+        editor.app.localServerHost(provider) == nil ? nil : "For chat, use a server on this Mac or choose another connector."
     }
 
     func connectorReason(_ status: ConnectorStatus, provider: ProviderChoice) -> String? {
@@ -584,9 +605,9 @@ import VoxClipMedia
 
     private func currentSession() -> AgentChatSession? {
         if isRunning || status.isApprovalRequired { return session }
-        guard let shared = editor.app.shared, let provider else { return nil }
+        guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil else { return nil }
         let model = editor.app.effectiveModel(for: provider)
-        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)")].joined(separator: "\n")
+        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)"), editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
         if sessionKey == key { return session }
         do {
             let connector = editor.app.connector(provider.id)
@@ -598,6 +619,7 @@ import VoxClipMedia
                 check: { project, clipID, names in
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
                 }, agentWorkers: editor.makeIt.agentWorkers)
+            session.markedFrame = { [weak self] aim in await self?.frameMarks.image(for: aim) }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")

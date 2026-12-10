@@ -23,6 +23,12 @@ import VoxClipCore
                                 if let skill = chat.chosenSkill { skillTag(skill) }
                             }
                         }
+                        if let note = chat.markSendNote {
+                            Text(note).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if chat.currentAim.kind == .mark {
+                            Button("Undo mark") { chat.undoMark() }.buttonStyle(.plain).font(.caption2)
+                        }
                         field
                     }
                     .padding(6)
@@ -122,7 +128,7 @@ import VoxClipCore
         case .clip: "film"
         }
         return Button {
-            chat.aim = nil
+            chat.clearAim()
             focused = true
         } label: {
             HStack(spacing: 4) {
@@ -137,6 +143,7 @@ import VoxClipCore
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Clear aim: \(label)")
+        .accessibilityAction(named: Text("Undo mark")) { chat.undoMark() }
         .accessibilityIdentifier("voxclip.chat.aim")
     }
 

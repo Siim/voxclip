@@ -225,8 +225,15 @@ final class LeasedPlayerItem: AVPlayerItem {
     /// current item's own composition at the player's time, without presenting, seeking or reloading anything. Nil with
     /// no item.
     public func stillFrame() async throws -> ClipStillFrame? {
+        guard let capture = stillCapture() else { return nil }
+        return try await capture()
+    }
+
+    public func stillCapture() -> (@MainActor () async throws -> ClipStillFrame)? {
         guard let item = player.currentItem, let composition = item.videoComposition else { return nil }
-        return try await ClipStillFrame.capture(item.asset, videoComposition: composition, renderedSeconds: player.currentTime().seconds)
+        let seconds = player.currentTime().seconds
+        guard seconds.isFinite else { return nil }
+        return { try await ClipStillFrame.capture(item.asset, videoComposition: composition, renderedSeconds: seconds) }
     }
     public func play() { guard player.currentItem != nil else { return }; playbackRevision &+= 1; player.play(); isPlaying = true; continuation.yield(.playing(true)) }
     public func pause() { playbackRevision &+= 1; player.pause(); isPlaying = false; continuation.yield(.playing(false)) }

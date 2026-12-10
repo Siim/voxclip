@@ -88,6 +88,52 @@ public final class ClipStillFrame: @unchecked Sendable {
         catch let failure as FrameCompositor.FrameFailure { throw failure.error }
     }
 
+    public func markAim(_ shown: FrameMark, clipId: String?, seconds: Double) throws -> AgentAim? {
+        let geometry = try markGeometry()
+        let source = shown.unmapped(controls: instruction.request.clipControls, crop: geometry)
+        return source.region == nil ? nil : .mark(clipId, seconds: seconds, shape: source)
+    }
+
+    public func markedImage(_ aim: AgentAim) async throws -> LLMImage? {
+        guard let shape = aim.shape, let seconds = aim.seconds else { return nil }
+        let shown = shape.mapped(controls: instruction.request.clipControls, crop: try markGeometry())
+        let image = try await Self.image(request().rendered(by: Self.compositor, instruction: instruction))
+        let jpeg = try FrameJPEG.encode(image, edge: 320) { context, size in
+            let path = CGMutablePath()
+            for stroke in shown.strokes {
+                path.addLines(between: stroke.map { CGPoint(x: $0.x * size.width, y: (1 - $0.y) * size.height) })
+            }
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            context.setStrokeColor(red: 0, green: 0, blue: 0, alpha: 0.9)
+            context.setLineWidth(4)
+            context.addPath(path)
+            context.strokePath()
+            context.setStrokeColor(red: 1, green: 0.83, blue: 0.12, alpha: 1)
+            context.setLineWidth(2)
+            context.addPath(path)
+            context.strokePath()
+        }
+        guard let dimensions = FrameJPEG.size(jpeg) else { return nil }
+        return .init(label: "Marked frame at \(AgentAim.time(seconds))", mediaType: "image/jpeg", data: jpeg,
+                     width: dimensions.width, height: dimensions.height)
+    }
+
+    private func markGeometry() throws -> ClipEffect.Rect {
+        let picture = try FrameCompositor.framedPicture(request(), instruction: instruction)
+        guard var result = FrameCompositor.normalizedCrop(picture.crop, in: picture.sourceExtent) else {
+            throw VoxClipError.decodeFailed("Cannot map the marked frame")
+        }
+        let transform = FrameCompositor.motionTransform(instruction, sourceTime: picture.sourceTime, crop: result)
+        if let motion = FrameCompositor.motionCrop(transform, size: size) {
+            result.x += result.width * motion.minX / size.width
+            result.y += result.height * (size.height - motion.maxY) / size.height
+            result.width *= motion.width / size.width
+            result.height *= motion.height / size.height
+        }
+        return result
+    }
+
     /// The whole frame as preview and export draw it at this time, with the colour state of `colorOf` (its look, adjustments
     /// and grade) in place of the clip's: byte for byte the export's frame with that colour, captions and titles included.
     /// The framing stays the render's own (shape, flip, quarter turns, reframe), whatever `colorOf` holds; nil removes the

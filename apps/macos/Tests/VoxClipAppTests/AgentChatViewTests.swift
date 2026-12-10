@@ -13,6 +13,31 @@ private struct ChatTestKeys: ProviderKeyStore {
 }
 
 @MainActor final class AgentChatViewTests {
+    @Test func pictureMarkPausesMovesResizesAndClearsInComposer() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(FrameMarkComposer.showsTool(playing: false, hasPicture: true))
+        #expect(!FrameMarkComposer.showsTool(playing: true, hasPicture: true))
+        #expect(!FrameMarkComposer.showsTool(playing: false, hasPicture: false))
+        let centered = FrameMarkComposer.keyboardBox
+        let moved = FrameMarkComposer.nudge(centered, dx: 0.02, dy: 0, resize: false)
+        let resized = FrameMarkComposer.nudge(moved, dx: 0.02, dy: 0, resize: true)
+        let source = try #require(resized.region)
+        #expect(abs(source.x - 0.395) < 1e-9)
+        #expect(abs(source.width - 0.27) < 1e-9)
+        let mark = AgentAim.mark(editor.renderedActiveClipID, seconds: 12, shape: resized)
+        let previous = AgentAim.moment(editor.renderedActiveClipID, seconds: 12)
+        chat.frameMarks.remember(.init(aim: mark, previous: previous, shown: resized, capture: { throw CancellationError() }))
+        chat.aim = mark
+        #expect(chat.aimLabel(chat.currentAim)?.hasPrefix("Mark at 0:12 · ") == true)
+        chat.undoMark()
+        #expect(chat.currentAim == previous)
+        chat.aim = mark
+        chat.clearAim()
+        #expect(chat.currentAim == .clip(editor.renderedActiveClipID))
+    }
+
     @Test func changesViewKeepsItsSelectionAndKeepsOnlySafeRows() throws {
         let editor = try open(withThreeTakes: true)
         defer { editor.close() }
