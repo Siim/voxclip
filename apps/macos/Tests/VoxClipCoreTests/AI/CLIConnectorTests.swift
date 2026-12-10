@@ -3,15 +3,29 @@ import Testing
 import VoxClipTestSupport
 @testable import VoxClipCore
 
-func printAgentChatBenchmark(_ metric: AgentChatSession.RequestMetrics) {
-    print("agent-chat-benchmark macOS loop=\(metric.loop) elapsed_ms=\(metric.elapsedMS) replies=\(metric.replies) "
-          + "input_tokens=\(metric.inputTokens ?? -1) cache_read_tokens=\(metric.cacheReadTokens ?? -1) "
-          + "cache_write_tokens=\(metric.cacheWriteTokens ?? -1) output_tokens=\(metric.outputTokens ?? -1) total_tokens=\(metric.totalTokens ?? -1)")
+func agentChatBenchmarkLine(_ metric: AgentChatSession.RequestMetrics, connector: ConnectorID?) -> String {
+    "agent-chat-benchmark macOS connector=\(connector?.rawValue ?? "scripted") loop=\(metric.loop) elapsed_ms=\(metric.elapsedMS) replies=\(metric.replies) "
+        + "input_tokens=\(metric.inputTokens ?? -1) cache_read_tokens=\(metric.cacheReadTokens ?? -1) "
+        + "cache_write_tokens=\(metric.cacheWriteTokens ?? -1) output_tokens=\(metric.outputTokens ?? -1) total_tokens=\(metric.totalTokens ?? -1)"
 }
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
-    @Test(arguments: ["", "staleRead", "noConnection", "partial", "rangeAim", "review", "aimReview"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
+    @Test(arguments: [ConnectorID.claudeCode, .codex], ["step", "session"])
+    func benchmarkLineNamesTheConnector(id: ConnectorID, loop: String) {
+        let metric = AgentChatSession.RequestMetrics(loop: loop, elapsedMS: 1, replies: 1, inputTokens: nil, outputTokens: nil,
+                                                     cacheReadTokens: nil, cacheWriteTokens: nil, inputIncludesCache: false)
+        let expected = id == .codex ? "codex" : "claude-code"
+        #expect(agentChatBenchmarkLine(metric, connector: id).contains(" connector=\(expected) loop=\(loop) "))
+    }
+
+    /// Claude Code replays every scenario; the Codex fake covers the shared session scenarios.
+    static let liveToolCases: [(ConnectorID, String)] =
+        ["", "staleRead", "noConnection", "partial", "rangeAim", "review", "aimReview"].map { (ConnectorID.claudeCode, $0) }
+        + ["", "staleRead", "noConnection", "partial"].map { (ConnectorID.codex, $0) }
+
+    @Test(arguments: liveToolCases)
+    @MainActor func chatReplaysLiveToolsInOneTurn(id: ConnectorID, scenario: String) async throws {
         let catalog = try cliTestCatalog()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
         let replay = switch scenario {
@@ -23,18 +37,13 @@ struct CLIConnectorTests {
         let calls = (replay[ai: "calls"].aiArray.isEmpty ? fixture : replay)[ai: "calls"].aiArray
         let (entered, ready) = AsyncStream<Void>.makeStream()
         let (released, proceed) = AsyncStream<Void>.makeStream()
-        let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
-        let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
-            if scenario == "rangeAim" {
-                ready.yield(())
-                ready.finish()
-                for await _ in released {}
-            }
-            var scripted = request
-            scripted.executable = executable
-            return try await FoundationProcessRunner().run(scripted)
+        let process = try await harnessRunner(id, catalog: catalog) {
+            guard scenario == "rangeAim" else { return }
+            ready.yield(())
+            ready.finish()
+            for await _ in released {}
         }
-        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        let connector = cliTestConnector(id, runner: process, catalog: catalog)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
         if replay[ai: "check"].aiString != nil { session.reviewLevel = .more }
@@ -68,7 +77,7 @@ struct CLIConnectorTests {
         }
         await sending.value
         if scenario == "noConnection" {
-            let error = try #require(replay[ai: "error"].aiString)
+            let error = try #require((id == .codex ? fixture[ai: "codex"][ai: scenario] : replay)[ai: "error"].aiString)
             #expect(session.status == .failed(error))
             #expect(session.project == project)
             return
@@ -102,11 +111,13 @@ struct CLIConnectorTests {
             return
         }
         if scenario == "partial" {
-            #expect(replay[ai: "visible"].aiArray.compactMap(\.aiString).allSatisfy(thoughts.contains))
+            let visible = (id == .codex ? fixture[ai: "codex"] : replay)[ai: "visible"].aiArray.compactMap(\.aiString)
+            #expect(!visible.isEmpty && visible.allSatisfy(thoughts.contains))
+            #expect(session.activity.finishedSteps.map(\.step.labelKey) == calls.compactMap { $0[ai: "tool"].aiString })
             return
         }
         if scenario == "staleRead" {
-            #expect(turn.steps[1].digest.contains("the words changed"))
+            #expect(turn.steps.dropFirst().first?.digest.contains("the words changed") == true)
             #expect(turn.isPending)
             return
         }
@@ -140,26 +151,22 @@ struct CLIConnectorTests {
             let undo = try AgentTurns.planUndo(chat.project, turnId: replay.id)
             #expect(try AgentTurns.undo(chat.project, plan: undo).edits.clips == project.edits.clips)
             let metric = try #require(chat.lastRequestMetrics)
-            printAgentChatBenchmark(metric)
+            print(agentChatBenchmarkLine(metric, connector: metric.loop == "session" ? id : nil))
         }
         #expect(session.lastRequestMetrics?.inputTokens == 240)
         #expect(step.lastRequestMetrics?.inputTokens == (calls.count + 1) * 300)
         #expect(session.lastRequestMetrics?.cacheReadTokens == 71)
-        #expect(session.lastRequestMetrics?.cacheWriteTokens == 13)
-        #expect(session.lastRequestMetrics?.totalTokens == 362)
+        #expect(session.lastRequestMetrics?.cacheWriteTokens == (id == .codex ? 0 : 13))
+        #expect(session.lastRequestMetrics?.totalTokens == (id == .codex ? 278 : 362))
         #expect(step.lastRequestMetrics?.totalTokens == 1_900)
     }
 
-    @Test(.timeLimit(.minutes(1))) @MainActor func stopCancelsLiveClaudeProcess() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [ConnectorID.claudeCode, .codex])
+    @MainActor func stopCancelsLiveProcess(id: ConnectorID) async throws {
         let catalog = try cliTestCatalog()
         let shared = try SharedResources.locate()
-        let executable = shared.root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
-        let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
-            var scripted = request
-            scripted.executable = executable
-            return try await FoundationProcessRunner().run(scripted)
-        }
-        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        let process = try await harnessRunner(id, catalog: catalog)
+        let connector = cliTestConnector(id, runner: process, catalog: catalog)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: shared, connector: connector, model: "default")
         let sending = Task {
@@ -175,6 +182,64 @@ struct CLIConnectorTests {
         #expect(stoppedAt.duration(to: .now) < .milliseconds(1500))
         #expect(session.status == .stopped)
         #expect(session.project.agentThread?.turns.last?.state == .stopped)
+    }
+
+    @Test(arguments: ["error", "network", "timeout", "modelUnavailable", "revision"]) @MainActor func codexRetainsThePendingCut(scenario: String) async throws {
+        let catalog = try cliTestCatalog()
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
+        let replay = fixture[ai: "codex"][ai: scenario]
+        let process = try await harnessRunner(.codex, catalog: catalog, timeoutExitCode: replay[ai: "exitCode"].aiInt)
+        let connector = cliTestConnector(.codex, runner: process, catalog: catalog)
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        let first = scenario == "revision" ? fixture : replay
+        await session.send(.init(text: try #require(first[ai: "message"].aiString)))
+        if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        let original = try #require(session.project.agentThread?.turns.last)
+        let clip = try #require(session.project.edits.clips.first { $0.title == "Opening cut" })
+        #expect(original.isPending)
+        if scenario != "revision" {
+            let expected: AgentChatSession.Status = switch scenario {
+            case "modelUnavailable": .modelUnavailable("default")
+            case "network", "timeout": .failed(try #require(fixture[ai: "codex"][ai: "interruptedProposalStatus"].aiString))
+            default: .failed("The chat step failed. The project and paid output are intact.")
+            }
+            #expect(session.status == expected)
+            #expect(original.steps.count == replay[ai: "afterCalls"].aiInt)
+            #expect(await process.generationCount == 1)
+            return
+        }
+        var workers: [AgentChatActivity.Worker] = []
+        session.onChange = { [weak session] in workers += session?.activity.workers ?? [] }
+        await session.send(.init(text: try #require(replay[ai: "message"].aiString)))
+        let thread = try #require(session.project.agentThread)
+        let revised = try #require(session.project.edits.clips.first { $0.id == clip.id })
+        let wordIndex = try #require(replay[ai: "startWord"].aiInt)
+        #expect(session.status == .finished)
+        #expect(thread.turns.last?.summary == replay[ai: "say"].aiString)
+        #expect(thread.turns.filter(\.isPending).map(\.id) == [original.id])
+        #expect(revised.startWordId == project.transcript?.words[wordIndex].id)
+        #expect(workers.contains { $0.state == .applying })
+        #expect(await process.generationCount == 2)
+    }
+
+    private func harnessRunner(_ id: ConnectorID, catalog: LLMCatalog, timeoutExitCode: Int? = nil,
+                               beforeRun: @escaping @Sendable () async -> Void = {}) async throws -> CLIFakeRunner {
+        let name = id == .codex ? "fake-codex.py" : "fake-claude.py"
+        let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/\(name)")
+        let process = CLIFakeRunner(id: id, catalog: catalog) { request in
+            await beforeRun()
+            var scripted = request
+            scripted.executable = executable
+            let result = try await FoundationProcessRunner().run(scripted)
+            if timeoutExitCode == Int(result.exitCode) { throw CLIProcessTimeout(stdout: result.stdout, stderr: result.stderr) }
+            return result
+        }
+        if id == .codex {
+            let features = cliTestProvider(catalog, id)["cli"]?.testObject?["disableFeatures"]?.testStrings ?? []
+            await process.setProbeResult(["features", "list"], cliTestResult(features.map { "\($0) stable true" }.joined(separator: "\n")))
+        }
+        return process
     }
 
     @Test func cliThoughtsExcludeOutputAndRedactSecrets() {

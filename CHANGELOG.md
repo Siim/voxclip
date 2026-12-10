@@ -4,6 +4,9 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Codex keeps one session open per chat request, with live steps and thoughts as it works on the open project.
+- On Windows, Stop no longer waits for an unrelated process to close a Codex session’s output pipes.
+- Keep Codex's live project connection working even when a personal Codex environment file defines an older connection variable.
 - Checked edits inside your chat aim appear under **Needs you**; refused edits leave no change row.
 - Live Claude Code chat checks your new aim as soon as you steer, and again before saving a change.
 - Chat checks a new aim before saving a change, won't edit an already-tightened pause from silence alone, and keeps **Try Again** and **Continue** visible on Windows.

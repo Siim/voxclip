@@ -790,6 +790,7 @@ attribute VoxClip.Core.Services.Models.ModelsJsonContext @ System.Text.Json.Seri
 attribute VoxClip.Core.Services.Models.ModelsJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(NewLine="\n",PropertyNamingPolicy=1,WriteIndented=true)
 attribute VoxClip.Core.Services.Music.GeneratedMusicJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack")
 attribute VoxClip.Core.Services.Music.GeneratedMusicJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(PropertyNamingPolicy=1)
+attribute VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal Start(VoxClip.Core.Services.Process.ProcessRequest) @ System.Runtime.Versioning.SupportedOSPlatformAttribute("windows")
 attribute VoxClip.Core.Services.Project.CacheJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Services.Project.CacheEntry")
 attribute VoxClip.Core.Services.Project.CacheJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(NewLine="\n",PropertyNamingPolicy=1,WriteIndented=true,RespectRequiredConstructorParameters=true,Converters=["VoxClip.Core.Services.Project.CacheTimestampConverter"])
 attribute VoxClip.Core.Services.Project.HarnessJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("System.Collections.Generic.IReadOnlyList`1[VoxClip.Core.Domain.Editing.TakeMatch+Beat], System.Runtime")
@@ -1006,6 +1007,7 @@ literal "PUP_LIMITED_DISABLED"
 literal "SMALL_EN"
 literal "VOXCLIP_DATA_DIR"
 literal "VOXCLIP_ELEVENLABS_API_KEY"
+literal "VOXCLIP_HARNESS_BEARER_"
 literal "VOXCLIP_LOG_LEVEL"
 literal "VOXCLIP_SHARED_DIR does not contain caption-styles and data/share-text.json."
 literal "VOXCLIP_SHARED_DIR"
@@ -1175,6 +1177,7 @@ literal "remove_background_noise"
 literal "request_id"
 literal "requires_verification"
 literal "response_format"
+literal "s_createProcessLock"
 literal "scribe_v2"
 literal "scribe_v3"
 literal "segment_character_range"
@@ -20111,7 +20114,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private CompleteWith
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private DigestAsync(System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private DrainAsync(System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ExecuteAsync(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Threading.CancellationToken)
-member VoxClip.Core.Services.LLM.AgentChatSession :: method private Failure(System.Exception)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private Failure(System.Exception,VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Finish(VoxClip.Core.Services.LLM.AgentChatSession+Run,VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus,bool)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private FinishActivityStep()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private History(string)
@@ -20195,8 +20198,8 @@ member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method inter
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private get_EqualityContract()
-member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public .ctor(string,long,int,System.Nullable`1<long>,System.Nullable`1<long>,System.Nullable`1<long>,System.Nullable`1<long>)
-member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Deconstruct(string&,long&,int&,System.Nullable`1<long>&,System.Nullable`1<long>&,System.Nullable`1<long>&,System.Nullable`1<long>&)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public .ctor(string,long,int,System.Nullable`1<long>,System.Nullable`1<long>,System.Nullable`1<long>,System.Nullable`1<long>,bool)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Deconstruct(string&,long&,int&,System.Nullable`1<long>&,System.Nullable`1<long>&,System.Nullable`1<long>&,System.Nullable`1<long>&,bool&)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Equals(VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public Equals(object)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public GetHashCode()
@@ -20204,6 +20207,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method publi
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_CacheReadTokens()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_CacheWriteTokens()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_ElapsedMs()
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_InputIncludesCache()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_InputTokens()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_Loop()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public get_OutputTokens()
@@ -20213,6 +20217,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method publi
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_CacheReadTokens(System.Nullable`1<long>)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_CacheWriteTokens(System.Nullable`1<long>)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_ElapsedMs(long)
+member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_InputIncludesCache(bool)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_InputTokens(System.Nullable`1<long>)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_Loop(string)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method public set_OutputTokens(System.Nullable`1<long>)
@@ -22292,6 +22297,7 @@ member VoxClip.Core.Services.Process.ProcessResult :: method public set_OutputTr
 member VoxClip.Core.Services.Process.ProcessResult :: method public set_StandardError(string)
 member VoxClip.Core.Services.Process.ProcessResult :: method public set_StandardOutput(string)
 member VoxClip.Core.Services.Process.ProcessRunner :: field private ProtectedEnvironment
+member VoxClip.Core.Services.Process.ProcessRunner :: method internal StartChild(VoxClip.Core.Services.Process.ProcessRequest)
 member VoxClip.Core.Services.Process.ProcessRunner :: method private .cctor()
 member VoxClip.Core.Services.Process.ProcessRunner :: method private ReadAsync(System.IO.Stream,int,System.Action`1<long>,System.Threading.CancellationToken,System.Func`2<System.ReadOnlyMemory`1<byte>,System.Threading.Tasks.ValueTask>)
 member VoxClip.Core.Services.Process.ProcessRunner :: method private RunCoreAsync(VoxClip.Core.Services.Process.ProcessRequest,System.IProgress`1<VoxClip.Core.Services.Process.ProcessProgress>,System.Threading.CancellationToken)
@@ -22310,7 +22316,7 @@ member VoxClip.Core.Services.Process.ProcessRunner+Child :: method internal get_
 member VoxClip.Core.Services.Process.ProcessRunner+Child :: method internal get_Input()
 member VoxClip.Core.Services.Process.ProcessRunner+Child :: method internal get_Output()
 member VoxClip.Core.Services.Process.ProcessRunner+Child :: method private StopCoreAsync()
-member VoxClip.Core.Services.Process.ProcessRunner+Child :: method public .ctor(System.IO.Stream,System.IO.Stream,System.IO.Stream,int,System.Diagnostics.Process,Microsoft.Win32.SafeHandles.SafeFileHandle)
+member VoxClip.Core.Services.Process.ProcessRunner+Child :: method public .ctor(System.IO.Stream,System.IO.Stream,System.IO.Stream,int,System.Diagnostics.Process,Microsoft.Win32.SafeHandles.SafeFileHandle,Microsoft.Win32.SafeHandles.SafeFileHandle)
 member VoxClip.Core.Services.Process.ProcessRunner+Child :: method public Dispose()
 member VoxClip.Core.Services.Process.ProcessRunner+MacOutputStream :: method protected Dispose(bool)
 member VoxClip.Core.Services.Process.ProcessRunner+MacOutputStream :: method public .ctor(Microsoft.Win32.SafeHandles.SafeFileHandle)
@@ -22348,11 +22354,30 @@ member VoxClip.Core.Services.Process.ProcessRunner+NativeMac :: method internal 
 member VoxClip.Core.Services.Process.ProcessRunner+NativeMac :: method internal waitpid(int,int&,int)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeMac :: method private FcntlArm64(int,int,nint,nint,nint,nint,nint,nint,int)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeMac :: method private FcntlX64(int,int,int)
-member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal AttachJob(Microsoft.Win32.SafeHandles.SafeFileHandle,nint)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private CreateNoWindow
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private CreateUnicodeEnvironment
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private ExtendedStartupInfoPresent
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private HandleList
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private JobList
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private ManagedCreateProcessLock
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private UseStdHandles
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal CreateJob()
-member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private AssignProcessToJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle,nint)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal Start(VoxClip.Core.Services.Process.ProcessRequest)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal WaitAsync(Microsoft.Win32.SafeHandles.SafeFileHandle)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private .cctor()
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private AddAttribute(nint,int,System.Runtime.InteropServices.GCHandle,int)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private AppendArgument(System.Text.StringBuilder,string)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private CreateJobObjectW(nint,string)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private CreateProcessW(string,System.Text.StringBuilder,nint,nint,bool,uint,nint,string,VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfoEx&,VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ProcessInformation&)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private DeleteProcThreadAttributeList(nint)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private EnvironmentBlock(System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private FindManagedCreateProcessLock()
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private GetExitCodeProcess(Microsoft.Win32.SafeHandles.SafeFileHandle,int&)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private InitializeProcThreadAttributeList(nint,int,int,nuint&)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private Launch(VoxClip.Core.Services.Process.ProcessRequest,System.Text.StringBuilder,string,nint[],Microsoft.Win32.SafeHandles.SafeFileHandle)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private SetInformationJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle,int,VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ExtendedLimits&,uint)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private UpdateProcThreadAttribute(nint,uint,nuint,nint,nuint,nint,nint)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private WaitForSingleObject(Microsoft.Win32.SafeHandles.SafeFileHandle,uint)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+BasicLimits :: field internal ActiveProcessLimit
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+BasicLimits :: field internal Affinity
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+BasicLimits :: field internal Flags
@@ -22374,6 +22399,30 @@ member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: f
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: field internal ReadOperations
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: field internal WriteBytes
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: field internal WriteOperations
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ProcessInformation :: field internal Process
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ProcessInformation :: field internal ProcessId
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ProcessInformation :: field internal Thread
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ProcessInformation :: field internal ThreadId
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal Desktop
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal FillAttribute
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal Flags
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal Reserved
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal ReservedData
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal ReservedSize
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal ShowWindow
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal Size
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal StandardError
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal StandardInput
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal StandardOutput
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal Title
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal X
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal XCountChars
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal XSize
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal Y
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal YCountChars
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo :: field internal YSize
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfoEx :: field internal AttributeList
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfoEx :: field internal Info
 member VoxClip.Core.Services.Project.AtomicFile :: method internal ReadAllTextAsync(string,System.Text.Encoding,System.Threading.CancellationToken,VoxClip.Core.Services.Project.AtomicFileOperations)
 member VoxClip.Core.Services.Project.AtomicFile :: method internal WriteAsync(string,string,System.Threading.CancellationToken,VoxClip.Core.Services.Project.AtomicFileOperations,System.Nullable`1<System.IO.UnixFileMode>,bool)
 member VoxClip.Core.Services.Project.AtomicFileOperations :: method internal DelayAsync(int,System.Threading.CancellationToken)
@@ -25718,6 +25767,9 @@ type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows
 type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+BasicLimits
 type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ExtendedLimits
 type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters
+type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ProcessInformation
+type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfo
+type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+StartupInfoEx
 type VoxClip.Core.Services.Project.AtomicFile
 type VoxClip.Core.Services.Project.AtomicFileOperations
 type VoxClip.Core.Services.Project.CacheEntry
