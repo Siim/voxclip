@@ -221,8 +221,52 @@ conflict = project_from(three[:1], clip=True, captions=False, turn="pending")
 empty = deepcopy(clean)
 empty["edits"]["cutWordIds"] = [word["id"] for word in empty["transcript"]["words"]]
 empty["media"]["source"]["durationSeconds"] = empty["transcript"]["durationSeconds"] = empty["transcript"]["words"][-1]["end"]
+def join_word(text, start, end):
+    return dict(text=text, kind="word", start=start, end=end, rawStart=None, rawEnd=None,
+                conf=None, speaker=None, timing="native")
+
+
+surviving_join = project_from([dict(key="seams", duration=10, words=[
+    join_word("Discard", 0, 1), join_word("Continue", 1, 2), join_word("Keep", 9.4, 10),
+])], clip=True, captions=False, cut_first=True)
+surviving_join["edits"]["clips"][0]["parts"] = [
+    dict(id="discard", startWordId="w1", endWordId="w1"),
+    dict(id="tail", startWordId="w3", endWordId="w3"),
+    dict(id="head", startWordId="w2", endWordId="w2", transition="dissolve", audioOffsetSeconds=0.2),
+]
+surviving_check = check_case("join-after-empty-part", surviving_join, "shortened_transition",
+    "Not enough footage for a dissolve at 0:00; used 0 s", "Shorten the transition", severity="note")
+surviving_check["lines"].append(dict(rule="shortened_audio_join", severity="note",
+    text="Not enough quiet audio for a L cut at 0:00; used 0.00 s", fix="Shorten the audio offset"))
+short_middle = project_from([dict(key="short-middle", duration=4, words=[
+    join_word("First", 0.6, 1.2), join_word("Unused", 1.7, 2), join_word("Middle", 2, 2.3),
+    join_word("Unused", 2.3, 2.7), join_word("Last", 3.2, 3.8),
+])], clip=True, captions=False)
+short_middle["edits"]["clips"][0]["parts"] = [
+    dict(id="first", startWordId="w1", endWordId="w1"),
+    dict(id="middle", startWordId="w3", endWordId="w3", transition="dissolve"),
+    dict(id="last", startWordId="w5", endWordId="w5", transition="dissolve"),
+]
+short_middle_check = check_case("dissolves-with-short-middle", short_middle)
+short_middle_check["lines"] = [dict(rule="shortened_transition", severity="note", fix="Shorten the transition",
+    text=f"Not enough footage for a dissolve at 0:0{second}; used 0.3 s") for second in (0, 1)]
+cut_before_dissolve = project_from([
+    dict(key="short-picture", duration=4, words=[join_word("First", 3.26, 3.96)]),
+    dict(key="next-picture", duration=12, words=[join_word("Middle", 0.6, 0.9), join_word("Last", 2, 2.6)]),
+], clip=True, captions=False)
+cut_before_dissolve["edits"]["clips"][0]["endWordId"] = "r2.w2"
+cut_before_dissolve["edits"]["clips"][0]["parts"] = [
+    dict(id="first", startWordId="w1", endWordId="w1"),
+    dict(id="middle", startWordId="r2.w1", endWordId="r2.w1", transition="dissolve"),
+    dict(id="last", startWordId="r2.w2", endWordId="r2.w2", transition="dissolve"),
+]
+cut_before_dissolve_check = check_case("cut-before-dissolve", cut_before_dissolve, "shortened_transition",
+    "Not enough footage for a dissolve at 0:00; used 0 s", "Shorten the transition", severity="note")
 write(ROOT / "agent-chat/check-cases.json", dict(cases=[
     check_case("clean", clean),
+    surviving_check,
+    short_middle_check,
+    cut_before_dissolve_check,
     check_case("portrait-caption", caption, "caption_band", "Captions reach into the 9:16 bottom band.",
                "Centre captions", targets=["9:16"]),
     check_case("portrait-title", title, "title_band", "A title reaches into the 9:16 bottom band.",
@@ -367,3 +411,17 @@ spend = dict(project=paid, request="Show me what these changes would cost.", rep
 ], accepted=[True] * 6 + [False] * 5,
     offered=["generateMusic", "generateMusic", "illustration", "revoice", "lipSync", "makeItPostable"])
 write(replays / "spend-attempts.json", spend)
+
+join_clip = "clip-main"
+write(replays / "story-join.json", dict(
+    request="Add a dissolve where these two moments meet, then check it.",
+    clipId=join_clip,
+    replies=[step("Added the join and checked it.",
+        call("propose_timeline", clipId=join_clip, parts=[
+            dict(startWord=5, endWord=6),
+            dict(startWord=0, endWord=1, transition="dissolve", transitionSeconds=1, audioOffsetSeconds=-0.2),
+        ], reason="The story moves to a different moment."),
+        call("check", clipId=join_clip, targets=[]))],
+    warning="Not enough footage for a dissolve at 0:00; used ",
+    audioWarning="Not enough quiet audio for a J cut at 0:00; used ",
+))

@@ -334,6 +334,7 @@ public sealed partial class TimelineView : UserControl
         track.Children.Add(canvas); track.Children.Add(slider); track.Children.Add(overview); track.Children.Add(scrollRange); track.Children.Add(handles); track.Children.Add(stateMessage);
         handles.Children.Add(startHandle); handles.Children.Add(endHandle);
         InitializeItemEditing(layout);
+        InitializeStoryJoinControls(layout);
         Content = layout;
         for (var index = 0; index < headerNames.Length; index++)
         {
@@ -1081,9 +1082,14 @@ public sealed partial class TimelineView : UserControl
     private void DrawStory(double width)
     {
         storyLane.Children.Clear(); storyOverview.Children.Clear(); recordingOverview.Children.Clear();
+        joinMarkers.Width = width;
+        joinMarkers.Height = metrics.Height;
+        var visibleJoins = new HashSet<int>();
+        RefreshStoryJoinRow();
         recordingOverview.Height = RecordingOverviewHeight;
         if (story is null || model is null)
         {
+            foreach (var button in joinButtons.Values) button.Visibility = Visibility.Collapsed;
             AutomationProperties.SetHelpText(slider, GestureHelp);
             DrawRecordingSource(width);
             return;
@@ -1127,7 +1133,14 @@ public sealed partial class TimelineView : UserControl
             var label = StoryLabel(seam.Label, left + 3, metrics.AudioTop + height - 15, Math.Max(0, width - left - 3));
             AutomationProperties.SetName(label, seam.Description);
             storyLane.Children.Add(label);
+            visibleJoins.Add(seam.PartNumber);
+            var button = StoryJoinButton(seam.PartNumber);
+            AutomationProperties.SetName(button, $"Join into part {seam.PartNumber}");
+            ToolTipService.SetToolTip(button, seam.Description);
+            Canvas.SetLeft(button, Math.Clamp(left - 12, 0, Math.Max(0, width - 24)));
+            Canvas.SetTop(button, metrics.AudioTop + 2);
         }
+        foreach (var (number, button) in joinButtons) button.Visibility = visibleJoins.Contains(number) ? Visibility.Visible : Visibility.Collapsed;
         foreach (var position in story.RecordingOverview.Count == 0 ? story.Overview : [])
             Paint(storyOverview, StoryPartStyle.Brush(this, position.Part.Number), position.Range.Start / take * width, 7,
                 Math.Max(1, (position.Range.End - position.Range.Start) / take * width), 10, .9);

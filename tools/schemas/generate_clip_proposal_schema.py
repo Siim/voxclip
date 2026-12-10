@@ -80,9 +80,14 @@ def main():
     index = {"type": "integer", "minimum": 0}
     reason = text(240)
     span = {"startWord": index, "endWord": index}
+    join = {
+        "transition": {"enum": ["cut", "dissolve", "dipBlack", "dipWhite", "push", "whip"]},
+        "transitionSeconds": {"type": "number", "minimum": 0.2, "maximum": 1, "default": 0.4},
+        "audioOffsetSeconds": {"type": "number", "minimum": -1, "maximum": 1, "default": 0},
+    }
     new_clip = obj({"kind": {"enum": ["stretch", "story", "showreel"]}, "title": text(120)}, ["kind", "title"])
     edits = {
-        "parts": array(obj(span, span), 12),
+        "parts": {**array(obj({**span, **join}, span), 12), "prefixItems": [obj(span, span)]},
         "cuts": array(obj({**span, "kind": {"enum": ["filler", "stumble", "repeat", "falseStart", "tangent", "other"]},
                            "reason": reason}, [*span, "kind", "reason"]), 30),
         "pauseCuts": array(obj({"afterWord": index, "reason": reason}, ["afterWord", "reason"]), 30),

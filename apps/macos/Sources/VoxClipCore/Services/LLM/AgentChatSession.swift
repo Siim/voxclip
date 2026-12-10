@@ -77,7 +77,7 @@ import Foundation
     let projectURL: URL?
     let decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])?
     let music: HarnessMusicLibrary?
-    let check: (@Sendable (Project, String, [String]) throws -> JSONValue)?
+    let check: (@Sendable (Project, String, [String]) async throws -> JSONValue)?
     private let delay: @Sendable (Duration) async throws -> Void
     private let now: @Sendable () -> Date
     private let prompt: AgentChatPrompt
@@ -121,7 +121,7 @@ import Foundation
                 context: Context = .init(), projectURL: URL? = nil,
                 decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
                 music: HarnessMusicLibrary? = nil,
-                check: (@Sendable (Project, String, [String]) throws -> JSONValue)? = nil,
+                check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                 now: @Sendable @escaping () -> Date = { Date() },
                 delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 agentWorkers: AgentChatWorkers = .init()) throws {
@@ -330,9 +330,10 @@ import Foundation
                         .filter { !explicitTargets.contains($0) }
                     let input = CheckInput(project: project, clipID: clip, targets: names, turnID: run.turn.id)
                     if run.turn.check == nil || run.checkedInput != input {
-                        let result = (try? check?(project, clip, names))
-                            ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL)
-                        run.turn.check = Self.readCheck(result)
+                        let result = try? await check?(project, clip, names)
+                        if stopping || Task.isCancelled { break }
+                        run.turn.check = Self.readCheck(result
+                            ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL))
                     }
                 } else {
                     run.turn.check = nil

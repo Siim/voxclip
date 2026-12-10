@@ -1,4 +1,5 @@
 #if DEBUG
+import AppKit
 import Foundation
 import Testing
 @testable import VoxClipCore
@@ -577,6 +578,32 @@ private struct MatrixPart {
 /// window, a preview that only records seeks and reports where they landed.
 @Suite("Story range matrix", .serialized, .offlineFixtures)
 @MainActor struct StoryRangeMatrixTests {
+    @Test func timelineExposesAnAccessibleJoinMarker() async throws {
+        let story = project(try project(), MatrixLayout(order: [1, 0], touching: true, rate: 48_000, shift: 0))
+        let model = EditorModel(document: VoxClipDocument(project: story, demo: true), app: try app(), preview: MatrixPreview())
+        defer { model.close() }
+        await model.start()
+        let canvas = TimelineCanvasView(model: model)
+        canvas.renderContent()
+        canvas.layout()
+        let markers = try #require(canvas.accessibilityChildren()).compactMap { $0 as? NSButton }
+        let marker = try #require(markers.first { $0.accessibilityLabel() == "Join into part 2" })
+        marker.performClick(nil)
+        var join = try #require(model.selectedStoryJoin)
+        let original = join
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.undoManager = undo
+        join.transition = .dipBlack
+        undo.beginUndoGrouping()
+        model.updateStoryJoin(join)
+        undo.endUndoGrouping()
+        #expect(model.selectedStoryJoin == join)
+        #expect(undo.undoActionName == "Edit join")
+        undo.undo()
+        #expect(model.selectedStoryJoin == original)
+    }
+
     @Test(arguments: ["full take", "clip", "story"], [false, true])
     func seeksAfterCutUseTheInstalledPreviewClock(_ scope: String, end: Bool) async throws {
         let layout = MatrixLayout(order: [1, 0], touching: true, rate: 48_000, shift: 0)

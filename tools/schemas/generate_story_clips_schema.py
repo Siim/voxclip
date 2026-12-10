@@ -32,6 +32,9 @@ def main():
     defs['clipPart'] = {'type': 'object', 'additionalProperties': False, 'required': ['id', *words], 'properties': {
         'id': {'$ref': '#/$defs/id'}, **words, 'reframe': {'$ref': '#/$defs/clipControls/properties/reframe'},
         'takeReason': {'type': 'string', 'maxLength': 160},
+        'transition': {'enum': ['dissolve', 'dipBlack', 'dipWhite', 'push', 'whip']},
+        'transitionSeconds': {'type': 'number', 'minimum': 0.2, 'maximum': 1.0, 'default': 0.4},
+        'audioOffsetSeconds': {'type': 'number', 'minimum': -1.0, 'maximum': 1.0, 'default': 0},
     }}
     clip = defs['clipRange']
     clip['description'] = 'A clip in the range layer. For a story the inclusive outer word range is the source hull of its parts.'

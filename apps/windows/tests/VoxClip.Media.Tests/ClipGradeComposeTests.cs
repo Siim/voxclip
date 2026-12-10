@@ -3,6 +3,7 @@ using System.Text.Json;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.ContextDemo;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
@@ -94,6 +95,63 @@ public sealed class ClipGradeComposeTests
             var offset = source.Height / 2 * source.Stride + column * 4;
             Assert.InRange(Math.Abs(export.Pixels.Span[offset] - expected), 0, 3);
         }
+    }
+
+    [Fact, Trait("Category", "RequiresFFmpeg")]
+    public async Task DissolveConvertsEachRecordingBeforeBlending()
+    {
+        await NativeTest.RequireAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var fixtures = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "clip-render");
+        var source = Path.Combine(fixtures, "apple-log-gradient.mov");
+        var plain = Path.Combine(fixtures, "untagged-log-gradient.mov");
+        var media = await new FfmpegMediaProbe().ProbeAsync(source, ct);
+        using var vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixtures, "camera-lut-renders.json")));
+        var directory = Directory.CreateTempSubdirectory("voxclip-story-log-");
+        try
+        {
+            var cube = Path.Combine(directory.FullName, "conversion.cube");
+            File.WriteAllText(cube, vectors.RootElement.GetProperty("stacked").GetProperty("conversion").GetString());
+            var outgoing = new MediaInterval(4_800, 14_400);
+            var incoming = new MediaInterval(24_000, 33_600);
+            var plan = TestPlan.FromKept(Rate, 38_400, [outgoing, incoming]);
+            var cut = new ComposeSnapshot(media, plan, null, new(new(512, 64), 30, 4_000_000))
+            {
+                PrimaryRecordingKey = "log-take",
+                SpanSources = [new("log-take", "Log", source, 0, 19_200, 0, 0),
+                    new("plain-take", "Plain", plain, 19_200, 19_200, 0, 0)],
+                RecordingLogChoices = new Dictionary<string, string> { ["log-take"] = "d-log-m", ["plain-take"] = "none" },
+                DLogMLut = new ImportedLutLibrary(directory.FullName).ImportFile(cube).Id,
+                LutDataRoot = directory.FullName,
+            };
+            var dissolve = cut with { Clip = new(null, null) {
+                StoryPictureJoins = [new(JoinTransition.Dissolve, 9_600, 4_800, 4_800, outgoing, incoming)]
+            } };
+            async Task<PixelBuffer> Picture(ComposeSnapshot snapshot, int index)
+            {
+                await using var preview = new PreviewEngine();
+                await preview.LoadAsync(snapshot, null, ct);
+                await preview.SeekAsync(index / 30d, true, ct);
+                return await preview.StillBeforeGradeAsync(ct);
+            }
+            var left = await Picture(cut, 5);
+            var right = await Picture(cut, 6);
+            var largestError = 0d;
+            foreach (var index in new[] { 5, 6, 7 })
+            {
+                var frame = await Picture(dissolve, index);
+                var progress = (index - 3) / 6d;
+                foreach (var column in new[] { 64, 192, 320, 448 })
+                for (var channel = 0; channel < 3; channel++)
+                {
+                    var offset = frame.Height / 2 * frame.Stride + column * 4 + channel;
+                    var expected = left.Pixels.Span[offset] * (1 - progress) + right.Pixels.Span[offset] * progress;
+                    largestError = Math.Max(largestError, Math.Abs(frame.Pixels.Span[offset] - expected));
+                }
+            }
+            Assert.InRange(largestError, 0, 3);
+        }
+        finally { directory.Delete(true); }
     }
 
     private const int Rate = 48_000;

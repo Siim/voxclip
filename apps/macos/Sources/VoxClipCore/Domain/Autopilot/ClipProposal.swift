@@ -5,8 +5,14 @@ public struct ClipProposal: Codable, Sendable, Equatable {
         public var startWord: Int
         public var endWord: Int
         public var takeReason: String?
-        public init(startWord: Int, endWord: Int, takeReason: String? = nil) {
+        public var transition: JoinTransition?
+        public var transitionSeconds: Double?
+        public var audioOffsetSeconds: Double?
+
+        public init(startWord: Int, endWord: Int, takeReason: String? = nil, transition: JoinTransition? = nil,
+                    transitionSeconds: Double? = nil, audioOffsetSeconds: Double? = nil) {
             self.startWord = startWord; self.endWord = endWord; self.takeReason = takeReason
+            self.transition = transition; self.transitionSeconds = transitionSeconds; self.audioOffsetSeconds = audioOffsetSeconds
         }
     }
 

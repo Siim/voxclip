@@ -1373,6 +1373,8 @@ member VoxClip.App.Controls.TimelineSelectionCanvas+SelectionPeer :: method publ
 member VoxClip.App.Controls.TimelineView :: field private CutHelp
 member VoxClip.App.Controls.TimelineView :: field private EditBarHeight
 member VoxClip.App.Controls.TimelineView :: field private GestureHelp
+member VoxClip.App.Controls.TimelineView :: field private JoinKinds
+member VoxClip.App.Controls.TimelineView :: field private JoinNames
 member VoxClip.App.Controls.TimelineView :: field private MakeClipRequested
 member VoxClip.App.Controls.TimelineView :: field private OpenMusicRequested
 member VoxClip.App.Controls.TimelineView :: field private PlayRequested
@@ -1482,6 +1484,14 @@ member VoxClip.App.Controls.TimelineView :: field private itemReason
 member VoxClip.App.Controls.TimelineView :: field private itemStartField
 member VoxClip.App.Controls.TimelineView :: field private itemWaveformRequest
 member VoxClip.App.Controls.TimelineView :: field private itemWaveforms
+member VoxClip.App.Controls.TimelineView :: field private joinButtons
+member VoxClip.App.Controls.TimelineView :: field private joinClipId
+member VoxClip.App.Controls.TimelineView :: field private joinDuration
+member VoxClip.App.Controls.TimelineView :: field private joinKind
+member VoxClip.App.Controls.TimelineView :: field private joinMarkers
+member VoxClip.App.Controls.TimelineView :: field private joinOffset
+member VoxClip.App.Controls.TimelineView :: field private joinPartId
+member VoxClip.App.Controls.TimelineView :: field private joinRow
 member VoxClip.App.Controls.TimelineView :: field private keyframeNodes
 member VoxClip.App.Controls.TimelineView :: field private laneDrawing
 member VoxClip.App.Controls.TimelineView :: field private laneScroll
@@ -1593,6 +1603,7 @@ member VoxClip.App.Controls.TimelineView :: field private trimSession
 member VoxClip.App.Controls.TimelineView :: field private trimStart
 member VoxClip.App.Controls.TimelineView :: field private trimming
 member VoxClip.App.Controls.TimelineView :: field private updatingControls
+member VoxClip.App.Controls.TimelineView :: field private updatingJoin
 member VoxClip.App.Controls.TimelineView :: field private videoDrawing
 member VoxClip.App.Controls.TimelineView :: field private videoName
 member VoxClip.App.Controls.TimelineView :: field private videoSeams
@@ -1627,6 +1638,7 @@ member VoxClip.App.Controls.TimelineView :: method internal get_MinimumLaneViewp
 member VoxClip.App.Controls.TimelineView :: method internal get_MinimumPanelHeight()
 member VoxClip.App.Controls.TimelineView :: method internal remove_SeekRequested(System.EventHandler`1<VoxClip.App.ViewModels.TimelineSeek>)
 member VoxClip.App.Controls.TimelineView :: method internal set_ShowsTransport(bool)
+member VoxClip.App.Controls.TimelineView :: method private .cctor()
 member VoxClip.App.Controls.TimelineView :: method private AddCommand(string,System.Func`1<VoxClip.Core.Domain.Editing.TimelineEdit>,string)
 member VoxClip.App.Controls.TimelineView :: method private ApplyBrushes()
 member VoxClip.App.Controls.TimelineView :: method private AskClaudeChanged(object,System.EventArgs)
@@ -1672,6 +1684,7 @@ member VoxClip.App.Controls.TimelineView :: method private DrawStory(double)
 member VoxClip.App.Controls.TimelineView :: method private DrawWordTicks(double)
 member VoxClip.App.Controls.TimelineView :: method private DuckContour(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Domain.Editing.EditPlan)
 member VoxClip.App.Controls.TimelineView :: method private EditBarItem(string,Microsoft.UI.Xaml.FrameworkElement,System.Action`1<VoxClip.App.ViewModels.EditorViewModel>,System.Func`2<VoxClip.App.ViewModels.EditorViewModel,bool>,System.Func`2<VoxClip.App.ViewModels.EditorViewModel,string>,System.Func`2<VoxClip.App.ViewModels.EditorViewModel,string>)
+member VoxClip.App.Controls.TimelineView :: method private EditStoryJoin(System.Func`2<VoxClip.Core.Domain.Editing.ClipPart,VoxClip.Core.Domain.Editing.ClipPart>)
 member VoxClip.App.Controls.TimelineView :: method private EffectsChanged(object,System.EventArgs)
 member VoxClip.App.Controls.TimelineView :: method private EndSource(double,VoxClip.Core.Domain.Editing.EditPlan)
 member VoxClip.App.Controls.TimelineView :: method private EndTimelineCapture()
@@ -1686,6 +1699,7 @@ member VoxClip.App.Controls.TimelineView :: method private InitializeCutEdgeRow(
 member VoxClip.App.Controls.TimelineView :: method private InitializeEditBar(Microsoft.UI.Xaml.Controls.Grid)
 member VoxClip.App.Controls.TimelineView :: method private InitializeItemBar(Microsoft.UI.Xaml.Controls.Grid)
 member VoxClip.App.Controls.TimelineView :: method private InitializeItemEditing(Microsoft.UI.Xaml.Controls.Grid)
+member VoxClip.App.Controls.TimelineView :: method private InitializeStoryJoinControls(Microsoft.UI.Xaml.Controls.Grid)
 member VoxClip.App.Controls.TimelineView :: method private ItemAt(Windows.Foundation.Point)
 member VoxClip.App.Controls.TimelineView :: method private ItemMoved(Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
 member VoxClip.App.Controls.TimelineView :: method private ItemPressed(Windows.Foundation.Point,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
@@ -1728,6 +1742,7 @@ member VoxClip.App.Controls.TimelineView :: method private RefreshItemAudio()
 member VoxClip.App.Controls.TimelineView :: method private RefreshItemBar()
 member VoxClip.App.Controls.TimelineView :: method private RefreshItemProjection()
 member VoxClip.App.Controls.TimelineView :: method private RefreshKeyframeFields()
+member VoxClip.App.Controls.TimelineView :: method private RefreshStoryJoinRow()
 member VoxClip.App.Controls.TimelineView :: method private ReportItemBarError(string)
 member VoxClip.App.Controls.TimelineView :: method private RequestFilmstrip(VoxClip.App.ViewModels.TimelineMediaTile,double)
 member VoxClip.App.Controls.TimelineView :: method private ResetDipVolume()
@@ -1752,6 +1767,7 @@ member VoxClip.App.Controls.TimelineView :: method private SetItemRange(VoxClip.
 member VoxClip.App.Controls.TimelineView :: method private SetItemSelection(System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Editing.TimelineItemId>)
 member VoxClip.App.Controls.TimelineView :: method private StepPlayhead(VoxClip.App.ViewModels.TimelineShortcut)
 member VoxClip.App.Controls.TimelineView :: method private StopWorkerShimmer()
+member VoxClip.App.Controls.TimelineView :: method private StoryJoinButton(int)
 member VoxClip.App.Controls.TimelineView :: method private StoryLabel(string,double,double,double)
 member VoxClip.App.Controls.TimelineView :: method private ToDisplay(double)
 member VoxClip.App.Controls.TimelineView :: method private UpdateEditBarCompact()
@@ -1763,6 +1779,7 @@ member VoxClip.App.Controls.TimelineView :: method private VolumeY(VoxClip.App.C
 member VoxClip.App.Controls.TimelineView :: method private WheelChanged(object,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
 member VoxClip.App.Controls.TimelineView :: method private get_AxisDuration()
 member VoxClip.App.Controls.TimelineView :: method private get_CanEditItems()
+member VoxClip.App.Controls.TimelineView :: method private get_CurrentStoryJoin()
 member VoxClip.App.Controls.TimelineView :: method private get_DisplayedPlayhead()
 member VoxClip.App.Controls.TimelineView :: method private get_Edited()
 member VoxClip.App.Controls.TimelineView :: method private get_ItemAxis()
@@ -5678,6 +5695,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal TrySetPreviewPo
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TryStartVideoExportAsync(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportTarget>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportAspect>,System.Func`1<System.Threading.Tasks.Task>,VoxClip.Core.Services.Settings.CaptionStyleLibrary,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UnappliedClipRewrite(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UndoSpokenRetakes()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal UpdateStoryJoin(VoxClip.Core.Domain.Editing.ClipPart)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseRecordingLineVersion(VoxClip.App.ViewModels.RecordingClipLine,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseRecordingVersion(string,VoxClip.App.ViewModels.RecordingVersion)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseWholeRecordingAsPart(string)

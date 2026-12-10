@@ -10,8 +10,202 @@ import Testing
 /// and bitrates, rendered lengths, the 1.25× bleep, silence, pop and title bounds, SRT cues and × masking. Windows replays
 /// the same file (ClipRenderVectorTests); a case that fails here is wrong in the generator, not in the renderer.
 @Suite(.serialized, .offlineFixtures) struct ClipRenderVectorReplayTests {
+    @Test func storyAudioJoinsStageBothQuietHandles() async throws {
+        struct Vector: Decodable {
+            struct Case: Decodable { let request: Double; let offset: Int64; let handle: [Int64]; let sample: Int64 }
+            let rate: Double; let kept: [[Int64]]; let seam: Int64; let cases: [Case]
+        }
+        let vector = try JSONDecoder().decode(Vector.self, from: FixtureLoader.data("fixtures/clip-render/story-join-audio.json"))
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
+        let source = try SharedResources.locate().root.appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        let plan = EditPlan(sampleRate: vector.rate, totalSamples: 336_000,
+                            kept: vector.kept.map { .init(startSample: $0[0], endSample: $0[1]) }, partSeams: [vector.seam])
+        let base = RenderRequest(sourceURL: source, plan: plan,
+                                 output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 500_000))
+        for item in vector.cases {
+            project.edits.clips[0].parts?[1].audioOffsetSeconds = item.request
+            let story = project.edits.clips[0]
+            let joins = StoryJoins.audio(story, clock: ProjectClock.build(project), plan: plan, edits: project.edits)
+            let join = try #require(joins.first)
+            #expect(join.offset == item.offset)
+            #expect([join.handle.startSample, join.handle.endSample] == item.handle)
+            #expect(join.gains(at: item.sample, rate: vector.rate).handle == 1)
+            for preview in [true, false] {
+                var input = base
+                input.forPreview = preview
+                let request = try RenderCallerInputs.prepare(input, project: project, clipID: story.id, dataRoot: source.deletingLastPathComponent())
+                let graph = try await CompositionBuilder().build(request)
+                let voice = try #require(graph.clipVoiceLease)
+                #expect(voice.frames == plan.outputSamples)
+                let samples = EffectClipControlsTests.left(try MusicBedTests.readBed(voice.url))
+                let sample = Int(item.sample)
+                #expect(samples[sample..<sample + 128].contains { abs($0) > 0.0001 })
+            }
+        }
+    }
+
+    @Test func storyJoinPictureVectorsUseTheSharedMotionAndPixelValues() throws {
+        struct Vector: Decodable {
+            struct Case: Decodable {
+                let kind: JoinTransition
+                let progress: Double
+                let offsetFraction: Double?
+                let pixels: [Int]
+            }
+            let outgoing: [Int]
+            let incoming: [Int]
+            let cases: [Case]
+        }
+        let vectors = try JSONDecoder().decode(Vector.self, from: FixtureLoader.data("fixtures/clip-render/story-join-pictures.json"))
+        func frame(_ pixels: [Int]) -> CIImage {
+            pixels.enumerated().reduce(CIImage.empty()) { image, pixel in
+                let value = Double(pixel.element) / 255
+                return CIImage(color: CIColor(red: value, green: value, blue: value))
+                    .cropped(to: CGRect(x: pixel.offset, y: 0, width: 1, height: 1)).composited(over: image)
+            }
+        }
+        for item in vectors.cases {
+            if let expected = item.offsetFraction { #expect(abs(StoryPictureLayer.offset(item.kind, item.progress) - expected) < 1e-9) }
+            let rendered = StoryPictureLayer.composite(frame(vectors.outgoing), frame(vectors.incoming), kind: item.kind, progress: item.progress)
+            let values = Self.bytes(rendered).pixels.compactMap(\.first)
+            #expect(values.count == item.pixels.count)
+            #expect(zip(values, item.pixels).allSatisfy { abs($0 - $1) <= 1 })
+        }
+    }
+
+    @Test func storyDissolveUsesHandlesInPreviewAndExport() async throws {
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
+        let clip = try #require(project.edits.clips.first)
+        project.edits.clips[0].parts?[1].transition = .dissolve
+        project.edits.clips[0].parts?[1].transitionSeconds = 1
+        let shared = try SharedResources.locate()
+        let source = shared.root.appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: clip.id)
+        let seam = try #require(plan.partSeams.first)
+        let time = CMTime(value: seam, timescale: Int32(plan.sampleRate))
+        let base = RenderRequest(sourceURL: source, plan: plan,
+            output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 500_000))
+        let request = try RenderCallerInputs.prepare(base, project: project, clipID: clip.id, dataRoot: source.deletingLastPathComponent())
+        func picture(_ request: RenderRequest) async throws -> [[Int]] {
+            let graph = try await CompositionBuilder().build(request, includesSourceAudio: false)
+            let generator = AVAssetImageGenerator(asset: graph.composition)
+            generator.videoComposition = graph.videoComposition
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            return Self.bytes(CIImage(cgImage: try await generator.image(at: time).image)).pixels
+        }
+        var preview = request
+        preview.forPreview = true
+        var plain = request
+        plain.storyPictureJoins = []
+        let exported = try await picture(request)
+        let previewed = try await picture(preview)
+        let cut = try await picture(plain)
+        #expect(exported == previewed)
+        #expect(exported != cut)
+    }
+
     static func cases() throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/clip-render/clip-render-cases.json"))
+    }
+
+    @Test func dissolveShortensToActualPictureEnd() async throws {
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
+        project.transcript?.words[0].start = 0.4
+        project.transcript?.words[7].start = 3.62
+        project.transcript?.words[7].end = 3.65
+        project.edits.clips[0].endWordId = "w8"
+        project.edits.clips[0].parts?[0].startWordId = "w8"
+        project.edits.clips[0].parts?[0].endWordId = "w8"
+        project.edits.clips[0].parts?[1].transition = .dissolve
+        let clip = try #require(project.edits.clips.first)
+        let source = try SharedResources.locate().root.appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: clip.id)
+        let base = RenderRequest(sourceURL: source, plan: plan,
+            output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 500_000))
+        let request = try RenderCallerInputs.prepare(base, project: project, clipID: clip.id, dataRoot: source.deletingLastPathComponent())
+        let seam = try #require(plan.partSeams.first)
+        let time = CMTime(value: seam, timescale: Int32(plan.sampleRate))
+        func picture(_ request: RenderRequest) async throws -> [[Int]] {
+            let graph = try await CompositionBuilder().build(request, includesSourceAudio: false)
+            let generator = AVAssetImageGenerator(asset: graph.composition)
+            generator.videoComposition = graph.videoComposition
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            return Self.bytes(CIImage(cgImage: try await generator.image(at: time).image)).pixels
+        }
+        var plain = request
+        plain.storyPictureJoins = []
+        let shortened = try await picture(request)
+        #expect(shortened != (try await picture(plain)))
+        project.media.source.absolutePath = source.path
+        project.media.source.sizeBytes = Int64(try #require(source.resourceValues(forKeys: [.fileSizeKey]).fileSize))
+        project.media.source.contentKey = try JSONProjectStore.contentKey(for: source)
+        let report = await MediaTimelineCheck.run(project: project, clipID: clip.id, names: [], shared: nil, projectURL: nil)
+        #expect(report[ai: "lines"].aiArray.first(where: { $0[ai: "rule"].aiString == "shortened_transition" })?[ai: "text"].aiString
+            == "Not enough footage for a dissolve at 0:00; used 0.2 s")
+    }
+
+    @Test func aDissolveWithTooLittlePictureDoesNotShortenTheNextDissolve() async throws {
+        let data = try FixtureLoader.data("fixtures/agent-chat/check-cases.json")
+        let checkCases = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "cases"].aiArray
+        let fixture = try #require(checkCases.first { $0[ai: "id"].aiString == "cut-before-dissolve" })
+        var project = try ProjectJSON.decoder().decode(Project.self, from: JSONEncoder().encode(fixture[ai: "project"]))
+        let media = try SharedResources.locate().root.appendingPathComponent("fixtures/media")
+        let source = media.appendingPathComponent("counter-1080p.mp4")
+        let companion = media.appendingPathComponent("joins-tone.mov")
+        project.media.source.durationSeconds = 4.4
+        project.media.source.absolutePath = source.path
+        project.media.source.contentKey = try JSONProjectStore.contentKey(for: source)
+        project.media.source.sizeBytes = Int64(try #require(source.resourceValues(forKeys: [.fileSizeKey]).fileSize))
+        project.media.additionalSources[0].absolutePath = companion.path
+        project.media.additionalSources[0].contentKey = try JSONProjectStore.contentKey(for: companion)
+        project.media.additionalSources[0].sizeBytes = Int64(try #require(companion.resourceValues(forKeys: [.fileSizeKey]).fileSize))
+        project.media.spokenSources?[0].sourceKey = project.media.additionalSources[0].contentKey
+        let clip = try #require(project.edits.clips.first)
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: clip.id)
+        let base = RenderRequest(sourceURL: source, plan: plan,
+            output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 500_000))
+
+        let request = try RenderCallerInputs.prepare(base, project: project, clipID: clip.id, dataRoot: media)
+        let graph = try await CompositionBuilder().build(request, includesSourceAudio: false)
+        let windows = graph.videoComposition.instructions.compactMap { ($0 as? RenderInstruction)?.storyLayer?.output }
+        let transition = try #require(windows.first)
+        let seam = Double(try #require(plan.partSeams.last)) / plan.sampleRate
+        #expect(abs(transition.start.seconds - (seam - 0.2)) < 0.001 && abs(transition.duration.seconds - 0.4) < 0.001,
+                "Window: \(transition.start.seconds), duration: \(transition.duration.seconds)")
+        let report = await MediaTimelineCheck.run(project: project, clipID: clip.id, names: [], shared: nil, projectURL: nil)
+        let warnings = report[ai: "lines"].aiArray.filter { $0[ai: "rule"].aiString == "shortened_transition" }
+        let texts = warnings.compactMap { $0[ai: "text"].aiString }
+        #expect(texts == ["Not enough footage for a dissolve at 0:01; used 0 s"])
+    }
+
+    @Test func shortMiddlePartFinishesItsFirstDissolveBeforeTheSecond() async throws {
+        let data = try FixtureLoader.data("fixtures/agent-chat/check-cases.json")
+        let checkCases = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "cases"].aiArray
+        let fixture = try #require(checkCases.first { $0[ai: "id"].aiString == "dissolves-with-short-middle" })
+        let project = try ProjectJSON.decoder().decode(Project.self, from: JSONEncoder().encode(fixture[ai: "project"]))
+        let clip = try #require(project.edits.clips.first)
+        let source = try SharedResources.locate().root.appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: clip.id)
+        let base = RenderRequest(sourceURL: source, plan: plan,
+            output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 500_000))
+        let request = try RenderCallerInputs.prepare(base, project: project, clipID: clip.id, dataRoot: source.deletingLastPathComponent())
+        func picture(_ request: RenderRequest) async throws -> [[Int]] {
+            let graph = try await CompositionBuilder().build(request, includesSourceAudio: false)
+            let generator = AVAssetImageGenerator(asset: graph.composition)
+            generator.videoComposition = graph.videoComposition
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            return Self.bytes(CIImage(cgImage: try await generator.image(at: CMTime(value: 34, timescale: 30)).image)).pixels
+        }
+        var secondOnly = request
+        secondOnly.storyPictureJoins = Array(StoryJoins.resolve(clip, clock: ProjectClock.build(project), plan: plan).dropFirst())
+        var plain = request
+        plain.storyPictureJoins = []
+        let both = try await picture(request)
+        #expect(both == (try await picture(secondOnly)))
+        #expect(both != (try await picture(plain)))
     }
     static func doubles(_ value: JSONValue) -> [Double] { value.aiArray.compactMap(\.aiDouble) }
     static func ints(_ value: JSONValue) -> [Int] { value.aiArray.compactMap(\.aiInt) }

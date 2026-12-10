@@ -5417,6 +5417,27 @@
         "takeReason": {
           "type": "string",
           "maxLength": 160
+        },
+        "transition": {
+          "enum": [
+            "dissolve",
+            "dipBlack",
+            "dipWhite",
+            "push",
+            "whip"
+          ]
+        },
+        "transitionSeconds": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 1.0,
+          "default": 0.4
+        },
+        "audioOffsetSeconds": {
+          "type": "number",
+          "minimum": -1.0,
+          "maximum": 1.0,
+          "default": 0
         }
       }
     },

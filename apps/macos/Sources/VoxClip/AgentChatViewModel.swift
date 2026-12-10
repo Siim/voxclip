@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import VoxClipCore
+import VoxClipMedia
 
 @MainActor @Observable final class AgentChatViewModel {
     static let runningEditReason = "Stop the running turn to change this proposal."
@@ -553,9 +554,13 @@ import VoxClipCore
         do {
             let connector = editor.app.connector(provider.id)
             let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
+            let projectURL = editor.document.fileURL
             let session = try AgentChatSession(project: editor.project, shared: shared, connector: connector,
                 model: model, effort: provider.decisionEffort ?? .high, defaultMode: mode,
-                estimatedUSD: estimate, projectURL: editor.document.fileURL, agentWorkers: editor.makeIt.agentWorkers)
+                estimatedUSD: estimate, projectURL: projectURL,
+                check: { project, clipID, names in
+                    await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
+                }, agentWorkers: editor.makeIt.agentWorkers)
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")

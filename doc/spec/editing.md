@@ -156,7 +156,25 @@ Indices: a clip is resolved to item indices `[startIndex, endIndex]` with `0 <= 
 
 A story clip stores 2–12 `parts` in play order. Each part has a stable `id`, inclusive `startWordId` and `endWordId`, and an optional face `reframe`. Parts cannot share transcript items. The clip's outer IDs are the source hull, not what plays; `playParts` / `PlayParts` returns the ordered parts or synthesizes one part for an ordinary clip. `leadInSeconds` applies to the first part in play order. An optional `kind` (`story` or `showreel`) labels a multi-part clip and never affects playback.
 
-Preview and `voxclip-cli export --clip` on both platforms use the same part order and per-part framing. The opening and cover candidates come from the first part. Each part starts a new caption page, and the regular 5 ms audio joins apply without interrupting the music bed. A source interval ending at a boundary belongs to the part on its left in source time, even when that part plays later. Saved lip-sync video plays only when its whole window fits in the part. Export checks treat part joins as expected cuts and check the words next to them. The Mac FCPXML spine preserves the same play order and source jumps.
+A join belongs to the part that follows it. A plain cut has no `transition` field; other values are `dissolve`, `dipBlack`, `dipWhite`, `push` and `whip`. `transitionSeconds` is 0.2–1.0 seconds (default 0.4). `audioOffsetSeconds` is −1.0 to +1.0 seconds (default zero): negative starts the incoming audio early (J cut), positive lets the outgoing audio run on (L cut). These optional fields extend the story-clip format without changing its schema version.
+
+If cuts remove a whole part, joins between parts that were already neighbors keep their settings. A new seam across the removed part is a plain cut.
+
+When two picture transitions would overlap on a short middle part, split the available space between them. A transition that already fits its share keeps its length, leaving the rest for the other. `check` reports each shortened transition.
+
+A transition uses each part's own framing for its entire handle, even when it shows frames beyond that part's kept range.
+
+Fit each transition to the available picture before sharing space between neighbouring transitions. A transition that falls back to a plain cut leaves the next transition its full window if it fits.
+
+Preview and export use the same picture composition for joins on both platforms. The transition is centred on the edit point and takes the same amount of handle footage from each recording. Shorten it to fit and use a plain cut below 0.1 seconds. Push shifts the picture by the cubic smoothstep of the transition's progress; Whip uses quintic smoothstep. Both round the horizontal shift to a whole pixel and do not blur it. The shared `story-join-pictures.json` vectors give the offset fractions and reference pixels. Mac FCPXML hands off a supported dissolve as Cross Dissolve and describes other transitions at the incoming part's marker. Audio lead or lag is a note, not a split edit, in this interchange format.
+
+In the recorded voice path, J/L offsets use the quiet handle on one side of the edit, with an equal-power crossfade up to 10 ms in place of the usual seam fade. The recording bounds, kept spans, neighboring words and seated cut edges constrain the handle so a join neither restores a removed word nor replaces kept speech. Picture timing and total duration stay the same. `check` notes when a picture transition or audio offset is shorter than requested. The intended fields remain saved so the author can change the join or its parts without losing those settings.
+
+Choose **Join into part N** on the clip track to open the inline row below the timeline. Set the kind, duration, or audio offset there; each committed change is one **Edit join** undo step. Duration is only available when a picture transition is selected. Zero audio offset leaves the ordinary audio seam in place.
+
+The Windows audio render test uses different tones for the quiet handle and the cut word. It checks that both a J cut and an L cut play the handle without bringing back the word.
+
+Preview and `voxclip-cli export --clip` on both platforms use the same part order and per-part framing. The opening and cover candidates come from the first part. Each part starts a new caption page, and audio joins do not interrupt the music bed. A source interval ending at a boundary belongs to the part on its left in source time, even when that part plays later. Saved lip-sync video plays only when its whole window fits in the part. Export checks treat part joins as expected cuts and check the words next to them. The Mac FCPXML spine preserves the same play order and source jumps.
 
 `setClipParts` replaces the ordered parts and recomputes the hull in one edit. Passing one part collapses the clip to an ordinary range; passing none is rejected. `updateClip` cannot trim a multi-part clip. `makeClipOfPart` adds an ordinary clip without changing the project-wide cuts. Use the project-level reducer for part edits: it checks effects and lip-sync windows, and selects a new story copy instead of overwriting a clip when the part edit would invalidate paid work. The new clip ID lets callers announce the copy in the same undo step.
 
@@ -1170,6 +1188,8 @@ A shortcut that would stop paid lip-sync or a whole-clip revoice from playing se
 Regenerate `shared/fixtures/recordings/command-cases.json` with `python3 tools/fixtures/recordings/generate_commands.py`. Its expected five-part ranges and sample plan come from `plan-cases.json`.
 
 ## 14. Agent turns
+
+If the creator stops a turn during its final media check, save the turn as stopped and discard the late check result. Keep any edits already made.
 
 A clip card in a pending turn can be kept independently. Its reference records `wasKept` only when kept separately; the other cards remain pending, and one editor Undo restores the card's previous state.
 
