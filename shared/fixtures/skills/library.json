@@ -7,7 +7,8 @@
     "back": "---\nname: back\ndescription: Back\ncategory: Clips\nextends: loop\n---\nNever run this.",
     "missing": "---\nname: missing\ndescription: Missing base\ncategory: Posting\nextends: absent\n---\nNever run this.",
     "broken": "---\nname: broken\ndescription: &anchor Not supported\ncategory: Sound\n---\nNever run this.",
-    "dependent": "---\nname: dependent\ndescription: Invalid base\ncategory: Clips\nextends: broken\n---\nNever run this."
+    "dependent": "---\nname: dependent\ndescription: Invalid base\ncategory: Clips\nextends: broken\n---\nNever run this.",
+    "nospace": "---\nname:nospace\ndescription: Missing separator space\ncategory: Clips\n---\nNever run this."
   },
   "creator": {
     "renamed-folder": "---\r\nname: first\r\ndescription: Creator's base\r\ncategory: Clips\r\n---\r\nStart with the stakes.\r\n"
@@ -20,6 +21,7 @@
     {"name":"first","category":"Clips","description":"Creator's base","text":"Start with the stakes."},
     {"name":"loop","category":"Clips","reason":"Skill inheritance contains a cycle."},
     {"name":"missing","category":"Posting","reason":"Base skill is missing: absent."},
+    {"name":"nospace","category":"Clips","reason":"This skill has an invalid header."},
     {"name":"second","category":"Sound","description":"Second base","text":"Leave room for the voice."}
   ]
 }

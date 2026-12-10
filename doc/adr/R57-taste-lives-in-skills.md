@@ -11,7 +11,8 @@ from `shared/skills` and then overlays `<data dir>/skills` by header name.
 Both release packages include `shared/skills`.
 Names are lowercase letters and digits separated by hyphens. Headers use
 `---` delimiters and accept unquoted single-line `name`, `description`,
-`category`, `extends` and `runs`; only `description` accepts an indented `|`
+`category`, `extends` and `runs`. Separate each key and value with a colon
+followed by a space or tab; only `description` accepts an indented `|`
 or `>` block. No YAML aliases, anchors or tags. Category is one of Clips,
 Story and pacing, Sound, Picture and captions, or Posting.
 

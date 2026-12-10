@@ -91,7 +91,7 @@ public sealed partial class SkillLibrary
             var line = lines[index];
             if (line.Length == 0) continue;
             var colon = line.IndexOf(':');
-            if (colon < 0) { valid = false; continue; }
+            if (colon < 0 || colon + 1 == line.Length || line[colon + 1] is not (' ' or '\t')) { valid = false; continue; }
             var key = line[..colon];
             var value = line[(colon + 1)..].Trim();
             var block = key == "description" && value is "|" or ">";

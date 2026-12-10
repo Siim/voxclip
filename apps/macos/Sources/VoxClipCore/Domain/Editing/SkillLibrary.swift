@@ -112,8 +112,10 @@ public struct SkillLibrary: Sendable {
             index += 1
             if line.isEmpty { continue }
             guard let colon = line.firstIndex(of: ":") else { valid = false; continue }
+            let valueStart = line.index(after: colon)
+            guard valueStart < line.endIndex, line[valueStart] == " " || line[valueStart] == "\t" else { valid = false; continue }
             let key = String(line[..<colon])
-            var value = trim(String(line[line.index(after: colon)...]))
+            var value = trim(String(line[valueStart...]))
             let block = key == "description" && (value == "|" || value == ">")
             if block {
                 let separator = value == "|" ? "\n" : " "
