@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
 
 namespace VoxClip.Core.Services.LLM;
@@ -19,7 +20,7 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 3 || String(prompt["system"]) is not { } system ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 4 || String(prompt["system"]) is not { } system ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
@@ -34,15 +35,23 @@ internal sealed class AgentChatPrompt
 
     internal string Instruction(JsonNode digest, JsonNode thread, AgentRequest message, JsonNode results, JsonArray steering, string? feedback)
     {
+        var kit = message.StyleKit;
+        if (kit?.EffectTemplates is { } templates)
+        {
+            var bounded = templates.Where(template => Encoding.UTF8.GetByteCount(template.Value.GetRawText()) <= 2_048)
+                .ToDictionary(template => template.Key, template => template.Value);
+            kit = kit with { EffectTemplates = bounded.Count == 0 ? null : bounded };
+        }
+        try { kit?.Validate(); }
+        catch (Exception error) when (error is StyleKitException or VoxClipException) { kit = null; }
         var sections = new (string Key, string Content)[]
         {
             ("tools", tools), ("project", Text(digest)), ("thread", Text(thread)),
-            ("message", Text(JsonSerializer.SerializeToNode(message with { Skill = null, StyleKit = null }, AgentChatJsonContext.Default.AgentRequest)!)),
+            ("message", Text(JsonSerializer.SerializeToNode(message with { Skill = null, StyleKit = kit }, AgentChatJsonContext.Default.AgentRequest)!)),
             ("results", Text(results))
         };
         var blocks = sections.Select(section => $"{String(headings[section.Key]) ?? section.Key}\n{section.Content}").ToList();
         if (message.Skill is { } skill) blocks.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
-        if (message.StyleKit is { } kit) blocks.Add($"{String(headings["styleKit"])} {kit.Name}\n{Encoding.UTF8.GetString(kit.Data())}\n{String(headings["styleKitGuidance"])}");
         if (String(headings["strictArgs"]) is { } strictArgs) blocks.Add(strictArgs);
         if (steering.Count > 0) blocks.Add($"{String(headings["steer"]) ?? "Steer:"}\n{Text(steering)}");
         if (feedback is not null) blocks.Add(feedback);

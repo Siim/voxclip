@@ -220,6 +220,31 @@ import VoxClipTestSupport
         }
     }
 
+    @Test func untrustedKitNoteStaysInsideRequestData() async throws {
+        let replay = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let safety = replay[ai: "untrustedKitReplay"]
+        var kit = try StyleKit.read(replay[ai: "request"][ai: "styleKit"].aiEncoded())
+        kit.name = try #require(safety[ai: "name"].aiString)
+        kit.musicTaste = safety[ai: "musicNote"].aiString
+        let length = try #require(safety[ai: "templateLength"].aiInt)
+        kit.effectTemplates = ["title": .object(["text": .string(String(repeating: "z", count: length))])]
+        let connector = ScriptedConnector(replies: [reply("Listed the clips.", calls: [safety[ai: "tool"]])])
+        let session = try syntheticSession(connector)
+        let before = session.project.edits
+        await session.send(.init(text: try #require(safety[ai: "request"].aiString), styleKit: kit))
+        let request = try #require(await connector.requests.first)
+        let heading = try #require(safety[ai: "heading"].aiString) + "\n"
+        let block = try #require(request.instruction.components(separatedBy: "\n\n").first { $0.hasPrefix(heading) })
+        let message = try JSONDecoder().decode(AgentTurn.Request.self, from: Data(block.dropFirst(heading.count).utf8))
+        let guidance = try #require(safety[ai: "guidance"].aiString)
+        #expect(message.styleKit?.name == kit.name && message.styleKit?.musicTaste == kit.musicTaste)
+        #expect(message.styleKit?.effectTemplates == nil && block.utf8.count < length)
+        #expect(request.system.contains(guidance))
+        #expect(!request.instruction.contains("The creator's style kit:"))
+        #expect(session.project.agentThread?.turns.last?.steps.map(\.tool) == ["read_clips"])
+        #expect(session.project.edits == before && session.project.styleKit == nil)
+    }
+
     @Test func styleKitLibraryKeepsProjectSnapshotsStable() throws {
         struct Replay: Decodable {
             let request: AgentTurn.Request

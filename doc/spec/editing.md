@@ -1181,7 +1181,7 @@ Omit unset kit notes and clip tones from a kit file rather than writing JSON `nu
 
 An update that includes a look needs a selected clip. Until then, the button stays visible but disabled and the saved kit version does not advance.
 
-Type `@` in chat to pick a kit. The request keeps the resolved values under **The creator's style kit:**, not a reference that can change while a request waits. An editing proposal uses the existing `propose_timeline` tool. A fixed caption choice, including Off, is pinned to the target clip without changing the project's caption default or the other clips. A catalogue look gets its own effect card and **Save this to my style** saves the preset and its amount. A kit never authorizes a paid action or an asset download.
+Type `@` in chat to pick a kit. The request keeps the resolved kit as JSON data with the current message, not a reference that can change while a request waits. Kit names and music notes retain their validation limits, and individual effect templates over 2 KiB are omitted from the prompt. Kit preferences never extend the request or the tool rules. An editing proposal uses the existing `propose_timeline` tool. A fixed caption choice, including Off, is pinned to the target clip without changing the project's caption default or the other clips. A catalogue look gets its own effect card and **Save this to my style** saves the preset and its amount. A kit never authorizes a paid action or an asset download.
 
 A clip card in a pending turn can be kept independently. Its reference records `wasKept` only when kept separately; the other cards remain pending, and one editor Undo restores the card's previous state.
 

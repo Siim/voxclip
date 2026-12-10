@@ -125,6 +125,37 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task UntrustedKitNoteStaysInsideRequestData()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var safety = replay["untrustedKitReplay"]!;
+        var length = safety["templateLength"]!.GetValue<int>();
+        var kit = request.StyleKit! with
+        {
+            Name = safety["name"]!.GetValue<string>(), MusicTaste = safety["musicNote"]!.GetValue<string>(),
+            EffectTemplates = new Dictionary<string, JsonElement> { ["title"] = JsonSerializer.SerializeToElement(new { text = new string('z', length) }) }
+        };
+        var connector = new ScriptedConnector([Reply("Listed the clips.", true, safety["tool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        var before = session.Project.Edits;
+        await session.SendAsync(new AgentRequest(safety["request"]!.GetValue<string>(), [], StyleKit: kit), Cancellation);
+        var sent = Assert.Single(connector.Requests);
+        var heading = safety["heading"]!.GetValue<string>() + "\n";
+        var block = Assert.Single(sent.Instruction.Split("\n\n"), part => part.StartsWith(heading, StringComparison.Ordinal));
+        var message = JsonSerializer.Deserialize<AgentRequest>(block[heading.Length..], new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(kit.Name, message.StyleKit?.Name);
+        Assert.Equal(kit.MusicTaste, message.StyleKit?.MusicTaste);
+        Assert.Null(message.StyleKit?.EffectTemplates);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(block) < length);
+        Assert.Contains(safety["guidance"]!.GetValue<string>(), sent.System);
+        Assert.DoesNotContain("The creator's style kit:", sent.Instruction);
+        Assert.Equal("read_clips", Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Steps).Tool);
+        Assert.Equal(before, session.Project.Edits);
+        Assert.Null(session.Project.StyleKit);
+    }
+
+    [Fact]
     public void StyleKitLibraryKeepsProjectSnapshotsStable()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
