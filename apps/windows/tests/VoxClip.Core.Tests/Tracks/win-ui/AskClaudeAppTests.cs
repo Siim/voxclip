@@ -14,7 +14,7 @@ using static VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests;
 namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 /// <summary>✦ Ask Claude entry points, face detection/tracking, timeline FX requests and viewer adjust box geometry (design §6.8),
-/// twin of the Mac <c>AskClaudeAppTests</c>. All ✦ Ask Claude entries focus Agent Chat with context attached; the legacy panel is retired.</summary>
+/// twin of the Mac <c>AskClaudeAppTests</c>. All ✦ Ask Claude entries focus Agent Chat and set its aim; the legacy panel is retired.</summary>
 public sealed class AskClaudeAppTests
 {
     /// <summary>A Claude Code fake on a plan that answers scripted chat requests.</summary>

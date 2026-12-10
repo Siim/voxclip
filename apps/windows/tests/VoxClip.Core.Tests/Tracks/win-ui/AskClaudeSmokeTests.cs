@@ -12,7 +12,7 @@ using static VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests;
 namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 /// <summary>The Windows chat effects smoke, a headless twin of Mac <c>S-ask-bleep-blur</c> and <c>S-ask-overlay</c>: the user selects words,
-/// clicks ✦ Ask Claude to focus Agent Chat with them attached, sends a message, and reviews, adjusts, undoes and redoes effect cards inline.
+/// clicks ✦ Ask Claude to aim Agent Chat at those words, sends a message, and reviews, adjusts, undoes and redoes effect cards inline.
 /// A scripted Claude Code connector answers through <see cref="AgentChatSession"/>; nothing is paid or sent anywhere.</summary>
 public sealed class AskClaudeSmokeTests
 {
@@ -47,7 +47,7 @@ public sealed class AskClaudeSmokeTests
             var beforeEffects = editor.Project.ClipEffects.Count;
             var beforeZooms = editor.Project.MotionCues.Count;
 
-            // 1. Select words inside clip c1, then click ✦ Ask Claude -> attaches context and focuses Chat.
+            // 1. Select words inside clip c1, then click ✦ Ask Claude to aim and focus Chat.
             editor.SetScope("c1");
             editor.Select(first);
             editor.Select(last, extend: true);
