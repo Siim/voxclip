@@ -62,6 +62,14 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
 
     static func validID(_ value: String) -> Bool { value.utf8.count <= 80 && ClipStyle.isSlug(value) }
 
+    static func read(contentsOf url: URL) throws -> Self {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard try file.seekToEnd() <= UInt64(maxBytes) else { throw StyleKitError(field: "file size") }
+        try file.seek(toOffset: 0)
+        return try read(file.read(upToCount: maxBytes + 1) ?? Data())
+    }
+
     public static func read(_ data: Data) throws -> Self {
         guard data.count <= maxBytes else { throw StyleKitError(field: "file size") }
         let fields: [String: JSONValue]

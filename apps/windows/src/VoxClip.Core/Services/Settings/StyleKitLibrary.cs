@@ -35,7 +35,7 @@ public sealed class StyleKitLibrary(string dataDirectory)
     {
         var file = KitPath(id);
         if (!File.Exists(file)) return null;
-        var kit = StyleKit.Read(File.ReadAllBytes(file));
+        var kit = StyleKit.ReadFile(file);
         return kit.Id == id ? kit : throw new StyleKitException("id");
     }
 
@@ -62,9 +62,18 @@ public sealed class StyleKitLibrary(string dataDirectory)
         File.Delete(KitPath(id));
     }
 
-    public StyleKit Import(ReadOnlySpan<byte> data)
+    public StyleKit ImportFile(string path, CancellationToken cancellationToken = default)
     {
-        var kit = StyleKit.Read(data);
+        cancellationToken.ThrowIfCancellationRequested();
+        var kit = StyleKit.ReadFile(path);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Import(kit);
+    }
+
+    public StyleKit Import(ReadOnlySpan<byte> data) => Import(StyleKit.Read(data));
+
+    private StyleKit Import(StyleKit kit)
+    {
         if (File.Exists(KitPath(kit.Id))) kit = kit with { Id = $"kit-{Guid.NewGuid():D}" };
         Save(kit);
         return kit;

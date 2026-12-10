@@ -84,6 +84,31 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public void OversizedKitFileIsRefusedOnImportAndReload()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var kit = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!.StyleKit!;
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("D"));
+        var library = new StyleKitLibrary(root);
+        try
+        {
+            library.Save(kit);
+            var file = Path.Combine(root, "import.voxclipkit");
+            var stored = Path.Combine(root, "kits", $"{kit.Id}.json");
+            File.WriteAllBytes(file, kit.Data());
+            Assert.Equal(kit.Name, library.ImportFile(file, TestContext.Current.CancellationToken).Name);
+            foreach (var path in new[] { file, stored })
+            {
+                using var handle = File.OpenWrite(path);
+                handle.SetLength(replay["maxFileBytes"]!.GetValue<long>() + 1);
+            }
+            Assert.Equal("file size", Assert.Throws<StyleKitException>(() => library.ImportFile(file, TestContext.Current.CancellationToken)).Field);
+            Assert.Equal("file size", Assert.Throws<StyleKitException>(() => library.Kit(kit.Id)).Field);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public void StyleKitLibraryKeepsProjectSnapshotsStable()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;

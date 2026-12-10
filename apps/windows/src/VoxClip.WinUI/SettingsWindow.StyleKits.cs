@@ -97,7 +97,9 @@ public sealed partial class SettingsWindow
                 picker.FileTypeFilter.Add(".voxclipkit");
                 WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
                 if (await picker.PickSingleFileAsync() is not { } file || preparing || lifetime.IsCancellationRequested) return;
-                selected = library.Import(await File.ReadAllBytesAsync(file.Path, lifetime.Token));
+                var path = file.Path;
+                var token = lifetime.Token;
+                selected = await Task.Run(() => library.ImportFile(path, token), token);
                 search.Text = "";
                 feedback.Text = "";
                 Refresh();

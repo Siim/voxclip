@@ -118,7 +118,7 @@ extension AppModel {
         panel.canChooseDirectories = false
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
-            Task { @MainActor in run { select(try $0.importing(Data(contentsOf: url))) } }
+            Task { @MainActor in run { select(try $0.importing(contentsOf: url)) } }
         }
     }
 

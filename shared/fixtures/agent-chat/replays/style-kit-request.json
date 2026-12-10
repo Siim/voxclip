@@ -16,6 +16,7 @@
   "expectedHeading": "The creator's style kit: Weekly tips",
   "expectedMusicTaste": "Soft muted percussion",
   "expectedTargetCaption": "off",
+  "maxFileBytes": 262144,
   "newName": "Short weekly tips",
   "invalidIntro": "../take.mp4"
 }

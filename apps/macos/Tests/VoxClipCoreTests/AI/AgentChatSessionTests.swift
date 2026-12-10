@@ -183,6 +183,27 @@ import VoxClipTestSupport
         #expect(try AgentTurns.undoEffects([card], in: session.project).clipControls == before)
     }
 
+    @Test func oversizedKitFileIsRefusedOnImportAndReload() throws {
+        struct Replay: Decodable { let request: AgentTurn.Request; let maxFileBytes: UInt64 }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let kit = try #require(replay.request.styleKit)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = StyleKitLibrary(data: root)
+        try library.save(kit)
+        let file = root.appendingPathComponent("import.voxclipkit")
+        let stored = root.appendingPathComponent("kits/\(kit.id).json")
+        try kit.data().write(to: file)
+        #expect(try library.importing(contentsOf: file).name == kit.name)
+        for path in [file, stored] {
+            let handle = try FileHandle(forWritingTo: path)
+            try handle.truncate(atOffset: replay.maxFileBytes + 1)
+            try handle.close()
+        }
+        #expect(throws: StyleKitError(field: "file size")) { try library.importing(contentsOf: file) }
+        #expect(throws: StyleKitError(field: "file size")) { try library.kit(id: kit.id) }
+    }
+
     @Test func styleKitLibraryKeepsProjectSnapshotsStable() throws {
         struct Replay: Decodable {
             let request: AgentTurn.Request

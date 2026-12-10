@@ -28,7 +28,7 @@ public struct StyleKitLibrary: Sendable {
     public func kit(id: String) throws -> StyleKit? {
         let file = try url(id: id)
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-        let value = try StyleKit.read(Data(contentsOf: file))
+        let value = try StyleKit.read(contentsOf: file)
         guard value.id == id else { throw StyleKitError(field: "id") }
         return value
     }
@@ -63,8 +63,16 @@ public struct StyleKitLibrary: Sendable {
         try FileManager.default.removeItem(at: url(id: id))
     }
 
+    public func importing(contentsOf file: URL) throws -> StyleKit {
+        try importing(StyleKit.read(contentsOf: file))
+    }
+
     public func importing(_ data: Data) throws -> StyleKit {
-        var value = try StyleKit.read(data)
+        try importing(StyleKit.read(data))
+    }
+
+    private func importing(_ kit: StyleKit) throws -> StyleKit {
+        var value = kit
         if FileManager.default.fileExists(atPath: try url(id: value.id).path) { value.id = "kit-" + UUID().uuidString.lowercased() }
         try save(value)
         return value

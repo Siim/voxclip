@@ -60,6 +60,15 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
                     $"effectTemplates.{key}");
     }
 
+    internal static StyleKit ReadFile(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (file.Length > FileLimit) throw new StyleKitException("file size");
+        var buffer = new byte[FileLimit + 1];
+        var count = file.ReadAtLeast(buffer, buffer.Length, false);
+        return Read(buffer.AsSpan(0, count));
+    }
+
     public static StyleKit Read(ReadOnlySpan<byte> data)
     {
         if (data.Length > FileLimit) throw new StyleKitException("file size");
