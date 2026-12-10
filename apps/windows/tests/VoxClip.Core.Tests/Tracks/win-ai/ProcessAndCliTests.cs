@@ -100,6 +100,9 @@ public sealed class ProcessAndCliTests
         };
         var connector = new LlmConnector(id, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        if (initialAim?.RecordingKey is { } key && scenario["notes"] is JsonArray notes)
+            project = project with { Notes = notes.Select(note => new RecordingNote(note!["id"]!.GetValue<string>(), key,
+                note["seconds"]!.GetValue<double>(), note["text"]!.GetValue<string>(), false, DateTimeOffset.UnixEpoch)).ToArray() };
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
         if (aim is not null) steerOnce = () => session.SteerAsync(new(scenario["message"]!.GetValue<string>(), [], aim), ct);
         if (scenario["check"] is not null) session.ReviewLevel = AgentReviewLevel.More;

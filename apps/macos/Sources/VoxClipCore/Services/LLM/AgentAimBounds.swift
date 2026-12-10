@@ -29,7 +29,7 @@ enum AgentAimBounds {
         return Range(wordIDs: wordIDs, pauses: pauses, caption: AgentAim.span(lower, upper), context: AgentAimContext.build(aim, project: project))
     }
 
-    static func require(_ aim: AgentAim?, range: Range?, project: Project, arguments: JSONValue, revision: String?) throws {
+    static func require(_ aim: AgentAim?, range: Range?, project: Project, arguments: JSONValue, revision: String?, appliesStyleKit: Bool) throws {
         guard let aim, aim.kind == .range || aim.kind == .words else { return }
         let proposals = arguments[ai: "timelines"].aiArray.isEmpty ? [arguments] : arguments[ai: "timelines"].aiArray
         let clock = ProjectClock.build(project)
@@ -60,7 +60,7 @@ enum AgentAimBounds {
                     caption = AgentAim.span(timeline.mapTime(words[first].start), timeline.mapEndTime(words[last].end))
                 }
             }
-            guard revision == nil, let timeline, let target, aim.clipId == nil || target == aim.clipId,
+            guard !appliesStyleKit, revision == nil, let timeline, let target, aim.clipId == nil || target == aim.clipId,
                   !allowed.isEmpty || allowedPauses?.isEmpty == false, let fields = proposal.aiObject,
                   fields.allSatisfy({ fits($0.key, $0.value, allowed: allowed, allowedPauses: allowedPauses) }) else {
                 throw HarnessError.invalid("Outside what the creator pointed at (\(caption)). Change only inside it, or ask.")

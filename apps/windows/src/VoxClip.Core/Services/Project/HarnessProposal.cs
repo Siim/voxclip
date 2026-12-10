@@ -372,7 +372,7 @@ public sealed class HarnessProposal
     /// <summary>Validate the revision and map a single timeline through the shared operation apply path.</summary>
     public (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
         Review(Domain.Shared.Project snapshot, string sharedRoot, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
-            IReadOnlyList<ProjectMusic>? preparedMusic = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null)
+            IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null)
     {
         ValidateRevision(snapshot);
         var original = snapshot;
@@ -410,8 +410,13 @@ public sealed class HarnessProposal
             throw new HarnessException("A proposed change overlaps a cut or an existing effect, or doesn't fit the clip.");
         var candidate = result.Project;
         foreach (var edit in timelines[index].Edits) candidate = edit.Apply(candidate, clipId).Project;
+        if (styleKit is not null)
+        {
+            var styles = CaptionStyleLibrary.Load(sharedRoot).Styles.Select(style => style.Id).ToHashSet(StringComparer.Ordinal);
+            candidate = styleKit.Applying(candidate, styles, clipId, styleKit.Look is null ? null : ClipLookLibrary.Load(sharedRoot));
+        }
         _ = ProjectSerialization.Serialize(candidate);
-        if (BaseRevision == Revision(candidate, timelines, version))
+        if (BaseRevision == Revision(candidate, timelines, version) && Equals(candidate.StyleKit, original.StyleKit))
         {
             if (result.Pending.Count == 0 && !awaitingRecording) throw new HarnessException("The timeline doesn't change the project.");
             return (original, operations, result.Pending);

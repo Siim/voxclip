@@ -522,7 +522,7 @@ struct EditorShellState: Equatable {
     var homeQuery: String
     @MainActor init(shell: WorkspaceShell) {
         variant = shell.layout.variant
-        canvasTab = shell.layout.canvasTab
+        canvasTab = shell.takingRecordingNotes ? .viewer : shell.layout.canvasTab
         editor = shell.editor.map(ObjectIdentifier.init)
         showsHome = shell.showsHome
         explorerVisible = shell.layout.explorerVisible
@@ -1142,7 +1142,7 @@ struct EditorShellState: Equatable {
     }
 
     private func renderChatToolbar() {
-        let chatShown = shell.layout.chatVisible
+        let chatShown = shell.layout.chatVisible || model.recordingNotesMode != nil
         let pending = model.agentChat.pendingCount
         let badge = !chatShown && pending > 0
         let title = NSMutableAttributedString(string: "Chat")

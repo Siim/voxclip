@@ -9,6 +9,11 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Charge a paid Save as skill request only once the connector starts it.
 - Keep an action's shipped recipe available when a custom override is off or invalid.
 - Keep all skill versions if saving a recipe fails.
+- Take timestamped notes while watching a raw recording. Claude reads them when you ask for an edit, spoken notes stay on your device, and **Edit now instead** starts a separate request at the saved moment.
+- Clip requests keep recording names and notes separate from instructions, even when a name or note contains a line break.
+- Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
+- A style kit's caption choice affects only the clip you apply it to.
+- Name a clip style, pick it with `@` in chat, and save effects you like back to the kit.
 - Codex keeps one session open per chat request, with live steps and thoughts as it works on the open project.
 - On Windows, Stop no longer waits for an unrelated process to close a Codex session’s output pipes.
 - Keep Codex's live project connection working even when a personal Codex environment file defines an older connection variable.

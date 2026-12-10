@@ -132,6 +132,7 @@ public sealed partial class SettingsWindow : Window
             {
                 case "General": General(); break;
                 case "Clips": Clips(); break;
+                case "Style kits": StyleKits(); break;
                 case "Transcription": await TranscriptionAsync(); break;
                 case "Providers & Keys": await ProvidersAsync(); break;
                 case "Local Models": await ModelsAsync(); break;

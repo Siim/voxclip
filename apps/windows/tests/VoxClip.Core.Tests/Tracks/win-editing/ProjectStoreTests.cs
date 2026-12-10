@@ -121,6 +121,11 @@ public sealed class ProjectStoreTests
         // The examples store whole seconds, which a save writes once in canonical form (editing §10.1).
         var original = TimestampWireRuleTests.CanonicalTimestamps(JsonNode.Parse(await File.ReadAllBytesAsync(TestStorage.ProjectPath(name), TestContext.Current.CancellationToken)))!;
         original["media"]!["source"]!["absolutePath"] = source.Project.Media.Source.AbsolutePath;
+        original["schemaVersion"] = 8;
+        original["voiceLab"]!["assets"] = new JsonArray();
+        original["voiceLab"]!["voices"] = new JsonArray();
+        original["voiceLab"]!["videoAssets"] = new JsonArray();
+        original["voiceLab"]!["cleanAudio"] = JsonNode.Parse("""{"mode":"off","assetId":null,"mix":null}""");
         using var originalDocument = JsonDocument.Parse(original.ToJsonString());
         using var savedDocument = JsonDocument.Parse(first);
         CompareRoundTrip(originalDocument.RootElement, savedDocument.RootElement, "");

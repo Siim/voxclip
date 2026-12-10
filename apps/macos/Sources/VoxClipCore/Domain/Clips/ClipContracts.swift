@@ -326,9 +326,14 @@ public struct ClipFinderRequest: Codable, Sendable, Equatable {
     /// snap; Feature request without credentials; AI §11.1.
     public var snap: Bool
     public var recordings: RecordingProposalContext?
+    public var recordingNotes: RecordingNotes.RequestContext?
+
+    public func notesBlock(for window: ClipWindow? = nil) -> String {
+        recordingNotes?.block(from: window?.lines.first, through: window?.lines.last) ?? ""
+    }
 
     /// Creates an explicit value without I/O or generated identifiers.
-    public init(transcript: Transcript, corrections: [String: String] = [:], cutWordIds: Set<String> = [], preset: ClipPreset, instruction: String? = nil, snap: Bool = true, recordings: RecordingProposalContext? = nil) {
+    public init(transcript: Transcript, corrections: [String: String] = [:], cutWordIds: Set<String> = [], preset: ClipPreset, instruction: String? = nil, snap: Bool = true, recordings: RecordingProposalContext? = nil, recordingNotes: RecordingNotes.RequestContext? = nil) {
         self.transcript = transcript
         self.corrections = corrections
         self.cutWordIds = cutWordIds
@@ -336,6 +341,7 @@ public struct ClipFinderRequest: Codable, Sendable, Equatable {
         self.instruction = instruction
         self.snap = snap
         self.recordings = recordings
+        self.recordingNotes = recordingNotes
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -346,6 +352,7 @@ public struct ClipFinderRequest: Codable, Sendable, Equatable {
         case instruction
         case snap
         case recordings
+        case recordingNotes
     }
 
     public init(from decoder: any Decoder) throws {
@@ -357,6 +364,7 @@ public struct ClipFinderRequest: Codable, Sendable, Equatable {
         self.instruction = try values.decodeIfPresent(String.self, forKey: .instruction) ?? nil
         self.snap = try values.decodeIfPresent(Bool.self, forKey: .snap) ?? true
         self.recordings = try values.decodeIfPresent(RecordingProposalContext.self, forKey: .recordings)
+        self.recordingNotes = try values.decodeIfPresent(RecordingNotes.RequestContext.self, forKey: .recordingNotes)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -368,6 +376,7 @@ public struct ClipFinderRequest: Codable, Sendable, Equatable {
         try values.encode(self.instruction, forKey: .instruction)
         try values.encode(self.snap, forKey: .snap)
         try values.encodeIfPresent(recordings, forKey: .recordings)
+        try values.encodeIfPresent(recordingNotes, forKey: .recordingNotes)
     }
 
 }

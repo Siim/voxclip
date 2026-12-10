@@ -38,6 +38,6 @@
     "keys": ["ok", "command", "version", "prompts"],
     "promptKeys": ["system", "cachedBlock", "instruction"],
     "promptCount": 1,
-    "cachedBlockContains": ["Recording 0007:", "Recording 0010:", "<takes>", "Beat ", "supports time tracking"]
+    "cachedBlockContains": ["Recording \"0007\":", "Recording \"0010\":", "<takes>", "Beat ", "supports time tracking"]
   }
 }

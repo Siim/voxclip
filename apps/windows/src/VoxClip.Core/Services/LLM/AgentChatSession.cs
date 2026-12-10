@@ -2,6 +2,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
 using System.Text.Json.Nodes;
@@ -79,7 +80,7 @@ public sealed partial class AgentChatSession
     private readonly AgentChatPrompt prompt;
     private readonly (decimal Minimum, decimal Maximum)? estimatedUSD;
     private readonly HashSet<string> keyApprovedThreads = [];
-    private Queue<AgentRequest> queue = [];
+    private Queue<(AgentRequest Request, bool StartsNewTurn)> queue = [];
     private readonly List<AgentRequest> steering = [];
     private bool active;
     private bool stopping;
@@ -133,25 +134,29 @@ public sealed partial class AgentChatSession
         if (live.Id == Project.Id) Project = live;
     }
 
-    public async Task SendAsync(AgentRequest request, CancellationToken ct = default)
+    public async Task SendAsync(AgentRequest request, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null)
     {
+        if (ct.IsCancellationRequested) return;
         if (!active && Status is SessionStatus.Waiting)
         {
-            if (request.Skill is null && suspended is not null)
+            if (startsNewTurn || request.Skill is not null || request.StyleKit is not null) StopWaitingTurn();
+            else if (suspended is not null)
             {
                 await ResumeAsync(request, ct);
                 return;
             }
-            if (request.Skill is not null)
-            {
-                if (Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } last && last.Id == suspended?.Turn.Id)
-                    Save(last with { State = AgentTurnState.Stopped });
-                suspended = null;
-                SetStatus(new SessionStatus.Idle());
-            }
         }
-        queue.Enqueue(request);
+        queue.Enqueue((request, startsNewTurn));
+        onAccepted?.Invoke();
         if (!active && Status is not SessionStatus.ApprovalRequired) await DrainAsync(ct);
+    }
+
+    private void StopWaitingTurn()
+    {
+        if (Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } last && last.Id == suspended?.Turn.Id)
+            Save(last with { State = AgentTurnState.Stopped });
+        suspended = null;
+        SetStatus(new SessionStatus.Idle());
     }
 
     public Task SteerAsync(AgentRequest request, CancellationToken ct = default)
@@ -211,8 +216,13 @@ public sealed partial class AgentChatSession
         active = true;
         try
         {
-            while (queue.Count > 0 && Status is not (SessionStatus.Waiting or SessionStatus.ApprovalRequired) && !ct.IsCancellationRequested)
+            while (queue.Count > 0 && Status is not SessionStatus.ApprovalRequired && !ct.IsCancellationRequested)
             {
+                if (Status is SessionStatus.Waiting)
+                {
+                    if (!queue.Any(item => item.StartsNewTurn)) break;
+                    StopWaitingTurn();
+                }
                 suspended = null;
                 stopping = false;
                 var blocker = await PreflightAsync(ct);
@@ -230,7 +240,7 @@ public sealed partial class AgentChatSession
                     break;
                 }
                 if (ct.IsCancellationRequested) break;
-                var request = queue.Dequeue();
+                var request = queue.Dequeue().Request;
                 request = request with { Aim = request.Aim ?? AgentAim.Clip(OpenClipId) };
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
@@ -373,7 +383,7 @@ public sealed partial class AgentChatSession
                 Total(item => item.Input), Total(item => item.Output),
                 Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true),
                 InputIncludesCache: connector.Id == ConnectorId.Codex);
-            if (steering.Count > 0) queue = new(steering.Concat(queue));
+            if (steering.Count > 0) queue = new(steering.Select(request => (request, false)).Concat(queue));
             steering.Clear();
         }
     }
@@ -396,8 +406,9 @@ public sealed partial class AgentChatSession
         harnessCancellation = cancellation;
         try
         {
-            var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id), AimContext(run), run.Steering,
-                ReviewLevel, Mode == AgentMode.Claude);
+            var aim = AimContext(run);
+            var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id), aim, run.Steering,
+                ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim), Project.StyleKit);
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
@@ -633,10 +644,32 @@ public sealed partial class AgentChatSession
 
     public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
 
+    private string NotesBlock(AgentRequest request, JsonNode aim)
+    {
+        if (Project.Notes is not { Count: > 0 }) return "";
+        if (request.Aim?.Kind == AgentAimKind.Words && aim["words"] is JsonArray { Count: > 0 } words)
+            return RecordingNotes.RequestBlock(Project, (words.Min(word => word!["start"]!.GetValue<double>()),
+                words.Max(word => word!["end"]!.GetValue<double>())));
+        var aimStart = aim["start"]?.GetValue<double>() ?? aim["seconds"]?.GetValue<double>();
+        if (aimStart is { } edited && request.Aim is { } target && AgentAimContext.Timeline(Project, target.ClipId) is { } timeline)
+        {
+            var first = timeline.SourceTime(edited);
+            var last = timeline.SourceTime(aim["end"]?.GetValue<double>() ?? edited);
+            return RecordingNotes.RequestBlock(Project, (Math.Min(first, last), Math.Max(first, last)));
+        }
+        var attached = request.Context.FirstOrDefault(context => context.Kind == AgentContextKind.TimeRange);
+        (double, double)? range = (attached?.StartSeconds ?? LiveContext.Playhead) is { } start && double.IsFinite(start)
+            ? (start, Math.Max(start, attached?.EndSeconds is { } end && double.IsFinite(end) ? end : start)) : null;
+        return RecordingNotes.RequestBlock(Project, range);
+    }
+
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request,
-            AimContext(run), run.Results, run.Steering, run.Feedback, ReviewLevel, Mode == AgentMode.Claude);
+        var message = run.Turn.Request with { StyleKit = run.Turn.Request.StyleKit ?? Project.StyleKit };
+        var digest = await DigestAsync(ct);
+        var aim = AimContext(run);
+        var instruction = prompt.Instruction(digest, History(run.Turn.Id), message,
+            aim, run.Results, run.Steering, run.Feedback, ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim));
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }

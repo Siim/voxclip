@@ -38,6 +38,19 @@ import VoxClipCore
                 if !editor.claudeModeOn { rewordingRow(style, catalog: catalog) }
                 // The tone row (its own view) sits under the rows in both modes.
                 ClipStyleToneRow(editor: editor, style: style)
+                if let snapshot = editor.project.styleKit {
+                    let latest = editor.latestStyleKit
+                    let blocked = editor.styleKitUpdateBlockReason(latest)
+                    HStack {
+                        Text("\(snapshot.name) · Version \(snapshot.version)").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Update to latest kit") { editor.updateToLatestStyleKit() }.buttonStyle(.link)
+                            .disabled(latest == nil || blocked != nil)
+                            .help(blocked ?? (latest == nil ? "No newer version of this kit is available." : "Apply the current kit values to this project."))
+                    }
+                    if let blocked { Text(blocked).font(.caption).foregroundStyle(.secondary) }
+                    if let notice = editor.clipStyleState.kitNotice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                }
             }
             footer
         }

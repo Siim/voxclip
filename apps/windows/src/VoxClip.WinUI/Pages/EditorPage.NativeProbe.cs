@@ -89,6 +89,25 @@ public sealed partial class EditorPage
             ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
             NativeRequire(canvasTab == WorkspaceCanvasTab.Transcript && TranscriptPane.Visibility == Visibility.Visible
                 && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), chatFocus), "Entering the canvas must retain Transcript and Chat focus.");
+            var beforeNotes = (canvasTab, canvasViewerVisible, canvasTimelineVisible, ChatOn);
+            OpenRecordingNotes(ViewModel.Project.Media.Source.ContentKey);
+            NativeRequire(ViewModel.NotesMode is not null && PreviewPane.Visibility == Visibility.Visible,
+                "Notes must show the raw Stage from the Transcript tab.");
+            UpdateLayout();
+            var notesBack = NativeDescendants(ChatHost).OfType<Button>().Single(button => Equals(button.Content, "‹ Back to your edit"));
+            NativeRequire(notesBack.Focus(FocusState.Keyboard), "Back in Notes must take focus.");
+            NativeGateInput.Key(0x20);
+            await NativeWaitAsync(() => ViewModel.NotesMode is null, "Back did not close Notes.");
+            NativeRequire(beforeNotes == (canvasTab, canvasViewerVisible, canvasTimelineVisible, ChatOn)
+                && TranscriptPane.Visibility == Visibility.Visible, "Back must restore Transcript and the previous panes.");
+            OpenRecordingNotes(ViewModel.Project.Media.Source.ContentKey);
+            UpdateLayout();
+            var escapeTarget = NativeDescendants(ChatHost).OfType<TextBox>().First();
+            NativeRequire(escapeTarget.Focus(FocusState.Keyboard), "Notes input must take focus before Escape.");
+            NativeGateInput.Key(0x1b);
+            await NativeWaitAsync(() => ViewModel.NotesMode is null, "Escape did not close Notes.");
+            NativeRequire(beforeNotes == (canvasTab, canvasViewerVisible, canvasTimelineVisible, ChatOn)
+                && TranscriptPane.Visibility == Visibility.Visible, "Escape must restore Transcript and the previous panes.");
             SelectCanvasTab(WorkspaceCanvasTab.Viewer);
             UpdateLayout();
             var splitMaximized = timelineMaximized;
@@ -104,6 +123,17 @@ public sealed partial class EditorPage
                 ApplyWorkspaceLayout(split);
                 UpdateLayout();
                 NativeRequire(TimelineShown && Timeline.FocusTarget.Focus(FocusState.Keyboard), "The split timeline must take keyboard focus.");
+                ToggleShellTimeline();
+                OpenRecordingNotes(ViewModel.Project.Media.Source.ContentKey);
+                var showTimeline = ShellCommands().Single(command => command.Id == "view.timeline");
+                NativeRequire(showTimeline.Title == "Show timeline" && !showTimeline.TryExecute()
+                    && showTimeline.Detail == "Notes mode shows the recording's own timeline", "View must explain why the split timeline stays hidden in Notes.");
+                ToggleShellTimeline();
+                NativeRequire(TimelineHost.Visibility == Visibility.Collapsed, "The direct timeline shortcut must also leave only the Notes timeline.");
+                CloseRecordingNotes();
+                NativeRequire(!TimelineShown, "Closing Notes must preserve the hidden split timeline.");
+                ToggleShellTimeline();
+                NativeRequire(Timeline.FocusTarget.Focus(FocusState.Keyboard), "The restored split timeline must take keyboard focus.");
                 ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
                 NativeRequire(canvasTab == WorkspaceCanvasTab.Viewer && TimelineHost.Visibility == Visibility.Visible,
                     "Entering Two-Pane Focus must reveal the focused timeline.");

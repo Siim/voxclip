@@ -17,8 +17,9 @@ extension AgentTurn {
     }
 
     func isIndividuallyKept(_ patch: AgentPatch) -> Bool {
+        if (patch.beforeMissing == true || AgentEffectCard.catalogueLookClip(patch) != nil),
+           events.contains(where: { $0.kind == .keep && $0.undoName == "Keep effect: \(patch.path)" }) { return true }
         guard patch.beforeMissing == true else { return false }
-        if events.contains(where: { $0.kind == .keep && $0.undoName == "Keep effect: \(patch.path)" }) { return true }
         return proposedClips?.contains { clip in
             guard clip.wasKept == true else { return false }
             let path = "/edits/clips[id=\(AgentPatchPath.escape(clip.id))]"

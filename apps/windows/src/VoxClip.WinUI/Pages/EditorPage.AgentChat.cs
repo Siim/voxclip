@@ -39,6 +39,8 @@ public sealed partial class EditorPage
             saveProposal: ViewModel.SaveChatProposal)
         {
             WorkspaceEditor = ViewModel,
+            OpenStyleKits = MainWindow.OpenStyleKitLibrary,
+            StyleKitSaved = owner.RefreshClipStyle,
             WorkspaceJobReason = ChatWorkspaceJobReason,
             RunWorkspaceJob = RunChatWorkspaceJobAsync,
             PrepareSkill = PrepareSkillAsync,
@@ -56,7 +58,7 @@ public sealed partial class EditorPage
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
         ViewModel.MakeItWorkerActivityChanged += (_, snapshot) => DispatcherQueue.TryEnqueue(() => chat.UpdateWorkerActivity(snapshot));
         ViewModel.OpenAskClaudeInChat = AskInChat;
-        chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
+        chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, (request, steer) => SendChatAsync(request, steer), ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
         ChatHost.Content = chatView;
         UpdateViewerChat(preview?.Position.IsPlaying);
@@ -212,10 +214,10 @@ public sealed partial class EditorPage
         return new(provider.Id, name, billing, Hint("installHint"), Hint("signInHint"), AgentChatApproval.UsesKey(connector?.KnownCliAuthMethod, provider.Id));
     }
 
-    private Task SendChatAsync(AgentRequest request, bool steer)
+    private Task SendChatAsync(AgentRequest request, bool steer, bool startsNewTurn = false, Action? onAccepted = null)
     {
         if (disposed || agentChat is not { } chat || chat.SendReason is not null) return Task.CompletedTask;
-        if (sendingChat) return chat.IsRunning ? chat.SendAsync(request, steer, lifetime.Token) : Task.CompletedTask;
+        if (sendingChat) return chat.IsRunning ? chat.SendAsync(request, steer, lifetime.Token, startsNewTurn, onAccepted) : Task.CompletedTask;
         return RunChatAsync((current, ct) =>
         {
             if (current.Question is null)
@@ -233,7 +235,7 @@ public sealed partial class EditorPage
                 }
             }
             UpdateChatContext(current);
-            return current.SendAsync(request, steer, ct);
+            return current.SendAsync(request, steer, ct, startsNewTurn, onAccepted);
         });
     }
 

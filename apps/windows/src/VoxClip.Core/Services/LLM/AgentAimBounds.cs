@@ -36,7 +36,7 @@ internal static class AgentAimBounds
         return new(wordIds, pauses, AgentAim.Span(lower, upper), AgentAimContext.Build(aim, project));
     }
 
-    internal static void Require(AgentAim? aim, Range? range, ClipProject project, JsonElement arguments, string? revision)
+    internal static void Require(AgentAim? aim, Range? range, ClipProject project, JsonElement arguments, string? revision, bool appliesStyleKit)
     {
         if (aim?.Kind is not (AgentAimKind.Range or AgentAimKind.Words)) return;
         var proposals = arguments.TryGetProperty("timelines", out var series) ? series.EnumerateArray().ToArray() : [arguments];
@@ -68,7 +68,7 @@ internal static class AgentAimBounds
                 }
                 if (allowed.Count > 0) caption = AgentAim.Span(timeline.MapTime(words[allowed.Min()].Start), timeline.MapEndTime(words[allowed.Max()].End));
             }
-            if (revision is not null || timeline is null || target is null || (aim.ClipId is not null && target != aim.ClipId) ||
+            if (appliesStyleKit || revision is not null || timeline is null || target is null || (aim.ClipId is not null && target != aim.ClipId) ||
                 (allowed.Count == 0 && allowedPauses is not { Count: > 0 }) || !proposal.EnumerateObject().All(field => Fits(field, allowed, allowedPauses)))
                 throw new HarnessException($"Outside what the creator pointed at ({caption}). Change only inside it, or ask.");
             if (allowedPauses is not null && proposal.TryGetProperty("pauseCuts", out var cuts) && cuts.GetArrayLength() > 0)

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Siim/voxclip/main/shared/schemas/project.schema.json",
-  "title": "VoxClip project file (.voxclip), schemaVersion 1, 2, 3, 4, 5, 6, 7 or 8",
+  "title": "VoxClip project file (.voxclip), schemaVersion 1, 2, 3, 4, 5, 6, 7, 8 or 9",
   "description": "One portable UTF-8 JSON document per project, identical on macOS and Windows. It references the source media (never embeds it) and stores the transcript, the edits (cut set, corrections, clip range layer), caption choices, export choices, share captions and cached AI clip results. Caches (levels, thumbnails, proxies) live in the app support directory, never here. Secrets never appear in this file. Semantics that JSON Schema cannot express are normative in doc/spec/editing.md section 10. The apps do not run a JSON Schema engine at runtime; they decode strictly into typed models (doc/architecture.md section 2.1), and tests validate every file the apps write against this schema.",
   "type": "object",
   "additionalProperties": false,
@@ -35,7 +35,8 @@
         5,
         6,
         7,
-        8
+        8,
+        9
       ]
     },
     "id": {
@@ -212,7 +213,17 @@
     },
     "agentThread": {
       "$ref": "#/$defs/agentThread",
-      "description": "Schema v8 only, and optional there. Core validates patch semantics, distinct ids, and the 2 MiB thread cap."
+      "description": "Optional in schema v8 and later. Core validates patch semantics, distinct ids, and the 2 MiB thread cap."
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/recordingNote"
+      },
+      "description": "Creator notes on raw recordings, written in schema v9 when nonempty."
+    },
+    "styleKit": {
+      "$ref": "#/$defs/styleKit"
     }
   },
   "allOf": [
@@ -258,7 +269,8 @@
               5,
               6,
               7,
-              8
+              8,
+              9
             ]
           }
         }
@@ -653,7 +665,7 @@
       "if": {
         "properties": {
           "schemaVersion": {
-            "const": 8
+            "minimum": 8
           }
         }
       },
@@ -712,6 +724,22 @@
         "not": {
           "required": [
             "agentThread"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schemaVersion": {
+            "maximum": 8
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "notes"
           ]
         }
       }
@@ -5653,6 +5681,9 @@
                   "type": "string"
                 }
               }
+            },
+            "styleKit": {
+              "$ref": "#/$defs/styleKit"
             }
           }
         },
@@ -6029,7 +6060,7 @@
       "properties": {
         "path": {
           "type": "string",
-          "pattern": "^/(?:edits|captions|clipStyle|clipControls|clipEffects|music|motionCues|captionTranslations|voiceLab|export)(?:\\[id=(?:[^/~\\[\\]]|~[0-3])+\\])?(?:/(?:[^/~\\[\\]]|~[0-3])+(?:\\[id=(?:[^/~\\[\\]]|~[0-3])+\\])?)*$"
+          "pattern": "^/(?:edits|captions|clipStyle|styleKit|clipControls|clipEffects|music|motionCues|captionTranslations|voiceLab|export)(?:\\[id=(?:[^/~\\[\\]]|~[0-3])+\\])?(?:/(?:[^/~\\[\\]]|~[0-3])+(?:\\[id=(?:[^/~\\[\\]]|~[0-3])+\\])?)*$"
         },
         "before": {},
         "after": {},
@@ -6564,6 +6595,215 @@
           }
         }
       ]
+    },
+    "recordingNote": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "recordingKey",
+        "seconds",
+        "text",
+        "spoken",
+        "createdAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recordingKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spoken": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "endSeconds": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "styleKit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "version",
+        "clipStyle"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\\x00-\\x1f\\x7f]*\\S[^\\x00-\\x1f\\x7f]*$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "clipStyle": {
+          "description": "How clips should be made (doc/design.md section 6.6): the chosen preset and its fields. Absent until the user chooses on the clip style card. 'auto' in captions or music leaves that choice to the AI per clip; a caption style id here is the user's fixed choice and Claude never overrides it. The creator's own choice for one clip (captionPicks by \"user\") wins for that clip.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "preset",
+            "captions",
+            "music",
+            "maxLengthSec",
+            "shapes",
+            "rewording",
+            "captionPicks"
+          ],
+          "properties": {
+            "preset": {
+              "enum": [
+                "auto",
+                "punchy",
+                "calm",
+                "demo",
+                "mine"
+              ]
+            },
+            "captions": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "description": "\"auto\", \"off\" or a CaptionStyle id from shared/caption-styles."
+            },
+            "music": {
+              "enum": [
+                "auto",
+                "off"
+              ]
+            },
+            "maxLengthSec": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 600
+            },
+            "shapes": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "1:1"
+                ]
+              }
+            },
+            "rewording": {
+              "enum": [
+                "off",
+                "fix-only",
+                "tighten"
+              ]
+            },
+            "captionPicks": {
+              "type": "object",
+              "maxProperties": 0
+            },
+            "tone": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "not": {
+                "const": "auto"
+              },
+              "maxLength": 64,
+              "description": "The tone Claude writes in (design.md sections 6.3.1 and 6.6): a tone id from shared/data/rewrite-tones.json, \"as-said\" for no tone change, or a saved tone's \"my-...\" id from settings rewrite.myTones. Omitted means Auto (Claude picks per clip) and is never written as \"auto\". An id the reader does not know plans as Auto."
+            }
+          }
+        },
+        "look": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "maxLength": 80
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9]{1,40}$"
+            }
+          ]
+        },
+        "titleTemplateId": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 80
+        },
+        "motionTemplateId": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 80
+        },
+        "intro": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 80
+        },
+        "outro": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 80
+        },
+        "musicTaste": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "soundEffectIds": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "maxLength": 80
+          }
+        },
+        "effectTemplates": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": {
+              "type": "object"
+            },
+            "overlay-text": {
+              "type": "object"
+            },
+            "look": {
+              "type": "object"
+            },
+            "zoom": {
+              "type": "object"
+            },
+            "sound": {
+              "type": "object"
+            }
+          }
+        }
+      }
     }
   }
 }

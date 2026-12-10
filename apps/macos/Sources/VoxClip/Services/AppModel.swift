@@ -145,6 +145,7 @@ extension ProviderChoice {
     /// The Settings tab to show; Set Up AI… and Change… open "ai".
     var settingsPane = "general"
     let skillsSettings = SkillsSettingsModel()
+    var styleKitRevision = 0
     @ObservationIgnored lazy var voiceLabSession = VoiceLabSession(app: self)
     @ObservationIgnored lazy var speakerModelLibrary = SpeakerModelLibrary(app: self)
     var activeEditor: EditorModel? { shell.editor }
