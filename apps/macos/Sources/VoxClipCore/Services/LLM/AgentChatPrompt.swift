@@ -10,7 +10,7 @@ struct AgentChatPrompt {
     init(shared: SharedResources) throws {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
         let prompt = try JSONDecoder().decode(JSONValue.self, from: data)
-        guard prompt[ai: "promptVersion"].aiInt == 1,
+        guard prompt[ai: "promptVersion"].aiInt == 2,
               let system = prompt[ai: "system"].aiString, let headings = prompt[ai: "request"].aiObject,
               let schemaName = prompt[ai: "output"][ai: "name"].aiString else {
             throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
@@ -32,10 +32,13 @@ struct AgentChatPrompt {
     }
 
     func instruction(digest: JSONValue, thread: [JSONValue], message: JSONValue, results: [JSONValue],
-                     steering: [JSONValue], feedback: String?) -> String {
+                     steering: [JSONValue], feedback: String?, reviewLevel: AgentReviewLevel, claude: Bool) -> String {
         let sections = [("tools", tools), ("project", Self.text(digest)), ("thread", Self.text(.array(thread))),
                         ("message", Self.text(message)), ("results", Self.text(.array(results)))]
         var blocks = sections.map { key, value in "\(headings[key]?.aiString ?? key)\n\(value)" }
+        let level = claude ? AgentReviewLevel.less : reviewLevel
+        blocks.append(contentsOf: ["reviewRule", "review\(level.rawValue.capitalized)"].compactMap { headings[$0]?.aiString })
+        if claude, let rule = headings["reviewClaude"]?.aiString { blocks.append(rule) }
         if let strictArgs = headings["strictArgs"]?.aiString { blocks.append(strictArgs) }
         if !steering.isEmpty { blocks.append("\(headings["steer"]?.aiString ?? "Steer:")\n\(Self.text(.array(steering)))") }
         if let feedback { blocks.append(feedback) }

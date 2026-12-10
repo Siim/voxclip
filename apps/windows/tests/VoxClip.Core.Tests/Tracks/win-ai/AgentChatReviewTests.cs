@@ -28,4 +28,49 @@ public sealed class AgentChatReviewTests
         Assert.Equal("The paper desk", saved.Edits.Clips[0].Title);
         Assert.Contains("w3", saved.Edits.CutWordIds);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReviewGuidanceDependsOnWhetherClaudeRunsAlone(bool claude)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var connector = new ScriptedConnector(replay["questionReplies"]!.AsArray().AsEnumerable());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", defaultMode: claude ? AgentMode.Claude : AgentMode.Propose);
+
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        Assert.Contains(claude ? "likely mistakes only" : "taste calls on story and openings", connector.Requests[0].Instruction);
+        var turn = session.Project.AgentThread!.Turns.Last();
+        if (claude)
+        {
+            Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+            Assert.Equal(replay["reason"]!.GetValue<string>(), turn.Changes.Last().Check);
+            Assert.DoesNotContain(turn.Changes, change => turn.ReviewState(change) == AgentReviewState.NeedsYou);
+        }
+        else
+        {
+            var waiting = Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+            Assert.Equal("Music under the whole clip?", waiting.Question.Text);
+            Assert.Contains(turn.Changes, change => turn.ReviewState(change) == AgentReviewState.NeedsYou);
+        }
+    }
+
+    [Fact]
+    public async Task KeepAllLeavesTheFlaggedChangeOpen()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()), FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["replies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var kept = AgentTurns.KeepSafe(session.Project);
+        var turn = kept.AgentThread!.Turns.Last();
+        Assert.Equal([AgentReviewState.Kept, AgentReviewState.NeedsYou], turn.Changes.Select(turn.ReviewState));
+        Assert.Equal(session.Project.Edits, kept.Edits);
+        var undone = AgentTurns.Undo(kept, AgentTurns.PlanUndo(kept, turn.Id, turn.Changes.Last().Id));
+        Assert.Equal("The paper desk", undone.Edits.Clips[0].Title);
+        Assert.DoesNotContain("w3", undone.Edits.CutWordIds);
+    }
 }

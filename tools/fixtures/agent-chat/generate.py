@@ -255,14 +255,16 @@ def step(say, *calls, done=True):
     return dict(say=say, calls=calls, done=done)
 
 
+review_reason = "Listen to whether the opening still makes sense."
+review_step = step("Named the story and cut a word.", call(
+    "propose_timeline", clipId="clip-main", reason="Tighten the opening.", title="The paper desk",
+    cuts=[dict(startWord=2, endWord=2, kind="other", reason="Shorten the opening.", check=review_reason)]))
 write(replays / "review-decisions.json", dict(
     project=clean,
     request="Name the story and tighten the opening.",
-    reason="Listen to whether the opening still makes sense.",
-    replies=[step("Named the story and cut a word.", call(
-        "propose_timeline", clipId="clip-main", reason="Tighten the opening.", title="The paper desk",
-        cuts=[dict(startWord=2, endWord=2, kind="other", reason="Shorten the opening.",
-                   check="Listen to whether the opening still makes sense.")]))],
+    reason=review_reason,
+    replies=[review_step],
+    questionReplies=[dict(review_step, question=dict(text="Music under the whole clip?", answers=["Yes", "No"]))],
 ))
 
 

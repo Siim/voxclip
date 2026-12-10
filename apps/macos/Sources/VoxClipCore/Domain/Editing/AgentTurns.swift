@@ -62,6 +62,38 @@ public enum AgentTurns {
         return try finish(project, thread)
     }
 
+    public static func keepSafe(_ project: Project) throws -> Project {
+        guard var thread = project.agentThread else { return project }
+        var changed = false
+        for index in thread.turns.indices where thread.turns[index].isPending {
+            var turn = thread.turns[index]
+            for changeIndex in turn.changes.indices {
+                let change = turn.changes[changeIndex]
+                guard change.check == nil, turn.reviewState(for: change) == .applied else { continue }
+                turn.changes[changeIndex].review = .kept
+                turn.changes[changeIndex].version = change.reviewVersion
+                changed = true
+            }
+            resolveKeptClipChanges(&turn)
+            thread.turns[index] = turn
+        }
+        return changed ? try finish(project, thread) : project
+    }
+
+    public static func keepChange(_ project: Project, turnId: String, changeId: String) throws -> Project {
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        var turn = thread.turns[turnIndex]
+        guard turn.isPending, let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId }) else { return project }
+        let change = turn.changes[changeIndex]
+        guard [.applied, .needsYou].contains(turn.reviewState(for: change)) else { return project }
+        turn.changes[changeIndex].review = .kept
+        turn.changes[changeIndex].version = change.reviewVersion
+        resolveKeptClipChanges(&turn)
+        thread.turns[turnIndex] = turn
+        return try finish(project, thread)
+    }
+
     public static func keepEffect(_ card: AgentEffectCard, in project: Project, at time: Date = Date()) throws -> Project {
         guard let live = AgentEffectCard.actionable(card, in: project) else { throw Refusal.unknownChange }
         var thread = try thread(in: project)

@@ -17,6 +17,8 @@ public enum AgentChangeState { Applied, Undone }
 
 [JsonConverter(typeof(AgentEnumConverter<AgentReviewState>))]
 public enum AgentReviewState { NeedsYou, Applied, Kept, Undone, Revising }
+
+public enum AgentReviewLevel { Less, Balanced, More }
 [JsonConverter(typeof(AgentEnumConverter<AgentOfferKind>))]
 public enum AgentOfferKind { GenerateMusic, Revoice, Illustration, LipSync, MakeItPostable }
 [JsonConverter(typeof(AgentEnumConverter<AgentOfferState>))]
@@ -42,7 +44,8 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
     public bool IsPending => State == AgentTurnState.Pending ||
         ((State is AgentTurnState.Partial or AgentTurnState.Stopped) && WasKept != true && Changes.Any(change => change.State == AgentChangeState.Applied));
 
-    public bool IsIndividuallyKept(AgentChange change) => change.Patch.Count != 0 && change.Patch.All(IsIndividuallyKept);
+    public bool IsIndividuallyKept(AgentChange change) => change.Review == AgentReviewState.Kept ||
+        (change.Patch.Count != 0 && change.Patch.All(IsIndividuallyKept));
 
     public AgentReviewState ReviewState(AgentChange change) => change.State == AgentChangeState.Undone || State == AgentTurnState.Undone
         ? AgentReviewState.Undone : State == AgentTurnState.Kept || WasKept == true || IsIndividuallyKept(change)

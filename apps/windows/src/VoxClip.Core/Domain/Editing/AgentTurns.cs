@@ -154,6 +154,39 @@ public static class AgentTurns
     public static Project KeepAll(Project project) => project.AgentThread is { } thread
         ? Finish(project, thread with { Turns = thread.Turns.Select(turn => turn.IsPending ? MarkKept(turn) : turn).ToArray() }) : project;
 
+    public static Project KeepSafe(Project project)
+    {
+        if (project.AgentThread is not { } thread) return project;
+        var changed = false;
+        var turns = thread.Turns.Select(turn =>
+        {
+            if (!turn.IsPending) return turn;
+            var changes = turn.Changes.Select(change =>
+            {
+                if (change.Check is not null || turn.ReviewState(change) != AgentReviewState.Applied) return change;
+                changed = true;
+                return change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
+            }).ToArray();
+            return ResolveKeptClipChanges(turn with { Changes = changes });
+        }).ToArray();
+        return changed ? Finish(project, thread with { Turns = turns }) : project;
+    }
+
+    public static Project KeepChange(Project project, string turnId, string changeId)
+    {
+        var thread = Thread(project);
+        var turns = thread.Turns.ToArray();
+        var turnIndex = Index(thread, turnId);
+        var turn = turns[turnIndex];
+        var changes = turn.Changes.ToArray();
+        var changeIndex = Array.FindIndex(changes, change => change.Id == changeId);
+        if (changeIndex < 0 || !turn.IsPending || turn.ReviewState(changes[changeIndex]) is not (AgentReviewState.NeedsYou or AgentReviewState.Applied)) return project;
+        var change = changes[changeIndex];
+        changes[changeIndex] = change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
+        turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
+        return Finish(project, thread with { Turns = turns });
+    }
+
     public static Project RecoveringAfterRelaunch(Project project) => project.AgentThread is { } thread
         ? project with { AgentThread = thread with { Turns = thread.Turns.Select(turn => turn.State == AgentTurnState.Running
             ? turn with { State = AgentTurnState.Stopped } : turn).ToArray() } } : project;

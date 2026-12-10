@@ -4,6 +4,10 @@ An agent change row can store a one-line model `check` reason (at most 140 chara
 
 In agent chat, `propose_timeline` accepts `check` on parts, new clips, word cuts, pause cuts, effects (including text overlays), and music. A part arrangement is one editing operation and takes one reason. Only the operation that produced a patch inherits its reason; other edits in the same proposal remain safe. In Claude mode a reason remains attached for later review and does not hold up the run.
 
+The v2 chat prompt sends kinds of judgment rather than a quota. Less flags likely mistakes; Balanced also flags taste calls on story and openings; More also flags removals of a sentence or more. Claude mode always uses Less and answers its own questions.
+
+Keeping safe changes is one edit to the thread. It keeps only applied changes without a check, never the rows waiting for a judgment. A creator can keep or undo a flagged row on its own. Undo still uses the row's checkpoint and the existing overlap confirmation.
+
 Each proposal in a chat reply checks for edits made outside the reply before it applies. Once the editor saves a proposal, the next proposal compares against that saved project, including any cut edges seated during the save.
 
 ## Paid offers (macOS and Windows)

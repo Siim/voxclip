@@ -309,5 +309,37 @@
       ],
       "done": true
     }
+  ],
+  "questionReplies": [
+    {
+      "say": "Named the story and cut a word.",
+      "calls": [
+        {
+          "tool": "propose_timeline",
+          "args": {
+            "clipId": "clip-main",
+            "reason": "Tighten the opening.",
+            "title": "The paper desk",
+            "cuts": [
+              {
+                "startWord": 2,
+                "endWord": 2,
+                "kind": "other",
+                "reason": "Shorten the opening.",
+                "check": "Listen to whether the opening still makes sense."
+              }
+            ]
+          }
+        }
+      ],
+      "done": true,
+      "question": {
+        "text": "Music under the whole clip?",
+        "answers": [
+          "Yes",
+          "No"
+        ]
+      }
+    }
   ]
 }

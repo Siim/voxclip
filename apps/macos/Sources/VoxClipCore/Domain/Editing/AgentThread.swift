@@ -1,5 +1,7 @@
 import Foundation
 
+public enum AgentReviewLevel: String, Codable, Sendable, CaseIterable { case less, balanced, more }
+
 public struct AgentThread: Codable, Sendable, Equatable {
     public enum Mode: String, Codable, Sendable { case propose, claude, askFirst }
     public var id: String

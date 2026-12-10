@@ -438,13 +438,15 @@ import Foundation
         return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
     }
 
+    public var reviewLevel: AgentReviewLevel = .balanced
+
     private func makeRequest(_ run: Run) async -> LLMRequest {
         let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
                                              message: AgentChatPrompt.json(run.turn.request), results: run.results,
-                                             steering: run.steering, feedback: run.feedback)
+                                             steering: run.steering, feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude)
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),
-                                 tag: "agent-chat-v1", images: run.images)
+                                 tag: "agent-chat-v2", images: run.images)
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         return request
     }

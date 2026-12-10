@@ -13,7 +13,7 @@ extension AgentTurn {
     }
 
     public func isIndividuallyKept(_ change: AgentChange) -> Bool {
-        !change.patch.isEmpty && change.patch.allSatisfy { isIndividuallyKept($0) }
+        change.review == .kept || (!change.patch.isEmpty && change.patch.allSatisfy { isIndividuallyKept($0) })
     }
 
     func isIndividuallyKept(_ patch: AgentPatch) -> Bool {

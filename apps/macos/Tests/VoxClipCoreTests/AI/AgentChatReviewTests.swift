@@ -9,6 +9,7 @@ import VoxClipTestSupport
         let request: String
         let reason: String
         let replies: [JSONValue]
+        let questionReplies: [JSONValue]
     }
 
     @Test func aFlagDoesNotClaimTheSafeEditBesideIt() async throws {
@@ -27,5 +28,45 @@ import VoxClipTestSupport
         #expect(turn.changes.map(\.reviewVersion) == [1, 1])
         #expect(saved.edits.clips.first?.title == "The paper desk")
         #expect(saved.edits.cutWordIds.contains("w3"))
+    }
+
+    @Test(arguments: [false, true]) func reviewGuidanceDependsOnWhetherClaudeRunsAlone(claude: Bool) async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let connector = ScriptedConnector(replies: replay.questionReplies)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: connector, model: "fixture", defaultMode: claude ? .claude : .propose)
+
+        await session.send(.init(text: replay.request))
+
+        let request = try #require(await connector.requests.first)
+        #expect(request.instruction.contains(claude ? "likely mistakes only" : "taste calls on story and openings"))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        if claude {
+            #expect(session.status == .finished)
+            #expect(turn.changes.last?.check == replay.reason)
+            #expect(!turn.changes.contains { turn.reviewState(for: $0) == .needsYou })
+        } else {
+            guard case .question(let question) = session.status else { Issue.record("Expected a waiting question"); return }
+            #expect(question.text == "Music under the whole clip?")
+            #expect(turn.changes.contains { turn.reviewState(for: $0) == .needsYou })
+        }
+    }
+
+    @Test func keepAllLeavesTheFlaggedChangeOpen() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.replies), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let kept = try AgentTurns.keepSafe(session.project)
+        let turn = try #require(kept.agentThread?.turns.last)
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.kept, .needsYou])
+        #expect(kept.edits == session.project.edits)
+        let flagged = try #require(turn.changes.last)
+        let undone = try AgentTurns.undo(kept, plan: AgentTurns.planUndo(kept, turnId: turn.id, changeId: flagged.id))
+        #expect(undone.edits.clips.first?.title == "The paper desk")
+        #expect(!undone.edits.cutWordIds.contains("w3"))
     }
 }
