@@ -2294,6 +2294,10 @@ If the aimed words disappear, Chat returns to the clip and shows “The words yo
 In Full Take, a selection across recordings leaves **✦ Ask Claude** visible but disabled: “Select words from one recording”.
 **Ask again** restores the turn's saved aim before focusing the message box. It does not bring back attachments from that turn.
 
+- Effects are judged by their anchors; a sound's natural tail may play beyond the range.
+- A word cut includes its de-click handles, up to 100 ms on either edge.
+- A correction changes one source word; every clip that uses that word displays the correction.
+
 - **Selection bar.** "✦ Ask Claude" is in the word selection bar (on macOS, after ✦ Rewrite as and before Make Clip; on Windows, the selection flyout's first item with a divider after it). In a story transcript, the aim contains only the visible words selected, not the hidden words between parts.
 - **Viewer.** The viewer's ✦ button aims at the paused moment; while playback runs it shows why it is unavailable.
 - **Timeline range.** Dragging across empty timeline time marks a range of at least one frame; the timeline toolbar/edit bar then enables **✦ Ask Claude** for "0:12–0:15". Clicking elsewhere clears the timeline selection, but not the chat aim. macOS: the exact range (§5.2, Snapping off or ⌥) is the range, and so is a drag with Snapping on that selects only a pause; a drag over words asks about the words. **✦ Ask Claude** sits in the timeline's edit bar (the toolbar in a shallow timeline). Windows: Ctrl+Shift+drag in FX time still marks this range; an exact range (§5.2) is the range too, and its **✦ Ask Claude** is in the edit bar, so the toolbar button hides while it is set.
