@@ -39,6 +39,12 @@ small frames may be sent to the chosen AI. The cover is saved as `cover.jpg` nex
    output was. Its tool, permission and session flags are unchanged. Codex uses `--image` with files from the private
    io folder.
 
+6. **A marked chat frame (#111).** The mark tool saves source-normalized coordinates locally. On Send, chat passes one
+   sRGB JPEG of the marked edited frame (320 px long edge, quality 0.7) and the shape and time to the selected connector
+   under its existing consent. Connectors without image support receive only the text description and coordinates. This
+   applies to Ollama and LM Studio on loopback; chat does not send to a remote server configured as local. Drawing
+   never sends media, and chat does not store the image in the saved project.
+
 ## Consequences
 
 - **Measured** (debug build, the user's 52 s 4K 10-bit HEVC DJI file, read locally, nothing kept): 24 sentence frames

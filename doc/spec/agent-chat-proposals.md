@@ -36,6 +36,12 @@ For a range or words aim, the timeline tool checks every proposal before prepari
 
 A mark points at the paused picture without restricting the time span of an edit. It stores a clip-clock time and a box, arrow or scribble in normalized source coordinates, with the origin at top left. The viewer reverses its crop, flip and quarter turns when storing a mark. A box must be at least one percent of the source on each side; arrows and scribbles need distinct points inside the picture. The tag reads **Mark at 0:12 · Clip 1**.
 
+Choose a mark tool while paused, then drag on the picture. With the box tool focused, Enter starts a centered box, arrow keys move it, Shift with an arrow resizes it, and Enter finishes it. Clear returns to the clip aim. Undo mark is separate from project undo.
+
+Only Send shares the mark with the selected connector. Image-capable connectors receive one marked JPEG (320 px or smaller on its long edge); text-only connectors receive the frame time, shape and coordinates. The composer describes that fallback. The JPEG never becomes part of the project or thread history.
+
+Timeline effects can take the mark’s optional `region`. Blur holds that source region unless tracking is used. Zoom and punch-in aim toward its visible center. A title uses the closest placement, and B-roll fills the marked area rather than replacing the entire picture. The renderer reapplies the clip’s framing to resolve that source region.
+
 A proposal refused by the aim check records no change row. In Propose mode, a checked edit inside the aim appears under **Needs you** with its reason.
 
 The live Claude Code session and the step loop check the latest aim before preparing a proposal. If the creator steers during preparation, both check it again before saving. A proposal outside the new aim is refused with the new range in the reason. In a live session, the steer's message still queues as a follow-up; its aim applies to the tools in the current session right away.
