@@ -42,7 +42,7 @@ internal sealed unsafe class VideoDecoder : IDisposable
             Width = decoder.Codec->width; Height = decoder.Codec->height;
             current = ArrayPool<byte>.Shared.Rent(checked(Width * Height * 4));
             next = ArrayPool<byte>.Shared.Rent(checked(Width * Height * 4));
-            cameraLogProfile = DetectCameraLog(decoder);
+            cameraLogProfile = DetectCameraLog(decoder, path);
             transfer = NativeHandle.Own(ffmpeg.av_frame_alloc(), NativeKind.Frame);
         }
         catch { Dispose(); throw; }
@@ -73,7 +73,7 @@ internal sealed unsafe class VideoDecoder : IDisposable
     private PixelBuffer Current => new(current.AsMemory(0, Width * Height * 4), Width, Height, Width * 4)
         { CameraLogProfile = cameraLogProfile };
 
-    internal static string? DetectCameraLog(DecodeSession session)
+    internal static string? DetectCameraLog(DecodeSession session, string source)
     {
         string? Read(string key)
         {
@@ -88,8 +88,11 @@ internal sealed unsafe class VideoDecoder : IDisposable
         var profile = Read("camera_profile") ?? Read("picture_profile") ?? Read("com.apple.quicktime.colorProfile");
         var primaries = parameters->color_primaries == AVColorPrimaries.AVCOL_PRI_UNSPECIFIED
             ? null : ffmpeg.av_color_primaries_name(parameters->color_primaries);
-        return CameraLog.Detect(transfer, primaries, profile);
+        return DetectCameraLog(source, session.Stream->id, transfer, primaries, profile);
     }
+
+    internal static string? DetectCameraLog(string source, int trackId, string? transfer, string? primaries, string? profile) =>
+        CameraLog.Detect(transfer, primaries, profile) ?? QuickTimeLog.Read(source, trackId);
 
     private void Prime(double sourceTime, CancellationToken ct)
     {

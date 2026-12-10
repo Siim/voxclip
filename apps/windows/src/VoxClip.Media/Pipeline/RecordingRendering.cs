@@ -30,7 +30,7 @@ public static class RecordingRendering
     public static string? DetectCameraLog(string localPath)
     {
         using var session = new DecodeSession(localPath, AVMediaType.AVMEDIA_TYPE_VIDEO);
-        return VideoDecoder.DetectCameraLog(session);
+        return VideoDecoder.DetectCameraLog(session, localPath);
     }
 
     /// <summary>Verified local files for clock-addressed caches; a missing file has no cache input.</summary>

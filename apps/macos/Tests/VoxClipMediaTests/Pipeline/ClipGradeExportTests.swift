@@ -19,6 +19,11 @@ private let gradeClipRoot: URL = {
 /// 70% with the reference task's edits, a Fix, a vignette and grain; frames are read where the exporter reads them, before
 /// the encoder.
 @Suite(.serialized, .offlineFixtures) struct ClipGradeExportTests {
+    @Test func detectsNativeAppleLogInTheSharedGradientMovie() async throws {
+        let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/apple-log-gradient.mov")
+        #expect(await AVMediaProbe.cameraLogProfile(at: fixture) == .appleLog)
+    }
+
     @Test func importedLookMixesTheLibraryTableTowardIdentity() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

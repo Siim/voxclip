@@ -6,11 +6,23 @@ using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
+using VoxClip.Media.Ffmpeg;
 using VoxClip.Media.Pipeline;
 using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Media.Tests;
+
+public sealed class CameraLogFileTests
+{
+    [Fact]
+    public void ReadsNativeAppleLogWhenDemuxerOmitsTransfer()
+    {
+        var fixture = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "clip-render", "apple-log-gradient.mov");
+        Assert.Equal("apple-log", VideoDecoder.DetectCameraLog(fixture, 1, "unknown", "bt2020", null));
+        Assert.Null(VideoDecoder.DetectCameraLog(fixture, 2, "unknown", "bt2020", null));
+    }
+}
 
 /// <summary>The colour grade in the one compose path preview and export share (looks spec 2026-11-28, sections 5.2, 5.7, 5.8 and
 /// 11.2): FrameComposer grades with the clip's whole grade, gates on what changes the picture, finishes after the motion crop
