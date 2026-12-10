@@ -93,9 +93,21 @@ public sealed partial class EditorPage
             OpenRecordingNotes(ViewModel.Project.Media.Source.ContentKey);
             NativeRequire(ViewModel.NotesMode is not null && PreviewPane.Visibility == Visibility.Visible,
                 "Notes must show the raw Stage from the Transcript tab.");
-            CloseRecordingNotes();
+            UpdateLayout();
+            var notesBack = NativeDescendants(ChatHost).OfType<Button>().Single(button => Equals(button.Content, "‹ Back to your edit"));
+            NativeRequire(notesBack.Focus(FocusState.Keyboard), "Back in Notes must take focus.");
+            NativeGateInput.Key(0x20);
+            await NativeWaitAsync(() => ViewModel.NotesMode is null, "Back did not close Notes.");
             NativeRequire(beforeNotes == (canvasTab, canvasViewerVisible, canvasTimelineVisible, ChatOn)
-                && TranscriptPane.Visibility == Visibility.Visible, "Leaving Notes must restore Transcript and the previous panes.");
+                && TranscriptPane.Visibility == Visibility.Visible, "Back must restore Transcript and the previous panes.");
+            OpenRecordingNotes(ViewModel.Project.Media.Source.ContentKey);
+            UpdateLayout();
+            var escapeTarget = NativeDescendants(ChatHost).OfType<TextBox>().First();
+            NativeRequire(escapeTarget.Focus(FocusState.Keyboard), "Notes input must take focus before Escape.");
+            NativeGateInput.Key(0x1b);
+            await NativeWaitAsync(() => ViewModel.NotesMode is null, "Escape did not close Notes.");
+            NativeRequire(beforeNotes == (canvasTab, canvasViewerVisible, canvasTimelineVisible, ChatOn)
+                && TranscriptPane.Visibility == Visibility.Visible, "Escape must restore Transcript and the previous panes.");
             SelectCanvasTab(WorkspaceCanvasTab.Viewer);
             UpdateLayout();
             var splitMaximized = timelineMaximized;

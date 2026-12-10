@@ -77,10 +77,12 @@ import VoxClipCore
         }
         .padding(12)
         .onAppear { composerFocused = true }
-        .onExitCommand {
-            if editing != nil { editing = nil }
-            else { editor.closeRecordingNotes() }
-        }
+        .onExitCommand { Self.handleEscape(editor: editor, editing: &editing) }
+    }
+
+    static func handleEscape(editor: EditorModel, editing: inout String?) {
+        if editing != nil { editing = nil }
+        else { editor.closeRecordingNotes() }
     }
 
     private func pill(_ title: String) -> some View {

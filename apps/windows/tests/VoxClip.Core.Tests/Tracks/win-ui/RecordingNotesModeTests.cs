@@ -1,6 +1,9 @@
 #if WIN_UI_TESTS
+using System.Text.Json.Nodes;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Tests.Tracks.WinAi;
 using VoxClip.Tests.Support;
 using Xunit;
 
@@ -10,6 +13,28 @@ public sealed class RecordingNotesModeTests
 {
     private static string NotesPage() => File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot,
         "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.RecordingNotes.cs"));
+
+    [Fact]
+    public async Task EditNowCommandSendsTheRequestBeforeRemovingTheNote()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var editor = new EditorViewModel(project);
+        var connector = new ScriptedConnector([JsonNode.Parse("""{"say":"Understood.","done":true,"calls":[],"next":[]}""")]);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        var cancellation = TestContext.Current.CancellationToken;
+        Assert.True(editor.OpenNotesMode(project.Media.AdditionalSources![0].ContentKey));
+        var note = Assert.IsType<RecordingNote>(editor.SaveRecordingNote("Use the lantern payoff.", seconds: 0.75));
+        Task Send(AgentRequest request, Action accepted) => chat.SendAsync(request, ct: cancellation, startsNewTurn: true, onAccepted: accepted);
+        await editor.EditRecordingNoteNowAsync(note.Id, Send, editor.CloseNotesMode);
+        Assert.Equal(note.Id, Assert.Single(editor.CurrentRecordingNotes).Id);
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await editor.EditRecordingNoteNowAsync(note.Id, Send, editor.CloseNotesMode);
+        var request = Assert.Single(connector.Requests);
+        Assert.Contains("At 0:00 in DJI_0010.MOV: Use the lantern payoff.", request.Instruction);
+        Assert.DoesNotContain("The creator's notes on the recordings:", request.Instruction);
+        Assert.Null(editor.NotesMode);
+        Assert.Empty(editor.Project.Notes ?? []);
+    }
 
     [Fact]
     public void NotesCommandUsesTheSelectedTranscriptRecording()

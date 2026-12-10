@@ -6,6 +6,36 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.serialized, .offlineFixtures) @MainActor struct RecordingNotesModeTests {
+    @Test func notesCommandsCloseAndSendTheTimestampedRequest() async throws {
+        let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
+        let project = try ProjectJSON.decode(Data(contentsOf: fixture))
+        let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-notes-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dataRoot) }
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        let connector = ScriptedConnector(replies: [.object(["say": .string("Understood."), "done": .bool(true), "calls": .array([]), "next": .array([])])])
+        app.connectorOverride = { _ in connector }
+        let editor = try await PreviewFailureStageTests.editor(project, preview: PreviewFailureStageTests.FailingEngine(), app: app)
+        let recording = try #require(project.media.additionalSources.first)
+        editor.openRecordingNotes(recording.contentKey)
+        editor.closeRecordingNotes()
+        #expect(editor.recordingNotesMode == nil)
+        editor.openRecordingNotes(recording.contentKey)
+        var editing: String?
+        RecordingNotesView.handleEscape(editor: editor, editing: &editing)
+        #expect(editor.recordingNotesMode == nil)
+        editor.openRecordingNotes(recording.contentKey)
+        editor.saveRecordingNote("Use the lantern payoff.", at: 0.75)
+        let note = try #require(editor.project.notes.first)
+        app.set("llm.connector", .string("claude-code"))
+        app.set("llm.model.claude-code", .string("fixture"))
+        await editor.editRecordingNoteNow(note.id)
+        let request = try #require(await connector.requests.first)
+        #expect(request.instruction.contains("At 0:00 in DJI_0010.MOV: Use the lantern payoff."))
+        #expect(!request.instruction.contains("The creator's notes on the recordings:"))
+        #expect(editor.recordingNotesMode == nil && editor.project.notes.isEmpty)
+    }
+
     @Test func notesModeKeepsAndEditsSourceLocalNotes() async throws {
         let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
         let project = try ProjectJSON.decode(Data(contentsOf: fixture))

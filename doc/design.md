@@ -3143,14 +3143,6 @@ Rules:
 | Timeline | `Canvas` + `Slider` accessibility representation | `Canvas` shapes or Composition visuals with a `RangeValue` peer |
 | Find Clips | Inline Stage form | Inline right-column job |
 | Notes mode | Raw Stage, a single read-only timeline with note dots, and timestamped notes in the Chat column | Same; clip edits and editing shortcuts stay off until Back or Esc |
-
-Back and Esc restore the layout from before Notes, including the selected Transcript or Viewer tab in Two-Pane Focus. On Mac, opening Notes pauses the edit without changing its playback speed or range stop.
-
-On Windows, pressing the Notes microphone requests access if needed. If access is still off, the composer shows **Open Microphone Settings** inline.
-
-Each timeline note dot has a named seek action in the keyboard tab order. The microphone announces **Record a spoken note** or **Stop recording the note**, matching its current action.
-
-A long recording name ends in an ellipsis so **Back to your edit** and its Esc hint stay visible at the minimum Notes pane width.
 | Rewrite scope bar field | `TextField` with `textInputSuggestions` | `AutoSuggestBox` |
 | AI picker | `Menu` | `DropDownButton` with a `MenuFlyout` of `RadioMenuFlyoutItem`s |
 | Rewrite change list | rows with `Toggle(.checkbox)` | `ListView` with `CheckBox` templates |
@@ -3162,6 +3154,10 @@ A long recording name ends in an ellipsis so **Back to your edit** and its Esc h
 | Key field / storage | `SecureField` / Keychain | `PasswordBox` / DPAPI |
 | Shortcuts | `.keyboardShortcut`, menus, `onKeyPress` | `KeyboardAccelerator` |
 | Progress | `ProgressView` (fixed width) | fixed-width `ProgressBar` / `ProgressRing` |
+
+Back and Esc restore the layout from before Notes, including the selected Transcript or Viewer tab in Two-Pane Focus. On Mac, opening Notes pauses the edit without changing its playback speed or range stop.
+
+On Windows, pressing the Notes microphone requests access if needed. If access is still off, the composer shows **Open Microphone Settings** inline. The microphone announces **Record a spoken note** or **Stop recording the note**, matching its current action. Each timeline note dot has a named seek action in the keyboard tab order. A long recording name ends in an ellipsis so **Back to your edit** and its Esc hint stay visible at the minimum Notes pane width.
 
 Custom drawing is budgeted and pixel-tested on both platforms: the transcript decorations, the timeline, the trim handles and the selection bar.
 

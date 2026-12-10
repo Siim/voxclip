@@ -1,3 +1,4 @@
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.App.ViewModels;
@@ -59,6 +60,15 @@ public sealed partial class EditorViewModel
     {
         if (Project.Notes?.FirstOrDefault(note => note.Id == id) is not { } note) return null;
         return $"At {RecordingNotes.Time(note.Seconds)} in {RecordingNotes.RecordingName(Project.Media, note.RecordingKey)}: {note.Text}";
+    }
+
+    internal Task EditRecordingNoteNowAsync(string id, Func<AgentRequest, Action, Task> sendNewRequest, Action close)
+    {
+        if (RecordingNoteRequest(id) is not { } request) return Task.CompletedTask;
+        return sendNewRequest(new(request, []), () =>
+        {
+            if (RemoveRecordingNote(id)) close();
+        });
     }
 
     internal static string? SpokenNoteReason(string engineMode) => engineMode == "elevenlabs" ? "Spoken notes need an on-device engine" : null;
