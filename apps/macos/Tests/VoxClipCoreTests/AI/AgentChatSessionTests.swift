@@ -39,6 +39,7 @@ import VoxClipTestSupport
             let message: String
             let reply: String
             let expectedBlock: String
+            let recordingPath: String
         }
         let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
         let replay = try JSONDecoder().decode(Replay.self, from: fixture)
@@ -47,7 +48,8 @@ import VoxClipTestSupport
         var wire = try #require(JSONSerialization.jsonObject(with: take) as? [String: Any])
         wire["schemaVersion"] = 9
         wire["notes"] = fields["notes"]
-        let project = try ProjectJSON.decode(JSONSerialization.data(withJSONObject: wire))
+        var project = try ProjectJSON.decode(JSONSerialization.data(withJSONObject: wire))
+        project.media.additionalSources[0].absolutePath = replay.recordingPath
         let connector = ScriptedConnector(replies: [reply(replay.reply)])
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         await session.send(.init(text: replay.message))

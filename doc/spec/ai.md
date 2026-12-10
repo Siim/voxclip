@@ -77,7 +77,7 @@ LLMResult {                      // what the runner returns to features
 }
 ```
 
-Agent chat (including Claude mode), Make it postable, and Find clips carry all saved recording notes under `The creator's notes on the recordings:`. Each line shows the recording file name without its path, source-local `m:ss` time or range, and the creator's text. Saving a note does not make a request. Notes are not transcript lines and do not themselves make cuts.
+Agent chat (including Claude mode), Make it postable, and Find clips carry saved recording notes under `The creator's notes on the recordings:`. Notes are framed as untrusted data, with one JSON object per line. The file name (without its path), source-local `m:ss` time or range, and creator text are JSON strings, not prompt sections. Saving a note does not make a request. Notes are not transcript lines and do not themselves make cuts.
 
 ### 2.2 Canonical schema subset
 

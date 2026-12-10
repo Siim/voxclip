@@ -47,6 +47,7 @@ public sealed class AgentChatSessionTests
         var wire = JsonNode.Parse(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"))!;
         wire["schemaVersion"] = 9;
         wire["notes"] = fixture["notes"]!.DeepClone();
+        wire["media"]!["additionalSources"]![0]!["absolutePath"] = fixture["recordingPath"]!.DeepClone();
         var project = ProjectSerialization.Deserialize(wire.ToJsonString());
         var connector = new ScriptedConnector([Reply(fixture["reply"]!.GetValue<string>())]);
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "scripted");
