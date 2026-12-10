@@ -31,16 +31,17 @@ enum ProjectMigrations {
     }
 
     /// The project at `writtenVersion`, upgraded to the v4 shape when it rises past 3.
-    static func framed(_ project: Project) throws -> Project {
-        let version = writtenVersion(project)
+    static func framed(_ project: Project, minimumVersion: Int = 1) throws -> Project {
+        let written = writtenVersion(project)
+        let version = (1..<minimumVersion).contains(written) ? minimumVersion : written
         guard version != project.schemaVersion else { return project }
         var result = project.schemaVersion < 4 ? try ContextDemoProject.upgradeToV4(project) : project
         result.schemaVersion = version
         return result
     }
 
-    static func forWriting(_ project: Project) throws -> Project {
-        try StoryClips.forWriting(TimelineEditFields.promoting(framed(project)))
+    static func forWriting(_ project: Project, minimumVersion: Int = 1) throws -> Project {
+        try StoryClips.forWriting(TimelineEditFields.promoting(framed(project, minimumVersion: minimumVersion)))
     }
 
     static func checkVersion(_ value: JSONValue, maximumSupportedVersion: Int = currentVersion) throws {

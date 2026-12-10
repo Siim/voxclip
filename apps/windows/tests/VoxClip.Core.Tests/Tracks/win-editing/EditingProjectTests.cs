@@ -65,6 +65,28 @@ public sealed class EditingProjectTests
     }
 
     [Fact]
+    public async Task SavingAfterDeletingTheOnlyNoteUsesTheCurrentBaseline()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        var wire = JsonNode.Parse(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"))!;
+        Assert.Equal(7, wire["schemaVersion"]!.GetValue<int>());
+        wire["schemaVersion"] = 9;
+        wire["notes"] = fixture["notes"]!.DeepClone();
+        var project = ProjectSerialization.Deserialize(wire.ToJsonString()) with { SchemaVersion = 7 };
+        var path = Path.Join(Path.GetTempPath(), $"voxclip-notes-{Guid.NewGuid():N}.voxclip");
+        var token = TestContext.Current.CancellationToken;
+        try
+        {
+            var store = new ProjectStore("0.1.0");
+            await store.SaveAsync(project, path, token);
+            Assert.Equal(9, ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, token)).SchemaVersion);
+            await store.SaveAsync(project with { Notes = [] }, path, token);
+            Assert.Equal(8, ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, token)).SchemaVersion);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void RecordingNotesPromoteOnlyOnUse()
     {
         var legacy = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "recordings", "two-recordings.voxclip"));

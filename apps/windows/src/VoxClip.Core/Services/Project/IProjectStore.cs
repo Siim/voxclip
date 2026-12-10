@@ -131,7 +131,7 @@ public sealed class ProjectStore : IProjectStore
         project = project with { ModifiedAt = DateTimeOffset.UtcNow, SavedBy = new("VoxClip", appVersion, OperatingSystem.IsWindows() ? "windows" : "macos"),
             Media = project.Media with { Source = source with { RelativePath = relative } },
             Ai = new(project.Ai.Results.Where(result => referenced.Contains(result.Id) || newest.Contains(result.Id)).ToArray()) };
-        var json = ProjectSerialization.Serialize(project);
+        var json = ProjectSerialization.SerializeForSave(project);
         ProjectValidation.Validate(json);
         await AtomicFile.WriteAsync(path, json, ct, overwrite: overwrite).ConfigureAwait(false);
         return json;

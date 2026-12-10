@@ -117,6 +117,23 @@ private actor SettingsDebounceClock {
         #expect(try ProjectJSON.encode(opened) == before)
     }
 
+    @Test func savingAfterDeletingTheOnlyNoteUsesTheCurrentBaseline() async throws {
+        struct Replay: Decodable { let notes: [RecordingNote] }
+        let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+        #expect(project.schemaVersion == 7)
+        project.notes = try ProjectJSON.decoder().decode(Replay.self, from: fixture).notes
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("notes.voxclip")
+        let store = JSONProjectStore(appVersion: "0.1.0")
+        let withNote = try await store.saveSnapshot(project, to: url)
+        #expect(try ProjectJSON.decode(withNote).schemaVersion == 9)
+        project.notes.removeAll()
+        let withoutNote = try await store.saveSnapshot(project, to: url)
+        #expect(try ProjectJSON.decode(withoutNote).schemaVersion == 8)
+    }
+
     @Test func projectOpenStopsRunningTurnsWithoutReplayingPendingEdits() async throws {
         let fixture = try FixtureLoader.data("fixtures/agent-chat/pending-turn.voxclip")
         var project = try ProjectJSON.decode(fixture)

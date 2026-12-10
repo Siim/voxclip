@@ -423,7 +423,7 @@ private extension URL {
                     var snapshot = project
                     snapshot.modifiedAt = Date()
                     do {
-                        let bytes = try JSONProjectStore.encode(snapshot)
+                        let bytes = try JSONProjectStore.encodeForSave(snapshot)
                         try bytes.write(to: url, options: .atomic)
                         receipt.didSave(bytes)
                         recording?.saveFailed = false
@@ -626,7 +626,7 @@ private extension URL {
         let editor = EditorModel(document: document, app: app)
         editor.onCardProjectChange = { [weak self] project in
             do {
-                let bytes = try JSONProjectStore.encode(project)
+                let bytes = try JSONProjectStore.encodeForSave(project)
                 try bytes.write(to: url, options: .atomic)
                 receipt.didSave(bytes)
             }

@@ -102,9 +102,12 @@ public static class ProjectSerialization
         }
     }
     /// <summary>UTF8-compatible JSON with stable timestamps and LF terminator; source word doubles retain round-trip precision.</summary>
-    public static string Serialize(Project project)
+    public static string Serialize(Project project) => SerializePrepared(ForWriting(project));
+
+    internal static string SerializeForSave(Project project) => SerializePrepared(ForWriting(project, FrameVersion));
+
+    private static string SerializePrepared(Project project)
     {
-        project = ForWriting(project);
         Validate(project);
         var json = JsonSerializer.Serialize(project, ProjectJsonContext.Default.Project) + "\n";
         VoxClip.Core.Services.Project.ProjectValidation.Validate(json);
@@ -130,18 +133,21 @@ public static class ProjectSerialization
     }
 
     /// <summary>The project at <see cref="WrittenVersion"/>, upgraded to the v4 shape when it rises past 3.</summary>
-    public static Project Framed(Project project)
+    public static Project Framed(Project project) => Framed(project, 1);
+
+    private static Project Framed(Project project, int minimumVersion)
     {
         var version = WrittenVersion(project);
+        if (version >= 1 && version < minimumVersion) version = minimumVersion;
         if (version == project.SchemaVersion) return project;
         return (project.SchemaVersion < 4 ? ContextDemoProject.UpgradeToV4(project) : project) with { SchemaVersion = version };
     }
 
-    internal static Project ForWriting(Project project)
+    internal static Project ForWriting(Project project, int minimumVersion = 1)
     {
         if (project.Edits.CutEdges is { Count: 0 }) project = project with { Edits = project.Edits with { CutEdges = null } };
         if (project.Notes is { Count: 0 }) project = project with { Notes = null };
-        return StoryClips.ForWriting(TimelineEditFields.Promoting(Framed(project)));
+        return StoryClips.ForWriting(TimelineEditFields.Promoting(Framed(project, minimumVersion)));
     }
 
     /// <summary>Validate supported format, voice policy, context/motion invariants and immutable word timings.</summary>
