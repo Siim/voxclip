@@ -77,6 +77,16 @@ public sealed partial class SkillLibrary
         return new(skill, null);
     }
 
+    internal Binding? Bind(string run, string? preferred, int? contextTokens, Func<string, int> estimate)
+    {
+        var binding = Bind(run, preferred);
+        if (binding is null || contextTokens is not { } context || estimate(binding.Skill.Text) <= context / 4) return binding;
+        var shipped = EffectiveChoices(shippedEntries, run).ToArray();
+        if (shipped.Contains(binding.Skill)) return binding;
+        var fallback = shipped.FirstOrDefault(skill => skill.Name == binding.Skill.Name) ?? shipped.FirstOrDefault();
+        return fallback is null ? binding : new(fallback, $"Your {binding.Skill.Name} skill is too long for this model, so VoxClip used the shipped one.");
+    }
+
     private static IEnumerable<ResolvedSkill> EffectiveChoices(IEnumerable<Entry> entries, string run) =>
         entries.Where(entry => Actions(entry.Runs).Contains(run)).Select(entry => entry.Resolved).OfType<ResolvedSkill>();
 

@@ -17,7 +17,11 @@ public sealed record ClipFinderRequest(IReadOnlyList<TimedWord> Words, IReadOnly
     public string? PreferredSkill { get; init; }
 }
 /// <summary>Progress without prompt or transcript text; AI §4.9.</summary>
-public sealed record ClipFinderProgress(string Stage, double? Fraction, int Window, int WindowCount);
+public sealed record ClipFinderProgress(string Stage, double? Fraction, int Window, int WindowCount)
+{
+    /// <summary>A bound recipe was replaced by the shipped recipe.</summary>
+    public string? SkillNotice { get; init; }
+}
 /// <summary>Cancelable clip pipeline; architecture §7.2 and AI §11.</summary>
 public interface IClipFinder
 {
@@ -83,7 +87,7 @@ public sealed class ClipFinder : IClipFinder
     {
         DryRunRequests = [];
         LastUsedFallback = null;
-        var prompts = new ClipPrompts(catalog, input.SkillRun, input.PreferredSkill);
+        var prompts = new ClipPrompts(catalog);
         if (input.Words.Count == 0) throw new ClipFinderGateException(ClipFinderGateKind.NoWords, prompts.Clips["messages"]!["noWords"]!.GetValue<string>());
         if (input.Preset == ClipPreset.BestTakes && input.Recordings?.CanCompare != true)
             throw new ClipFinderGateException(ClipFinderGateKind.NoWords, prompts.Clips["messages"]!["needRecordings"]!.GetValue<string>());
@@ -96,6 +100,9 @@ public sealed class ClipFinder : IClipFinder
         var limits = prompts.ValidationLimits;
         if (!input.DryRun) await runner.PreflightAsync(connector, input.Model, LlmFeature.ClipFinder, ct, reportErrors: false).ConfigureAwait(false);
         var context = await catalog.ResolveContextTokensAsync(connector, input.Model, ct, queryConnector: !input.DryRun).ConfigureAwait(false);
+        prompts = new ClipPrompts(catalog, input.SkillRun, input.PreferredSkill, context);
+        if (progress is not null && prompts.SkillNotice is { } notice)
+            progress.Report(new("Finding clips…", null, 0, 0) { SkillNotice = notice });
         var plan = prompts.Plan(lines, ClipPrompts.PresetId(input.Preset), instructions, input.Words[^1].End, context, catalog.Cap(input.Connector, 16000),
             localServer: input.Connector is ConnectorId.Ollama or ConnectorId.LmStudio, model: input.Model,
             takesBlock: input.Preset == ClipPreset.BestTakes ? ClipPrompts.RecordingBlock(input.Recordings, lines) : null);

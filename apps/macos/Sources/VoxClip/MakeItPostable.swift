@@ -865,6 +865,7 @@ extension EditorModel {
         { event in
             Task { @MainActor in
                 switch event {
+                case .skillNotice(let notice): runs.first?.line(notice)
                 case .pickingMoments: runs.first?.line("Finding the best moments…")
                 case .picked(let moments): runs.first?.line("Picked \(moments.count) \(moments.count == 1 ? "moment" : "moments")…")
                 case .planning(let clip, let total):

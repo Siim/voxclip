@@ -51,10 +51,17 @@ public struct ClipRequestBuilder: Sendable {
     public let prompt: ClipPromptDocument
     let tokenPolicy: AITokenPolicy
     let taste: String
+    let skillNotice: String?
     public init(prompt: ClipPromptDocument, policy: JSONValue = .null, skills: SkillLibrary? = nil,
                 skillRun: SkillLibrary.Run = .findClips, preferredSkill: String? = nil) {
+        self.init(prompt: prompt, policy: policy, skills: skills, skillRun: skillRun, preferredSkill: preferredSkill, contextTokens: nil)
+    }
+
+    init(prompt: ClipPromptDocument, policy: JSONValue, skills: SkillLibrary?, skillRun: SkillLibrary.Run, preferredSkill: String?, contextTokens: Int?) {
         self.prompt = prompt; tokenPolicy = AITokenPolicy(policy)
-        taste = skills?.binding(for: skillRun, preferred: preferredSkill).map { "\n\n" + $0.skill.tasteBlock() } ?? ""
+        let binding = skills?.binding(for: skillRun, preferred: preferredSkill, contextTokens: contextTokens, tokenPolicy: tokenPolicy)
+        taste = binding.map { "\n\n" + $0.skill.tasteBlock() } ?? ""
+        skillNotice = binding?.notice
     }
 
     public func clipWords(_ transcript: Transcript, corrections: [String: String] = [:]) -> [ClipWord] {

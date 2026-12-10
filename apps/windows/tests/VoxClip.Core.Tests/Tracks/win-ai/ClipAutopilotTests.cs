@@ -445,6 +445,38 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
+    public async Task RecipesMustFitOneQuarterOfModelContext()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var budget = vector["recipeBudget"]!;
+        var fits = (int)budget["fitsBytes"]!;
+        var shipped = FixtureLoader.ReadText("skills/story-clip/SKILL.md");
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null));
+        foreach (var size in new[] { fits, (int)budget["tooLongBytes"]! })
+        {
+            var body = new string('x', size);
+            var recipe = $"---\nname: story-clip\ndescription: An alternate cut.\ncategory: Clips\nruns: Find clips\n---\n{body}";
+            var library = new SkillLibrary(new Dictionary<string, string> { ["story-clip"] = shipped }, new Dictionary<string, string> { ["story-clip"] = recipe });
+            var stub = Stub((string)vector["momentsReply"]!);
+            stub.ContextTokens = (int)budget["contextTokens"]!;
+            var notices = new List<string>();
+            await Service(library).PickMomentsAsync(input, stub, "fixture-style", TestContext.Current.CancellationToken, notices.Add);
+            var block = Assert.Single(stub.Requests).CachedBlock;
+            if (size == fits)
+            {
+                Assert.Contains(body, block);
+                Assert.Empty(notices);
+            }
+            else
+            {
+                Assert.Contains("Prefer one strong story", block);
+                Assert.DoesNotContain(body[..100], block);
+                Assert.Equal([(string)budget["notice"]!], notices);
+            }
+        }
+    }
+
+    [Fact]
     public async Task TasteLivesInBoundRequests()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;

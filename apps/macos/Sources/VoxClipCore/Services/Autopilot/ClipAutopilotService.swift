@@ -22,6 +22,7 @@ public struct ClipAutopilotResult: Sendable, Equatable {
 /// What a running plan is doing, for the progress lines (ai.md §16.3). Sent in order from the service; `clip` indexes the
 /// moments of a series or the spans of a `clips` request, and is 0 of 1 for a single clip.
 public enum ClipAutopilotProgress: Sendable, Equatable {
+    case skillNotice(String)
     /// The series' first stage was sent.
     case pickingMoments
     /// The first stage's checked moments, in its rank order; the second stage plans each one.
@@ -101,11 +102,14 @@ public actor ClipAutopilotService {
     /// time (a CLI connector runs one process at a time). Without lanes the clip plans of a series go one after another.
     /// A clip plan that fails is left out of the series and listed in its repairs; the run fails only when every clip plan
     /// does, or on cancellation.
-    public func pickMoments(_ input: ClipAutopilotRequest, connector: any LLMConnector, model: String) async throws
+    public func pickMoments(_ input: ClipAutopilotRequest, connector: any LLMConnector, model: String,
+                            skillNotice: (@Sendable (String) async -> Void)? = nil) async throws
         -> (result: ClipAutopilotResult, inputSHA256: String) {
         guard input.isSeries, VoiceLabLLMChecks.isValidModel(model) else { throw VoiceLabError.invalidInput }
-        let resources = try Resources(shared: shared, skills: skills)
+        var resources = try Resources(shared: shared, skills: skills)
+        resources.modelContext = try await resources.catalog.resolvedContextTokens(connector: connector, model: model)
         let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
+        for notice in prepared.skillNotices { await skillNotice?(notice.text) }
         let (reply, replies) = try await sendMoments(prepared, lane: Lane(runner: runner, connector: connector), model: model, catalog: resources.catalog)
         let (moments, repairs) = ClipAutopilotValidator.moments(reply.object, context: prepared.context)
         let series = ClipAutopilotSeries(plans: [], moments: moments, repairs: repairs)
@@ -117,13 +121,21 @@ public actor ClipAutopilotService {
                      frames: ClipAutopilotFrameSource? = nil,
                      progress: (@Sendable (ClipAutopilotProgress) -> Void)? = nil) async throws -> ClipAutopilotResult {
         guard VoiceLabLLMChecks.isValidModel(model), lanes.allSatisfy({ $0.id == connector.id }) else { throw VoiceLabError.invalidInput }
-        let resources = try Resources(shared: shared, skills: skills)
+        var resources = try Resources(shared: shared, skills: skills)
+        resources.modelContext = try await resources.catalog.resolvedContextTokens(connector: connector, model: model)
+        var reported: Set<SkillNotice> = []
+        func report(_ items: [Prepared]) {
+            for notice in items.flatMap(\.skillNotices) where reported.insert(notice).inserted {
+                progress?(.skillNotice(notice.text))
+            }
+        }
         let all = [Lane(runner: runner, connector: connector)] + lanes.prefix(Self.maxParallelPlans - 1).map {
             Lane(runner: LLMRunner(keys: runner.keys, catalog: runner.catalog, log: runner.log), connector: $0)
         }
         switch input.mode {
         case .clip:
             let text = try Self.prepare(input, resources: resources, connector: connector.id)
+            report([text])
             progress?(.planning(clip: 0, of: 1))
             let prepared = try await text.showing(frames, clip: 0, resources: resources)
             let reply = try await Self.send(prepared, lane: all[0], model: model, catalog: resources.catalog)
@@ -141,6 +153,7 @@ public actor ClipAutopilotService {
             // With Find Clips' moments each plan knows its rank and the other clips, as a series' second stage does.
             let briefs: [ClipAutopilotMomentBrief?] = input.moments.isEmpty ? spans.map { _ in nil } : Self.briefs(input.moments)
             let items = try zip(spans, briefs).map { try Self.prepare(input.clip($0.0), resources: resources, connector: connector.id, moment: $0.1) }
+            report(items)
             let outcome = try await Self.planAll(items, lanes: all, model: model, resources: resources, frames: frames, progress: progress)
             // Told they are moments of one series, Find Clips' clips share one look (looks spec §9.2); spans alone are planned on their own.
             let series = ClipAutopilotValidator.series(outcome.plans, moments: [], failures: outcome.failures, repairs: [],
@@ -152,6 +165,7 @@ public actor ClipAutopilotService {
             var selection: [LLMResult] = []
             if moments.isEmpty {
                 let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
+                report([prepared])
                 progress?(.pickingMoments)
                 let (reply, replies) = try await sendMoments(prepared, lane: all[0], model: model, catalog: resources.catalog)
                 selection = replies
@@ -166,6 +180,7 @@ public actor ClipAutopilotService {
             let items = try Self.briefs(moments).map {
                 try Self.prepare(input.clip($0.moment.startWord...$0.moment.endWord), resources: resources, connector: connector.id, moment: $0)
             }
+            report(items)
             let outcome = try await Self.planAll(items, lanes: all, model: model, resources: resources, frames: frames, progress: progress)
             let series = ClipAutopilotValidator.series(outcome.plans, moments: moments, failures: outcome.failures, repairs: repairs,
                                                        oneLook: resources.prompt.library, dimFaces: outcome.dimFaces)
@@ -189,6 +204,7 @@ public actor ClipAutopilotService {
         let connector: ConnectorID
         let moment: ClipAutopilotMomentBrief?
         let discoveryTaste: String
+        let skillNotices: [SkillNotice]
 
         /// The same send with the clip's frames from `source`: the summary and candidates in the instruction, the images on
         /// the request. Unchanged without a source, for a series' moments stage, or when the source has none.
@@ -201,6 +217,11 @@ public actor ClipAutopilotService {
         }
     }
 
+    struct SkillNotice: Hashable, Sendable {
+        let run: SkillLibrary.Run
+        let text: String
+    }
+
     /// Every shared file a plan reads, read once per call.
     struct Resources {
         let prompt: ClipAutopilotPrompt
@@ -209,6 +230,7 @@ public actor ClipAutopilotService {
         let fonts: [ClipAutopilotPlan.Font: String]
         let catalog: LLMCatalog
         let skills: SkillLibrary
+        var modelContext: Int?
         init(shared: SharedResources, skills: SkillLibrary?) throws {
             prompt = try ClipAutopilotPrompt(shared: shared)
             listenThrough = ClipListenThrough.load(shared)
@@ -484,22 +506,23 @@ public actor ClipAutopilotService {
         let sources = Dictionary(offered.map { ($0.footageKey, $0.durationSeconds) }, uniquingKeysWith: { first, _ in first })
         let takes = moments && input.recordings?.canCompare == true && !prompt.takesSystem.isEmpty
         let system = moments ? prompt.momentsSystem + (takes ? "\n\n" + prompt.takesSystem : "") : prompt.system
-        let library = resources.skills
-        let discovery = library.binding(for: input.discoveryRun, preferred: input.discoverySkill)?.skill
-        let stretch = library.binding(for: .singleStretchShape)?.skill
-        let reel = library.binding(for: .showreelShape)?.skill
-        let shapeSkills: [ResolvedSkill?] = switch moment?.moment.kind ?? input.selectedKind {
-        case .story: [discovery]
-        case .showreel: [reel]
-        case .stretch: [stretch]
-        case nil: moments || input.creativeShapes || input.revision != nil ? [discovery, stretch, reel] : [stretch]
+        var runs: [SkillLibrary.Run] = switch moment?.moment.kind ?? input.selectedKind {
+        case .story: [input.discoveryRun]
+        case .showreel: [.showreelShape]
+        case .stretch: [.singleStretchShape]
+        case nil: moments || input.creativeShapes || input.revision != nil ? [input.discoveryRun, .singleStretchShape, .showreelShape] : [.singleStretchShape]
         }
-        let claudeSkills = input.discoveryRun == .claudeMode ? [discovery] : []
-        let recipes = shapeSkills + claudeSkills + (moments ? [] : [library.binding(for: .makeItPostable, preferred: input.postSkill)?.skill,
-                                                    library.binding(for: .lookChoices)?.skill,
-                                                    offered.isEmpty ? nil : library.binding(for: .bRollChoices)?.skill])
+        if input.discoveryRun == .claudeMode && !runs.contains(.claudeMode) { runs.append(.claudeMode) }
+        if !moments { runs += [.makeItPostable, .lookChoices] + (offered.isEmpty ? [] : [.bRollChoices]) }
+        let policy = AITokenPolicy(resources.catalog.document[ai: "policy"])
+        let bindings = runs.compactMap { run in
+            let preferred = run == input.discoveryRun ? input.discoverySkill : run == .makeItPostable ? input.postSkill : nil
+            return resources.skills.binding(for: run, preferred: preferred, contextTokens: resources.modelContext, tokenPolicy: policy).map { (run, $0) }
+        }
+        let discovery = bindings.first { $0.0 == input.discoveryRun }?.1.skill
+        let skillNotices = bindings.compactMap { run, binding in binding.notice.map { SkillNotice(run: run, text: $0) } }
         var seen = Set<String>()
-        let taste = recipes.compactMap { $0 }.filter { seen.insert($0.name).inserted }.map { "\n\n" + $0.tasteBlock() }.joined()
+        let taste = bindings.map { $0.1.skill }.filter { seen.insert($0.name).inserted }.map { "\n\n" + $0.tasteBlock() }.joined()
         let block = rendered.cachedBlock + (takes ? "\n\n" + (input.recordings?.block(unit: "words", scope: rendered.scope) { $0 } ?? "") : "") + taste
         let inventory: JSONValue = .array(offered.map { source in
             var label = URL(fileURLWithPath: source.absolutePath).deletingPathExtension().lastPathComponent
@@ -547,6 +570,6 @@ public actor ClipAutopilotService {
             context.musicTrackIDs = Set(tracks.keys)
         }
         return Prepared(request: request, context: context, input: input, connector: connector, moment: moment,
-                        discoveryTaste: discovery.map { "\n\n" + $0.tasteBlock() } ?? "")
+                        discoveryTaste: discovery.map { "\n\n" + $0.tasteBlock() } ?? "", skillNotices: skillNotices)
     }
 }

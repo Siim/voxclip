@@ -4,3 +4,4 @@
 - `../skills/request.json`: checks the new request-only taste block and the creator’s chosen discovery recipe without a provider call.
 - `../skills/request.json` (`existingStretch`): a pre-existing stretch suggestion skips discovery but still includes the chosen Claude mode recipe in its planner request.
 - `../skills/request.json` (`shapeGuidance`): fixed stretch and showreel plans get the same hook and payoff guidance as story clips, from their skills rather than the prompt.
+- `../skills/request.json` (`recipeBudget`): a recipe at one quarter of the model's context is sent whole; one byte over this boundary replaces the recipe with the shipped one and reports the fallback.

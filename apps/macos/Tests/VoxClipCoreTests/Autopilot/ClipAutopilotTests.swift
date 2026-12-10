@@ -237,6 +237,37 @@ import Testing
         }
     }
 
+    @Test func recipesMustFitOneQuarterOfModelContext() async throws {
+        struct Vector: Decodable {
+            struct Budget: Decodable { let contextTokens: Int; let fitsBytes: Int; let tooLongBytes: Int; let notice: String }
+            let recipeBudget: Budget
+            let momentsReply: String
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/request.json")
+        let budget = vector.recipeBudget
+        let shared = try Self.shared()
+        let shipped = try String(contentsOf: shared.root.appending(path: "skills/story-clip/SKILL.md"), encoding: .utf8)
+        let input = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .series(nil))
+        for size in [budget.fitsBytes, budget.tooLongBytes] {
+            let body = String(repeating: "x", count: size)
+            let override = "---\nname: story-clip\ndescription: An alternate cut.\ncategory: Clips\nruns: Find clips\n---\n\(body)"
+            let library = SkillLibrary(shipped: ["story-clip": shipped], creator: ["story-clip": override])
+            let service = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: library)
+            let stub = AutopilotStub(replies: [vector.momentsReply], context: budget.contextTokens)
+            let notices = SkillNoticeLog()
+            _ = try await service.pickMoments(input, connector: stub, model: "fixture-style", skillNotice: { await notices.add($0) })
+            let block = try #require(await stub.requests.first?.cachedBlock)
+            if size == budget.fitsBytes {
+                #expect(block.contains(body))
+                #expect(await notices.lines.isEmpty)
+            } else {
+                #expect(block.contains("Prefer one strong story"))
+                #expect(!block.contains(String(body.prefix(100))))
+                #expect(await notices.lines == [budget.notice])
+            }
+        }
+    }
+
     @Test func tasteLivesInBoundRequests() async throws {
         struct Vector: Decodable {
             let choice: String
@@ -819,14 +850,20 @@ private actor ListenThroughStub: LLMConnector {
     }
 }
 
+private actor SkillNoticeLog {
+    private(set) var lines: [String] = []
+    func add(_ line: String) { lines.append(line) }
+}
+
 private actor AutopilotStub: LLMConnector {
     nonisolated let id = ConnectorID.ollama
     private var replies: [String]
     private(set) var requests: [LLMRequest] = []
-    init(replies: [String]) { self.replies = replies }
+    private let context: Int
+    init(replies: [String], context: Int = 256_000) { self.replies = replies; self.context = context }
     func status() -> ConnectorStatus { .ready }
     func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 256_000, source: .curated)] }
-    func contextTokens(model: String) -> Int? { 256_000 }
+    func contextTokens(model: String) -> Int? { context }
     func send(_ request: LLMRequest, model: String) -> RawCompletion {
         requests.append(request)
         if request.schemaName == "clip_listen_through" {

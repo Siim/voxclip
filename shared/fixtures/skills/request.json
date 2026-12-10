@@ -4,6 +4,12 @@
   "expectedChoice": "The creator's skill for this request: my-recipe\nBegin with the quiet reveal, then show what led to it.",
   "existingStretch": [2, 26],
   "shapeGuidance": "Hook in the first 2 seconds with a claim, number, question or tension, not a greeting or warm-up. Keep one idea that stands alone and end on its payoff, not mid-thought or on a filler.",
+  "recipeBudget": {
+    "contextTokens": 16000,
+    "fitsBytes": 8800,
+    "tooLongBytes": 8801,
+    "notice": "Your story-clip skill is too long for this model, so VoxClip used the shipped one."
+  },
   "outlineReply": "{\"throughLines\":[],\"beats\":[]}",
   "momentsReply": "{\"clips\":[]}",
   "moved": {

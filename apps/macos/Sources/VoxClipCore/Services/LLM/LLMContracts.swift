@@ -465,11 +465,11 @@ public actor ClipFinder {
     }
 
     package func findWithListenThroughDeadline(_ request: ClipFinderRequest, connector: any LLMConnector, model: String,
-                                              deadline: ContinuousClock.Instant? = nil) async throws ->
+                                              deadline: ContinuousClock.Instant? = nil, skillNotice: (@Sendable (String) async -> Void)? = nil) async throws ->
         (result: ProjectAIResult, deadline: ContinuousClock.Instant, contextTokens: Int) {
         lastUsedFallback = nil
         do {
-            let result = try await execute(request, connector: connector, model: model, deadline: deadline)
+            let result = try await execute(request, connector: connector, model: model, deadline: deadline, skillNotice: skillNotice)
             lastUsedFallback = lastRun?.usedFallback
             return result
         }

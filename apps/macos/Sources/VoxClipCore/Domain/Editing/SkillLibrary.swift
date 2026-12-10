@@ -99,6 +99,15 @@ public struct SkillLibrary: Sendable {
         return Binding(skill: skill, notice: nil)
     }
 
+    func binding(for run: Run, preferred: String?, contextTokens: Int?, tokenPolicy: AITokenPolicy) -> Binding? {
+        guard let binding = binding(for: run, preferred: preferred) else { return nil }
+        let shipped = shippedChoices(for: run)
+        guard let contextTokens, !shipped.contains(binding.skill),
+              tokenPolicy.estimate(binding.skill.text) > contextTokens / 4,
+              let fallback = shipped.first(where: { $0.name == binding.skill.name }) ?? shipped.first else { return binding }
+        return Binding(skill: fallback, notice: "Your \(binding.skill.name) skill is too long for this model, so VoxClip used the shipped one.")
+    }
+
     private func shippedChoices(for run: Run) -> [ResolvedSkill] {
         shippedEntries.filter { Self.actions($0.runs).contains(run.rawValue) }.compactMap(\.resolved)
     }

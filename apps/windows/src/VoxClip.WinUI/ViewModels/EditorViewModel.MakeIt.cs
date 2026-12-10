@@ -692,6 +692,7 @@ public sealed partial class EditorViewModel
     {
         switch (progress)
         {
+            case ClipAutopilotProgress.SkillNotice notice: runs[0].Line(notice.Text); break;
             case ClipAutopilotProgress.PickingMoments: runs[0].Line("Finding the best moments…"); break;
             case ClipAutopilotProgress.Picked picked: runs[0].Line($"Picked {picked.Moments.Count} {(picked.Moments.Count == 1 ? "moment" : "moments")}…"); break;
             case ClipAutopilotProgress.Planning planning when planning.Clip < runs.Count:

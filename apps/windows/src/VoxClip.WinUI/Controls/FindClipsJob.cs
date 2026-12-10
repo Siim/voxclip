@@ -332,8 +332,8 @@ internal sealed class FindClipsJob
         var instruction = storyCount is null ? EditorViewModel.NormalizeFindClipsNote(instructions.Text) : null;
         var discoveryRun = storyCount is not null && !postable ? SkillLibrary.ClaudeMode : SkillLibrary.FindClips;
         var discoverySkill = discoveryRun == SkillLibrary.ClaudeMode ? model.ClipsAutopilot.ClaudeSkill : null;
-        skillNotice.Text = EditorViewModel.ClipSkillNotice(discoveryRun, discoverySkill) ?? "";
-        skillNotice.Visibility = skillNotice.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        skillNotice.Text = "";
+        skillNotice.Visibility = Visibility.Collapsed;
         LlmConnector? requestConnector = null;
         CliSignIn? requestSignIn = null;
         bool Current() => !retired && !model.IsLeaving && !model.IsReadOnly && ReferenceEquals(captured, model.Project) &&
@@ -341,6 +341,12 @@ internal sealed class FindClipsJob
             App.Services.Get("llm.model." + chosen.WireId, chosen.DefaultModel) == chosenModel &&
             App.Services.Get("llm.baseUrl." + chosen.WireId, "") == address &&
             (!chosen.Cli || requestConnector is not null && RewriteSession.SignIn(requestConnector.CliDetection) == requestSignIn);
+        void ReportSkillNotice(string notice) => skillNotice.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (retired || presentation != presentationRevision || skillNotice.Text.Split('\n').Contains(notice, StringComparer.Ordinal)) return;
+            skillNotice.Text = skillNotice.Text.Length == 0 ? notice : skillNotice.Text + "\n" + notice;
+            skillNotice.Visibility = Visibility.Visible;
+        });
         try
         {
             var selectedConnector = App.Services.Connector(chosen.Id);
@@ -386,7 +392,7 @@ internal sealed class FindClipsJob
                 try
                 {
                     var selection = await service.PickMomentsAsync(model.MakeStoryRequest(state.Transcript, instruction,
-                        claudeRun: storyCount is not null && !postable), requestConnector!, chosenModel, search.Token);
+                        claudeRun: storyCount is not null && !postable), requestConnector!, chosenModel, search.Token, ReportSkillNotice);
                     search.Token.ThrowIfCancellationRequested();
                     if (!Current()) return;
                     var moments = selection.Result.Series.Moments;
@@ -412,7 +418,8 @@ internal sealed class FindClipsJob
             {
                 SkillRun = discoveryRun, PreferredSkill = discoverySkill
             };
-            var result = await ConnectorPreflight.FindAsync(App.Services.ClipFinder, request, authorize, search.Token);
+            var progress = new Progress<ClipFinderProgress>(update => { if (update.SkillNotice is { } notice) ReportSkillNotice(notice); });
+            var result = await ConnectorPreflight.FindAsync(App.Services.ClipFinder, request, authorize, search.Token, progress);
             if (!Current()) return;
             if (result is null)
             {

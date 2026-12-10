@@ -584,6 +584,7 @@ struct EditorRenderSnapshot {
     /// "Answered by {fallback} because {model} was busy." after a Find Clips run that
     /// used the fallback model (ai.md §4.3), shown under the Suggested header.
     var fallbackNote: String?
+    var findSkillNotices: [String] = []
     /// The suggestion that has keyboard focus after Find Clips, without being selected
     /// (design §6.2): Return keeps it and ⌫ dismisses it.
     var focusedSuggestion: String? {
@@ -1118,7 +1119,7 @@ struct EditorRenderSnapshot {
         renderedClipEffects = []; renderedAgentThread = nil
         planningSegments = nil; planningWordIndex = [:]; summaryCache.removeAll()
         correctionID = nil; selectedWordIDs = []; selectedPauseIDs = []; timelineRange = nil
-        fallbackNote = nil; focusedSuggestion = nil; clipError = nil; error = nil; previewError = nil
+        fallbackNote = nil; findSkillNotices = []; focusedSuggestion = nil; clipError = nil; error = nil; previewError = nil
         mediaResolved = document.demo; mediaChecked = false
         refresh()
         updateTask = Task { [weak self] in
@@ -2498,7 +2499,13 @@ extension EditorModel {
                             else if draft != nil, !Task.isCancelled, capabilities.edit { outcome = .needsApproval }
                             return
                         }
-                    finding = true; clipError = nil; fallbackNote = nil
+                    finding = true; clipError = nil; fallbackNote = nil; findSkillNotices = []
+                    let reportSkillNotice: @Sendable (String) async -> Void = { [weak self] notice in
+                        await MainActor.run {
+                            guard let self, self.finding, !self.findSkillNotices.contains(notice) else { return }
+                            self.findSkillNotices.append(notice)
+                        }
+                    }
                     onNeedsSidebar?()
                     announce("Finding clips")
                     let catalog = LLMCatalog(document: try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("catalog/llm-providers.json"))))
@@ -2509,8 +2516,7 @@ extension EditorModel {
                                                          claudeRun: storyCount != nil && !postAfterFind)
                             input.edits = edits
                             input.edits.cutWordIds = requestCuts.sorted()
-                            let skillNotice = clipSkillNotice(input.discoveryRun, preferred: input.discoverySkill)
-                            let selection = try await service.pickMoments(input, connector: connector, model: selectedModel)
+                            let selection = try await service.pickMoments(input, connector: connector, model: selectedModel, skillNotice: reportSkillNotice)
                             var moments = selection.result.series.moments
                             var answeredModel = selection.result.model, usedFallback = selection.result.usedFallback
                             var digest = selection.inputSHA256
@@ -2530,7 +2536,7 @@ extension EditorModel {
                                 if moments.isEmpty {
                                     guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
                                     claudeMode.clock?.begin(.find)
-                                    let retry = try await service.pickMoments(input, connector: connector, model: selectedModel)
+                                    let retry = try await service.pickMoments(input, connector: connector, model: selectedModel, skillNotice: reportSkillNotice)
                                     moments = retry.result.series.moments; answeredModel = retry.result.model
                                     usedFallback = retry.result.usedFallback; digest = retry.inputSHA256
                                 }
@@ -2542,7 +2548,6 @@ extension EditorModel {
                             let selectedMoments = storyCount.map { Array(moments.prefix($0)) } ?? moments
                             picked = installStoryMoments(selectedMoments, transcript: input.transcript, provider: provider,
                                                          model: answeredModel, selectedModel: selectedModel, digest: digest, usedFallback: usedFallback)
-                            if let skillNotice { fallbackNote = [fallbackNote, skillNotice].compactMap { $0 }.joined(separator: "\n") }
                             return
                         } catch ClipAutopilotRequestBuilder.StorySelectionError.transcriptTooLong {
                             fallbackClipIDs = []
@@ -2556,7 +2561,7 @@ extension EditorModel {
                                             skillRun: inClaudeMode ? .claudeMode : .findClips, preferredSkill: discovery.isEmpty ? nil : discovery)
                     let presets = try await finder.presets()
                     guard let preset = presets.first(where: { $0.id == selectedPreset }) else { throw ClipFinderGateError.needInstructions(message: "Choose a clip preset.") }
-                    let found = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison), connector: connector, model: selectedModel)
+                    let found = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison), connector: connector, model: selectedModel, skillNotice: reportSkillNotice)
                     var result = found.result
                     if let draft {
                         claudeMode.clock?.end(.find)
@@ -2571,7 +2576,7 @@ extension EditorModel {
                         if result.clips.isEmpty {
                             guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
                             claudeMode.clock?.begin(.find)
-                            result = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions), connector: connector, model: selectedModel, deadline: found.deadline).result
+                            result = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions), connector: connector, model: selectedModel, deadline: found.deadline, skillNotice: reportSkillNotice).result
                         } else {
                             let confirmedRequest = ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts,
                                 preset: preset, instruction: instructions, snap: false)
@@ -2624,9 +2629,6 @@ extension EditorModel {
                     focusedSuggestion = added.min { (index($0.startWordId) ?? .max) < (index($1.startWordId) ?? .max) }?.id
                     let codexFallback = provider.id == "codex" ? app.codexFallbackMessage(for: selectedModel) : nil
                     fallbackNote = usedFallback ? codexFallback ?? "Answered by \(result.model) because \(selectedModel) was busy." : nil
-                    if let notice = clipSkillNotice(inClaudeMode ? .claudeMode : .findClips, preferred: discovery.isEmpty ? nil : discovery) {
-                        fallbackNote = [fallbackNote, notice].compactMap { $0 }.joined(separator: "\n")
-                    }
                     announce([added.count == 1 ? "Found 1 clip." : "Found \(added.count) clips.", fallbackNote].compactMap { $0 }.joined(separator: " "))
                 } catch is CancellationError {} catch LLMError.cancelled {} catch VoxClipError.cancelled {} catch {
                     if let draft {
