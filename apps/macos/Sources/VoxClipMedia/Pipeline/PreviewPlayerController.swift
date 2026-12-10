@@ -229,9 +229,10 @@ final class LeasedPlayerItem: AVPlayerItem {
         return try await capture()
     }
 
-    public func stillCapture() -> (@MainActor () async throws -> ClipStillFrame)? {
+    /// A capture of the current item's frame at `renderedSeconds`, or at the player's time when nil.
+    public func stillCapture(at renderedSeconds: Double? = nil) -> (@MainActor () async throws -> ClipStillFrame)? {
         guard let item = player.currentItem, let composition = item.videoComposition else { return nil }
-        let seconds = player.currentTime().seconds
+        let seconds = renderedSeconds ?? player.currentTime().seconds
         guard seconds.isFinite else { return nil }
         return { try await ClipStillFrame.capture(item.asset, videoComposition: composition, renderedSeconds: seconds) }
     }

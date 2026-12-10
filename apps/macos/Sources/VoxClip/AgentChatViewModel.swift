@@ -45,6 +45,7 @@ import VoxClipMedia
     private(set) var chosenMode: AgentThread.Mode = .propose
     private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
     static let markCutNotice = "The marked frame was cut. Mark it again."
+    static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
     private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
     var aim: AgentAim? {
         didSet {
@@ -64,8 +65,16 @@ import VoxClipMedia
     func clearAim() { aim = nil }
 
     func undoMark() {
-        guard let entry = frameMarks.undo(current: aim) else { return }
-        aim = entry.previous
+        if let entry = frameMarks.undo(current: aim) { aim = entry.previous }
+        else if aim?.kind == .mark { aim = nil } // A mark restored from a saved turn has no earlier aim here.
+    }
+
+    /// The JPEG for a mark at Send; without one, Claude gets the mark's time and coordinates and the composer says so.
+    func markedImage(_ aim: AgentAim) async -> LLMImage? {
+        let recapture = aim.clipId == editor.renderedActiveClipID ? aim.seconds.flatMap { editor.nativePreview?.stillCapture(at: $0) } : nil
+        if let image = await frameMarks.image(for: aim, recapture: recapture) { return image }
+        notice = Self.pictureUnavailableNotice
+        return nil
     }
     var draftSelection: NSRange?
     private(set) var timeInsertionRevision = 0
@@ -633,7 +642,7 @@ import VoxClipMedia
                 check: { project, clipID, names in
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
                 }, agentWorkers: editor.makeIt.agentWorkers)
-            session.markedFrame = { [weak self] aim in await self?.frameMarks.image(for: aim) }
+            session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")
@@ -864,6 +873,7 @@ import VoxClipMedia
     func askAgain(for turn: AgentTurn, in shell: WorkspaceShell) {
         aim = turn.request.aim
         validateWordAim()
+        validateMarkAim()
         shell.focusChat(for: editor, includeSelection: false)
     }
 

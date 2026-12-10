@@ -29,8 +29,10 @@ import VoxClipMedia
         return entries.last(where: { $0.aim.isSameMark(aim) })?.shown
     }
 
-    func image(for aim: AgentAim) async -> LLMImage? {
-        guard let capture = entries.last(where: { $0.aim.isSameMark(aim) })?.capture else { return nil }
+    /// The marked picture: the drawn mark's own capture, or for a mark restored from a saved turn the same capture path
+    /// run again at Send (`recapture`). Nil when neither can read the frame.
+    func image(for aim: AgentAim, recapture: (@MainActor () async throws -> ClipStillFrame)?) async -> LLMImage? {
+        guard let capture = entries.last(where: { $0.aim.isSameMark(aim) })?.capture ?? recapture else { return nil }
         do { return try await capture().markedImage(aim) }
         catch { return nil }
     }

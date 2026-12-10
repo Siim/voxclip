@@ -38,6 +38,26 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.currentAim == .clip(editor.renderedActiveClipID))
     }
 
+    @Test func restoredMarkWithoutAPictureSendsItsPositionAndUndoes() async throws {
+        let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
+        await connector.setImageSupport(true)
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        // As after Ask again or a reopened project: the mark has no capture from this session.
+        let restored = try #require(AgentAim.mark(editor.renderedActiveClipID, seconds: 1, shape: shape, project: editor.project))
+        chat.aim = restored
+        await chat.send("Blur this.")
+        let request = try #require(await connector.requests.first)
+        #expect(request.images.isEmpty)
+        #expect(request.instruction.contains("\"kind\":\"mark\"") && request.instruction.contains("\"region\":"))
+        #expect(chat.notice == "Picture not available, so Claude gets the mark’s position.")
+        chat.aim = restored
+        chat.undoMark()
+        #expect(chat.currentAim == .clip(editor.renderedActiveClipID))
+    }
+
     @Test func changesViewKeepsItsSelectionAndKeepsOnlySafeRows() throws {
         let editor = try open(withThreeTakes: true)
         defer { editor.close() }
