@@ -46,6 +46,27 @@ public sealed class AgentChatTests
         Assert.Equal([AgentReviewState.Kept, AgentReviewState.NeedsYou], chat.ReviewRows.Select(row => row.State));
     }
 
+    [Fact]
+    public void ChangesConfirmationUsesTheDisplayedUndoPlan()
+    {
+        var basis = TimelineBasis("full");
+        var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
+        var (editor, chat) = OpenReview(basis, proposed);
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "first hand edit")));
+        var displayed = chat.UndoAction("turn", "change");
+        Assert.True(displayed.Confirmed);
+        var plan = Assert.IsType<AgentTurns.UndoPlan>(displayed.Plan);
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "second hand edit")));
+
+        chat.UndoReviewed(plan);
+
+        Assert.Equal("second hand edit", editor.Project.Edits.Corrections["w3"]);
+        Assert.Equal("The affected changes have changed. Review them again before undoing.", chat.Notice?.Text);
+        var inbox = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.Inbox.cs"));
+        Assert.Contains("reviewUndoConfirmation = undo", inbox);
+        Assert.Contains("model.UndoReviewed(plan)", inbox);
+    }
+
     private sealed class ChipControl(AgentSuggestions.Chip chip)
     {
         internal AgentSuggestions.Chip Chip { get; set; } = chip;

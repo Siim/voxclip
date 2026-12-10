@@ -617,7 +617,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     private static string UndoReason(AgentTurnException error) => error.Error switch
     {
-        AgentTurnError.Unavailable => AgentTurns.PrunedReason,
+        AgentTurnError.Unavailable => error.Message == error.Error.ToString() ? AgentTurns.PrunedReason : error.Message,
         AgentTurnError.ConfirmationRequired or AgentTurnError.Conflict =>
             string.IsNullOrEmpty(error.Message) || error.Message == error.Error.ToString()
                 ? "A later edit changed the same part of the project. Review the affected change before undoing it."

@@ -10,6 +10,8 @@ Keeping safe changes is one edit to the thread. It keeps only applied changes wi
 
 Keeping a row that adds a clip also keeps that clip in the editor. Its pending badge clears while the turn's other review rows remain open.
 
+An inline Undo confirmation applies only to the changes it showed. If that undo plan has changed, the creator reviews it again before any edits are taken back.
+
 Each proposal in a chat reply checks for edits made outside the reply before it applies. Once the editor saves a proposal, the next proposal compares against that saved project, including any cut edges seated during the save.
 
 A proposal that revises a pending turn increments the replacement row's version. If the revised edit carries a check, the replacement waits for review in Propose mode and keeps the reason for later in Claude mode.

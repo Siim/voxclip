@@ -15,7 +15,7 @@ public sealed partial class AgentChatView
 {
     private bool reviewDoneOpen;
     private int? announcedNeedsYou;
-    private string? reviewUndoConfirmation;
+    private AgentChatViewModel.ReviewUndo? reviewUndoConfirmation;
     private AgentReviewLevel? selectedReviewLevel;
     private readonly Dictionary<string, Button> inboxButtons = new(StringComparer.Ordinal);
 
@@ -188,15 +188,15 @@ public sealed partial class AgentChatView
         actions.Children.Add(ActionButton("Keep", model.EditReason, () => model.KeepReviewRow(row)));
         actions.Children.Add(ActionButton("Undo", undo.Reason, () =>
         {
-            if (undo.Confirmed) { reviewUndoConfirmation = id; RefreshReviewInbox(); }
-            else model.Undo(row.Entry.Turn.Id, row.Change.Id);
+            if (undo.Confirmed) { reviewUndoConfirmation = undo; RefreshReviewInbox(); }
+            else if (undo.Plan is { } reviewed) model.UndoReviewed(reviewed);
         }));
         open.Children.Add(actions);
         if ((model.EditReason ?? undo.Reason) is { } disabledReason) open.Children.Add(DetailLine(disabledReason));
-        if (reviewUndoConfirmation == id)
+        if (reviewUndoConfirmation is { Plan: { } plan } confirmation && plan.TurnId == row.Entry.Turn.Id && plan.ChangeId == row.Change.Id)
         {
-            open.Children.Add(Line(undo.Explanation ?? "Undo also restores later edits."));
-            open.Children.Add(ActionButton("Undo Both", undo.Reason, () => { reviewUndoConfirmation = null; model.Undo(row.Entry.Turn.Id, row.Change.Id, true); }));
+            open.Children.Add(Line(confirmation.Explanation ?? "Undo also restores later edits."));
+            open.Children.Add(ActionButton("Undo Both", model.EditReason, () => { reviewUndoConfirmation = null; model.UndoReviewed(plan); }));
             open.Children.Add(ActionButton("Cancel", null, () => { reviewUndoConfirmation = null; RefreshReviewInbox(); }));
         }
         return open;
