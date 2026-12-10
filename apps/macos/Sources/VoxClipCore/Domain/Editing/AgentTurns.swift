@@ -171,9 +171,9 @@ public enum AgentTurns {
         }
         let words = before.transcript?.words ?? []
         let openWordIDs = Set((openClip?.playPartIndices(in: words) ?? []).flatMap { words[$0].map(\.id) })
-        let patch = try diff(before, after).filter { item in
-            watched.contains { AgentPatchPath.overlaps($0, item) }
-                || openClip.map { isOpenClipPatch(item, clipID: $0.id, wordIDs: openWordIDs) } == true
+        let patch = try diff(before, after).compactMap { item in
+            if openClip.map({ isOpenClipPatch(item, clipID: $0.id, wordIDs: openWordIDs) }) == true { return item }
+            return AgentPatchPath.handFields(item, watched: watched)
         }
         guard !patch.isEmpty else { return after }
         let orderedAt = UTCTimestamp.milliseconds(from: at).map { milliseconds in
@@ -367,7 +367,7 @@ public enum AgentTurns {
                 }
                 guard started else { continue }
                 let event = turn.events[index]
-                let relevant = (event.patch ?? []).filter { item in paths.contains { AgentPatchPath.overlaps($0, item) } }
+                let relevant = (event.patch ?? []).compactMap { AgentPatchPath.handFields($0, watched: paths) }
                 if !relevant.isEmpty {
                     let dependency = Dependency(turnId: turn.id, changeId: nil, undoName: event.undoName, target: event.target)
                     actions.append(Action(turn: turnIndex, index: index, change: false, patch: relevant, dependency: dependency))
@@ -411,7 +411,9 @@ public enum AgentTurns {
                 if remaining.isEmpty { thread.turns[action.turn].changes[action.index].state = .undone }
                 else { thread.turns[action.turn].changes[action.index].patch = remaining }
             } else {
-                let remaining = thread.turns[action.turn].events[action.index].patch?.filter { !action.patch.contains($0) } ?? []
+                let remaining = thread.turns[action.turn].events[action.index].patch?.compactMap {
+                    AgentPatchPath.handFields($0, watched: action.patch, remainder: true)
+                } ?? []
                 if remaining.isEmpty { thread.turns[action.turn].events.remove(at: action.index) }
                 else { thread.turns[action.turn].events[action.index].patch = remaining }
             }

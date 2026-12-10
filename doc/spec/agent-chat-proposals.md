@@ -16,7 +16,7 @@ Keeping safe changes is one edit to the thread. It keeps only applied changes wi
 
 Keeping a row that adds a clip also keeps that clip in the editor. Its pending badge clears while the turn's other review rows remain open.
 
-An inline Undo confirmation applies only to the changes it showed. If that undo plan has changed, the creator reviews it again before any edits are taken back.
+Undo treats each cut word or pause as a separate member: later edits to other members are left in place and do not require confirmation. An inline Undo confirmation applies only to the changes it showed. If that undo plan has changed, the creator reviews it again before any edits are taken back.
 
 Each proposal in a chat reply checks for edits made outside the reply before it applies. Once the editor saves a proposal, the next proposal compares against that saved project, including any cut edges seated during the save.
 

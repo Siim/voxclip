@@ -69,7 +69,7 @@ enum AgentPatchPath {
     }
 
     static func sameChange(_ first: AgentPatch, _ second: AgentPatch) -> Bool {
-        if overlaps(first, second) { return true }
+        if first.path == second.path || overlaps(first, second) { return true }
         guard let left = tokens(first.path), let right = tokens(second.path),
               left.count == right.count, left.dropLast() == right.dropLast(),
               case .member = left.last, case .member = right.last else { return false }
@@ -77,6 +77,9 @@ enum AgentPatchPath {
     }
 
     static func overlaps(_ first: AgentPatch, _ second: AgentPatch) -> Bool {
+        if first.path == second.path, let firstIDs = cutDelta(first), let secondIDs = cutDelta(second) {
+            return !firstIDs.isDisjoint(with: secondIDs)
+        }
         guard let left = tokens(first.path), let right = tokens(second.path) else { return false }
         if left.starts(with: right) || right.starts(with: left) { return true }
         func orderTouchesMembership(_ order: [Token], _ member: [Token]) -> Bool {
@@ -84,6 +87,25 @@ enum AgentPatchPath {
             return false
         }
         return orderTouchesMembership(left, right) || orderTouchesMembership(right, left)
+    }
+
+    private static func cutDelta(_ patch: AgentPatch) -> Set<JSONValue>? {
+        guard patch.path == "/edits/cutWordIds" || patch.path == "/edits/cutPauseIds",
+              case .array(let before) = patch.before, case .array(let after) = patch.after else { return nil }
+        return Set(before).symmetricDifference(after)
+    }
+
+    static func handFields(_ patch: AgentPatch, watched: [AgentPatch], remainder: Bool = false) -> AgentPatch? {
+        let matches = watched.filter { overlaps(patch, $0) }
+        guard !matches.isEmpty else { return remainder ? patch : nil }
+        guard let changed = cutDelta(patch), matches.allSatisfy({ $0.path == patch.path && cutDelta($0) != nil }) else {
+            return remainder ? nil : patch
+        }
+        let watchedIDs = matches.reduce(into: Set<JSONValue>()) { $0.formUnion(cutDelta($1) ?? []) }
+        let selected = remainder ? changed.subtracting(watchedIDs) : changed.intersection(watchedIDs)
+        guard !selected.isEmpty else { return nil }
+        return AgentPatch(path: patch.path, before: .array(patch.before.aiArray.filter(selected.contains)),
+                          after: .array(patch.after.aiArray.filter(selected.contains)))
     }
 
     static func diff(_ before: JSONValue?, _ after: JSONValue?, path: String, into patches: inout [AgentPatch]) {
@@ -140,7 +162,19 @@ enum AgentPatchPath {
             if !force && actual != expected { throw AgentTurns.Refusal.conflict(patch.path) }
         }
         func replace(_ value: JSONValue?, _ remaining: ArraySlice<Token>) throws -> JSONValue? {
-            guard let token = remaining.first else { try check(value); return desired }
+            guard let token = remaining.first else {
+                if value != expected, case .array(let live) = value, let changed = cutDelta(patch) {
+                    let existing = Set(live), was = Set(expected?.aiArray ?? [])
+                    let wanted = desired?.aiArray ?? [], wantedSet = Set(wanted)
+                    if !force && !existing.symmetricDifference(was).isDisjoint(with: changed) {
+                        throw AgentTurns.Refusal.conflict(patch.path)
+                    }
+                    return .array(live.filter { !changed.contains($0) || wantedSet.contains($0) }
+                                  + wanted.filter { changed.contains($0) && !existing.contains($0) })
+                }
+                try check(value)
+                return desired
+            }
             let tail = remaining.dropFirst()
             let key = identityKey(tokens[..<remaining.startIndex])
             switch (token, value) {

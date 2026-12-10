@@ -273,7 +273,7 @@ import VoxClipTestSupport
         }
     }
 
-    @Test func confirmedTurnUndoPreservesTheKeptCut() async throws {
+    @Test func turnUndoPreservesTheDisjointKeptCut() async throws {
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
@@ -284,8 +284,8 @@ import VoxClipTestSupport
         let turn = try #require(kept.agentThread?.turns.last)
         #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou, .kept])
         let plan = try AgentTurns.planUndo(kept, turnId: turn.id)
-        #expect(plan.requiresConfirmation)
-        let undone = try AgentTurns.undo(kept, plan: plan, confirmed: true)
+        #expect(!plan.requiresConfirmation)
+        let undone = try AgentTurns.undo(kept, plan: plan)
         #expect(undone.edits.cutWordIds == ["w5"])
     }
 
