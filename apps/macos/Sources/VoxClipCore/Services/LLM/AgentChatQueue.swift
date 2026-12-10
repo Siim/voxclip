@@ -32,8 +32,6 @@ public enum AgentChatScope: Hashable, Sendable, Codable {
             for patch in change.patch {
                 guard let tokens = AgentPatchPath.tokens(patch.path), let first = tokens.first else { return .wholeProject }
                 switch first {
-                case .key("styleKit"), .key("captions"), .key("export"), .key("share"):
-                    return .wholeProject
                 case .key("clipStyle"):
                     if tokens.count >= 3, tokens[1] == .key("captionPicks"), case .key(let clip) = tokens[2], !clip.isEmpty {
                         clipIDs.insert(clip)
@@ -67,7 +65,7 @@ public enum AgentChatScope: Hashable, Sendable, Codable {
                         clipIDs.insert(clip)
                     }
                 default:
-                    break
+                    return .wholeProject
                 }
             }
         }

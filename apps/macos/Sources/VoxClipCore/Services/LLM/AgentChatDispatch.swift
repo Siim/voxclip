@@ -145,8 +145,6 @@ extension AgentChatSession {
             for patch in change.patch {
                 guard let tokens = AgentPatchPath.tokens(patch.path), let first = tokens.first else { continue }
                 switch first {
-                case .key("styleKit"), .key("captions"), .key("export"), .key("share"):
-                    throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
                 case .key("clipStyle"):
                     if tokens.count >= 3, tokens[1] == .key("captionPicks"), case .key(let clip) = tokens[2] {
                         if clip != ownedClipID {
@@ -214,8 +212,13 @@ extension AgentChatSession {
                             throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
                         }
                     }
+                case .key("voiceLab"):
+                    if tokens == [.key("voiceLab"), .key("cleanAudio")], patch.before == .null, patch.after[ai: "mode"].aiString == "off" {
+                        break
+                    }
+                    throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
                 default:
-                    break
+                    throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
                 }
             }
         }

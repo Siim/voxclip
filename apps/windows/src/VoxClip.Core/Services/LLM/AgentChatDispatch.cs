@@ -215,8 +215,6 @@ public sealed partial class AgentChatSession
                 if (first.Member) continue;
                 switch (first.Name)
                 {
-                    case "styleKit" or "captions" or "export" or "share":
-                        throw new HarnessException(IsolationRefusal(null, run.RequestId, live));
                     case "clipStyle":
                         if (tokens.Length >= 3 && !tokens[1].Member && tokens[1].Name == "captionPicks" && !tokens[2].Member)
                         {
@@ -295,6 +293,13 @@ public sealed partial class AgentChatSession
                                 throw new HarnessException(IsolationRefusal(clip, run.RequestId, live));
                         }
                         break;
+                    case "voiceLab":
+                        if (tokens.Length == 2 && !tokens[1].Member && tokens[1].Name == "cleanAudio" &&
+                            patch.Before.ValueKind == JsonValueKind.Null && JsonStringProp(patch.After, "mode") == "off")
+                            break;
+                        throw new HarnessException(IsolationRefusal(null, run.RequestId, live));
+                    default:
+                        throw new HarnessException(IsolationRefusal(null, run.RequestId, live));
                 }
             }
         }

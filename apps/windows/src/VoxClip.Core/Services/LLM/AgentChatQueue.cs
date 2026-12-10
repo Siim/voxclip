@@ -40,11 +40,6 @@ public abstract record AgentChatScope
                 if (tokens is null || tokens.Length == 0 || tokens[0].Member) return new WholeProject();
                 switch (tokens[0].Name)
                 {
-                    case "styleKit":
-                    case "captions":
-                    case "export":
-                    case "share":
-                        return new WholeProject();
                     case "clipStyle":
                         if (tokens.Length >= 3 && !tokens[1].Member && tokens[1].Name == "captionPicks" && !tokens[2].Member && tokens[2].Name.Length > 0)
                             clipIds.Add(tokens[2].Name);
@@ -89,6 +84,8 @@ public abstract record AgentChatScope
                             if (!string.IsNullOrEmpty(clip)) clipIds.Add(clip);
                         }
                         break;
+                    default:
+                        return new WholeProject();
                 }
             }
         }
