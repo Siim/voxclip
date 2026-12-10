@@ -1,0 +1,15 @@
+{
+  "message": "Make a cut from the opening and show where to adjust captions.",
+  "calls": [
+    {"tool": "read_clips", "args": {}, "ok": true},
+    {"tool": "read_clips", "args": {"project": "other"}, "ok": false},
+    {"tool": "propose_timeline", "args": {"newClip": {"kind": "stretch", "title": "Opening cut"}, "parts": [{"startWord": 14, "endWord": 15}], "reason": "Use the opening."}, "ok": true},
+    {"tool": "point_to", "args": {"panel": "captions"}, "ok": true}
+  ],
+  "result": {"say": "Here is the opening cut. Open Captions to adjust captions.", "done": true, "question": null, "next": ["Review captions"]},
+  "usage": {"input_tokens": 240, "output_tokens": 38},
+  "stepUsage": {"input_tokens": 300, "output_tokens": 20},
+  "toolNames": ["read_transcript", "read_clips", "read_takes", "read_decisions", "read_frames", "propose_timeline", "check", "find_music", "offer", "point_to"],
+  "requiredFlags": ["--safe-mode", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"],
+  "disabledValueFlags": ["--tools", "--setting-sources"]
+}

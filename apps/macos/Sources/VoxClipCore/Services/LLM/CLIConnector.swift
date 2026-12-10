@@ -188,16 +188,29 @@ public actor CLIConnector: LLMConnector {
                 throw LLMError.unavailable(reason: "Confirm how this connector is billed before sending an agent chat request.")
             }
         }
+        if request.harnessConnection != nil {
+            let required = ["--mcp-config", "--allowedTools", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--verbose"]
+            let missing = required.filter { !detected.flags.contains($0) }
+            guard missing.isEmpty else { throw LLMError.cliTooOld(version: detected.version, missing: missing) }
+        }
         let images = sendableImages(request, detected: detected)
         return try await workspace { directories in
             let schema = try aiCompactCanonicalSchema(id == .codex ? CanonicalResponseParser.strictSchema(request.schema) : request.schema)
             let arguments: [String]
             let text = (request.cachedBlock.map { $0 + "\n\n" } ?? "") + request.instruction
             var stdin = Data(text.utf8)
-            let streamsThought = request.thoughtObserver != nil && (id == .codex || detected.flags.contains("--verbose"))
+            let streamsThought = request.harnessConnection != nil || request.thoughtObserver != nil && (id == .codex || detected.flags.contains("--verbose"))
             if id == .claudeCode {
-                arguments = claudeArguments(request, model: model, schema: schema, detected: detected,
-                                            configuration: configuration, streamsImages: !images.isEmpty, streamsThought: streamsThought)
+                var claude = claudeArguments(request, model: model, schema: schema, detected: detected,
+                                             configuration: configuration, streamsImages: !images.isEmpty, streamsThought: streamsThought)
+                if let connection = request.harnessConnection {
+                    let config = directories.io.appendingPathComponent("mcp.json")
+                    try JSONEncoder().encode(connection.config).write(to: config, options: .atomic)
+                    let allowed = HarnessTool.allCases.map { "mcp__voxclip__\($0.rawValue)" }.joined(separator: ",")
+                    claude += ["--setting-sources", "", "--mcp-config", config.path, "--allowedTools", allowed]
+                    if detected.flags.contains("--include-partial-messages") { claude.append("--include-partial-messages") }
+                }
+                arguments = claude
                 if !images.isEmpty { stdin = try claudeImageMessage(text: text, images: images) }
             } else {
                 do { try Data(schema.utf8).write(to: directories.io.appendingPathComponent("schema.json"), options: .atomic) }

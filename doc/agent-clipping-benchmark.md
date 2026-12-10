@@ -117,6 +117,19 @@ It checks incremental review, actual MP4 exports and sidecar post text, then rec
 
 The DJI fixture in `CardImportTests` reports Mac card ingest timing separately: time to the list, time to the first transcription input, and time to the saved original. It decodes the preview audio but stands in for the recognizer, so it measures ingest rather than speech recognition speed.
 
+## One chat request over the live harness (2026-12-10)
+
+The shared [agent-chat replay](../shared/fixtures/agent-chat/replays/harness-session.json) makes one cut, handles a refused call and links to Captions. Both loops leave the same pending result and can undo the cut. Each replay prints wall time from the start of the request to its saved outcome, reply count, input tokens and output tokens. Missing provider counts remain unknown rather than being estimated.
+
+| Core on the Mac test host | Loop | Elapsed per request | Model replies | Input tokens | Output tokens |
+|---|---|---:|---:|---:|---:|
+| Swift | Step | 66 ms | 5 | 1,500 | 100 |
+| Swift | Session | 421 ms | 1 | 240 | 38 |
+| .NET | Step | 32 ms | 5 | 1,500 | 100 |
+| .NET | Session | 84 ms | 1 | 240 | 38 |
+
+Token values are scripted stand-ins, not live measurements or savings claims. Elapsed time includes local startup and loopback overhead; the Swift session launches the fake executable, while the .NET replay injects a scripted process runner. A live before/after comparison on the same fixture is still owed.
+
 ## Side by side
 
 | | Agent (Codex/Opus, no app) | VoxClip today |

@@ -1,9 +1,22 @@
 import Foundation
 import Network
 
+struct HarnessConnection: Sendable, Equatable {
+    let url: URL
+    let secret: String
+
+    var config: JSONValue {
+        .object(["mcpServers": .object(["voxclip": .object([
+            "type": .string("http"), "url": .string(url.absoluteString),
+            "headers": .object(["Authorization": .string("Bearer \(secret)")])
+        ])])])
+    }
+}
+
 @MainActor final class HarnessHTTP {
     let url: URL
     let secret = UUID().uuidString + UUID().uuidString
+    var connection: HarnessConnection { .init(url: url, secret: secret) }
     private let listener: NWListener
     private let rpc: HarnessRPC
     private var connections: [UUID: NWConnection] = [:]

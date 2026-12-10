@@ -1,9 +1,63 @@
 import Foundation
 import Testing
+import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
+    @Test @MainActor func claudeChatReplaysLiveToolsInOneTurn() async throws {
+        let catalog = try cliTestCatalog()
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
+        let calls = fixture[ai: "calls"].aiArray
+        let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
+        let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
+            var scripted = request
+            scripted.executable = executable
+            return try await FoundationProcessRunner().run(scripted)
+        }
+        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        await session.send(.init(text: try #require(fixture[ai: "message"].aiString)))
+        if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(session.status == .finished)
+        #expect(turn.steps.map(\.tool) == calls.compactMap { $0[ai: "tool"].aiString })
+        #expect(turn.steps.map(\.ok) == calls.compactMap { $0[ai: "ok"].aiBool })
+        #expect(turn.links?.first?.panel == "captions")
+        #expect(turn.summary == fixture[ai: "result"][ai: "say"].aiString)
+        #expect(await process.generationCount == 1)
+        #expect(turn.isPending)
+
+        let standIn = LLMUsage(input: fixture[ai: "stepUsage"][ai: "input_tokens"].aiInt,
+                               output: fixture[ai: "stepUsage"][ai: "output_tokens"].aiInt)
+        var responses = calls.map { call in JSONValue.object(["say": .string("Working on the opening."), "done": .bool(false),
+            "calls": .array([.object(["tool": call[ai: "tool"], "args": call[ai: "args"]])])]) }
+        var final = try #require(fixture[ai: "result"].aiObject)
+        final["calls"] = .array([])
+        responses.append(.object(final))
+        let step = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(script: responses.map { response in
+                { _, model in .init(object: response, model: model, stop: .complete, usage: standIn) }
+            }), model: "default")
+        await step.send(.init(text: try #require(fixture[ai: "message"].aiString)))
+        let stepped = try #require(step.project.agentThread?.turns.last)
+        #expect(step.status == .finished)
+        #expect(turn.steps.map(\.tool) == stepped.steps.map(\.tool))
+        #expect(turn.steps.map(\.ok) == stepped.steps.map(\.ok))
+        #expect(turn.summary == stepped.summary)
+        #expect(turn.changes.map(\.label) == stepped.changes.map(\.label))
+        #expect(session.next == step.next)
+        for (chat, replay) in [(session, turn), (step, stepped)] {
+            let undo = try AgentTurns.planUndo(chat.project, turnId: replay.id)
+            #expect(try AgentTurns.undo(chat.project, plan: undo).edits.clips == project.edits.clips)
+            let metric = try #require(chat.lastRequestMetrics)
+            print("agent-chat-benchmark macOS loop=\(metric.loop) elapsed_ms=\(metric.elapsedMS) replies=\(metric.replies) input_tokens=\(metric.inputTokens ?? -1) output_tokens=\(metric.outputTokens ?? -1)")
+        }
+        #expect(session.lastRequestMetrics?.inputTokens == 240)
+        #expect(step.lastRequestMetrics?.inputTokens == (calls.count + 1) * 300)
+    }
+
     @Test func cliThoughtsExcludeOutputAndRedactSecrets() {
         let codex = CLIThoughtStream(connector: .codex)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"reasoning","text":"{\"result\":1}"}}"#.utf8)) == nil)

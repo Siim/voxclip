@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+import json
+import sys
+from pathlib import Path
+from urllib.request import ProxyHandler, Request, build_opener
+
+fixture = json.loads(Path(__file__).with_name('harness-session.json').read_text())
+args = sys.argv[1:]
+assert 'PROJECT DIGEST' not in sys.stdin.read()
+assert all(flag in args for flag in fixture['requiredFlags'])
+assert all(args[args.index(flag) + 1] == '' for flag in fixture['disabledValueFlags'])
+assert args[args.index('--output-format') + 1] == 'stream-json'
+assert 'calls' not in json.loads(args[args.index('--json-schema') + 1])['properties']
+servers = json.loads(Path(args[args.index('--mcp-config') + 1]).read_text())['mcpServers']
+assert list(servers) == ['voxclip']
+server = servers['voxclip']
+client = build_opener(ProxyHandler({}))
+
+
+def send(method, params):
+    message = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})
+    request = Request(server['url'], message.encode(), {**server['headers'],
+                      'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'})
+    with client.open(request, timeout=4) as response:
+        return json.load(response)['result']
+
+
+send('initialize', {'protocolVersion': '2025-11-25'})
+listed = send('tools/list', {})['tools']
+assert {tool['name'] for tool in listed} == set(fixture['toolNames'])
+assert set(args[args.index('--allowedTools') + 1].split(',')) == {f"mcp__voxclip__{tool['name']}" for tool in listed}
+print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'thinking', 'thinking': 'Checking the opening.'}]}}), flush=True)
+for call in fixture['calls']:
+    reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
+    assert (not reply.get('isError', False)) == call['ok']
+print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False,
+                  'structured_output': fixture['result'], 'usage': fixture['usage']}), flush=True)

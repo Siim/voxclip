@@ -6,6 +6,9 @@ package actor HarnessRPC {
     private let instructions: String
     private let dispatch: @Sendable (HarnessTool, JSONValue) async throws -> HarnessResult
     private var initialized = false
+    private var lastCall: Task<HarnessResult, Error>?
+    private var activeCalls: [UUID: Task<HarnessResult, Error>] = [:]
+    private var closed = false
 
     package init(tools: [JSONValue], allowed: [HarnessTool], instructions: String,
                  dispatch: @escaping @Sendable (HarnessTool, JSONValue) async throws -> HarnessResult) {
@@ -16,6 +19,7 @@ package actor HarnessRPC {
     }
 
     package func receive(_ data: Data) async -> JSONValue? {
+        guard !closed else { return nil }
         guard let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return Self.error(.null, code: -32700, "Invalid JSON.") }
         guard case .object(let request) = value, request["jsonrpc"] == .string("2.0"), case .string(let method) = request["method"] else {
             return Self.error(.null, code: -32600, "Invalid request.")
@@ -50,7 +54,7 @@ package actor HarnessRPC {
                 return Self.error(id, code: -32602, "Unknown tool or invalid call.")
             }
             do {
-                let result = try await dispatch(tool, fields["arguments"] ?? .object([:]))
+                let result = try await call(tool, fields["arguments"] ?? .object([:]))
                 let metadata = try JSONEncoder().encode(JSONValue.object(result.fields))
                 let content = [Self.text(String(decoding: metadata, as: UTF8.self))] + result.images.map {
                     JSONValue.object(["type": .string("image"), "mimeType": .string("image/jpeg"), "data": .string($0.jpeg)])
@@ -63,6 +67,28 @@ package actor HarnessRPC {
             }
         default: return Self.error(id, code: -32601, "Method not found.")
         }
+    }
+
+    func stop() {
+        closed = true
+        for task in activeCalls.values { task.cancel() }
+    }
+
+    private func call(_ tool: HarnessTool, _ arguments: JSONValue) async throws -> HarnessResult {
+        let previous = lastCall
+        let task = Task { [dispatch] in
+            if let previous { _ = await previous.result }
+            try Task.checkCancellation()
+            return try await dispatch(tool, arguments)
+        }
+        let id = UUID()
+        activeCalls[id] = task
+        lastCall = task
+        defer {
+            activeCalls[id] = nil
+            if activeCalls.isEmpty { lastCall = nil }
+        }
+        return try await task.value
     }
 
     private static func text(_ value: String) -> JSONValue { .object(["type": .string("text"), "text": .string(value)]) }
