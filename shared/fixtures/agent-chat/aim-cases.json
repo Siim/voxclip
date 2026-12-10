@@ -1,0 +1,11 @@
+[
+  {"aim":{"kind":"clip","clipId":"c2"},"duration":55,"valid":true},
+  {"aim":{"kind":"moment","clipId":"c2","seconds":47.9},"duration":47,"valid":true,"label":"0:47 · paused"},
+  {"aim":{"kind":"range","clipId":"c2","start":42.2,"end":61},"duration":51.5,"clip":"Clip 2","valid":true,"label":"0:42–0:51 · Clip 2"},
+  {"aim":{"kind":"range","start":-2,"end":11.9},"duration":10,"valid":true,"label":"0:00–0:10 · Project"},
+  {"aim":{"kind":"range","clipId":"c2","start":42.1,"end":42.12},"duration":55,"valid":false},
+  {"aim":{"kind":"range","clipId":"c2","start":56,"end":60},"duration":55,"valid":false},
+  {"aim":{"kind":"words","recordingKey":"synthetic-take","wordIds":["1","2","3","4","5","6","7","8"]},"duration":55,"words":"said we could bring them two bright lamps","valid":true,"label":"“said we could bring…” · 8 words"},
+  {"aim":{"kind":"words","recordingKey":"synthetic-take","wordIds":[]},"duration":55,"valid":false},
+  {"aim":{"kind":"change","turnId":"t1","changeId":"t1-c1"},"duration":55,"change":"Cut at 0:42 · v1","valid":true,"label":"Cut at 0:42 · v1"}
+]

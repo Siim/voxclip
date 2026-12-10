@@ -18,14 +18,14 @@ internal static class AgentAimBounds
         foreach (var proposal in proposals)
         {
             var target = proposal.TryGetProperty("clipId", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
-            var timeline = AgentAimContext.Timeline(project, aim.ClipId ?? target);
+            var timeline = AgentAimContext.Timeline(project, aim.Kind == AgentAimKind.Range ? aim.ClipId : target);
             var allowed = new HashSet<int>();
             if (aim.Kind == AgentAimKind.Range && aim.Start is { } start && aim.End is { } end)
             {
                 var lower = Math.Clamp(start, 0, timeline?.Duration ?? 0);
                 var upper = Math.Clamp(end, lower, timeline?.Duration ?? 0);
                 caption = AgentAim.Span(lower, upper);
-                if (timeline is not null && upper > lower)
+                if (timeline is not null && aim.Normalized(timeline.Duration, project.Media.Source.Video?.FrameRate ?? 30, timeline.SampleRate) is not null)
                     for (var index = 0; index < words.Count; index++)
                     {
                         var word = words[index];

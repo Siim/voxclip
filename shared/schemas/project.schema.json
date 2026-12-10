@@ -6411,7 +6411,6 @@
           "additionalProperties": false,
           "required": [
             "kind",
-            "clipId",
             "seconds"
           ],
           "properties": {
@@ -6420,12 +6419,12 @@
                 "moment"
               ]
             },
+            "seconds": {
+              "type": "number"
+            },
             "clipId": {
               "type": "string",
               "minLength": 1
-            },
-            "seconds": {
-              "type": "number"
             }
           }
         },
@@ -6434,7 +6433,6 @@
           "additionalProperties": false,
           "required": [
             "kind",
-            "clipId",
             "start",
             "end"
           ],
@@ -6444,15 +6442,15 @@
                 "range"
               ]
             },
-            "clipId": {
-              "type": "string",
-              "minLength": 1
-            },
             "start": {
               "type": "number"
             },
             "end": {
               "type": "number"
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
             }
           }
         },

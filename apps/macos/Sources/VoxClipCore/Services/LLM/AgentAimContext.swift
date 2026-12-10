@@ -1,6 +1,6 @@
 enum AgentAimContext {
     static func timeline(_ project: Project, clipID: String?) -> RenderTimeline? {
-        guard let clipID, project.edits.clips.contains(where: { $0.id == clipID }) else { return nil }
+        if let clipID, !project.edits.clips.contains(where: { $0.id == clipID }) { return nil }
         return try? RenderCallerInputs.timeline(project: project, clipID: clipID)
     }
 

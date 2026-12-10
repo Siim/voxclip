@@ -62,8 +62,8 @@ def populate(schema):
         'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
     defs['agentAim'] = {'oneOf': [
         obj({'kind': choice('clip')}, {'clipId': identifier}),
-        obj({'kind': choice('moment'), 'clipId': identifier, 'seconds': {'type': 'number'}}),
-        obj({'kind': choice('range'), 'clipId': identifier, 'start': {'type': 'number'}, 'end': {'type': 'number'}}),
+        obj({'kind': choice('moment'), 'seconds': {'type': 'number'}}, {'clipId': identifier}),
+        obj({'kind': choice('range'), 'start': {'type': 'number'}, 'end': {'type': 'number'}}, {'clipId': identifier}),
         obj({'kind': choice('words'), 'recordingKey': identifier, 'wordIds': arr(identifier, minItems=1, uniqueItems=True)}),
         obj({'kind': choice('change'), 'turnId': identifier, 'changeId': identifier}),
     ]}

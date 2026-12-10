@@ -15,11 +15,27 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class AgentChatSessionTests
 {
     [Fact]
+    public void SharedAimValidationAndLabels()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/aim-cases.json"))!.AsArray();
+        foreach (var row in fixture.OfType<JsonObject>())
+        {
+            var aim = row["aim"].Deserialize<AgentAim>(JsonSerializerOptions.Web)!;
+            var normalized = aim.Normalized(row["duration"]!.GetValue<double>(), 30);
+            Assert.Equal(row["valid"]!.GetValue<bool>(), normalized is not null);
+            Assert.Equal(row["label"]?.GetValue<string>(), normalized?.Label(row["clip"]?.GetValue<string>(),
+                row["words"]?.GetValue<string>() ?? "", row["change"]?.GetValue<string>()));
+        }
+    }
+
+    [Fact]
     public async Task AimedRequestsReachPromptAndSavedTurns()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim.json"))!.AsArray();
         var requests = fixture.Select(row => row.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!).ToArray();
-        var connector = new ScriptedConnector(requests.Select(_ => Reply("Checked.")).ToArray());
+        var proposals = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-proposals.json"))!;
+        var connector = new ScriptedConnector([Reply("Corrected.", true, proposals["inside"]!.DeepClone()),
+            .. requests.Skip(1).Select(_ => Reply("Checked."))]);
         var session = SyntheticSession(connector);
         foreach (var request in requests) await session.SendAsync(request, TestContext.Current.CancellationToken);
         var turns = session.Project.AgentThread!.Turns;
@@ -34,6 +50,12 @@ public sealed class AgentChatSessionTests
             var saved = JsonSerializer.SerializeToNode(turns[index].Request, JsonSerializerOptions.Web);
             Assert.Equal(kind, saved?["aim"]?["kind"]?.GetValue<string>());
         }
+        string Block(int index) => connector.Requests[index].Instruction.Split("The creator is pointing at:\n")[1].Split("\n\n")[0];
+        Assert.Contains("\"id\":\"w11\"", Block(2));
+        Assert.Contains("\"id\":\"w11\"", Block(3));
+        Assert.DoesNotContain("\"id\":\"w12\"", Block(3));
+        Assert.Contains("\"before\":", Block(4));
+        Assert.Contains("\"after\":\"orbit\"", Block(4));
     }
 
     [Theory]

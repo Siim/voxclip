@@ -5,10 +5,29 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func sharedAimValidationAndLabels() throws {
+        struct Vector: Decodable {
+            let aim: AgentAim
+            let duration: Double
+            let valid: Bool
+            let label: String?
+            let clip: String?
+            let words: String?
+            let change: String?
+        }
+        let vectors = try JSONDecoder().decode([Vector].self, from: FixtureLoader.data("fixtures/agent-chat/aim-cases.json"))
+        for vector in vectors {
+            let aim = vector.aim.normalized(duration: vector.duration, frameRate: 30)
+            #expect((aim != nil) == vector.valid)
+            #expect(aim?.label(clip: vector.clip, words: vector.words ?? "", change: vector.change) == vector.label)
+        }
+    }
+
     @Test func aimedRequestsReachPromptAndSavedTurns() async throws {
         let data = try FixtureLoader.data("fixtures/agent-chat/replays/aim.json")
         let requests = try JSONDecoder().decode([AgentTurn.Request].self, from: data)
-        let connector = ScriptedConnector(replies: requests.map { _ in reply("Checked.") })
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-proposals.json"))
+        let connector = ScriptedConnector(replies: [reply("Corrected.", calls: [fixture[ai: "inside"]])] + requests.dropFirst().map { _ in reply("Checked.") })
         let session = try syntheticSession(connector)
         for request in requests { await session.send(request) }
         let prompts = await connector.requests
@@ -22,6 +41,12 @@ import VoxClipTestSupport
             let encoded = try HarnessTools.json(turns[index].request)
             #expect(encoded[ai: "aim"][ai: "kind"].aiString == kind)
         }
+        #expect(prompts[2].instruction.components(separatedBy: "The creator is pointing at:\n").last?.contains("\"id\":\"w11\"") == true)
+        let wordBlock = prompts[3].instruction.components(separatedBy: "The creator is pointing at:\n").last?.components(separatedBy: "\n\n")[0]
+        #expect(wordBlock?.contains("\"id\":\"w11\"") == true)
+        #expect(wordBlock?.contains("\"id\":\"w12\"") == false)
+        let changeBlock = prompts[4].instruction.components(separatedBy: "The creator is pointing at:\n").last?.components(separatedBy: "\n\n")[0]
+        #expect(changeBlock?.contains("\"before\":") == true && changeBlock?.contains("\"after\":\"orbit\"") == true)
     }
 
     @Test(arguments: [2, 3]) func refusesOutsideAimAndAppliesTheCorrection(_ requestIndex: Int) async throws {

@@ -14,8 +14,8 @@ public struct AgentAim: Codable, Sendable, Equatable {
     public private(set) var changeId: String?
 
     public static func clip(_ id: String?) -> Self { .init(kind: .clip, clipId: id) }
-    public static func moment(_ id: String, seconds: Double) -> Self { .init(kind: .moment, clipId: id, seconds: seconds) }
-    public static func range(_ id: String, start: Double, end: Double) -> Self { .init(kind: .range, clipId: id, start: start, end: end) }
+    public static func moment(_ id: String?, seconds: Double) -> Self { .init(kind: .moment, clipId: id, seconds: seconds) }
+    public static func range(_ id: String?, start: Double, end: Double) -> Self { .init(kind: .range, clipId: id, start: start, end: end) }
     public static func words(_ key: String, ids: [String]) -> Self { .init(kind: .words, recordingKey: key, wordIds: ids) }
     public static func change(_ turn: String, change: String) -> Self { .init(kind: .change, turnId: turn, changeId: change) }
 
@@ -25,4 +25,41 @@ public struct AgentAim: Codable, Sendable, Equatable {
     }
 
     public static func span(_ start: Double, _ end: Double) -> String { "\(time(start))–\(time(end))" }
+
+    public func normalized(duration: Double, frameRate: Double, sampleRate: Double = 48_000) -> Self? {
+        switch kind {
+        case .clip: return self
+        case .moment:
+            guard let seconds, seconds.isFinite, duration.isFinite, duration >= 0 else { return nil }
+            return .moment(clipId, seconds: min(duration, max(0, seconds)))
+        case .range:
+            guard let start, let end, start.isFinite, end.isFinite, duration.isFinite, duration >= 0,
+                  frameRate.isFinite, frameRate > 0, sampleRate.isFinite, sampleRate > 0 else { return nil }
+            let lower = min(duration, max(0, start))
+            let upper = min(duration, max(0, end))
+            guard upper > lower, upper - lower + 1 / sampleRate >= 1 / frameRate else { return nil }
+            return .range(clipId, start: lower, end: upper)
+        case .words:
+            guard let recordingKey, !recordingKey.isEmpty, let wordIds, !wordIds.isEmpty,
+                  wordIds.allSatisfy({ !$0.isEmpty }), Set(wordIds).count == wordIds.count else { return nil }
+            return self
+        case .change:
+            guard let turnId, !turnId.isEmpty, let changeId, !changeId.isEmpty else { return nil }
+            return self
+        }
+    }
+
+    public func label(clip: String? = nil, words: String = "", change: String? = nil) -> String? {
+        switch kind {
+        case .clip: return nil
+        case .moment: return "\(Self.time(seconds ?? 0)) · paused"
+        case .range: return "\(Self.span(start ?? 0, end ?? 0)) · \(clip ?? "Project")"
+        case .words:
+            let prefix = String(words.prefix(21))
+            let quote = words.count <= 22 ? words : (prefix.lastIndex(of: " ").map { String(prefix[..<$0]) } ?? prefix) + "…"
+            let count = wordIds?.count ?? 0
+            return "“\(quote)” · \(count) \(count == 1 ? "word" : "words")"
+        case .change: return change ?? "Change"
+        }
+    }
 }

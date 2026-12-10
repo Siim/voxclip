@@ -7,14 +7,15 @@ enum AgentAimBounds {
         let selected = Set(aim.wordIds ?? [])
         for proposal in proposals {
             let target = proposal[ai: "clipId"].aiString
-            let timeline = AgentAimContext.timeline(project, clipID: aim.clipId ?? target)
+            let timeline = AgentAimContext.timeline(project, clipID: aim.kind == .range ? aim.clipId : target)
             var caption = "these words"
             var allowed: Set<Int> = []
             if aim.kind == .range, let start = aim.start, let end = aim.end {
                 let lower = min(max(0, start), timeline?.duration ?? 0)
                 let upper = min(max(lower, end), timeline?.duration ?? 0)
                 caption = AgentAim.span(lower, upper)
-                if let timeline, upper > lower {
+                if let timeline, aim.normalized(duration: timeline.duration, frameRate: project.media.source.video?.frameRate ?? 30,
+                                                sampleRate: timeline.sampleRate) != nil {
                     for (index, word) in words.enumerated() {
                         let first = timeline.mapTime(word.start)
                         let last = timeline.mapEndTime(word.end)
