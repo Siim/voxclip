@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Recover skill history after an interrupted save without losing the current recipe.
 - Keep Save as skill disabled until the turn’s API key is approved in the current thread, including after reopening or declining.
 - Charge a paid Save as skill request only once the connector starts it.
 - Keep an action's shipped recipe available when a custom override is off or invalid.

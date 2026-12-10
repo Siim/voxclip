@@ -9,6 +9,12 @@
   },
   "saves": 23,
   "retained": 20,
+  "saveRecovery": [
+    { "afterStep": 1, "committed": false },
+    { "afterStep": 2, "committed": false },
+    { "afterStep": 3, "committed": true },
+    { "afterStep": 4, "committed": true }
+  ],
   "failedSaveSuffix": "The file must keep the previous beat.\n",
   "savedAtUnixSeconds": 1736121600,
   "fallback": "Using the shipped sample-recipe; yours is off",

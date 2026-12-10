@@ -41,7 +41,8 @@ public struct SkillEditorStore: Sendable {
     }
 
     public func history(_ name: String) throws -> [Version] {
-        try versionFiles(name).map { number, file in
+        try recoverVersions(name)
+        return try versionFiles(name).map { number, file in
             Version(number: number, markdown: try String(contentsOf: file, encoding: .utf8),
                     modified: try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
         }
@@ -86,7 +87,7 @@ public struct SkillEditorStore: Sendable {
             previous = entry?.markdown
             savedAt = entry.flatMap { modified($0) }
         }
-        try update(name, replacing: previous, savedAt: savedAt) {
+        try update(name, replacing: previous, with: markdown, savedAt: savedAt) {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try markdown.write(to: file, atomically: true, encoding: .utf8)
         }
@@ -105,7 +106,9 @@ public struct SkillEditorStore: Sendable {
         guard entry.folder == name else { throw EditError(message: "The skill folder must match its name before it can be edited.") }
         let file = try folder(name).appending(path: "SKILL.md")
         try checkLinks(file)
-        try update(name, replacing: entry.markdown, savedAt: modified(entry)) { try FileManager.default.removeItem(at: file) }
+        let shipped = SkillLibrary(shipped: SkillLibrary.read(shippedRoot), creator: [:])
+        try update(name, replacing: entry.markdown, with: shipped.entries.first { $0.name == name }?.markdown,
+                   savedAt: modified(entry)) { try FileManager.default.removeItem(at: file) }
     }
 
     public func setPreference(_ name: String, _ preference: SkillLibrary.Preference) throws {
@@ -185,47 +188,93 @@ public struct SkillEditorStore: Sendable {
         return (parent as NSString).appendingPathComponent(file.lastPathComponent)
     }
 
-    private func update(_ name: String, replacing previous: String?, savedAt: Date?, write: () throws -> Void) throws {
+    private func update(_ name: String, replacing previous: String?, with next: String?, savedAt: Date?,
+                        write: () throws -> Void) throws {
+        try recoverVersions(name, forWrite: true)
+        guard let previous, !Self.sameText(previous, next) else { try write(); return }
         let versions = try versionFiles(name)
         let directory = try folder(name).appending(path: "versions")
-        clearRetiredVersions(in: directory)
-        guard let previous else { try write(); return }
-        let archived = directory.appending(path: "\((versions.first?.0 ?? 0) + 1).md")
+        let number = (versions.first?.0 ?? 0) + 1
+        let archived = directory.appending(path: "\(number).md")
         try checkLinks(archived)
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        var retired: [(original: URL, staged: URL)] = []
-        var wroteArchive = false
+        let pending = directory.appending(path: ".pending-\(number).tmp")
+        try checkLinks(pending)
+        var retired: (original: URL, staged: URL)?
         do {
-            for (_, original) in versions.dropFirst(Self.retained - 1) {
-                let staged = directory.appending(path: "\(Self.retiredPrefix)\(UUID().uuidString).tmp")
+            if versions.count >= Self.retained, let (oldest, original) = versions.last {
+                let staged = directory.appending(path: ".retired-\(oldest).tmp")
+                try checkLinks(staged)
                 do { try files.moveItem(at: original, to: staged) }
                 catch { throw EditError(message: "VoxClip couldn't remove the oldest skill version.") }
-                retired.append((original, staged))
+                retired = (original, staged)
             }
-            try previous.write(to: archived, atomically: true, encoding: .utf8)
-            wroteArchive = true
-            if let savedAt { try files.setAttributes([.modificationDate: savedAt], ofItemAtPath: archived.path) }
+            try previous.write(to: pending, atomically: true, encoding: .utf8)
+            if let savedAt { try files.setAttributes([.modificationDate: savedAt], ofItemAtPath: pending.path) }
             try write()
         } catch {
-            if wroteArchive { try? files.removeItem(at: archived) }
-            for (original, staged) in retired.reversed() { try files.moveItem(at: staged, to: original) }
+            try? files.removeItem(at: pending)
+            if let retired { try? files.moveItem(at: retired.staged, to: retired.original) }
             throw error
         }
-        for (_, staged) in retired { try? files.removeItem(at: staged) }
+        guard (try? files.moveItem(at: pending, to: archived)) != nil else { return }
+        if let retired { try? files.removeItem(at: retired.staged) }
     }
 
-    private static let retiredPrefix = ".retired-"
+    private static func sameText(_ previous: String, _ current: String?) -> Bool {
+        current.map { previous.utf8.elementsEqual($0.utf8) } ?? false
+    }
 
-    private func clearRetiredVersions(in directory: URL) {
+    private func recoverVersions(_ name: String, forWrite: Bool = false) throws {
+        let folder = try folder(name)
+        let directory = folder.appending(path: "versions")
+        try checkLinks(directory)
         let files = FileManager.default
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
-        guard let staged = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else { return }
-        for file in staged where file.pathExtension == "tmp" {
-            let name = file.deletingPathExtension().lastPathComponent
-            guard name.hasPrefix(Self.retiredPrefix), UUID(uuidString: String(name.dropFirst(Self.retiredPrefix.count))) != nil,
-                  let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true, values.isSymbolicLink != true else { continue }
-            try? files.removeItem(at: file)
+        let staged: [URL]
+        do { staged = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return }
+        func versions(withPrefix prefix: String) -> [(Int, URL)] {
+            staged.compactMap { file in
+                let stem = file.deletingPathExtension().lastPathComponent
+                guard file.pathExtension == "tmp", stem.hasPrefix(prefix),
+                      let number = Int(stem.dropFirst(prefix.count)), number > 0, number < Int(Int32.max),
+                      stem == "\(prefix)\(number)", let values = try? file.resourceValues(forKeys: keys),
+                      values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
+                return (number, file)
+            }
         }
+        var cleanupError: (any Error)?
+        var committed = false
+        let pending = versions(withPrefix: ".pending-")
+        if !pending.isEmpty {
+            let file = folder.appending(path: "SKILL.md")
+            try checkLinks(file)
+            let current: String?
+            if files.fileExists(atPath: file.path) { current = try String(contentsOf: file, encoding: .utf8) }
+            else { current = library().entries.first { $0.name == name }?.markdown }
+            for (number, temporary) in pending {
+                let previous = try String(contentsOf: temporary, encoding: .utf8)
+                if Self.sameText(previous, current) {
+                    do { try files.removeItem(at: temporary) } catch { cleanupError = error }
+                } else {
+                    try files.moveItem(at: temporary, to: directory.appending(path: "\(number).md"))
+                    committed = true
+                }
+            }
+        }
+        let retired = versions(withPrefix: ".retired-")
+        if !retired.isEmpty {
+            let rotated = try committed || versionFiles(name).count >= Self.retained
+            for (number, temporary) in retired {
+                if rotated {
+                    do { try files.removeItem(at: temporary) } catch { cleanupError = error }
+                } else {
+                    try files.moveItem(at: temporary, to: directory.appending(path: "\(number).md"))
+                }
+            }
+        }
+        if forWrite, let cleanupError { throw cleanupError }
     }
 }

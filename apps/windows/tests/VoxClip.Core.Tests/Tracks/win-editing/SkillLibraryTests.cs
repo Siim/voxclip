@@ -9,6 +9,52 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 
 public sealed class SkillLibraryTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoversInterruptedSavesAtTheCommitPoint(bool holdPendingArchive)
+    {
+        if (holdPendingArchive && !OperatingSystem.IsWindows()) return;
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;
+        var own = vector["own"]!.GetValue<string>();
+        var retained = vector["retained"]!.GetValue<int>();
+        foreach (var crash in vector["saveRecovery"]!.AsArray())
+        {
+            var step = crash!["afterStep"]!.GetValue<int>();
+            var committed = crash["committed"]!.GetValue<bool>();
+            if (holdPendingArchive && step != 2) continue;
+            var root = Directory.CreateTempSubdirectory();
+            try
+            {
+                var store = new SkillEditorStore(Path.Combine(root.FullName, "shared"), root.FullName);
+                var name = store.Save(own, creating: true);
+                for (var revision = 1; revision <= retained; revision++) store.Save(own + $"Beat {revision}.\n", editing: name);
+                var folder = Path.Combine(root.FullName, "skills", name);
+                var file = Path.Combine(folder, "SKILL.md");
+                var versions = Path.Combine(folder, "versions");
+                var previous = File.ReadAllText(file);
+                var next = own + "New beat.\n";
+                var version = retained + 1;
+                var pending = Path.Combine(versions, $".pending-{version}.tmp");
+                File.Move(Path.Combine(versions, "1.md"), Path.Combine(versions, ".retired-1.tmp"));
+                if (step >= 2) File.WriteAllText(pending, previous);
+                if (step >= 3) File.WriteAllText(file, next);
+                if (step >= 4) File.Move(pending, Path.Combine(versions, $"{version}.md"));
+
+                SkillEditorStore.Version[] history;
+                using (holdPendingArchive ? File.Open(pending, FileMode.Open, FileAccess.Read, FileShare.Read) : null)
+                    history = store.History(name).ToArray();
+                var newest = committed ? version : retained;
+                Assert.Equal(Enumerable.Range(newest - retained + 1, retained).Reverse(), history.Select(item => item.Number));
+                Assert.Equal(own + $"Beat {newest - 1}.\n", history[0].Markdown);
+                Assert.Equal(committed ? next : previous, File.ReadAllText(file));
+                Assert.Equal(history, store.History(name).ToArray());
+                Assert.Equal(retained, Directory.GetFiles(versions).Length);
+            }
+            finally { root.Delete(recursive: true); }
+        }
+    }
+
     [Fact]
     public void FailedSaveKeepsTheCurrentSkillAndItsHistory()
     {
@@ -71,8 +117,6 @@ public sealed class SkillLibraryTests
             for (var revision = 1; revision <= 20; revision++) store.Save(markdown + $"\nBeat {revision}.", editing: name);
             File.SetAttributes(oldest, File.GetAttributes(oldest) | FileAttributes.ReadOnly);
             var current = markdown + "\nFinished pacing.";
-            var stale = Path.Combine(versions, $".retired-{Guid.NewGuid():D}.tmp");
-            File.WriteAllText(stale, "Retired beat.");
             Assert.Equal(20, store.History(name).Count);
             store.Save(current, editing: name);
             Assert.False(File.Exists(oldest));
@@ -99,7 +143,6 @@ public sealed class SkillLibraryTests
                 }
                 finally { SetMacFlag(retired, "nouchg"); }
             }
-            Assert.False(File.Exists(stale));
 
             void ExpectArchiveFailure()
             {

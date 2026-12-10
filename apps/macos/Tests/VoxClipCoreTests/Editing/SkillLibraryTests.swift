@@ -4,6 +4,42 @@ import VoxClipCore
 import VoxClipTestSupport
 
 @Suite(.offlineFixtures) struct SkillLibraryTests {
+    @Test func recoversInterruptedSavesAtTheCommitPoint() throws {
+        struct Vector: Decodable {
+            struct Crash: Decodable { let afterStep: Int; let committed: Bool }
+            let own: String
+            let retained: Int
+            let saveRecovery: [Crash]
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")
+        for crash in vector.saveRecovery {
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? files.removeItem(at: root) }
+            let store = SkillEditorStore(shared: root.appending(path: "shared"), data: root)
+            let name = try store.save(vector.own, creating: true)
+            for revision in 1...vector.retained { try store.save(vector.own + "Beat \(revision).\n", editing: name) }
+            let folder = root.appending(path: "skills/\(name)")
+            let file = folder.appending(path: "SKILL.md")
+            let versions = folder.appending(path: "versions")
+            let previous = try String(contentsOf: file, encoding: .utf8)
+            let next = vector.own + "New beat.\n"
+            let version = vector.retained + 1
+            let pending = versions.appending(path: ".pending-\(version).tmp")
+            try files.moveItem(at: versions.appending(path: "1.md"), to: versions.appending(path: ".retired-1.tmp"))
+            if crash.afterStep >= 2 { try previous.write(to: pending, atomically: true, encoding: .utf8) }
+            if crash.afterStep >= 3 { try next.write(to: file, atomically: true, encoding: .utf8) }
+            if crash.afterStep >= 4 { try files.moveItem(at: pending, to: versions.appending(path: "\(version).md")) }
+
+            let history = try store.history(name)
+            let newest = crash.committed ? version : vector.retained
+            #expect(history.map(\.number) == (0..<vector.retained).map { newest - $0 }, "Step \(crash.afterStep)")
+            #expect(history.first?.markdown == vector.own + "Beat \(newest - 1).\n")
+            #expect(try String(contentsOf: file, encoding: .utf8) == (crash.committed ? next : previous))
+            #expect(try files.contentsOfDirectory(atPath: versions.path).count == vector.retained)
+        }
+    }
+
     @Test func failedSaveKeepsTheCurrentSkillAndItsHistory() throws {
         struct Vector: Decodable { let own: String; let retained: Int; let failedSaveSuffix: String }
         let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")
@@ -49,11 +85,8 @@ import VoxClipTestSupport
             #expect(after.map(\.modified) == history.map(\.modified))
             #expect(try String(contentsOf: folder.appending(path: "SKILL.md"), encoding: .utf8) == current)
         }
-        let stale = versions.appending(path: ".retired-\(UUID().uuidString).tmp")
-        try Data("Retired beat.".utf8).write(to: stale)
         #expect(try store.history(name).count == vector.retained)
         try store.save(proposed, editing: name)
-        #expect(!FileManager.default.fileExists(atPath: stale.path))
     }
 
     @Test func editsLibraryWithoutTouchingShippedSkills() throws {
