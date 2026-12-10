@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
 
@@ -44,7 +45,7 @@ internal static class AgentAimBounds
         var selected = aim.WordIds?.ToHashSet(StringComparer.Ordinal);
         var allowedPauses = range is null ? null : clock.Pauses(project.Edits.PauseThresholdSeconds)
             .Where(pause => range.Pauses.TryGetValue(pause.Id, out var span) && span == (pause.Start, pause.End))
-            .Select(pause => pause.AfterIndex).ToHashSet();
+            .ToDictionary(pause => pause.AfterIndex);
         foreach (var proposal in proposals)
         {
             var target = proposal.TryGetProperty("clipId", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
@@ -70,10 +71,27 @@ internal static class AgentAimBounds
             if (revision is not null || timeline is null || target is null || (aim.ClipId is not null && target != aim.ClipId) ||
                 (allowed.Count == 0 && allowedPauses is not { Count: > 0 }) || !proposal.EnumerateObject().All(field => Fits(field, allowed, allowedPauses)))
                 throw new HarnessException($"Outside what the creator pointed at ({caption}). Change only inside it, or ask.");
+            if (allowedPauses is not null && proposal.TryGetProperty("pauseCuts", out var cuts) && cuts.GetArrayLength() > 0)
+            {
+                var targetTimeline = aim.ClipId is null ? AgentAimContext.Timeline(project, target) : null;
+                foreach (var cut in cuts.EnumerateArray())
+                {
+                    if (Index(cut, "afterWord") is not { } after || !allowedPauses.TryGetValue(after, out var pause) ||
+                        (allowed.Contains(after) && allowed.Contains(after + 1))) continue;
+                    if (Shortened(pause, timeline) || (targetTimeline is not null && Shortened(pause, targetTimeline)))
+                        throw new HarnessException("This pause is already tightened. Point at the words around it, or ask.");
+                }
+            }
         }
     }
 
-    private static bool Fits(JsonProperty property, HashSet<int> allowed, HashSet<int>? allowedPauses)
+    private static bool Shortened(Pause pause, RenderTimeline timeline)
+    {
+        var visible = timeline.MapEndTime(pause.End) - timeline.MapTime(pause.Start);
+        return visible + 1 / timeline.SampleRate < pause.End - pause.Start;
+    }
+
+    private static bool Fits(JsonProperty property, HashSet<int> allowed, Dictionary<int, Pause>? allowedPauses)
     {
         if (property.Name is "clipId" or "reason") return true;
         if (property.Name is not ("cuts" or "pauseCuts" or "corrections" or "rewrites" or "effects") ||
@@ -83,7 +101,7 @@ internal static class AgentAimBounds
             var start = Index(entry, property.Name switch { "corrections" => "word", "pauseCuts" => "afterWord", _ => "startWord" });
             if (property.Name == "pauseCuts" && allowedPauses is not null)
             {
-                if (start is not { } after || !allowedPauses.Contains(after)) return false;
+                if (start is not { } after || !allowedPauses.ContainsKey(after)) return false;
                 continue;
             }
             var end = property.Name switch

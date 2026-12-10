@@ -35,10 +35,12 @@ enum AgentAimBounds {
         let clock = ProjectClock.build(project)
         let words = clock.words
         let selected = Set(aim.wordIds ?? [])
-        var allowedPauses: Set<Int>? = nil
+        var allowedPauses: [Int: Pause]? = nil
         if let range {
             let pauses = (try? clock.pauses(thresholdSeconds: project.edits.pauseThresholdSeconds)) ?? []
-            allowedPauses = Set(pauses.filter { range.pauses[$0.id] == TimeRange(start: $0.start, end: $0.end) }.map(\.afterIndex))
+            allowedPauses = Dictionary(uniqueKeysWithValues: pauses.compactMap { pause in
+                range.pauses[pause.id] == TimeRange(start: pause.start, end: pause.end) ? (pause.afterIndex, pause) : nil
+            })
         }
         for proposal in proposals {
             let target = proposal[ai: "clipId"].aiString
@@ -58,22 +60,37 @@ enum AgentAimBounds {
                     caption = AgentAim.span(timeline.mapTime(words[first].start), timeline.mapEndTime(words[last].end))
                 }
             }
-            guard revision == nil, timeline != nil, let target, aim.clipId == nil || target == aim.clipId,
+            guard revision == nil, let timeline, let target, aim.clipId == nil || target == aim.clipId,
                   !allowed.isEmpty || allowedPauses?.isEmpty == false, let fields = proposal.aiObject,
                   fields.allSatisfy({ fits($0.key, $0.value, allowed: allowed, allowedPauses: allowedPauses) }) else {
                 throw HarnessError.invalid("Outside what the creator pointed at (\(caption)). Change only inside it, or ask.")
             }
+            if let allowedPauses, let cuts = fields["pauseCuts"]?.aiArray, !cuts.isEmpty {
+                let targetTimeline = aim.clipId == nil ? AgentAimContext.timeline(project, clipID: target) : nil
+                for cut in cuts {
+                    guard let after = cut[ai: "afterWord"].aiInt, let pause = allowedPauses[after],
+                          !allowed.contains(after) || !allowed.contains(after + 1) else { continue }
+                    if shortened(pause, on: timeline) || targetTimeline.map({ shortened(pause, on: $0) }) == true {
+                        throw HarnessError.invalid("This pause is already tightened. Point at the words around it, or ask.")
+                    }
+                }
+            }
         }
     }
 
-    private static func fits(_ field: String, _ value: JSONValue, allowed: Set<Int>, allowedPauses: Set<Int>?) -> Bool {
+    private static func shortened(_ pause: Pause, on timeline: RenderTimeline) -> Bool {
+        let visible = timeline.mapEndTime(pause.end) - timeline.mapTime(pause.start)
+        return visible + 1 / timeline.sampleRate < pause.end - pause.start
+    }
+
+    private static func fits(_ field: String, _ value: JSONValue, allowed: Set<Int>, allowedPauses: [Int: Pause]?) -> Bool {
         if field == "clipId" || field == "reason" { return true }
         guard ["cuts", "pauseCuts", "corrections", "rewrites", "effects"].contains(field), case .array(let entries) = value else { return false }
         for entry in entries {
             let first = entry[ai: field == "corrections" ? "word" : field == "pauseCuts" ? "afterWord" : "startWord"].aiInt
             guard let first else { return false }
             if field == "pauseCuts", let allowedPauses {
-                guard allowedPauses.contains(first) else { return false }
+                guard allowedPauses[first] != nil else { return false }
                 continue
             }
             guard allowed.contains(first) else { return false }

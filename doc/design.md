@@ -2289,7 +2289,7 @@ The user points at part of the video and says what they want in plain words ("bl
 **Aim tag.** An orange-wash tag inside the message box shows what the next message is about: for example, `0:42–0:51 · Clip 2`, `0:47 · paused`, or `“said we could bring…” · 8 words`. The placeholder follows the aim. Pausing sets a moment only if Chat is still aimed at the clip. Dragging a range or selecting words changes the aim; the timeline shows the aimed range and the transcript washes selected words orange. A send keeps the aim; × returns to the clip. Shift-click the timeline ruler to insert its time at the message caret. A range uses the edited time of the open clip, or the edited project time in Full Take.
 
 At the start of a turn, a range is resolved to the source it covers. An earlier cut in the turn never brings more words into scope. Steering with a new aim switches the rest of the turn to that aim and updates the turn's tag.
-To tighten a pause, aim at the silence itself; the words on either side need not be in the range.
+To tighten an untouched pause, aim at the silence itself; the words on either side need not be in the range. If the pause has already been shortened, aiming at the remaining silence alone is refused: “This pause is already tightened. Point at the words around it, or ask.”
 If the aimed words disappear, Chat returns to the clip and shows “The words you pointed at are gone. Aiming at the clip.”
 In Full Take, a selection across recordings leaves **✦ Ask Claude** visible but disabled: “Select words from one recording”.
 **Ask again** restores the turn's saved aim before focusing the message box. It does not bring back attachments from that turn.

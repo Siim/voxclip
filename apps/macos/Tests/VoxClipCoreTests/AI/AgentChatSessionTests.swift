@@ -165,6 +165,34 @@ import VoxClipTestSupport
         #expect(session.project.edits.cutPauseIds == ["pause-after-w2"])
     }
 
+    @Test(arguments: [true, false]) func silenceOnlyAimRefusesAShortenedPause(paced: Bool) async throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
+        let shortened = fixture[ai: "shortenedPause"]
+        var project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
+        let story = try JSONDecoder().decode(ClipRange.self, from: JSONEncoder().encode(shortened[ai: "story"]))
+        let target = try #require(paced ? story.id : project.edits.activeClipId)
+        if paced {
+            project.edits.clips.append(story)
+            project.edits.activeClipId = target
+            project = try ProjectJSON.decode(ProjectJSON.encode(project))
+        } else {
+            project.edits.cutPauseIds = [try #require(shortened[ai: "id"].aiString)]
+        }
+        var aimFields = try #require(shortened[ai: "range"].aiObject)
+        aimFields["clipId"] = .string(target)
+        let aim = try JSONDecoder().decode(AgentAim.self, from: JSONEncoder().encode(JSONValue.object(aimFields)))
+        let pause = fixture[ai: "pause"]
+        var arguments = try #require(pause[ai: "args"].aiObject)
+        arguments["clipId"] = .string(target)
+        let call = JSONValue.object(["tool": pause[ai: "tool"], "args": .object(arguments)])
+        let connector = ScriptedConnector(replies: [reply("Tightening.", done: false, calls: [call]), reply("Done.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: "Tighten this silence.", aim: aim))
+        let step = try #require(session.project.agentThread?.turns.first?.steps.first)
+        let refusal = try #require(shortened[ai: "refusal"].aiString)
+        #expect(!step.ok && step.digest.contains(refusal) && session.project.edits == project.edits)
+    }
+
     @Test func workerStaysActiveAfterPlanning() throws {
         let workers = AgentChatWorkers()
         let series = workers.begin(clipIDs: ["synthetic-clip"])

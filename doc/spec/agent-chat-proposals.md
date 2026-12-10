@@ -10,6 +10,8 @@ For a range or words aim, the timeline tool checks every proposal before prepari
 
 If the creator steers while the tool is preparing a proposal, the tool checks the latest aim again before saving. A proposal outside the new aim is refused with the same reason as one outside the original aim.
 
+A range that covers the whole of an untouched pause can tighten it without the neighboring words. If pacing or an earlier cut has already shortened the pause, pointing at the remaining silence alone does not authorize changes to the pause; the range needs the words on both sides.
+
 ## Paid offers (macOS and Windows)
 
 Chat purchases and automatic paid work in Claude mode and Make it postable hold their approved amounts before sending. All three see the video's remaining cap after subtracting live holds. A standalone Make it postable run also respects the price approved for that click. A rewrite that can make multiple paid requests holds its approved allowance until it returns.

@@ -186,6 +186,36 @@ public sealed class AgentChatSessionTests
         Assert.Equal(["pause-after-w2"], session.Project.Edits.CutPauseIds);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SilenceOnlyAimRefusesAShortenedPause(bool paced)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var shortened = fixture["shortenedPause"]!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        if (paced)
+        {
+            var story = shortened["story"]!.Deserialize(ProjectJsonContext.Default.ClipRange)!;
+            project = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(project with
+            {
+                Edits = project.Edits with { Clips = [.. project.Edits.Clips, story], ActiveClipId = story.Id }
+            }));
+        }
+        else project = project with { Edits = project.Edits with { CutPauseIds = [shortened["id"]!.GetValue<string>()] } };
+        var target = project.Edits.ActiveClipId!;
+        var aim = shortened["range"].Deserialize<AgentAim>(JsonSerializerOptions.Web)! with { ClipId = target };
+        var call = fixture["pause"]!.DeepClone();
+        call["args"]!["clipId"] = target;
+        var connector = new ScriptedConnector([Reply("Tightening.", false, call), Reply("Done.")]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new("Tighten this silence.", [], aim), Cancellation);
+        var step = Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Steps);
+        Assert.False(step.Ok);
+        Assert.Contains(shortened["refusal"]!.GetValue<string>(), step.Digest);
+        Assert.Equal(project.Edits, session.Project.Edits);
+    }
+
     [Fact]
     public void WorkerStaysActiveAfterPlanning()
     {

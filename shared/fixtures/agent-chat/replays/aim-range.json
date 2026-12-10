@@ -31,6 +31,14 @@
   "pauseRequest": {"text": "Tighten this silence.", "context": [], "aim": {"kind": "range", "clipId": "clip-aim", "start": 46.8, "end": 52}},
   "pause": {"tool": "propose_timeline", "args": {"clipId": "clip-aim", "reason": "Tighten the gap.",
     "pauseCuts": [{"afterWord": 1, "reason": "Tighten the gap."}]}},
+  "shortenedPause": {
+    "id": "pause-after-w2",
+    "story": {"id": "story-aim", "kind": "story", "startWordId": "w1", "endWordId": "w4", "title": "Saturn story", "origin": "manual", "aiResultId": null, "aiClipIndex": null, "selected": false,
+      "parts": [{"id": "opening", "startWordId": "w1", "endWordId": "w3"}, {"id": "ending", "startWordId": "w4", "endWordId": "w4"}],
+      "pacingPauseCuts": {"pause-after-w2": true}},
+    "range": {"kind": "range", "start": 46.79, "end": 46.93},
+    "refusal": "This pause is already tightened. Point at the words around it, or ask."
+  },
   "outside": {"tool": "propose_timeline", "args": {"clipId": "clip-aim", "reason": "Fix the caption.",
     "corrections": [{"word": 2, "heard": "moon", "text": "orbit", "reason": "Fix the spelling."}]}}
 }
