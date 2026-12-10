@@ -66,7 +66,11 @@ public sealed partial class EditorPage
             Timeline.SetWorkingClips(chat.ActiveWorkerClipIds);
             RefreshProposalBar();
         };
-        chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
+        chat.ReviewRequested += (entry, play) =>
+        {
+            if (chat.OpenChange is not null && !TimelineShown) ToggleShellTimeline();
+            _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
+        };
         chat.ChangeComposerRequested += () => RevealChat();
         chat.ChangePreviewEnded += () => RefreshComparisonPreview(stopEarlier: true);
         chat.ChangePreviewRequested += (entry, context) => _ = RunAsync(() => PlayChangePreviewAsync(entry, context), "Preview");

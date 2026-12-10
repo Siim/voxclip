@@ -30,7 +30,7 @@ public sealed partial class EditorPage
         var clips = ViewModel.Project.Edits.Clips;
         var ordinal = clips.ToList().FindIndex(clip => clip.Id == ViewModel.Project.Edits.ActiveClipId);
         if (ordinal >= 0) title += $" · Clip {ordinal + 1}";
-        if (row.State == AgentReviewState.Revising) title += " · Revising…";
+        if (row.DisplayState == AgentReviewState.Revising) title += " · Revising…";
         if (row.Change.ReviewVersion > 1) title += $" · v{row.Change.ReviewVersion}";
         var layout = new StackPanel { Spacing = 3 };
         var header = new Grid { ColumnSpacing = 8 };

@@ -6,14 +6,15 @@ namespace VoxClip.App.ViewModels;
 
 internal sealed partial class AgentChatViewModel
 {
-    internal sealed record ReviewRow(AgentProposalChange Entry, AgentReviewState State)
+    internal sealed record ReviewRow(AgentProposalChange Entry, AgentReviewState State, bool Revising = false)
     {
         internal AgentChange Change => Entry.Change;
+        internal AgentReviewState DisplayState => Revising ? AgentReviewState.Revising : State;
         internal bool IsSafe => State == AgentReviewState.Applied && Change.Check is null;
 
         internal string AccessibilityName(string time, string marker)
         {
-            var status = State switch
+            var status = DisplayState switch
             {
                 AgentReviewState.NeedsYou => "Needs you",
                 AgentReviewState.Kept => "Kept",
@@ -27,8 +28,8 @@ internal sealed partial class AgentChatViewModel
 
     internal bool ShowChanges { get; set; }
     internal ReviewRow[] ReviewRows => (project().AgentThread?.Turns ?? [])
-        .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change),
-            RevisingChange == (turn.Id, change.Id) ? AgentReviewState.Revising : turn.ReviewState(change)))).ToArray();
+        .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change), turn.ReviewState(change),
+            RevisingChange == (turn.Id, change.Id)))).ToArray();
     internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + (Question is null ? 0 : 1);
     internal string? ReviewClipTitle => project().Edits is { ActiveClipId: { } id } edits ? edits.Clips.FirstOrDefault(clip => clip.Id == id)?.Title : null;
     internal Func<AgentReviewLevel> ReadReviewLevel { get; set; } = () => AgentReviewLevel.Balanced;
@@ -59,7 +60,7 @@ internal sealed partial class AgentChatViewModel
         }
         var label = time is { } anchor && double.IsFinite(anchor) ? $"{(int)anchor / 60}:{(int)anchor % 60:00}" : "All";
         var cut = row.Entry.CutSeconds(state);
-        var marker = row.State switch
+        var marker = row.DisplayState switch
         {
             AgentReviewState.Kept => "Kept",
             AgentReviewState.Undone => "Undone",

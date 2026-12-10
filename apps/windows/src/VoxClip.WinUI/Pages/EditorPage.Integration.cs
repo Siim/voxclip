@@ -47,6 +47,7 @@ public sealed partial class EditorPage
         };
         Transcript.ChangeFocused += ordinal => rewrite?.FocusChange(ordinal);
         Timeline.PreferredPanelHeightChanged += (_, _) => SizeStageLayout();
+        ChangeCardHost.SizeChanged += (_, _) => SizeStageLayout();
         Timeline.TrackSize = Math.Clamp(App.Services.Get("ui.timelineTrackSize", 1), 0, 2);
         Timeline.TrackSizeChanged += (_, size) => _ = RunAsync(() => App.Services.SetAsync("ui.timelineTrackSize", size, lifetime.Token), "Timeline");
         Timeline.SetPanelCommands(ToggleShellTimeline, ToggleTimelineMaximized);
@@ -110,13 +111,14 @@ public sealed partial class EditorPage
         var chromeHeight = rightContent.ChromeHeight + EditorNotice.ActualHeight + CaptionsHost.BorderThickness.Top;
         if (showViewer)
             chromeHeight += padding.Top + padding.Bottom + PreviewPane.RowSpacing + FrameRow.ActualHeight + FrameRow.Margin.Top + FrameRow.Margin.Bottom;
-        var timelineHeight = Timeline.PreferredPanelHeight + TimelineHost.BorderThickness.Top;
+        var cardHeight = ChangeCardHost.Visibility == Visibility.Visible ? ChangeCardHost.ActualHeight : 0;
+        var timelineHeight = Timeline.PreferredPanelHeight + TimelineHost.BorderThickness.Top + cardHeight;
         var timelineInCanvas = workspaceVariant.TimelineInCanvas();
         var maximized = timelineInCanvas ? canvasTimelineMaximized : timelineMaximized;
         if (maximized) timelineHeight = Math.Max(timelineHeight, EditorRoot.ActualHeight * 0.6);
         var layout = EditorLayout.WorkspaceStageHeights(innerWidth, WorkArea.ActualHeight - ClipStripHost.ActualHeight - CanvasTabs.ActualHeight,
             chromeHeight, TimelineShown ? timelineHeight : 0,
-            Timeline.MinimumPanelHeight + TimelineHost.BorderThickness.Top, maximized);
+            Timeline.MinimumPanelHeight + TimelineHost.BorderThickness.Top + cardHeight, maximized);
 
         TimelineRow.Height = new(timelineInCanvas ? 0 : layout.TimelineHeight);
         CanvasTimelineRow.Height = new(timelineInCanvas ? layout.TimelineHeight : 0);
