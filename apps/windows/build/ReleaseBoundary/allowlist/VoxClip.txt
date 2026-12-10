@@ -5606,6 +5606,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RunTimelineSeek
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RunWorkspaceEdit(VoxClip.Core.Domain.Editing.AgentSuggestions+WorkspaceAction,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SavableCorrection(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SaveChatProposal(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SaveMigratedStyleKitForCard(VoxClip.Core.Domain.Clips.StyleKit,VoxClip.Core.Domain.Clips.ClipStyle,System.Func`1<VoxClip.Core.Services.Settings.StyleKitLibrary>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SaveProjectWorkAsync()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ScopedProject(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SeekPreviewAsync(System.Func`1<VoxClip.Core.Services.Media.IPreviewEngine>,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<System.Nullable`1<double>>>,System.Func`1<string>,System.Threading.CancellationToken,System.Func`2<VoxClip.Core.Services.Media.IPreviewEngine,System.Threading.Tasks.Task>)
@@ -10901,9 +10902,13 @@ member VoxClip.App.ViewModels.StuckTakeReason+Words :: method public GetHashCode
 member VoxClip.App.ViewModels.StuckTakeReason+Words :: method public ToString()
 member VoxClip.App.ViewModels.StuckTakeReason+Words :: method public op_Equality(VoxClip.App.ViewModels.StuckTakeReason+Words,VoxClip.App.ViewModels.StuckTakeReason+Words)
 member VoxClip.App.ViewModels.StuckTakeReason+Words :: method public op_Inequality(VoxClip.App.ViewModels.StuckTakeReason+Words,VoxClip.App.ViewModels.StuckTakeReason+Words)
+member VoxClip.App.ViewModels.StyleKitSettingsModel :: field private KitDeleted
+member VoxClip.App.ViewModels.StyleKitSettingsModel :: method internal Delete(VoxClip.Core.Services.Settings.StyleKitLibrary,string)
 member VoxClip.App.ViewModels.StyleKitSettingsModel :: method internal ImportErrorMessage(System.Exception)
 member VoxClip.App.ViewModels.StyleKitSettingsModel :: method internal Save(VoxClip.Core.Services.Settings.StyleKitLibrary,VoxClip.Core.Domain.Clips.StyleKit,string,string)
 member VoxClip.App.ViewModels.StyleKitSettingsModel :: method internal SavedEffects(VoxClip.Core.Domain.Clips.StyleKit)
+member VoxClip.App.ViewModels.StyleKitSettingsModel :: method internal add_KitDeleted(System.Action`1<string>)
+member VoxClip.App.ViewModels.StyleKitSettingsModel :: method internal remove_KitDeleted(System.Action`1<string>)
 member VoxClip.App.ViewModels.TakeRowPresentation :: field public JoinNote
 member VoxClip.App.ViewModels.TakeRowPresentation :: field public NonePassed
 member VoxClip.App.ViewModels.TakeRowPresentation :: method private .ctor(VoxClip.App.ViewModels.TakeRowPresentation)

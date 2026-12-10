@@ -5148,6 +5148,7 @@ member VoxClip.Core.Domain.Clips.ClipColorState :: method public set_Grade(VoxCl
 member VoxClip.Core.Domain.Clips.ClipColorState :: method public set_Look(VoxClip.Core.Domain.Clips.ClipLook)
 member VoxClip.Core.Domain.Clips.ClipControlsProject :: field private Identifier
 member VoxClip.Core.Domain.Clips.ClipControlsProject :: field public WholeClipToleranceSeconds
+member VoxClip.Core.Domain.Clips.ClipControlsProject :: method internal DefaultControls(string)
 member VoxClip.Core.Domain.Clips.ClipControlsProject :: method internal ReadColorAdjustments(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Clips.ClipControlsProject :: method internal ValidateWire(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Clips.ClipControlsProject :: method private Number(System.Text.Json.JsonElement)
@@ -6976,6 +6977,7 @@ member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Overlaps(Vo
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Tokens(string)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private .cctor()
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private CutDelta(VoxClip.Core.Domain.Editing.AgentPatch)
+member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private DefaultControls(string)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private Element(System.Text.Json.Nodes.JsonNode)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private Id(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private Id(System.Text.Json.Nodes.JsonNode,string)
