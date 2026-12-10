@@ -1,0 +1,41 @@
+{
+  "request": "Add a dissolve where these two moments meet, then check it.",
+  "clipId": "clip-main",
+  "replies": [
+    {
+      "say": "Added the join and checked it.",
+      "calls": [
+        {
+          "tool": "propose_timeline",
+          "args": {
+            "clipId": "clip-main",
+            "parts": [
+              {
+                "startWord": 5,
+                "endWord": 6
+              },
+              {
+                "startWord": 0,
+                "endWord": 1,
+                "transition": "dissolve",
+                "transitionSeconds": 1,
+                "audioOffsetSeconds": -0.2
+              }
+            ],
+            "reason": "The story moves to a different moment."
+          }
+        },
+        {
+          "tool": "check",
+          "args": {
+            "clipId": "clip-main",
+            "targets": []
+          }
+        }
+      ],
+      "done": true
+    }
+  ],
+  "warning": "Not enough footage for a dissolve at 0:00; used ",
+  "audioWarning": "Not enough quiet audio for a J cut at 0:00; used "
+}

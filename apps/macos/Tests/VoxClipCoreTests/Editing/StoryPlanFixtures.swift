@@ -3,6 +3,37 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct StoryPlanFixtures {
+    @Test func joinWireRoundTripsAndChecksBounds() throws {
+        struct Vector: Decodable {
+            let fields: [String: JSONValue]
+            let valid: Bool
+        }
+        let vectors = try JSONDecoder().decode([Vector].self, from: FixtureLoader.data("fixtures/story-clips/join-wire.json"))
+        let base = try FixtureLoader.data("fixtures/story-clips/story-project.voxclip")
+        for vector in vectors {
+            var input = try #require(JSONSerialization.jsonObject(with: base) as? [String: Any])
+            var edits = try #require(input["edits"] as? [String: Any])
+            var clips = try #require(edits["clips"] as? [[String: Any]])
+            var parts = try #require(clips[0]["parts"] as? [[String: Any]])
+            let fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(vector.fields)) as? [String: Any])
+            parts[1].merge(fields) { _, value in value }
+            clips[0]["parts"] = parts
+            edits["clips"] = clips
+            input["edits"] = edits
+            let data = try JSONSerialization.data(withJSONObject: input)
+            if !vector.valid {
+                #expect(throws: (any Error).self) { try ProjectJSON.decode(data) }
+                continue
+            }
+            let project = try ProjectJSON.decode(data)
+            let stored = try JSONDecoder().decode(JSONValue.self, from: ProjectJSON.encode(project))
+            let savedPart = try #require(stored.aiObject?["edits"]?.aiObject?["clips"]?.aiArray.first?.aiObject?["parts"]?.aiArray.last?.aiObject)
+            let joinKeys = ["transition", "transitionSeconds", "audioOffsetSeconds"]
+            #expect(savedPart.filter { joinKeys.contains($0.key) } == vector.fields)
+            #expect(stored.aiObject?["schemaVersion"] == .number(5))
+        }
+    }
+
     @Test func storyOpeningStartsInPlaybackOrder() throws {
         let project = try JSONProjectStore.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
         let clip = try #require(project.edits.clips.first { $0.parts != nil })

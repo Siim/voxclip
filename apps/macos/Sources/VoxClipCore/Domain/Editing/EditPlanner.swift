@@ -36,7 +36,7 @@ extension ClipRange {
 
 /// Plans the parts independently and joins their kept spans in playback order on a single sample grid.
 public func buildStoryPlan(_ state: EditState, clip: ClipRange, duration: Double, sampleRate: Double) throws -> EditPlan {
-    guard clip.parts != nil, StoryClips.valid(clip, words: state.transcript.words) else {
+    guard let parts = clip.parts, StoryClips.valid(clip, words: state.transcript.words) else {
         throw VoxClipError.projectUnreadable("Invalid story clip parts or source hull")
     }
     let plans = try clip.singlePartClips().map { part in
@@ -44,8 +44,14 @@ public func buildStoryPlan(_ state: EditState, clip: ClipRange, duration: Double
     }
     let total = plans[0].totalSamples
     var kept: [MediaInterval] = [], seams: [Int64] = [], offset: Int64 = 0
-    for plan in plans where !plan.kept.isEmpty {
-        if offset > 0 { seams.append(offset) }
+    var joinPartIDs: [String?] = []
+    var previousIndex: Int?
+    for (index, plan) in plans.enumerated() where !plan.kept.isEmpty {
+        if let previousIndex {
+            seams.append(offset)
+            joinPartIDs.append(index == previousIndex + 1 ? parts[index].id : nil)
+        }
+        previousIndex = index
         kept += plan.kept
         offset += plan.outputSamples
     }
@@ -54,7 +60,7 @@ public func buildStoryPlan(_ state: EditState, clip: ClipRange, duration: Double
         throw VoxClipError.projectUnreadable("Story parts overlap on the source sample grid")
     }
     return EditPlan(sampleRate: plans[0].sampleRate, totalSamples: total, cuts: complement(sorted, total: total),
-                    kept: kept, partSeams: seams, recordingRegions: plans[0].recordingRegions)
+                    kept: kept, partSeams: seams, recordingRegions: plans[0].recordingRegions, joinPartIDs: joinPartIDs)
 }
 
 func complement(_ ordered: [MediaInterval], total: Int64) -> [MediaInterval] {

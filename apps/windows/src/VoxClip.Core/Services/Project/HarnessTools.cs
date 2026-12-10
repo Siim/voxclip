@@ -53,7 +53,10 @@ public sealed record HarnessFrame(double Requested, double Actual, string Jpeg);
 /// <param name="Proposal">A validated sidecar document for the saved-file host.</param>
 /// <param name="PreparedMusic">Free tracks to supply when reviewing the live proposal.</param>
 public sealed record HarnessResult(JsonObject Fields, IReadOnlyList<HarnessFrame>? Frames = null, JsonObject? Proposal = null,
-    IReadOnlyList<ProjectMusic>? PreparedMusic = null);
+    IReadOnlyList<ProjectMusic>? PreparedMusic = null)
+{
+    internal IReadOnlyList<IReadOnlyDictionary<string, string>>? ReviewChecks { get; init; }
+}
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(ClipEffectRect?))]
@@ -116,7 +119,8 @@ public static class HarnessTools
             case HarnessTool.ProposeTimeline:
                 string? revises = null;
                 IReadOnlyList<string?> labels = [];
-                if (chat) (arguments, revises, labels) = HarnessChatTools.Timeline(arguments);
+                IReadOnlyList<IReadOnlyDictionary<string, string>>? reviewChecks = null;
+                if (chat) (arguments, revises, labels, reviewChecks) = HarnessChatTools.Timeline(arguments);
                 var timelines = HarnessTimeline.ReadSeries(arguments).Select(timeline =>
                     timeline.RecordingKey is { } key && HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) is { } cached
                         ? timeline.PinRecordingTranscript(cached) : timeline).ToArray();
@@ -170,7 +174,7 @@ public static class HarnessTools
                 if (refusals.Count != 0) response["refusals"] = refusals;
                 if (revises is not null) response["revises"] = revises;
                 if (labels.Any(label => label is not null)) response["labels"] = new JsonArray([.. labels.Select(label => JsonValue.Create(label))]);
-                return new(response, Proposal: wire, PreparedMusic: imported);
+                return new(response, Proposal: wire, PreparedMusic: imported) { ReviewChecks = reviewChecks };
             case HarnessTool.Check:
                 HarnessTimeline.RequireObject(arguments, ["clipId", "targets"]);
                 var clipId = HarnessChatTools.Text(arguments, "clipId", 200) ?? throw new HarnessException("Unexpected or invalid text argument.");

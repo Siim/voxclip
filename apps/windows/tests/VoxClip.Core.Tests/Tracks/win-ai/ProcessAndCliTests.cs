@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Diagnostics;
 using VoxClip.Core.Domain.Editing;
@@ -18,6 +19,9 @@ public sealed class ProcessAndCliTests
     [InlineData(ConnectorId.ClaudeCode, "staleRead")]
     [InlineData(ConnectorId.ClaudeCode, "noConnection")]
     [InlineData(ConnectorId.ClaudeCode, "partial")]
+    [InlineData(ConnectorId.ClaudeCode, "rangeAim")]
+    [InlineData(ConnectorId.ClaudeCode, "review")]
+    [InlineData(ConnectorId.ClaudeCode, "aimReview")]
     [InlineData(ConnectorId.ClaudeCode, "stop")]
     [InlineData(ConnectorId.Codex, "")]
     [InlineData(ConnectorId.Codex, "staleRead")]
@@ -34,8 +38,21 @@ public sealed class ProcessAndCliTests
         var ct = TestContext.Current.CancellationToken;
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
         var codex = fixture["codex"]!;
-        var scenario = name switch { "" or "stop" or "revision" => fixture, "error" or "network" or "timeout" or "modelUnavailable" => codex[name]!, _ => fixture[name]! };
-        var calls = (name == "staleRead" ? scenario : fixture)["calls"]!.AsArray();
+        var expectsFailure = name is "noConnection" or "error" or "network" or "timeout" or "modelUnavailable";
+        var scenario = name switch
+        {
+            "rangeAim" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-range-aim.json"))!,
+            "review" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-review.json"))!,
+            "aimReview" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-aim-review.json"))!,
+            "" or "stop" or "revision" => fixture,
+            "error" or "network" or "timeout" or "modelUnavailable" => codex[name]!,
+            _ => fixture[name]!
+        };
+        var calls = (scenario["calls"] ?? fixture["calls"])!.AsArray();
+        var aim = scenario["aim"]?.Deserialize<AgentAim>(JsonSerializerOptions.Web);
+        var initialAim = scenario["initialAim"]?.Deserialize<AgentAim>(JsonSerializerOptions.Web);
+        Func<Task>? steerOnce = null;
+        string? replayError = null;
         var generationCount = 0;
         using var runner = new FixtureProcessRunner(id, Catalog(), new());
         var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
@@ -45,17 +62,21 @@ public sealed class ProcessAndCliTests
         runner.Generate = async (command, cancellation) =>
         {
             generationCount++;
+            if (generationCount == 1 && steerOnce is not null) await steerOnce();
             var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
             var result = await new ProcessRunner().RunAsync(command with
                 { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
             if (result.ExitCode == scenario["exitCode"]?.GetValue<int>())
                 throw new CliProcessTimeoutException(result.StandardOutput, result.StandardError);
-            if (result.ExitCode != 0 && result.StandardError.Length > 0) TestContext.Current.TestOutputHelper!.WriteLine(result.StandardError);
+            if (result.ExitCode != 0 && !expectsFailure) replayError = result.StandardError;
+            else if (result.ExitCode != 0 && result.StandardError.Length > 0) TestContext.Current.TestOutputHelper!.WriteLine(result.StandardError);
             return result;
         };
         var connector = new LlmConnector(id, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+        if (aim is not null) steerOnce = () => session.SteerAsync(new(scenario["message"]!.GetValue<string>(), [], aim), ct);
+        if (scenario["check"] is not null) session.ReviewLevel = AgentReviewLevel.More;
         var thoughts = new HashSet<string>();
         if (name == "partial") session.OnChange = () => thoughts.Add(session.Activity.ThoughtSummary);
         if (name == "staleRead")
@@ -70,7 +91,7 @@ public sealed class ProcessAndCliTests
         }
         async Task Send(string text)
         {
-            await session.SendAsync(new(text, []), ct);
+            await session.SendAsync(new(text, [], initialAim), ct);
             if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval) await session.RespondAsync(approval.Approval, true, ct);
         }
         if (name == "stop")
@@ -99,6 +120,7 @@ public sealed class ProcessAndCliTests
             return;
         }
         await Send(scenario["message"]!.GetValue<string>());
+        Assert.True(replayError is null, replayError);
         if (name == "noConnection")
         {
             Assert.Equal(new AgentChatSession.SessionStatus.Failed((id == ConnectorId.Codex ? codex[name]! : scenario)["error"]!.GetValue<string>()), session.Status);
@@ -106,7 +128,7 @@ public sealed class ProcessAndCliTests
             return;
         }
         Assert.True(session.Project.AgentThread is not null, $"Status {session.Status}, generations {generationCount}");
-        var turn = session.Project.AgentThread.Turns.Last();
+        var turn = aim is null ? session.Project.AgentThread.Turns.Last() : session.Project.AgentThread.Turns.First();
         if (name is "error" or "network" or "timeout" or "modelUnavailable")
         {
             AgentChatSession.SessionStatus expected = name switch
@@ -125,6 +147,28 @@ public sealed class ProcessAndCliTests
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
         Assert.Equal(calls.Select(call => call!["tool"]!.GetValue<string>()), turn.Steps.Select(step => step.Tool));
         Assert.Equal(calls.Select(call => call!["ok"]!.GetValue<bool>()), turn.Steps.Select(step => step.Ok));
+        if (aim is not null)
+        {
+            Assert.Equal(aim, turn.Request.Aim);
+            Assert.Equal(scenario["refusal"]!.GetValue<string>(), JsonNode.Parse(turn.Steps.Last().Digest)!["refusal"]!.GetValue<string>());
+            Assert.Empty(turn.Changes);
+            Assert.Equal(project.Edits.Clips.Count, session.Project.Edits.Clips.Count);
+            return;
+        }
+        if (name == "aimReview")
+        {
+            Assert.Equal(initialAim, turn.Request.Aim);
+            Assert.Contains(scenario["refusal"]!.GetValue<string>(), turn.Steps[0].Digest);
+            Assert.DoesNotContain("w17", session.Project.Edits.CutWordIds);
+            Assert.Contains("w11", session.Project.Edits.CutWordIds);
+        }
+        if (scenario["check"] is { } check)
+        {
+            var change = Assert.Single(turn.Changes);
+            Assert.Equal((AgentReviewState.NeedsYou, check.GetValue<string>(), scenario["version"]!.GetValue<int>()),
+                (turn.ReviewState(change), change.Check, change.ReviewVersion));
+            return;
+        }
         if (name == "partial")
         {
             Assert.All((id == ConnectorId.Codex ? codex : scenario)["visible"]!.AsArray(), line => Assert.Contains(line!.GetValue<string>(), thoughts));

@@ -39,6 +39,18 @@ internal sealed partial class AgentChatViewModel
     internal Func<AgentMode> DefaultMode { get; set; } = () => AgentMode.Propose;
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
+    private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
+    internal AgentAim? Aim { get; private set; }
+    internal AgentAim CurrentAim => Aim ?? AgentAim.Clip(project().Edits.ActiveClipId);
+    internal IReadOnlyList<AgentContext> Attachments => attachments;
+    internal string Placeholder => CurrentAim.Kind switch
+    {
+        AgentAimKind.Moment => "Ask about this moment…",
+        AgentAimKind.Range => "Ask about this range…",
+        AgentAimKind.Words => "Say this more simply…",
+        AgentAimKind.Change => "Ask about this change…",
+        _ => IsRunning ? "Queue a follow-up…" : Turns.Count == 0 ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…",
+    };
     internal string Draft
     {
         get => draft;
@@ -79,8 +91,6 @@ internal sealed partial class AgentChatViewModel
         try { return SkillLibrary.Load(SharedResources.ResolveRoot(), DataLocations.Resolve().Root); }
         catch (VoxClipException) { return new(new Dictionary<string, string>(), new Dictionary<string, string>()); }
     }
-    internal IReadOnlyList<AgentContext> Attachments => attachments;
-    internal string Placeholder => IsRunning ? "Queue a follow-up…" : Turns.Count == 0 ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…";
     internal string? DraftReason => SendReason ?? (SkillPickerOpen ? "Choose a skill or enter a message." :
         ChosenSkill is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
@@ -169,6 +179,7 @@ internal sealed partial class AgentChatViewModel
         session = null;
         lastRequest = null;
         localNotice = null;
+        showAimResetNotice = false;
     }
 
     internal void ClearUnavailableSessionIfReady(ConnectorStatus availability)
@@ -227,9 +238,10 @@ internal sealed partial class AgentChatViewModel
     internal AgentRequest? TakeDraft()
     {
         if (DraftReason is not null) return null;
+        ValidateWordAim();
         var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :
             SkillQuery is not null ? Draft : Draft.Trim();
-        var request = new AgentRequest(text, attachments.ToArray(), ChosenSkill);
+        var request = new AgentRequest(text, attachments.ToArray(), CurrentAim, ChosenSkill);
         ChosenSkill = null;
         Draft = "";
         attachments.Clear();
@@ -253,21 +265,93 @@ internal sealed partial class AgentChatViewModel
         _ => AgentChatKey.None,
     };
 
-    internal AgentContext? ContextFor(AskClaudeSelection selection)
+    internal bool PointAt(AskClaudeSelection selection)
     {
         var clock = ClockForProject();
-        return selection.Kind switch
+        var aim = selection.Kind switch
         {
-            AskClaudeSelection.Scope.Clip clip when project().Edits.Clips.Any(item => item.Id == clip.Id) => new(AgentContextKind.Clip, clip.Id),
+            AskClaudeSelection.Scope.Clip clip when project().Edits.Clips.Any(item => item.Id == clip.Id) => AgentAim.Clip(clip.Id),
             AskClaudeSelection.Scope.Words words when words.First >= 0 && words.Last >= words.First && words.Last < clock.Words.Count =>
-                new(AgentContextKind.Words, selection.ClipId, SourceKey: clock.RegionOf(clock.Words[words.First].Id)?.Key,
-                    StartWordId: clock.Words[words.First].Id, EndWordId: clock.Words[words.Last].Id),
-            AskClaudeSelection.Scope.Time time when double.IsFinite(time.Start) && double.IsFinite(time.End) && time.Start >= 0 && time.End - time.Start >= 0.1 =>
-                new(AgentContextKind.TimeRange, selection.ClipId,
-                    SourceKey: clock.Regions.FirstOrDefault(region => time.Start * clock.SampleRate >= region.OffsetSamples && time.End * clock.SampleRate <= region.EndSample)?.Key,
-                    StartSeconds: time.Start, EndSeconds: time.End),
+                WordAim(clock.Words.Skip(words.First).Take(words.Last - words.First + 1).Select(word => word.Id)),
+            AskClaudeSelection.Scope.Time time => RangeAim(selection.ClipId, time.Start, time.End),
             _ => null,
         };
+        if (aim is null) return false;
+        SetAim(aim);
+        return true;
+    }
+
+    internal AgentAim? RangeAim(string? clipId, double sourceStart, double sourceEnd)
+    {
+        if (!double.IsFinite(sourceStart) || !double.IsFinite(sourceEnd) || sourceEnd <= sourceStart) return null;
+        try
+        {
+            var current = project();
+            var timeline = RenderCallerInputs.Timeline(current, clipId);
+            var start = timeline.MapTime(Math.Max(0, sourceStart));
+            var end = timeline.MapEndTime(Math.Max(0, sourceEnd));
+            var fps = WorkspaceEditor?.TimelineFrameRate ?? 30;
+            return new AgentAim(AgentAimKind.Range, ClipId: clipId, Start: start, End: end).Normalized(timeline.Duration, fps, timeline.SampleRate);
+        }
+        catch (VoxClipException) { return null; }
+    }
+
+    internal AgentAim? WordAim(IEnumerable<string> wordIds)
+    {
+        var ids = wordIds.Distinct(StringComparer.Ordinal).ToArray();
+        var clock = ClockForProject();
+        var key = ids.Length == 0 ? null : clock.RegionOf(ids[0])?.Key;
+        return key is not null && ids.All(id => clock.RegionOf(id)?.Key == key) ? AgentAim.Words(key, ids) : null;
+    }
+
+    internal void SetAim(AgentAim? aim)
+    {
+        if (Aim == aim) return;
+        Aim = aim;
+        showAimResetNotice = false;
+        ValidateWordAim();
+        Refresh();
+    }
+
+    private void ValidateWordAim()
+    {
+        if (Aim is not { Kind: AgentAimKind.Words } aim) return;
+        if (WordAim(aim.WordIds ?? []) is { } available && available.RecordingKey == aim.RecordingKey) return;
+        Aim = null;
+        showAimResetNotice = true;
+    }
+
+    internal void PointAtPause(string? clipId, double seconds)
+    {
+        if (CurrentAim.Kind != AgentAimKind.Clip || !double.IsFinite(seconds)) return;
+        SetAim(new(AgentAimKind.Moment, ClipId: clipId, Seconds: Math.Max(0, seconds)));
+    }
+
+    internal string? AimLabel(AgentAim aim) => aim.Kind switch
+    {
+        AgentAimKind.Range => aim.Label(clip: AimClipLabel(aim.ClipId)),
+        AgentAimKind.Words => aim.Label(words: AimedWords(aim)),
+        AgentAimKind.Change => aim.Label(change: Turns.FirstOrDefault(row => row.Turn.Id == aim.TurnId)?.Turn.Changes
+            .FirstOrDefault(change => change.Id == aim.ChangeId)?.Label),
+        _ => aim.Label(),
+    };
+
+    private string? AimClipLabel(string? clipId)
+    {
+        var index = 0;
+        foreach (var clip in project().Edits.Clips)
+        {
+            index++;
+            if (clip.Id == clipId) return $"Clip {index}";
+        }
+        return null;
+    }
+
+    private string AimedWords(AgentAim aim)
+    {
+        var selected = aim.WordIds?.ToHashSet(StringComparer.Ordinal) ?? [];
+        return string.Join(" ", ClockForProject().Words.Where(word => selected.Contains(word.Id))
+            .Select(word => project().Edits.Corrections.GetValueOrDefault(word.Id, word.Text)));
     }
 
     internal AgentContext? ContextFor(TimelineItemId item, string? clipId)

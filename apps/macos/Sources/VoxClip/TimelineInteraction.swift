@@ -137,6 +137,12 @@ import VoxClipCore
         clearKeyframeFocus()
         let point = canvas.convert(event.locationInWindow, from: nil)
         guard point.x >= canvas.headerWidth, point.y >= 0, point.y < canvas.bounds.height - 10 else { return }
+        if point.y >= canvas.rulerRow.y, point.y < canvas.rulerRow.maxY,
+           event.modifierFlags.contains(.shift), !event.modifierFlags.contains(.control) {
+            model.agentChat.insertTimelineTime(time(point).clamped(to: canvas.content.displayRange))
+            model.app.shell.focusChat(for: model, includeSelection: false)
+            return
+        }
         context = current
         if let hit = canvas.item(at: point) {
             let id = hit.display.item.id

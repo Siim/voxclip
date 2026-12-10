@@ -125,10 +125,11 @@ public enum ClipAutopilotValidator {
             questions: questions(value[ai: "questions"], context: context, log: &log), repairs: log.repairs,
             flags: flags(seconds: seconds, lengthReason: lengthReason, limits: limits), tone: tone, frames: frames, effects: effects)
         if value[ai: "parts"] != .null {
-            plan.orderedParts = parts.map { range in
+            plan.orderedParts = parts.enumerated().map { index, range in
                 let offered = context.offeredParts?.first { $0.startWord <= range.lowerBound && range.upperBound <= $0.endWord }
                 let reason = checkedTakeReason(offered?.takeReason, range: range, words: context.words, cut: cutIDs, corrections: context.corrections)
-                return .init(startWord: range.lowerBound, endWord: range.upperBound, takeReason: reason)
+                let part = ClipProposal.Part(startWord: range.lowerBound, endWord: range.upperBound, takeReason: reason)
+                return index == 0 ? part : join(part, from: value[ai: "parts"], inherited: offered)
             }
         }
         plan.shape = kind == .showreel ? .showreel : nil
@@ -318,12 +319,13 @@ public enum ClipAutopilotValidator {
                 captionStyle: style,
                 captionReason: text(item[ai: "captionReason"], limit: limits.maxReasonScalars, field: field + ".captionReason", log: &log))
             if item[ai: "parts"] != .null {
-                moment.orderedParts = parts.map { range in
+                moment.orderedParts = parts.enumerated().map { index, range in
                     let offered = item[ai: "parts"].aiArray.first {
                         (integer($0[ai: "startWord"]) ?? Int.max) <= range.lowerBound && range.upperBound <= (integer($0[ai: "endWord"]) ?? -1)
                     }
                     let reason = context.recordings == nil ? nil : checkedTakeReason(offered?[ai: "takeReason"].aiString, range: range, words: context.words, cut: context.cutWordIDs, corrections: context.corrections)
-                    return .init(startWord: range.lowerBound, endWord: range.upperBound, takeReason: reason)
+                    let part = ClipProposal.Part(startWord: range.lowerBound, endWord: range.upperBound, takeReason: reason)
+                    return index == 0 ? part : join(part, from: item[ai: "parts"])
                 }
             }
             moment.shape = kind == .showreel ? .showreel : nil
@@ -486,6 +488,21 @@ public enum ClipAutopilotValidator {
               let first = (start...end).first(where: context.isListedWord),
               let last = (start...end).last(where: context.isListedWord) else { return nil }
         return first...last
+    }
+
+    private static func join(_ part: ClipProposal.Part, from parts: JSONValue, inherited: ClipProposal.Part? = nil) -> ClipProposal.Part {
+        let raw = parts.aiArray.first {
+            (integer($0[ai: "startWord"]) ?? Int.max) <= part.startWord && part.endWord <= (integer($0[ai: "endWord"]) ?? -1)
+        }
+        func seconds(_ field: String, in bounds: ClosedRange<Double>) -> Double? {
+            guard let number = raw?[ai: field].aiDouble, bounds.contains(number) else { return nil }
+            return number
+        }
+        var result = part
+        result.transition = raw?[ai: "transition"].aiString.flatMap(JoinTransition.init(rawValue:)) ?? inherited?.transition
+        result.transitionSeconds = result.transition == .cut ? nil : seconds("transitionSeconds", in: 0.2...1) ?? inherited?.transitionSeconds
+        result.audioOffsetSeconds = seconds("audioOffsetSeconds", in: -1...1) ?? inherited?.audioOffsetSeconds
+        return result
     }
 
     static func bounds(_ parts: [ClosedRange<Int>]) -> ClosedRange<Int> {

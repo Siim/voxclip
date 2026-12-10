@@ -8,6 +8,7 @@
   "additionalProperties": true,
   "properties": {
     "schema": { "const": "voxclip-settings/1" },
+    "llm.reviewLevel": { "enum": ["less", "balanced", "more"], "default": "balanced", "description": "Check with me kinds for agent chat. Claude mode always uses less." },
 
     "general.appearance": { "enum": ["system", "light", "dark"], "default": "system", "description": "design.md section 10, General." },
     "general.transcriptTextSize": { "type": ["number", "null"], "minimum": 13, "maximum": 28, "default": null, "description": "Transcript font size in pt (macOS) or epx (Windows); null is the platform default (macOS 15, Windows 19). design.md section 4.1." },

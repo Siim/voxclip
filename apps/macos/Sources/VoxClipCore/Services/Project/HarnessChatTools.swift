@@ -17,7 +17,7 @@ enum HarnessChatTools {
         return try items.map { try text($0, max: maxLength) }
     }
 
-    static func timeline(_ arguments: JSONValue) throws -> (JSONValue, String?, [JSONValue]) {
+    static func timeline(_ arguments: JSONValue) throws -> (JSONValue, String?, [JSONValue], [[String: String]]) {
         var fields = try HarnessTimeline.requireObject(arguments, keys: HarnessTool.proposeTimeline.keys.union(["revises", "label"]))
         let revises = try fields.removeValue(forKey: "revises").map { try text($0, max: 200) }
         func takeLabel(_ fields: inout [String: JSONValue]) throws -> JSONValue {
@@ -27,15 +27,43 @@ enum HarnessChatTools {
             _ = try HarnessTimeline.requireObject(.object(fields), keys: ["timelines"])
             guard case .array(let items) = value, (1...6).contains(items.count) else { throw HarnessError.invalid("Propose one to six timelines.") }
             var labels: [JSONValue] = []
+            var checks: [[String: String]] = []
             let timelines = try items.map { item in
                 var timeline = try HarnessTimeline.requireObject(item, keys: HarnessTimeline.keys.union(["label"]))
                 labels.append(try takeLabel(&timeline))
+                checks.append(try takeChecks(&timeline))
                 return JSONValue.object(timeline)
             }
-            return (.object(["timelines": .array(timelines)]), revises, labels)
+            return (.object(["timelines": .array(timelines)]), revises, labels, checks)
         }
         let label = try takeLabel(&fields)
-        return (.object(fields), revises, [label])
+        let checks = try takeChecks(&fields)
+        return (.object(fields), revises, [label], [checks])
+    }
+
+    private static func takeChecks(_ timeline: inout [String: JSONValue]) throws -> [String: String] {
+        var checks: [String: String] = [:]
+        func strip(_ value: JSONValue, key: String) throws -> JSONValue {
+            guard case .object(var fields) = value, let check = fields.removeValue(forKey: "check") else { return value }
+            guard case .string(let reason) = check, AgentChange.isValidCheck(reason) else {
+                throw HarnessError.invalid("Use a single-line check of at most 140 characters.")
+            }
+            checks[key] = reason
+            return .object(fields)
+        }
+        for (field, prefix) in [("parts", "part"), ("cuts", "cut"), ("pauseCuts", "pause"), ("effects", "effect")] {
+            guard case .array(let items) = timeline[field] else { continue }
+            timeline[field] = .array(try items.enumerated().map { index, item in
+                try strip(item, key: "\(prefix)-\(index)")
+            })
+        }
+        for (field, key) in [("music", "music"), ("newClip", "clip")] {
+            if let value = timeline[field] { timeline[field] = try strip(value, key: key) }
+        }
+        if checks["clip"] != nil, checks["part-0"] != nil, timeline["parts"]?.aiArray.count == 1 {
+            throw HarnessError.invalid("A stretch and its only part are the same change. Put the check on one of them.")
+        }
+        return checks
     }
 
     static func pointTo(_ fields: [String: JSONValue]) throws -> HarnessResult {

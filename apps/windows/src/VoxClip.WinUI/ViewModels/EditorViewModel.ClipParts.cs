@@ -22,6 +22,17 @@ public sealed partial class EditorViewModel
     internal IReadOnlyList<ClipPartRow> ClipParts { get; private set; } = [];
     internal ClipPartRow? SelectedPart => ClipParts.FirstOrDefault(part => part.Id == selectedPartId) ?? ClipParts.FirstOrDefault();
     internal bool CanEditParts => ActiveClip is not null && !IsReadOnly && !isLeaving && !Busy;
+
+    internal bool UpdateStoryJoin(ClipPart change)
+    {
+        if (!CanEditParts || ActiveClip is not { Parts: { } parts } clip) return false;
+        var updated = parts.ToArray();
+        var index = Array.FindIndex(updated, 1, part => part.Id == change.Id);
+        if (index < 1) return false;
+        updated[index] = updated[index] with { Transition = change.Transition, TransitionSeconds = change.TransitionSeconds,
+            AudioOffsetSeconds = change.AudioOffsetSeconds };
+        return updated[index] != parts[index] && ApplyBatch([new EditOperation.SetClipParts(clip.Id, updated)], "Edit join");
+    }
     internal const string AddPartReason = "Select words outside the clip's parts to add them.";
     internal const string LastPartReason = "A clip needs one part. Remove Clip instead.";
     internal const string StoryRewriteReason = "Voice changes work on one part at a time. Make a clip of the part first.";

@@ -13,6 +13,78 @@ private struct ChatTestKeys: ProviderKeyStore {
 }
 
 @MainActor final class AgentChatViewTests {
+    @Test func changesViewKeepsItsSelectionAndKeepsOnlySafeRows() throws {
+        let editor = try open(withThreeTakes: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(chat.reviewTab == .chat)
+        #expect(chat.reviewRows.isEmpty)
+        chat.reviewTab = .changes
+
+        let url = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/pending-turn.voxclip")
+        let fixture = try ProjectJSON.decode(Data(contentsOf: url))
+        var thread = try #require(fixture.agentThread)
+        var flagged = try #require(thread.turns.first?.changes.first)
+        flagged.id = "flagged"
+        flagged.check = "Listen for a rough join."
+        flagged.review = .needsYou
+        thread.turns[0].changes.append(flagged)
+        var project = editor.project
+        project.schemaVersion = 8
+        project.agentThread = thread
+        editor.replace(project, name: "Fixture review rows")
+
+        #expect(chat.reviewTab == .changes)
+        #expect(chat.reviewRows.filter { $0.state == .needsYou }.count == 1)
+        let row = try #require(chat.reviewRows.first { $0.change.id == "flagged" })
+        chat.openReviewRow(row)
+        #expect(chat.proposalCursor?.changeID == flagged.id)
+        chat.keepSafeReviewRows()
+        #expect(chat.reviewRows.map(\.state) == [.kept, .needsYou])
+    }
+
+    @Test func openingAWordCutSeeksTheJoinAndRevealsItsWord() async throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        await editor.start()
+        let scope = try #require(editor.scopeBounds)
+        let keptWords = editor.words[scope].filter { $0.kind == .word && !editor.cutWordIDs.contains($0.id) }
+        let earlier = try #require(keptWords.dropFirst().first)
+        let word = try #require(keptWords.dropFirst(5).first)
+        var before = editor.project
+        before.edits.cutWordIds.append(earlier.id)
+        var after = before
+        after.edits.cutWordIds.append(word.id)
+        let change = try #require(try AgentTurns.change(from: before, to: after, id: "cut-word",
+                                                        label: "Cut an aside", undoName: "Cut word"))
+        editor.replace(after, name: "Chat proposal", fromAgentChat: true)
+        editor.showsCuts = false
+        let timeline = try #require(editor.renderTimeline)
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == timeline })
+        let join = timeline.mapTime(word.start)
+        try #require(join > 0 && join < word.start)
+        let scroll = editor.scopeScrollRevision
+
+        editor.agentChat.openReviewRow(.init(turnID: "fixture", change: change, state: .applied))
+
+        #expect(editor.agentChat.proposalFocus?.time == join)
+        #expect(await TestDeadline.until(timeout: .seconds(2)) { abs(editor.preview.editedTime - join) < 0.001 })
+        #expect(editor.selectedWordIDs == [word.id])
+        #expect(editor.scopeScrollRevision > scroll)
+        #expect(editor.outlineScrollWordID == word.id)
+    }
+
+    @Test func changesRowsAnnounceStateSeparatelyFromTheMarker() {
+        let change = AgentChange(id: "zoom", label: "Move closer", undoName: "Zoom", patch: [])
+        let applied = AgentChatViewModel.ReviewRow(turnID: "fixture", change: change, state: .applied)
+        #expect(applied.accessibilityLabel(time: "0:02", marker: "Zoom") == "0:02, Move closer, Applied, Zoom")
+
+        var flagged = change
+        flagged.check = "Check the framing."
+        let waiting = AgentChatViewModel.ReviewRow(turnID: "fixture", change: flagged, state: .needsYou)
+        #expect(waiting.accessibilityLabel(time: "0:02", marker: "Zoom") == "0:02, Move closer, Needs you, Zoom, Check the framing.")
+    }
+
     @Test func projectGroupSuggestionIsPrivateUnmeteredAndOptIn() async throws {
         struct NoKeys: KeyProvider {
             func key(for provider: String) async throws -> String? { nil }
@@ -141,13 +213,13 @@ private struct ChatTestKeys: ProviderKeyStore {
         editor.openAskClaude(clip: clip.id)
         #expect(editor.app.shell.panelJob(for: editor) == .transcript)
         #expect(!PanelJob.allCases.map(\.rawValue).contains("askClaude"))
-        #expect(editor.agentChat.attachments == [.init(kind: .clip, clipId: clip.id)])
+        #expect(editor.agentChat.currentAim == .clip(clip.id))
         #expect(editor.agentChat.focusRevision == 1)
         let first = try #require(editor.project.transcript?.words.first)
-        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil), addingToChat: false)
-        #expect(editor.agentChat.attachments.last?.startWordId == first.id)
+        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil))
+        #expect(editor.agentChat.currentAim.wordIds == [first.id])
         editor.openAskClaude(.init(scope: .time(first.start...max(first.end, first.start + 0.1)), clipID: nil))
-        #expect(editor.agentChat.attachments.last?.kind == .timeRange)
+        #expect(editor.agentChat.currentAim.kind == .range)
         #expect(editor.agentChat.focusRevision == 3)
     }
 
@@ -158,15 +230,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         let word = try #require(editor.words.first)
         editor.selectedWordIDs = [word.id]
         editor.openAskClaudeOnSelection()
-        #expect(editor.agentChat.attachments.last?.startWordId == word.id)
+        #expect(editor.agentChat.currentAim.wordIds == [word.id])
 
         let clip = try #require(editor.project.edits.clips.first)
         editor.openAskClaude(clip: clip.id)
-        #expect(editor.agentChat.attachments.last == .init(kind: .clip, clipId: clip.id))
+        #expect(editor.agentChat.currentAim == .clip(clip.id))
 
-        #expect(editor.setTimelineRange(source: 0.1...0.28, anchor: 0.1))
+        #expect(editor.setScope(clip.id))
+        let clipWord = try #require(editor.words.first { $0.id == clip.startWordId })
+        #expect(editor.setTimelineRange(source: clipWord.start...clipWord.end, anchor: clipWord.start))
         editor.askClaudeOnTimelineRange()
-        #expect(editor.agentChat.attachments.last?.kind == .timeRange)
+        #expect(editor.agentChat.currentAim.kind == .range)
         #expect(editor.app.shell.panelJob(for: editor) == .transcript)
         #expect(!PanelJob.allCases.map(\.rawValue).contains("askClaude"))
         #expect(editor.agentChat.focusRevision == 3)
@@ -180,11 +254,12 @@ private struct ChatTestKeys: ProviderKeyStore {
         let clip = try #require(editor.project.edits.clips.first)
         chat.attach(panel)
         editor.openAskClaude(clip: clip.id)
-        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil), addingToChat: false)
-        #expect(chat.attachments.map(\.kind) == [.panel, .words])
-        #expect(chat.attachments.first == panel)
-        editor.openAskClaude(.init(scope: .clip(clip.id), clipID: clip.id), addingToChat: true)
-        #expect(chat.attachments.map(\.kind) == [.panel, .words, .clip])
+        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil))
+        #expect(chat.currentAim.kind == .words)
+        #expect(chat.attachments == [panel])
+        editor.openAskClaude(.init(scope: .clip(clip.id), clipID: clip.id))
+        #expect(chat.currentAim == .clip(clip.id))
+        #expect(chat.attachments == [panel])
     }
 
     @Test func timelineAskKeepsExactBoundsWithAndWithoutWords() throws {
@@ -192,21 +267,18 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let clip = try #require(editor.project.edits.clips.first)
         let word = try #require(editor.words.first { $0.id == clip.startWordId })
-        let recording = try #require(ProjectClock.build(editor.project).region(of: word.id))
         #expect(editor.setScope(clip.id))
         let partialWord = (word.start + 0.02)...(word.end - 0.02)
         #expect(editor.setTimelineRange(source: partialWord, anchor: partialWord.lowerBound))
         let marked = try #require(editor.timelineAskClaudeTimeRange)
         editor.askClaudeOnTimelineRange()
-        #expect(editor.agentChat.attachments.last == .init(kind: .timeRange, clipId: clip.id, sourceKey: recording.key,
-            startSeconds: marked.lowerBound, endSeconds: marked.upperBound))
+        #expect(editor.agentChat.currentAim == editor.chatRangeAim(marked, clipID: clip.id))
 
         #expect(editor.setScope(nil))
         #expect(editor.setTimelineRange(source: 0.1...0.28, anchor: 0.1))
         let silent = try #require(editor.timelineAskClaudeTimeRange)
         editor.askClaudeOnTimelineRange()
-        #expect(editor.agentChat.attachments.last == .init(kind: .timeRange, sourceKey: recording.key,
-            startSeconds: silent.lowerBound, endSeconds: silent.upperBound))
+        #expect(editor.agentChat.currentAim == editor.chatRangeAim(silent, clipID: nil))
     }
 
     @Test func focusChatAttachesPartsLaneItemsAndSilentRanges() async throws {
@@ -226,9 +298,10 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.attachments.last == .init(kind: .laneItem, clipId: clip.id, itemId: "test-music", itemKind: "music"))
 
         editor.selectTimelineItems([])
-        editor.askClaudeTimeRange = 0.1...0.2
+        let opening = try #require(editor.words.first { $0.id == part.startWordId })
+        editor.askClaudeTimeRange = opening.start...opening.end
         editor.app.shell.focusChat(for: editor)
-        #expect(chat.attachments.last?.kind == .timeRange && chat.focusRevision == 3)
+        #expect(chat.currentAim.kind == .range && chat.focusRevision == 3)
     }
 
     @Test func findHighlightsPendingAgentWordsWithoutLosingTheirUnderline() async throws {
@@ -907,16 +980,20 @@ private struct ChatTestKeys: ProviderKeyStore {
     @Test func chatTurnWithTimeRangeContextSavesAndRoundTripsThroughProjectJSON() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([])]), syntheticWords: true)
         defer { editor.close() }
-        let start = editor.words[2].start, end = editor.words[5].end
+        let clip = try #require(editor.activeClip ?? editor.project.edits.clips.first)
+        #expect(editor.setScope(clip.id))
+        let first = try #require(editor.words.first { $0.id == clip.startWordId })
+        let last = try #require(editor.words.first { $0.id == clip.endWordId })
+        let start = first.start, end = last.end
         editor.askClaudeTimeRange = start...end
         editor.openAskClaudeOnTimeRange()
-        let attached = try #require(editor.agentChat.attachments.last)
-        #expect(attached.kind == .timeRange && attached.startSeconds == start && attached.endSeconds == end)
-        await editor.agentChat.send("Blur this moment", context: editor.agentChat.attachments)
+        let aim = editor.agentChat.currentAim
+        #expect(aim.kind == .range)
+        await editor.agentChat.send("Blur this moment")
         let encoded = try ProjectJSON.encode(editor.project)
         let reopened = try ProjectJSON.decode(encoded)
-        let savedContext = try #require(reopened.agentThread?.turns.last?.request.context.last)
-        #expect(savedContext.kind == .timeRange && savedContext.startSeconds == start && savedContext.endSeconds == end)
+        #expect(reopened.agentThread?.turns.last?.request.aim == aim)
+        #expect(editor.agentChat.currentAim == aim)
     }
 
     @Test func clipCardsFollowProposedClipsInThreadOrder() async throws {

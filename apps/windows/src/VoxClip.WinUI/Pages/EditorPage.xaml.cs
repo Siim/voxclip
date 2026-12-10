@@ -410,6 +410,10 @@ public sealed partial class EditorPage : Page
             sourceTime = endWord.End;
         var changed = Math.Abs(ViewModel.SourceTime - sourceTime) > 0.02;
         if (!ViewModel.TrySetPreviewPosition(sourceTime, position.EditedTime)) return;
+        if (chatWasPlaying && !position.IsPlaying)
+            agentChat?.PointAtPause(ViewModel.Project.Edits.ActiveClipId, position.EditedTime);
+        chatWasPlaying = position.IsPlaying;
+        UpdateViewerChat(position.IsPlaying);
         PicturePositionChanged(position, changed);
         var (elapsed, total) = PreviewClockLabel.Parts(previewSpeed.Rendered(position.EditedTime), previewSpeed.Rendered(previewDuration));
         TransportElapsed.Text = elapsed;
@@ -472,6 +476,8 @@ public sealed partial class EditorPage : Page
     /// <summary>Make clip needs words selected, or an exact range that reaches a word (design §6.2, issue #41).</summary>
     private void SelectionChanged(object? sender, EventArgs args)
     {
+        if (ViewModel.ExactRange is not null) AimAtTimelineSelection();
+        else if (ViewModel.AskClaudeWordSelection is { } selection) agentChat?.PointAt(selection);
         RefreshRecordingSelection();
         MakeClipCommand.IsEnabled = ViewModel.TimelineMakeClipReason is null;
         PreviewCutCommand.IsEnabled = RecordingPlaybackHold is null && ViewModel.CanPreviewCut;

@@ -10,6 +10,10 @@ namespace VoxClip.Media.Audio;
 internal sealed unsafe class EditedAudioReader : IDisposable
 {
     private readonly RecordingAudio audio;
+    private readonly RecordingAudio? handles;
+    private readonly StoryJoins.Audio[] audioJoins = [];
+    private readonly HashSet<long>? replacingSeams;
+    private readonly float[]? handleSamples;
     private readonly IReadOnlyList<RecordingRenderSource> spanSources;
     private readonly EditPlan plan;
     private readonly VoiceLabAudioMixer? mixer;
@@ -60,6 +64,13 @@ internal sealed unsafe class EditedAudioReader : IDisposable
         }
         else
         {
+            audioJoins = snapshot.Clip?.StoryAudioJoins.Where(join => join.Offset != 0).ToArray() ?? [];
+            if (audioJoins.Length > 0)
+            {
+                handles = new(snapshot, rate);
+                handleSamples = new float[source.Length];
+                replacingSeams = audioJoins.Select(join => join.Seam).ToHashSet();
+            }
             while (part < plan.Kept.Count && sourceOffset >= plan.Kept[part].EndSample - plan.Kept[part].StartSample)
             { sourceOffset -= plan.Kept[part].EndSample - plan.Kept[part].StartSample; part++; }
             partOffset = sourceOffset;
@@ -107,9 +118,10 @@ internal sealed unsafe class EditedAudioReader : IDisposable
                 var length = range.EndSample - range.StartSample;
                 count = (int)Math.Min(4096, length - partOffset);
                 audio.Read(spanSources.Count == 0 ? null : spanSources[part], range.StartSample + partOffset, source.AsSpan(0, count * 2), ct);
+                MixHandles(count, ct);
                 for (var index = 0; index < count; index++)
                 {
-                    var gain = (float)plan.JoinGain(outputIndex + index);
+                    var gain = (float)plan.JoinGain(outputIndex + index, replacingSeams);
                     source[index * 2] *= gain; source[index * 2 + 1] *= gain;
                 }
                 partOffset += count;
@@ -137,5 +149,25 @@ internal sealed unsafe class EditedAudioReader : IDisposable
     internal static Task WriteWaveAsync(ComposeSnapshot snapshot, string path, CancellationToken ct, bool publish = true, bool includeMusic = false)
         => EditedWaveWriter.WriteAsync(snapshot, path, ct, publish, includeMusic: includeMusic);
 
-    public void Dispose() { mixer?.Dispose(); resample.Dispose(); audio.Dispose(); }
+    private void MixHandles(int count, CancellationToken ct)
+    {
+        if (handles is null || handleSamples is null) return;
+        foreach (var join in audioJoins)
+        {
+            var start = Math.Max(outputIndex, join.Start);
+            var end = Math.Min(outputIndex + count, join.End);
+            if (start >= end) continue;
+            handles.Read(join.Handle.StartSample + start - join.Start, handleSamples.AsSpan(0, (int)(end - start) * 2), ct);
+            for (var sample = start; sample < end; sample++)
+            {
+                var (original, handle) = join.Gains(sample, plan.SampleRate);
+                var destination = (int)(sample - outputIndex) * 2;
+                var input = (int)(sample - start) * 2;
+                source[destination] = source[destination] * original + handleSamples[input] * handle;
+                source[destination + 1] = source[destination + 1] * original + handleSamples[input + 1] * handle;
+            }
+        }
+    }
+
+    public void Dispose() { mixer?.Dispose(); handles?.Dispose(); resample.Dispose(); audio.Dispose(); }
 }

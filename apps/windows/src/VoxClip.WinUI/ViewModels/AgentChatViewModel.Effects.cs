@@ -194,7 +194,7 @@ internal sealed partial class AgentChatViewModel
     internal void AskAgainForTurn(string turnId)
     {
         if (project().AgentThread?.Turns.FirstOrDefault(turn => turn.Id == turnId) is not { } turn) return;
-        if (turn.Request.Context.Count > 0) AttachSelection(turn.Request.Context, adding: false);
+        SetAim(turn.Request.Aim);
         ComposerFocusRequested?.Invoke();
     }
 

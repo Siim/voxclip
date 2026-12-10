@@ -1,6 +1,8 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
@@ -13,6 +15,231 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class AgentChatSessionTests
 {
+    [Fact]
+    public void SharedAimValidationAndLabels()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/aim-cases.json"))!.AsArray();
+        foreach (var row in fixture.OfType<JsonObject>())
+        {
+            var aim = row["aim"].Deserialize<AgentAim>(JsonSerializerOptions.Web)!;
+            var normalized = aim.Normalized(row["duration"]!.GetValue<double>(), 30);
+            Assert.Equal(row["valid"]!.GetValue<bool>(), normalized is not null);
+            Assert.Equal(row["label"]?.GetValue<string>(), normalized?.Label(row["clip"]?.GetValue<string>(),
+                row["words"]?.GetValue<string>() ?? "", row["change"]?.GetValue<string>()));
+        }
+    }
+
+    [Fact]
+    public async Task AimedRequestsReachPromptAndSavedTurns()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim.json"))!.AsArray();
+        var requests = fixture.Select(row => row.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!).ToArray();
+        var proposals = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-proposals.json"))!;
+        var connector = new ScriptedConnector([Reply("Corrected.", true, proposals["inside"]!.DeepClone()),
+            .. requests.Skip(1).Select(_ => Reply("Checked."))]);
+        var session = SyntheticSession(connector);
+        foreach (var request in requests) await session.SendAsync(request, TestContext.Current.CancellationToken);
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal(requests.Length, connector.Requests.Count);
+        Assert.Equal(requests.Length, turns.Count);
+        foreach (var (row, index) in fixture.Select((row, index) => (row!, index)))
+        {
+            var kind = row["aim"]!["kind"]!.GetValue<string>();
+            var sections = connector.Requests[index].Instruction.Split("The creator is pointing at:\n");
+            Assert.Equal(2, sections.Length);
+            Assert.Contains($"\"kind\":\"{kind}\"", sections[1].Split("\n\n")[0]);
+            var saved = JsonSerializer.SerializeToNode(turns[index].Request, JsonSerializerOptions.Web);
+            Assert.Equal(kind, saved?["aim"]?["kind"]?.GetValue<string>());
+        }
+        string Block(int index) => connector.Requests[index].Instruction.Split("The creator is pointing at:\n")[1].Split("\n\n")[0];
+        Assert.Contains("\"id\":\"w11\"", Block(2));
+        Assert.Contains("\"id\":\"w11\"", Block(3));
+        Assert.DoesNotContain("\"id\":\"w12\"", Block(3));
+        Assert.Contains("\"before\":", Block(4));
+        Assert.Contains("\"after\":\"orbit\"", Block(4));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task RefusesOutsideAimAndAppliesTheCorrection(int requestIndex)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-proposals.json"))!;
+        var requests = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim.json"))!.AsArray();
+        var request = requests[requestIndex].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector([Reply("Checking.", false, fixture["outside"]!.DeepClone()),
+            Reply("Correcting.", false, fixture["inside"]!.DeepClone()), Reply("Done.")]);
+        var session = SyntheticSession(connector);
+        await session.SendAsync(request, TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.False(turn.Steps[0].Ok);
+        Assert.Contains(fixture["refusal"]!.GetValue<string>(), connector.Requests[1].Instruction);
+        Assert.True(turn.Steps[1].Ok);
+        Assert.False(session.Project.Edits.Corrections.ContainsKey("w17"));
+        Assert.Equal("orbit", session.Project.Edits.Corrections.GetValueOrDefault("w11"));
+    }
+
+    [Fact]
+    public async Task RangeAimDoesNotDriftAfterAnInScopeCut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector([Reply("Cutting.", false, fixture["cut"]!.DeepClone()),
+            Reply("Correcting.", false, fixture["outside"]!.DeepClone()), Reply("Done.")]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(request, TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal([true, false], turn.Steps.Select(step => step.Ok));
+        Assert.False(session.Project.Edits.Corrections.ContainsKey("w3"));
+    }
+
+    [Fact]
+    public async Task SteeringChangesTheProposalGateAndSavedAim()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var steer = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Correcting.", false, fixture["outside"]!.DeepClone()), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Cutting.", false, fixture["cut"]!.DeepClone()), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Correcting.", false, fixture["outside"]!.DeepClone()), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Done."), model))
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var sending = session.SendAsync(new("Edit the clip.", [], AgentAim.Clip(steer.Aim?.ClipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { await session.SteerAsync(steer, Cancellation); }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal(steer.Aim, turn.Request.Aim);
+        Assert.Equal([false, true, false], turn.Steps.Select(step => step.Ok));
+    }
+
+    [Fact]
+    public async Task SteeringDuringAssetPreparationRefusesThePendingProposal()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var steer = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var directory = Directory.CreateTempSubdirectory("voxclip-aim-music-");
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(directory.FullName, "Calm Piano.wav"), [], Cancellation);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var music = new HarnessMusicLibrary(folder: directory.FullName, materialize: async (track, projectId, ct) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(ct);
+                return new ProjectMusic(track.Id, null, new($"{projectId}/music-calm.wav", new('a', 64), 15),
+                    track.Source, track.Title, null, track.License, null, null, null, -18, true, 0, 0, 0);
+            });
+            var search = await HarnessTools.Call(HarnessTool.FindMusic, JsonElement.Parse("""{"mood":"calm piano","lengthSeconds":10}"""),
+                project, FixtureLoader.SharedRoot, musicLibrary: music, ct: Cancellation);
+            var trackId = Assert.Single(search.Fields["tracks"]!.AsArray())!["id"]!.GetValue<string>();
+            var pending = fixture["pendingCut"]!.DeepClone();
+            pending["args"]!["music"] = new JsonObject { ["trackId"] = trackId };
+            var connector = new ScriptedConnector([Reply("Editing.", false, pending),
+                Reply("Correcting.", false, fixture["cut"]!.DeepClone()), Reply("Done.")]);
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", music: music);
+            var sending = session.SendAsync(new("Edit the clip.", [], AgentAim.Clip(steer.Aim?.ClipId)), Cancellation);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+                await session.SteerAsync(steer, Cancellation);
+            }
+            finally
+            {
+                release.SetResult();
+                await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            }
+            var turn = Assert.Single(session.Project.AgentThread!.Turns);
+            Assert.Equal([false, true], turn.Steps.Select(step => step.Ok));
+            Assert.Contains("Outside what the creator pointed at", turn.Steps[0].Digest);
+            Assert.Equal(["w2"], session.Project.Edits.CutWordIds);
+            Assert.Empty(session.Project.Music);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task RangeAimCanTightenSilenceWithoutSelectingNeighboringWords()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var request = fixture["pauseRequest"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector([Reply("Tightening.", false, fixture["pause"]!.DeepClone()), Reply("Done.")]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(request, Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.True(Assert.Single(turn.Steps).Ok);
+        Assert.Equal(["pause-after-w2"], session.Project.Edits.CutPauseIds);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SilenceOnlyAimRefusesAShortenedPause(bool paced)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var shortened = fixture["shortenedPause"]!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        if (paced)
+        {
+            var story = shortened["story"]!.Deserialize(ProjectJsonContext.Default.ClipRange)!;
+            project = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(project with
+            {
+                Edits = project.Edits with { Clips = [.. project.Edits.Clips, story], ActiveClipId = story.Id }
+            }));
+        }
+        else project = project with { Edits = project.Edits with { CutPauseIds = [shortened["id"]!.GetValue<string>()] } };
+        var target = project.Edits.ActiveClipId!;
+        var aim = shortened["range"].Deserialize<AgentAim>(JsonSerializerOptions.Web)! with { ClipId = target };
+        var call = fixture["pause"]!.DeepClone();
+        call["args"]!["clipId"] = target;
+        var connector = new ScriptedConnector([Reply("Tightening.", false, call), Reply("Done.")]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new("Tighten this silence.", [], aim), Cancellation);
+        var step = Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Steps);
+        Assert.False(step.Ok);
+        Assert.Contains(shortened["refusal"]!.GetValue<string>(), step.Digest);
+        Assert.Equal(project.Edits, session.Project.Edits);
+    }
+
+    [Fact]
+    public async Task ReplaysAJoinChecksItsHandlesAndUndoesIt()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/story-join.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"));
+        var clipId = fixture["clipId"]!.GetValue<string>();
+        var connector = new ScriptedConnector(fixture["replies"]!.AsArray().ToArray());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", context: new(ClipId: clipId));
+
+        await session.SendAsync(new(fixture["request"]!.GetValue<string>(), []), Cancellation);
+
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Contains(turn.Steps, item => item.Tool == "propose_timeline" && item.Ok);
+        Assert.Contains(turn.Steps, item => item.Tool == "check" && item.Ok);
+        Assert.Contains(turn.Check!.Lines, item => item.StartsWith(fixture["warning"]!.GetValue<string>(), StringComparison.Ordinal));
+        Assert.Contains(turn.Check.Lines, item => item.StartsWith(fixture["audioWarning"]!.GetValue<string>(), StringComparison.Ordinal));
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        Assert.Equal(JoinTransition.Dissolve, Assert.Single(saved.Edits.Clips).PlayParts[1].Transition);
+        Assert.Equal(1, Assert.Single(saved.Edits.Clips).PlayParts[1].TransitionSeconds);
+        Assert.Equal(-0.2, Assert.Single(saved.Edits.Clips).PlayParts[1].AudioOffsetSeconds);
+        var undone = AgentTurns.Undo(saved, AgentTurns.PlanUndo(saved, turn.Id));
+        Assert.Null(Assert.Single(undone.Edits.Clips).PlayParts[1].Transition);
+    }
+
     [Fact]
     public async Task ASkillSentWhileWaitingStartsASavedTurn()
     {
@@ -28,7 +255,7 @@ public sealed class AgentChatSessionTests
 
         await session.SendAsync(new(firstMessage, []), Cancellation);
         Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
-        await session.SendAsync(new(skillMessage, [], skill), Cancellation);
+        await session.SendAsync(new(skillMessage, [], Skill: skill), Cancellation);
 
         var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
         var turns = saved.AgentThread!.Turns;
@@ -51,7 +278,7 @@ public sealed class AgentChatSessionTests
         var data = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
         var library = SkillLibrary.Load(FixtureLoader.SharedRoot, data);
         var skill = Assert.IsType<ResolvedSkill>(Assert.Single(library.Entries, entry => entry.Name == name).Resolved);
-        await session.SendAsync(new(replay["message"]!.GetValue<string>(), [], skill), Cancellation);
+        await session.SendAsync(new(replay["message"]!.GetValue<string>(), [], Skill: skill), Cancellation);
         var suggestionId = replay["suggestionId"]!.GetValue<string>();
         var suggestionLabel = replay["suggestionLabel"]!.GetValue<string>();
         var chips = AgentSuggestions.Chips(new(session.Project, 30, Next: [suggestionLabel]), new Dictionary<string, string> { [suggestionId] = name });
