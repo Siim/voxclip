@@ -19,6 +19,30 @@ private let gradeClipRoot: URL = {
 /// 70% with the reference task's edits, a Fix, a vignette and grain; frames are read where the exporter reads them, before
 /// the encoder.
 @Suite(.serialized, .offlineFixtures) struct ClipGradeExportTests {
+    private struct LUTVector: Decodable {
+        let cube: String
+        let input: [Int]
+        let amount: Int
+        let expected: [Int]
+    }
+
+    @Test func importedLookInterpolatesExtendedSamplesBeforeAmount() throws {
+        let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/camera-lut-renders.json")
+        let vector = try #require(JSONDecoder().decode([String: LUTVector].self, from: Data(contentsOf: fixture))["extendedLook"])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("extended.cube")
+        try Data(vector.cube.utf8).write(to: source)
+        let library = ImportedLUTLibrary(dataDirectory: directory)
+        let entry = try library.importFile(at: source)
+        let recipe = ClipGradeRecipe(look: .original, adjustments: nil, grade: .init(preset: entry.id, amount: vector.amount))
+        let input = vector.input.map { CGFloat($0) / 255 }
+        let samples = try Self.floats(ClipPicture.grade(CIImage(color: CIColor(red: input[0], green: input[1], blue: input[2])),
+                                                       recipe: recipe, library: library))
+        for (sample, expected) in zip(samples, vector.expected) { #expect(abs(sample * 255 - Float(expected)) <= 2) }
+    }
+
     @Test func detectsNativeAppleLogInTheSharedGradientMovie() async throws {
         let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/apple-log-gradient.mov")
         #expect(await AVMediaProbe.cameraLogProfile(at: fixture) == .appleLog)

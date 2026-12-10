@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.Json;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.ContextDemo;
@@ -29,6 +30,22 @@ public sealed class CameraLogFileTests
 /// with the rendered frame's grain, and leaves grain out of a context demo. These run on synthetic frames without FFmpeg.</summary>
 public sealed class ClipGradeComposeTests
 {
+    [Fact]
+    public void ImportedLookInterpolatesExtendedSamplesBeforeAmount()
+    {
+        var fixture = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "clip-render", "camera-lut-renders.json");
+        using var vectors = JsonDocument.Parse(File.ReadAllText(fixture));
+        var vector = vectors.RootElement.GetProperty("extendedLook");
+        var input = vector.GetProperty("input");
+        var expected = vector.GetProperty("expected");
+        var frame = new PixelBuffer(new byte[] { input[2].GetByte(), input[1].GetByte(), input[0].GetByte(), 255 }, 1, 1, 4);
+        var recipe = new ClipGradeRecipe(ClipLook.Original, null, new ClipColorGrade
+        { Preset = "luted2a878ce26513d60ce515a206dbc48a8eb4c", Amount = vector.GetProperty("amount").GetInt32() });
+        ClipPicture.Grade(frame, recipe, CancellationToken.None, CubeLut.Parse(vector.GetProperty("cube").GetString()!));
+        for (var channel = 0; channel < 3; channel++)
+            Assert.InRange(Math.Abs(frame.Pixels.Span[2 - channel] - expected[channel].GetInt32()), 0, 1);
+    }
+
     [Fact]
     public void NormalizesTaggedPixelsBeforeFinishingTheFrame()
     {

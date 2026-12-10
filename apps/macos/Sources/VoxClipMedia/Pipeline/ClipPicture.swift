@@ -14,6 +14,8 @@ enum ClipPicture {
         let size: Int
         let minimum: SIMD3<Double>
         let range: SIMD3<Double>
+        let outputMinimum: SIMD3<Double>
+        let outputRange: SIMD3<Double>
         let data: Data
 
         init(_ lut: CubeLUT) {
@@ -25,12 +27,27 @@ enum ClipPicture {
             self.range = range
             var payload = [Float]()
             payload.reserveCapacity(size * size * size * 4)
+            var low = SIMD3<Double>.zero
+            var high = SIMD3<Double>(repeating: 1)
             for blue in 0..<size {
                 for green in 0..<size {
                     for red in 0..<size {
                         let point = SIMD3(Double(red), Double(green), Double(blue)) / Double(size - 1)
                         let value = lut.apply(minimum + range * point)
+                        for channel in 0..<3 {
+                            low[channel] = min(low[channel], value[channel])
+                            high[channel] = max(high[channel], value[channel])
+                        }
                         payload.append(contentsOf: [Float(value.x), Float(value.y), Float(value.z), 1])
+                    }
+                }
+            }
+            outputMinimum = low
+            outputRange = high - low
+            if low != .zero || outputRange != SIMD3<Double>(repeating: 1) {
+                for index in stride(from: 0, to: payload.count, by: 4) {
+                    for channel in 0..<3 {
+                        payload[index + channel] = Float((Double(payload[index + channel]) - low[channel]) / outputRange[channel])
                     }
                 }
             }
@@ -45,7 +62,15 @@ enum ClipPicture {
                 "inputBiasVector": CIVector(x: CGFloat(-minimum.x / range.x), y: CGFloat(-minimum.y / range.y),
                                             z: CGFloat(-minimum.z / range.z), w: 0)
             ]).applyingFilter("CIColorClamp")
-            return scaled.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": size, "inputCubeData": data])
+            let sampled = scaled.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": size, "inputCubeData": data])
+            guard outputMinimum != .zero || outputRange != SIMD3<Double>(repeating: 1) else { return sampled }
+            return sampled.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: CGFloat(outputRange.x), y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: CGFloat(outputRange.y), z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(outputRange.z), w: 0),
+                "inputBiasVector": CIVector(x: CGFloat(outputMinimum.x), y: CGFloat(outputMinimum.y),
+                                            z: CGFloat(outputMinimum.z), w: 0)
+            ])
         }
     }
 
