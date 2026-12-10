@@ -26,6 +26,23 @@ extension AgentTurn {
         } == true
     }
 
+    mutating func keepAddedClips(_ change: AgentChange, in project: inout Project) {
+        for reference in proposedClips ?? [] {
+            let path = "/edits/clips[id=\(AgentPatchPath.escape(reference.id))]"
+            if change.patch.contains(where: { $0.path == path && $0.beforeMissing == true }) {
+                _ = keepClipReference(reference.id, in: &project)
+            }
+        }
+    }
+
+    fileprivate mutating func keepClipReference(_ id: String, in project: inout Project) -> Bool {
+        guard let clip = project.edits.clips.firstIndex(where: { $0.id == id }),
+              let reference = proposedClips?.firstIndex(where: { $0.id == id && $0.wasKept != true }) else { return false }
+        proposedClips?[reference].wasKept = true
+        project.edits.clips[clip].selected = true
+        return true
+    }
+
     public mutating func addClipReferences(_ ids: [String], in project: Project) {
         var references = proposedClips ?? []
         var known = Set(references.map(\.id))
@@ -43,16 +60,11 @@ extension Project {
     }
 
     public func keepingPendingAgentClip(_ id: String) -> Project? {
-        guard var thread = agentThread, let clip = edits.clips.firstIndex(where: { $0.id == id }),
-              let turn = thread.turns.firstIndex(where: { $0.proposesPendingClip(id) }),
-              var references = thread.turns[turn].proposedClips,
-              let reference = references.firstIndex(where: { $0.id == id }) else { return nil }
-        references[reference].wasKept = true
-        thread.turns[turn].proposedClips = references
-        AgentTurns.resolveKeptClipChanges(&thread.turns[turn])
         var next = self
+        guard var thread = agentThread, let turn = thread.turns.firstIndex(where: { $0.proposesPendingClip(id) }),
+              thread.turns[turn].keepClipReference(id, in: &next) else { return nil }
+        AgentTurns.resolveKeptClipChanges(&thread.turns[turn])
         next.agentThread = thread
-        next.edits.clips[clip].selected = true
         return next
     }
 

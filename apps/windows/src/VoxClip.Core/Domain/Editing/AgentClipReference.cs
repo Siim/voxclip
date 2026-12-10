@@ -31,15 +31,28 @@ public sealed record AgentClipReference(string Id, int Number, string Title)
         var turns = thread.Turns.ToArray();
         var index = Array.FindIndex(turns, turn => ProposesPendingClip(turn, id));
         if (index < 0) return null;
-        var turn = turns[index];
-        turns[index] = AgentTurns.ResolveKeptClipChanges(turn with
+        turns[index] = AgentTurns.ResolveKeptClipChanges(KeepClip(ref project, turns[index], id));
+        return project with { AgentThread = thread with { Turns = turns } };
+    }
+
+    internal static AgentTurn KeepAddedClips(ref Project project, AgentTurn turn, AgentChange change)
+    {
+        foreach (var clip in turn.ProposedClips ?? [])
         {
-            ProposedClips = turn.ProposedClips!.Select(clip => clip.Id == id ? clip with { WasKept = true } : clip).ToArray()
-        });
-        return project with { AgentThread = thread with { Turns = turns }, Edits = project.Edits with
+            var path = $"/edits/clips[id={AgentPatchPath.Escape(clip.Id)}]";
+            if (!clip.WasKept && change.Patch.Any(patch => patch.Path == path && patch.BeforeMissing == true) &&
+                project.Edits.Clips.Any(candidate => candidate.Id == clip.Id)) turn = KeepClip(ref project, turn, clip.Id);
+        }
+        return turn;
+    }
+
+    private static AgentTurn KeepClip(ref Project project, AgentTurn turn, string id)
+    {
+        project = project with { Edits = project.Edits with
         {
             Clips = project.Edits.Clips.Select(clip => clip.Id == id ? clip with { Selected = true } : clip).ToArray()
         } };
+        return turn with { ProposedClips = turn.ProposedClips!.Select(clip => clip.Id == id ? clip with { WasKept = true } : clip).ToArray() };
     }
 
     internal static AgentTurn WithClipReferences(AgentTurn turn, IEnumerable<string> ids, Project project)

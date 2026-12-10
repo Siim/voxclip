@@ -165,6 +165,7 @@ public static class AgentTurns
             {
                 if (change.Check is not null || turn.ReviewState(change) != AgentReviewState.Applied) return change;
                 changed = true;
+                turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
                 return change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
             }).ToArray();
             return ResolveKeptClipChanges(turn with { Changes = changes });
@@ -182,6 +183,7 @@ public static class AgentTurns
         var changeIndex = Array.FindIndex(changes, change => change.Id == changeId);
         if (changeIndex < 0 || !turn.IsPending || turn.ReviewState(changes[changeIndex]) is not (AgentReviewState.NeedsYou or AgentReviewState.Applied)) return project;
         var change = changes[changeIndex];
+        turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
         changes[changeIndex] = change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
         turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
         return Finish(project, thread with { Turns = turns });

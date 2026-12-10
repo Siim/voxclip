@@ -55,6 +55,30 @@ public sealed class AgentChatReviewTests
     }
 
     [Fact]
+    public async Task KeepingClipFromChangesClearsItsPendingBadge()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["keepClipReplies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var proposed = session.Project;
+        var turn = proposed.AgentThread!.Turns.Last();
+        var clipId = Assert.Single(turn.ProposedClips!).Id;
+        Assert.True(AgentClipReference.IsPendingChatClip(proposed, clipId));
+        var clipRow = Assert.Single(turn.Changes, change => turn.ReviewState(change) == AgentReviewState.Applied);
+        foreach (var kept in new[] { AgentTurns.KeepChange(proposed, turn.Id, clipRow.Id), AgentTurns.KeepSafe(proposed) })
+        {
+            var pending = kept.AgentThread!.Turns.Last();
+            Assert.False(AgentClipReference.IsPendingChatClip(kept, clipId));
+            Assert.True(Assert.Single(pending.ProposedClips!).WasKept);
+            Assert.True(pending.IsPending);
+            Assert.Equal([AgentReviewState.Kept, AgentReviewState.NeedsYou], pending.Changes.Select(pending.ReviewState));
+        }
+    }
+
+    [Fact]
     public async Task ConfirmedTurnUndoPreservesTheKeptCut()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;

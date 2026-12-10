@@ -8,6 +8,8 @@ The v2 chat prompt sends kinds of judgment rather than a quota. Less flags likel
 
 Keeping safe changes is one edit to the thread. It keeps only applied changes without a check, never the rows waiting for a judgment. A creator can keep or undo a flagged row on its own. Undo still uses the row's checkpoint and the existing overlap confirmation. Undoing a pending turn preserves later kept cuts. If another overlapping change cannot be undone without taking back kept work, the turn's Undo is unavailable.
 
+Keeping a row that adds a clip also keeps that clip in the editor. Its pending badge clears while the turn's other review rows remain open.
+
 Each proposal in a chat reply checks for edits made outside the reply before it applies. Once the editor saves a proposal, the next proposal compares against that saved project, including any cut edges seated during the save.
 
 A proposal that revises a pending turn increments the replacement row's version. If the revised edit carries a check, the replacement waits for review in Propose mode and keeps the reason for later in Claude mode.

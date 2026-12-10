@@ -364,6 +364,39 @@
     ],
     "done": true
   },
+  "keepClipReplies": [
+    {
+      "say": "Made a short stretch and cut an aside.",
+      "calls": [
+        {
+          "tool": "propose_timeline",
+          "args": {
+            "newClip": {
+              "kind": "stretch",
+              "title": "Short stretch"
+            },
+            "reason": "Make a shorter clip.",
+            "parts": [
+              {
+                "startWord": 0,
+                "endWord": 9
+              }
+            ],
+            "cuts": [
+              {
+                "startWord": 2,
+                "endWord": 2,
+                "kind": "other",
+                "reason": "Shorten the opening.",
+                "check": "Listen to whether the opening still makes sense."
+              }
+            ]
+          }
+        }
+      ],
+      "done": true
+    }
+  ],
   "undoKeptReplies": [
     {
       "say": "Tightened two places.",

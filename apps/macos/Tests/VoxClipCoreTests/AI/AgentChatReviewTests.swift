@@ -11,6 +11,7 @@ import VoxClipTestSupport
         let replies: [JSONValue]
         let questionReplies: [JSONValue]
         let revisionReply: JSONValue
+        let keepClipReplies: [JSONValue]
         let undoKeptReplies: [JSONValue]
         let undoKeptRangeReplies: [JSONValue]
     }
@@ -123,6 +124,27 @@ import VoxClipTestSupport
         #expect(turn.changes.map(\.check) == ["Listen to the new join."])
         #expect(turn.changes.map(\.reviewVersion) == [2])
         #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou])
+    }
+
+    @Test func keepingClipFromChangesClearsItsPendingBadge() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.keepClipReplies), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let proposed = session.project
+        let turn = try #require(proposed.agentThread?.turns.last)
+        let clipID = try #require(turn.proposedClips?.first?.id)
+        try #require(proposed.isPendingAgentClip(clipID))
+        let clipRow = try #require(turn.changes.first { turn.reviewState(for: $0) == .applied })
+        for kept in [try AgentTurns.keepChange(proposed, turnId: turn.id, changeId: clipRow.id), try AgentTurns.keepSafe(proposed)] {
+            let pending = try #require(kept.agentThread?.turns.last)
+            #expect(!kept.isPendingAgentClip(clipID))
+            #expect(pending.proposedClips?.first?.wasKept == true)
+            #expect(pending.isPending)
+            #expect(pending.changes.map { pending.reviewState(for: $0) } == [.kept, .needsYou])
+        }
     }
 
     @Test func confirmedTurnUndoPreservesTheKeptCut() async throws {
