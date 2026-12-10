@@ -1179,6 +1179,8 @@ A project saves the complete applied kit, including its ID and version, in `styl
 
 Omit unset kit notes and clip tones from a kit file rather than writing JSON `null`.
 
+Updating a kit pins its fixed caption choice on the selected clip. Switching the kit to Auto removes the matching old pin so the clip follows the project default again. Undo restores the previous caption choice and kit snapshot together.
+
 In the `@` list, Up and Down move the style kit highlight, Enter picks the highlighted kit, and Escape closes the list without changing the draft. The spoken label includes the kit name, whether it is current, and its summary.
 
 On Mac, selected skill and kit tags share a row inside the composer, above the message text.

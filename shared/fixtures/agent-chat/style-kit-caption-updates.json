@@ -1,0 +1,4 @@
+[
+  {"before": "off", "after": "auto", "beforePin": "off", "afterPin": null},
+  {"before": "auto", "after": "off", "beforePin": null, "afterPin": "off"}
+]

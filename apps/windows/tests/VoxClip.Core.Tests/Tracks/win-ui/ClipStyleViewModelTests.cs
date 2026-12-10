@@ -1,9 +1,11 @@
 #if WIN_UI_TESTS
+using System.Text.Json;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Settings;
+using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Ui.Tests;
@@ -34,6 +36,27 @@ public sealed class ClipStyleViewModelTests
         model.Undo();
         Assert.Null(model.Project.StyleKit);
         Assert.Null(model.Project.ClipStyle);
+    }
+
+    [Fact]
+    public void StyleKitCaptionUpdatesAndUndoFollowTheSharedVector()
+    {
+        using var vectors = JsonDocument.Parse(FixtureLoader.ReadText("fixtures/agent-chat/style-kit-caption-updates.json"));
+        foreach (var vector in vectors.RootElement.EnumerateArray())
+        {
+            var (model, catalog, styles) = Open();
+            var clipId = Assert.IsType<string>(model.Project.Edits.ActiveClipId);
+            var kit = StyleKit.Create("workshop", "Workshop", catalog.Find("auto").Style with { Captions = vector.GetProperty("before").GetString()! });
+            Assert.True(model.ReplaceProject(kit.Applying(model.Project, styles), "Apply style kit"));
+            Assert.Equal(vector.GetProperty("beforePin").GetString(), model.Project.ClipStyle?.CaptionPicks.GetValueOrDefault(clipId)?.StyleId);
+            var latest = kit with { Version = 2, ClipStyle = kit.ClipStyle with { Captions = vector.GetProperty("after").GetString()! } };
+            Assert.True(model.UpdateToLatestStyleKit(latest, styles));
+            Assert.Equal(latest, model.Project.StyleKit);
+            Assert.Equal(vector.GetProperty("afterPin").GetString(), model.Project.ClipStyle?.CaptionPicks.GetValueOrDefault(clipId)?.StyleId);
+            model.Undo();
+            Assert.Equal(kit, model.Project.StyleKit);
+            Assert.Equal(vector.GetProperty("beforePin").GetString(), model.Project.ClipStyle?.CaptionPicks.GetValueOrDefault(clipId)?.StyleId);
+        }
     }
 
     [Fact]

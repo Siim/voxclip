@@ -120,6 +120,10 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
                 By = "user", Overrides = current.StyleId == caption && current.Overrides.ValueKind == JsonValueKind.Object ? current.Overrides : null
             });
         }
+        else if (style.Captions == "auto" && IsNewerThan(project.StyleKit) &&
+            project.StyleKit?.ClipStyle.FixedCaptionStyle is { } previousCaption &&
+            style.CaptionPicks.TryGetValue(clipId, out var previousPick) && previousPick.ByUser && previousPick.StyleId == previousCaption)
+            next = ClipCaptionStyles.Restoring(next, clipId, null);
         if (Look is { } look && looks?.Look(look) is not null)
         {
             var amount = EffectTemplates?.TryGetValue("look", out var template) == true && template.ValueKind == JsonValueKind.Object &&

@@ -1471,6 +1471,43 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.styleKit == nil && editor.project.clipStyle == nil)
     }
 
+    @Test func styleKitCaptionUpdatesAndUndoFollowTheSharedVector() throws {
+        struct Vector: Decodable {
+            let before: String
+            let after: String
+            let beforePin: String?
+            let afterPin: String?
+        }
+        let fixture = try SharedResources.locate().root.appending(path: "fixtures/agent-chat/style-kit-caption-updates.json")
+        let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: fixture))
+        for vector in vectors {
+            let editor = try open(syntheticWords: true)
+            defer { editor.close() }
+            let clipID = try #require(editor.project.edits.activeClipId)
+            let library = try editor.app.openStyleKitLibrary()
+            var style = try #require(editor.cardClipStyle)
+            style.captions = ClipCaptionChoice(raw: vector.before)
+            let kit = StyleKit(id: "workshop", name: "Workshop", clipStyle: style)
+            try library.save(kit)
+            editor.replace(try kit.applying(to: editor.project, captionStyles: []), name: "Apply style kit")
+            #expect(editor.project.clipStyle?.captionPicks[clipID]?.styleId == vector.beforePin)
+            var edited = kit
+            edited.clipStyle.captions = ClipCaptionChoice(raw: vector.after)
+            let latest = try library.update(edited)
+            let undo = UndoManager()
+            undo.groupsByEvent = false
+            editor.undoManager = undo
+            undo.beginUndoGrouping()
+            editor.updateToLatestStyleKit()
+            undo.endUndoGrouping()
+            #expect(editor.project.styleKit == latest)
+            #expect(editor.project.clipStyle?.captionPicks[clipID]?.styleId == vector.afterPin)
+            undo.undo()
+            #expect(editor.project.styleKit == kit)
+            #expect(editor.project.clipStyle?.captionPicks[clipID]?.styleId == vector.beforePin)
+        }
+    }
+
     @Test func styleKitPickerAndUpdateUseTheSavedVersion() throws {
         let editor = try open(syntheticWords: true)
         defer { editor.close() }

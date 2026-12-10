@@ -130,6 +130,10 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
             style.captions = project.clipStyle?.captions ?? .auto
             if let caption, style.captionPicks[target]?.styleId != caption || style.captionPicks[target]?.by != .user {
                 style = style.choosingCaptionStyle(caption, forClip: target, current: project.captionSettings(forClip: target))
+            } else if clipStyle.captions == .auto, isNewer(than: project.styleKit),
+                      let previousCaption = project.styleKit?.clipStyle.fixedCaptionStyle,
+                      style.captionPicks[target]?.styleId == previousCaption, style.captionPicks[target]?.by == .user {
+                style.captionPicks.removeValue(forKey: target)
             }
             next.clipStyle = style
             if let look, let looks, looks.look(look) != nil {
