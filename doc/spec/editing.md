@@ -1043,7 +1043,7 @@ Re-transcribing ("Transcribe Again…", design 11.3) replaces `transcript` and a
 
 ### 10.8 Recording notes
 
-Recording notes are stored in the project's `notes` array (see [ADR-R59](../adr/R59-notes-are-part-of-the-project.md)). Times are nonnegative seconds on each raw recording, not on the project or edited playback clock. A range end may not precede its start. Identifiers are unique within the project. A project with notes writes v9; without notes it writes the version required by its other fields.
+Recording notes are stored in the project's `notes` array (see [ADR-R59](../adr/R59-notes-are-part-of-the-project.md)). Times are nonnegative seconds on each raw recording, not on the project or edited playback clock. A range end may not precede its start. Identifiers are unique within the project. A project with notes writes v9; removing the last note from v9 writes v8. Notes follow a confirmed relink to the new recording key and are deleted when their recording is removed.
 
 ## 11. Conformance
 

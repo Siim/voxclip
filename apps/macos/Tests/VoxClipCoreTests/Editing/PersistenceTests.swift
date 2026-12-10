@@ -74,7 +74,14 @@ private actor SettingsDebounceClock {
         let result = try #require(JSONSerialization.jsonObject(with: written) as? [String: Any])
         #expect(result["schemaVersion"] as? Int == 9)
         #expect(result["notes"] as? NSArray == fields["notes"] as? NSArray)
+        var removable = try ProjectJSON.decode(written)
+        removable.edits = ProjectEdits()
+        let recording = try #require(removable.notes.first?.recordingKey)
+        let removed = try RecordingEdits.apply(.removeSpokenSource(key: recording), project: removable).get().project
+        #expect(removed.notes.isEmpty)
+        #expect(try ProjectJSON.decode(ProjectJSON.encode(removed)).schemaVersion == 8)
         wire.removeValue(forKey: "notes")
+        wire["schemaVersion"] = 7
         #expect(try ProjectJSON.decode(ProjectJSON.encode(ProjectJSON.decode(JSONSerialization.data(withJSONObject: wire)))).schemaVersion == 7)
     }
 
@@ -418,13 +425,16 @@ private actor SettingsDebounceClock {
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = directory.appendingPathComponent("source.bin")
         try Data([1, 2, 3]).write(to: source)
-        let original = try project(), store = JSONProjectStore(appVersion: "9.8.7")
+        var original = try project()
+        original.notes = [.init(id: "note-opening", recordingKey: original.media.source.contentKey, seconds: 0, text: "Use the opening.", spoken: false, createdAt: original.createdAt)]
+        let store = JSONProjectStore(appVersion: "9.8.7")
         let probe = MediaProbeResult(durationSeconds: original.media.source.durationSeconds + 0.04, isPlayable: true)
         await #expect(throws: VoxClipError.self) { try await store.relink(original, to: source, probe: probe) }
         let linked = try await store.relink(original, to: source, probe: probe, confirmedDifferent: true)
         #expect(linked.media.source.sizeBytes == 3 && linked.media.source.absolutePath == source.path)
         #expect(linked.transcript == original.transcript && linked.edits == original.edits)
         #expect(linked.media.source.durationSeconds == original.media.source.durationSeconds)
+        #expect(linked.notes.first?.recordingKey == linked.media.source.contentKey)
         let wrongDuration = MediaProbeResult(durationSeconds: original.media.source.durationSeconds + 0.06, isPlayable: true)
         await #expect(throws: VoxClipError.self) { try await store.relink(original, to: source, probe: wrongDuration, confirmedDifferent: true) }
         #expect(try await store.relink(linked, to: source, probe: wrongDuration) == linked)

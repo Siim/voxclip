@@ -25,6 +25,7 @@ enum ProjectMigrations {
     static func writtenVersion(_ project: Project) -> Int {
         let required = requiredVersion(project)
         if (1..<required).contains(project.schemaVersion) { return required }
+        if project.schemaVersion == recordingNotesVersion && required < recordingNotesVersion { return frameVersion }
         if project.schemaVersion >= spokenSourcesVersion, project.schemaVersion > required { return max(required, TimelineEditFields.version) }
         return project.schemaVersion
     }

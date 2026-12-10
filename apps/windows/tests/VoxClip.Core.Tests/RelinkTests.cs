@@ -20,10 +20,12 @@ public sealed class RelinkTests
             var store = new ProjectStore();
             using var fixture = FixtureLoader.ReadJson("fixtures/projects/interview-take.voxclip");
             var original = ProjectSerialization.Deserialize(fixture.RootElement.GetRawText());
+            original = original with { Notes = [new("note-opening", original.Media.Source.ContentKey, 0, "Use the opening.", false, original.CreatedAt)] };
             var probe = new MediaInfo(selected, original.Media.Source.DurationSeconds + 0.04, new(1280, 720, 30, 0), new(48000, 1), new(1280, 720), null, null, false, 0, 0, 0);
             var result = await store.RelinkAsync(original, selected, probe, true, TestContext.Current.CancellationToken);
             Assert.Equal(RelinkDecision.Different, result.Decision);
             var relinked = Assert.IsType<Project>(result.Project);
+            Assert.Equal(relinked.Media.Source.ContentKey, Assert.Single(relinked.Notes!).RecordingKey);
             Assert.Same(original.Transcript, relinked.Transcript);
             Assert.Same(original.Edits, relinked.Edits);
             Assert.Equal(original.Media.Source.DurationSeconds, relinked.Media.Source.DurationSeconds);

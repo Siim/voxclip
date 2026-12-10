@@ -124,6 +124,7 @@ public static class ProjectSerialization
     {
         var required = RequiredVersion(project);
         if (project.SchemaVersion >= 1 && project.SchemaVersion < required) return required;
+        if (project.SchemaVersion == RecordingNotesVersion && required < RecordingNotesVersion) return FrameVersion;
         if (project.SchemaVersion >= SpokenSourcesVersion && project.SchemaVersion > required) return Math.Max(required, TimelineEditFields.Version);
         return project.SchemaVersion;
     }

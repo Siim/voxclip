@@ -70,7 +70,14 @@ public sealed class EditingProjectTests
         var written = JsonNode.Parse(ProjectSerialization.Serialize(loaded))!;
         Assert.Equal(9, written["schemaVersion"]!.GetValue<int>());
         Assert.True(JsonNode.DeepEquals(notes, written["notes"]));
+        var removable = ProjectSerialization.Deserialize(written.ToJsonString());
+        removable = removable with { Edits = removable.Edits with { Clips = [], ActiveClipId = null, CutWordIds = [], CutPauseIds = [], Corrections = new Dictionary<string, string>() } };
+        var recording = Assert.Single(removable.Notes!).RecordingKey;
+        var removed = Assert.IsType<RecordingEditResult.Applied>(RecordingEdits.Apply(new RecordingEdit.RemoveSpokenSource(recording), removable)).Project;
+        Assert.Empty(removed.Notes ?? []);
+        Assert.Equal(8, ProjectSerialization.Deserialize(ProjectSerialization.Serialize(removed)).SchemaVersion);
         wire.Remove("notes");
+        wire["schemaVersion"] = 7;
         Assert.Equal(7, ProjectSerialization.Deserialize(ProjectSerialization.Serialize(ProjectSerialization.Deserialize(wire.ToJsonString()))).SchemaVersion);
     }
 

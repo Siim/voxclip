@@ -226,6 +226,9 @@ public actor JSONProjectStore: ProjectStore {
         var result = project
         result.media.source.absolutePath = sourceURL.path
         if decision == .different {
+            for index in result.notes.indices where result.notes[index].recordingKey == source.contentKey {
+                result.notes[index].recordingKey = key
+            }
             result.media.source.sizeBytes = size
             result.media.source.contentKey = key
             result.media.source.video = probe.video
