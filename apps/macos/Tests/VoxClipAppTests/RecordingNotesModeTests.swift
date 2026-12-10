@@ -64,6 +64,24 @@ import VoxClipTestSupport
         editor.openRecordingNotes(recording.contentKey)
         editor.closeRecordingNotes()
         #expect(editor.recordingNotesMode == nil)
+
+        editor.beginUndoGroup("Make it postable")
+        var cutProject = editor.project
+        cutProject.edits.cutWordIds = [word.id]
+        try #require(editor.replace(cutProject, name: "Cut words") != nil)
+        editor.openRecordingNotes(recording.contentKey)
+        editor.saveRecordingNote("Keep the lantern.")
+        let groupedNote = try #require(editor.project.notes.first { $0.id != saved.id })
+        editor.updateRecordingNote(groupedNote.id, text: "Use the lantern payoff.")
+        editor.removeRecordingNote(groupedNote.id)
+        editor.endUndoGroup()
+        undo.undo()
+        #expect(editor.project.notes.first { $0.id == groupedNote.id }?.text == "Use the lantern payoff.")
+        undo.undo()
+        #expect(editor.project.notes.first { $0.id == groupedNote.id }?.text == "Keep the lantern.")
+        undo.undo()
+        #expect(!editor.project.notes.contains { $0.id == groupedNote.id })
+        #expect(editor.cutWordIDs.contains(word.id))
     }
 }
 #endif

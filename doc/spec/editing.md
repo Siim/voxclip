@@ -1047,6 +1047,8 @@ Recording notes are stored in the project's `notes` array (see [ADR-R59](../adr/
 
 **Edit now instead** starts a separate timestamped chat request, even if chat was asking a question. If a turn is running, the new request waits in the queue. The original note stays in the project until chat accepts the request.
 
+Adding, editing, and deleting notes each have their own Undo step, separate from any running edit. Undoing a saved note dismisses its notice and **Edit now instead** action.
+
 ## 11. Conformance
 
 ### 11.1 What must pass

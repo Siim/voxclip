@@ -1360,7 +1360,7 @@ struct EditorRenderSnapshot {
             group.interrupted = true; group.base = nil
         }
         if !joinsEarlierUndo {
-            if !restoringSnapshot, let group = undoGroup, group.ownsEdits {
+            if !notesOnly, !restoringSnapshot, let group = undoGroup, group.ownsEdits {
                 if group.base == nil {
                     group.base = EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish)
                     if let look = group.deferredLook, !look.hasUndoStep {
@@ -1370,8 +1370,11 @@ struct EditorRenderSnapshot {
                 }
             } else {
                 if !restoringSnapshot, let group = undoGroup { flush(group) }
+                let opensNoteStep = notesOnly && !restoringSnapshot && undoManager?.groupingLevel == 0
+                if opensNoteStep { undoManager?.beginUndoGrouping() }
                 registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish),
                              name: name, restoresRecordingScope: restoresRecordingScope)
+                if opensNoteStep { undoManager?.endUndoGrouping() }
                 #if DEBUG
                 undoSteps += 1
                 #endif

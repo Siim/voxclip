@@ -12,6 +12,28 @@ public sealed class RecordingNotesModeTests
         "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.RecordingNotes.cs"));
 
     [Fact]
+    public void NoteChangesUndoSeparatelyFromAnOwningRun()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var editor = new EditorViewModel(project);
+        var cut = project.Transcript!.Words.First().Id;
+        editor.BeginUndoGroup("Make it postable");
+        Assert.True(editor.ReplaceProject(project with { Edits = project.Edits with { CutWordIds = [cut] } }, "Cut words"));
+        Assert.True(editor.OpenNotesMode(project.Media.Source.ContentKey));
+        var note = Assert.IsType<RecordingNote>(editor.SaveRecordingNote("Keep the lantern."));
+        Assert.True(editor.UpdateRecordingNote(note.Id, "Use the lantern payoff."));
+        Assert.True(editor.RemoveRecordingNote(note.Id));
+        editor.EndUndoGroup();
+        editor.Undo();
+        Assert.Equal("Use the lantern payoff.", Assert.Single(editor.CurrentRecordingNotes).Text);
+        editor.Undo();
+        Assert.Equal("Keep the lantern.", Assert.Single(editor.CurrentRecordingNotes).Text);
+        editor.Undo();
+        Assert.Empty(editor.CurrentRecordingNotes);
+        Assert.Contains(cut, editor.Project.Edits.CutWordIds);
+    }
+
+    [Fact]
     public void RefreshingNotesDismissesTheNoticeWhenItsNoteWasUndone()
     {
         var source = NotesPage();
