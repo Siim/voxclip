@@ -28,7 +28,7 @@ public final class PreviewFrameFailures: Sendable {
 }
 
 /// Mutable render resources are confined to renderQueue; generation is protected by Mutex.
-public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     private let renderQueue = DispatchQueue(label: "com.voxclip.frames", qos: .userInitiated)
     private let generation = Mutex<UInt64>(0)
     private let context: CIContext
@@ -400,6 +400,14 @@ public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sen
             output: PixelSize(width: Int(output.width.rounded()), height: Int(output.height.rounded())))
         return CGRect(x: source.minX + crop.x, y: source.minY + crop.y,
                       width: crop.width, height: crop.height)
+    }
+}
+
+final class LogFrameCompositor: FrameCompositor, @unchecked Sendable {
+    override var sourcePixelBufferAttributes: [String: any Sendable]? {
+        [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+          kCVPixelFormatType_420YpCbCr10BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_32BGRA],
+         kCVPixelBufferMetalCompatibilityKey as String: true]
     }
 }
 

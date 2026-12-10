@@ -71,7 +71,7 @@ public final class ClipStillFrame: @unchecked Sendable {
         let index = min(last, Int64(ClipGrain.frameIndex(renderedSeconds: max(0, renderedSeconds), fps: fps)))
         let config = AVVideoComposition.Configuration(colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
             colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2, colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
-            customVideoCompositorClass: FrameCompositor.self, frameDuration: frameDuration, instructions: instructions,
+            customVideoCompositorClass: videoComposition.customVideoCompositorClass, frameDuration: frameDuration, instructions: instructions,
             renderSize: videoComposition.renderSize)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.videoComposition = AVVideoComposition(configuration: config)

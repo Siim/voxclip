@@ -48,6 +48,27 @@ private let gradeClipRoot: URL = {
         #expect(await AVMediaProbe.cameraLogProfile(at: fixture) == .appleLog)
     }
 
+    @Test func taggedTenBitGradientKeepsItsLevelsInPreviewAndExport() async throws {
+        let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/apple-log-gradient.mov")
+        let plan = EditPlan(sampleRate: 48_000, totalSamples: 16_000, kept: [MediaInterval(startSample: 0, endSample: 16_000)])
+        let output = OutputSpec(size: PixelSize(width: 512, height: 64), fps: 30, videoBitrate: 4_000_000)
+        var request = RenderRequest(sourceURL: fixture, plan: plan, output: output)
+        request.forPreview = true
+        let previewGraph = try await CompositionBuilder().build(request)
+        let preview = try await ClipStillFrame.capture(previewGraph, renderedSeconds: 0)
+        let previewFrame = try Self.frame(try await preview.still(colorOf: nil))
+        request.forPreview = false
+        let exportGraph = try await CompositionBuilder().build(request)
+        let exported = try await Self.exportFrames(exportGraph, [0])
+        let export = try #require(exported[0])
+        for frame in [previewFrame, export] {
+            let levels = Set((0..<frame.width).map { frame.rgb($0, frame.height / 2)[0] })
+            #expect(levels.count > 96, "Distinct levels: \(levels.count)")
+        }
+        let nonLog = try await CompositionBuilder().build(Self.request(Self.clip(), controls: nil))
+        #expect(nonLog.videoComposition.customVideoCompositorClass == FrameCompositor.self)
+    }
+
     @Test func importedLookMixesTheLibraryTableTowardIdentity() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
