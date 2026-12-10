@@ -8,6 +8,24 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 
 public sealed class CubeLutTests
 {
+    [Fact]
+    public void RejectsAnOversizedRowWithoutAllocatingItsTokens()
+    {
+        var directory = Directory.CreateTempSubdirectory("voxclip-malformed-lut-");
+        try
+        {
+            var file = Path.Combine(directory.FullName, "malformed.cube");
+            File.WriteAllText(file, "LUT_1D_SIZE 2\r\n0 0 0\r" + string.Concat(Enumerable.Repeat("0 ", 2_000_000)) + new string('\n', 12_000_000));
+            var fromDisk = File.ReadAllText(file);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var error = Assert.Throws<CubeLut.ParseException>(() => CubeLut.Parse(fromDisk));
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(3, error.Line);
+            Assert.InRange(allocated, 0, 64 * 1024);
+        }
+        finally { directory.Delete(true); }
+    }
+
     private sealed record Sample(string Name, string Text, float[] Input, float Amount, float[] Output);
     private sealed record Invalid(string Text, int Line);
     private sealed record Imported(string Text, string Id, string Label);

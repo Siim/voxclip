@@ -24,6 +24,8 @@ VoxClip has no built-in D-Log M curve. Drop a creator-supplied conversion `.cube
 
 ## Cube lookup tables
 
+Read one line at a time without building a list of lines or tokens. Refuse an extra field or a row past the declared table size on its offending line.
+
 Interpolate the declared output samples, including values below zero or above one, before the Look's normal display clamp and Amount mix.
 
 When a render uses a saved D-Log M default and an imported Look, both tables come from the render's creator library. The shared `camera-lut-renders.json` vector checks preview and export with the Look at 50%.

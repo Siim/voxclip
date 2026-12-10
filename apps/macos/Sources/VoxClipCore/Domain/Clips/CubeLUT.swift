@@ -18,9 +18,7 @@ public struct CubeLUT: Sendable {
     public var domainMaximum: SIMD3<Double> { maximum }
 
     public static func parse(_ text: String) throws -> Self {
-        let body = text.first == "\u{FEFF}" ? String(text.dropFirst()) : text
-        let normalized = body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+        var remaining = text.first == "\u{FEFF}" ? text.dropFirst() : text[...]
         var title: String?
         var size = 0
         var volume = false
@@ -28,43 +26,48 @@ public struct CubeLUT: Sendable {
         var minimum = SIMD3<Double>.zero
         var maximum = SIMD3<Double>(repeating: 1)
         var domainLine = 0
+        var line = 0
         var seen = Set<Substring>()
         var entries = [SIMD3<Double>]()
-        for (index, raw) in lines.enumerated() {
-            let line = index + 1
-            let content = withoutComment(raw).trimmingCharacters(in: .whitespaces)
-            let fields = content.split(whereSeparator: \.isWhitespace)
-            guard let keyword = fields.first else { continue }
+        while !remaining.isEmpty {
+            line += 1
+            let end = remaining.utf8.firstIndex { $0 == 10 || $0 == 13 } ?? remaining.endIndex
+            var fields = remaining[..<end]
+            remaining = remaining[(end == remaining.endIndex ? end : remaining.index(after: end))...]
+            let keyword = takeField(&fields)
+            guard !keyword.isEmpty else { continue }
             switch keyword {
             case "TITLE", "LUT_1D_SIZE", "LUT_3D_SIZE", "DOMAIN_MIN", "DOMAIN_MAX":
                 guard entries.isEmpty, seen.insert(keyword).inserted else { throw ParseError(line: line) }
                 switch keyword {
                 case "TITLE":
-                    let value = content.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                    let value = withoutComment(fields).trimmingCharacters(in: .whitespaces)
                     let label = value.dropFirst().dropLast()
                     guard value.count >= 2, value.first == "\"", value.last == "\"", !label.contains("\"") else {
                         throw ParseError(line: line)
                     }
                     title = String(label)
                 case "LUT_1D_SIZE", "LUT_3D_SIZE":
-                    guard size == 0, fields.count == 2, fields[1].utf8.allSatisfy({ (48...57).contains($0) }),
-                          let count = Int(fields[1]), (2...65).contains(count) else { throw ParseError(line: line) }
+                    let field = takeField(&fields)
+                    guard size == 0, !hasField(fields), field.utf8.allSatisfy({ (48...57).contains($0) }),
+                          let count = Int(field), (2...65).contains(count) else { throw ParseError(line: line) }
                     size = count
                     volume = keyword == "LUT_3D_SIZE"
                     expected = volume ? count * count * count : count
                 default:
-                    let domain = try triple(fields.dropFirst(), line: line)
+                    let first = takeField(&fields)
+                    let domain = try triple(first, rest: fields, line: line)
                     if keyword == "DOMAIN_MIN" { minimum = domain } else { maximum = domain }
                     domainLine = line
                 }
             default:
                 guard size != 0, entries.count < expected else { throw ParseError(line: line) }
                 if entries.isEmpty, !validDomain(minimum, maximum) { throw ParseError(line: domainLine) }
-                entries.append(try triple(fields[...], line: line))
+                entries.append(try triple(keyword, rest: fields, line: line))
             }
         }
         guard validDomain(minimum, maximum) else { throw ParseError(line: domainLine) }
-        guard size != 0, entries.count == expected else { throw ParseError(line: max(1, lines.count + (normalized.last == "\n" ? 0 : 1))) }
+        guard size != 0, entries.count == expected else { throw ParseError(line: line + 1) }
         return Self(title: title, size: size, volume: volume, minimum: minimum, maximum: maximum, entries: entries)
     }
 
@@ -108,14 +111,30 @@ public struct CubeLUT: Sendable {
         return (0..<3).allSatisfy { range[$0] > 0 && Float(range[$0]).isFinite }
     }
 
-    private static func triple(_ values: ArraySlice<Substring>, line: Int) throws -> SIMD3<Double> {
-        guard values.count == 3 else { throw ParseError(line: line) }
-        let numbers = try values.map { value -> Double in
+    private static func takeField(_ text: inout Substring) -> Substring {
+        text = text.drop(while: \.isWhitespace)
+        let end = text.firstIndex { $0 == "#" || $0.isWhitespace } ?? text.endIndex
+        let field = text[..<end]
+        text = text[end...]
+        return field
+    }
+
+    private static func hasField(_ text: Substring) -> Bool {
+        guard let first = text.first(where: { !$0.isWhitespace }) else { return false }
+        return first != "#"
+    }
+
+    private static func triple(_ first: Substring, rest: Substring, line: Int) throws -> SIMD3<Double> {
+        var rest = rest
+        let second = takeField(&rest)
+        let third = takeField(&rest)
+        guard !hasField(rest) else { throw ParseError(line: line) }
+        func number(_ value: Substring) throws -> Double {
             guard value.utf8.allSatisfy({ (48...57).contains($0) || [43, 45, 46, 69, 101].contains($0) }),
                   let number = Double(value), Float(number).isFinite else { throw ParseError(line: line) }
             return number
         }
-        return SIMD3(numbers[0], numbers[1], numbers[2])
+        return try SIMD3(number(first), number(second), number(third))
     }
 
     private static func withoutComment(_ line: Substring) -> Substring {

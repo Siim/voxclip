@@ -35,7 +35,7 @@ public sealed class CubeLut
     /// <summary>Reads a lookup table from the text of a .cube file.</summary>
     public static CubeLut Parse(string text)
     {
-        using var reader = new StringReader(text.TrimStart('\uFEFF'));
+        var remaining = text.AsSpan().TrimStart('\uFEFF');
         string? title = null;
         var size = 0;
         var volume = false;
@@ -46,34 +46,34 @@ public sealed class CubeLut
         var line = 0;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var entries = new List<Vector3>();
-        while (reader.ReadLine() is { } raw)
+        while (!remaining.IsEmpty)
         {
             line++;
-            var content = WithoutComment(raw).Trim().ToString();
-            if (content.Length == 0) continue;
-            var fields = content.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            var keyword = fields[0];
+            var fields = TakeLine(ref remaining);
+            var keyword = TakeField(ref fields);
+            if (keyword.IsEmpty) continue;
             if (keyword is "TITLE" or "LUT_1D_SIZE" or "LUT_3D_SIZE" or "DOMAIN_MIN" or "DOMAIN_MAX")
             {
-                if (entries.Count > 0 || !seen.Add(keyword)) throw new ParseException(line);
+                if (entries.Count > 0 || !seen.Add(keyword.ToString())) throw new ParseException(line);
                 switch (keyword)
                 {
                     case "TITLE":
-                        var value = content[5..].Trim();
+                        var value = WithoutComment(fields).Trim();
                         if (value.Length < 2 || value[0] != '"' || value[^1] != '"' || value[1..^1].Contains('"'))
                             throw new ParseException(line);
-                        title = value[1..^1];
+                        title = value[1..^1].ToString();
                         break;
                     case "LUT_1D_SIZE":
                     case "LUT_3D_SIZE":
-                        if (size != 0 || fields.Length != 2 || !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out size)
+                        if (size != 0 || !int.TryParse(TakeField(ref fields), NumberStyles.None, CultureInfo.InvariantCulture, out size)
+                            || HasField(fields)
                             || size is < 2 or > 65) throw new ParseException(line);
-                        volume = keyword == "LUT_3D_SIZE";
+                        volume = keyword is "LUT_3D_SIZE";
                         expected = volume ? size * size * size : size;
                         break;
                     default:
-                        var domain = Triple(fields.AsSpan(1), line);
-                        if (keyword == "DOMAIN_MIN") minimum = domain;
+                        var domain = Triple(TakeField(ref fields), fields, line);
+                        if (keyword is "DOMAIN_MIN") minimum = domain;
                         else maximum = domain;
                         domainLine = line;
                         break;
@@ -82,7 +82,7 @@ public sealed class CubeLut
             }
             if (size == 0 || entries.Count >= expected) throw new ParseException(line);
             if (entries.Count == 0 && !ValidDomain(minimum, maximum)) throw new ParseException(domainLine);
-            entries.Add(Triple(fields, line));
+            entries.Add(Triple(keyword, fields, line));
         }
         if (!ValidDomain(minimum, maximum)) throw new ParseException(domainLine);
         if (size == 0 || entries.Count != expected) throw new ParseException(line + 1);
@@ -126,12 +126,35 @@ public sealed class CubeLut
             && float.IsFinite(range.Z);
     }
 
-    private static Vector3 Triple(ReadOnlySpan<string> values, int line)
+    private static ReadOnlySpan<char> TakeLine(ref ReadOnlySpan<char> text)
     {
-        if (values.Length != 3) throw new ParseException(line);
-        return new Vector3(Number(values[0]), Number(values[1]), Number(values[2]));
+        var end = text.IndexOfAny('\r', '\n');
+        var line = end < 0 ? text : text[..end];
+        var delimiter = end >= 0 && text[end] == '\r' && end + 1 < text.Length && text[end + 1] == '\n' ? 2 : 1;
+        text = end < 0 ? [] : text[(end + delimiter)..];
+        return line;
+    }
 
-        float Number(string value) => float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+    private static ReadOnlySpan<char> TakeField(ref ReadOnlySpan<char> text)
+    {
+        text = text.TrimStart();
+        var end = 0;
+        while (end < text.Length && text[end] != '#' && !char.IsWhiteSpace(text[end])) end++;
+        var field = text[..end];
+        text = text[end..];
+        return field;
+    }
+
+    private static bool HasField(ReadOnlySpan<char> text) => text.TrimStart() is { IsEmpty: false } rest && rest[0] != '#';
+
+    private static Vector3 Triple(ReadOnlySpan<char> first, ReadOnlySpan<char> rest, int line)
+    {
+        var second = TakeField(ref rest);
+        var third = TakeField(ref rest);
+        if (HasField(rest)) throw new ParseException(line);
+        return new Vector3(Number(first), Number(second), Number(third));
+
+        float Number(ReadOnlySpan<char> value) => float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
             && float.IsFinite(number) ? number : throw new ParseException(line);
     }
 

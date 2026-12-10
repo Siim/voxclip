@@ -3,6 +3,18 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct CubeLUTTests {
+    @Test func rejectsAnOversizedRowWithoutCollectingTheRestOfTheFile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("cube")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let text = "LUT_1D_SIZE 2\r\n0 0 0\r" + String(repeating: "0 ", count: 2_000_000) + String(repeating: "\n", count: 12_000_000)
+        try Data(text.utf8).write(to: url)
+        let fromDisk = try String(contentsOf: url, encoding: .utf8)
+        let start = ContinuousClock.now
+        #expect(throws: CubeLUT.ParseError(line: 3)) { try CubeLUT.parse(fromDisk) }
+        let elapsed = start.duration(to: .now)
+        #expect(elapsed < .seconds(1), "Malformed LUT parse took \(elapsed)")
+    }
+
     private struct Sample: Decodable, Sendable {
         let name: String
         let text: String
