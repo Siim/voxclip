@@ -38,6 +38,25 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.currentAim == .clip(editor.renderedActiveClipID))
     }
 
+    @Test func markGoesOnlyToTheChosenConnector() async throws {
+        let done = JSONValue.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])
+        let chosen = ScriptedConnector(replies: [done])
+        let unchosen = ScriptedConnector(id: .codex, replies: [done])
+        await chosen.setImageSupport(true)
+        await unchosen.setImageSupport(true)
+        let editor = try open(chosen)
+        defer { editor.close() }
+        // Both are registered, so a Send that picked the wrong one would reach it.
+        editor.app.connectorOverride = { id in id == ConnectorID.codex.rawValue ? unchosen : chosen }
+        let chat = editor.agentChat
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        chat.aim = try #require(AgentAim.mark(editor.renderedActiveClipID, seconds: 1, shape: shape, project: editor.project))
+        await chat.send("Blur this.")
+        let sent = await chosen.requests
+        #expect(sent.count == 1 && sent.first?.instruction.contains("\"kind\":\"mark\"") == true)
+        #expect(await unchosen.requests.isEmpty)
+    }
+
     @Test func markOverlayFollowsTheViewerMapping() throws {
         let editor = try open()
         defer { editor.close() }

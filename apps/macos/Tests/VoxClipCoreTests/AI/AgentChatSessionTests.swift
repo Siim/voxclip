@@ -85,9 +85,7 @@ import VoxClipTestSupport
         struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
         let selected = ScriptedConnector(replies: [reply("Blurred. The blur holds still.", calls: [replay.call])])
-        let unchosen = ScriptedConnector(replies: [])
         await selected.setImageSupport(true)
-        await unchosen.setImageSupport(true)
         let session = try syntheticSession(selected)
         let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
         session.markedFrame = { aim in aim.isSameMark(replay.request.aim) ? image : nil }
@@ -100,7 +98,6 @@ import VoxClipTestSupport
         #expect(session.project.agentThread?.turns.last?.request.aim?.seconds == placed)
         #expect(prompt.instruction.contains("\"shape\":{\"h\":0.25"))
         #expect(prompt.images == [image])
-        #expect(await unchosen.requests.isEmpty)
         #expect(session.project.clipEffects.first(where: { $0.kind == .blur })?.rect == replay.region)
         let persisted = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         #expect(persisted.agentThread?.turns.last?.request.aim?.isSameMark(replay.request.aim) == true)
