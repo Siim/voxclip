@@ -8,11 +8,16 @@ enum ProjectMigrations {
     static let agentThreadVersion = frameVersion
     static let colorGradeVersion = frameVersion
     static let recordingNotesVersion = 9
-    static let currentVersion = recordingNotesVersion
+    /// A change row's clip and previous label (ADR-R60).
+    static let changeClipVersion = 10
+    static let currentVersion = changeClipVersion
 
-    /// The version the fields present need: 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken
+    /// The version the fields present need: 10 when a change row names its clip or previous label, 9 with notes, 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken
     /// recordings, otherwise none (1); story parts and timeline edit fields promote on their own.
     static func requiredVersion(_ project: Project) -> Int {
+        if project.agentThread?.turns.contains(where: { $0.changes.contains { $0.clipId != nil || $0.previousLabel != nil } }) == true {
+            return changeClipVersion
+        }
         if !project.notes.isEmpty { return recordingNotesVersion }
         if project.agentThread != nil || !project.edits.cutEdges.isEmpty || project.clipControls.contains(where: { $0.colorGrade != nil }) {
             return frameVersion
@@ -25,7 +30,7 @@ enum ProjectMigrations {
     static func writtenVersion(_ project: Project) -> Int {
         let required = requiredVersion(project)
         if (1..<required).contains(project.schemaVersion) { return required }
-        if project.schemaVersion == recordingNotesVersion && required < recordingNotesVersion { return frameVersion }
+        if project.schemaVersion >= recordingNotesVersion && required < project.schemaVersion { return max(required, frameVersion) }
         if project.schemaVersion >= spokenSourcesVersion, project.schemaVersion > required { return max(required, TimelineEditFields.version) }
         return project.schemaVersion
     }

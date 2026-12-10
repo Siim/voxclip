@@ -45,3 +45,7 @@ A size/key match ignores probe duration. Different files require confirmation an
 - `property`: 10,000 instants from SplitMix64 seeded with `seed`, each from two draws. The first draw modulo 315,537,897,599,999 gives whole milliseconds since 0001 below the last millisecond. The second draw modulo 9,000 gives ticks within that millisecond, and values from 4,500 up add 1,000. No instant therefore lies within 50 µs of a half millisecond, which a `Date` near year 9999 cannot resolve. `sha256` is the digest of every canonical text followed by LF, and `first` and `last` help locate a mismatch.
 
 The two example projects, like the Voice Lab examples, store whole seconds written before the three-digit rule. A save writes the same instants with `.000`. The suites list these as the only non-canonical example projects, and every other example must already be canonical.
+
+## Schema v10 change rows
+
+`change-clip-v10.voxclip` is a synthetic v10 project whose kept change row names `clip-main` and its previous label. `change-clip-versions.json` lists the version each writer picks for change rows and notes, and which versions each reader accepts with those fields (ADR-R60). Both come from `tools/fixtures/agent-chat/generate.py`.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate the v8 frame's version gate and the agent thread wire (ADR-R55). The thread is optional at v8, which cut
-edges share (generate_cut_edges_schema.py)."""
+edges share (generate_cut_edges_schema.py). Notes need v9 (ADR-R59); a change row's clipId and previousLabel need v10
+(ADR-R60)."""
 import json
 
 from generate_spoken_sources_schema import PATH, populate as populate_spoken_sources
@@ -28,14 +29,14 @@ def nullable(value):
 
 
 def populate(schema):
-    versions = sorted(set(schema['properties']['schemaVersion']['enum']) | {8, 9})
+    versions = sorted(set(schema['properties']['schemaVersion']['enum']) | {8, 9, 10})
     schema['properties']['schemaVersion']['enum'] = versions
     populate_spoken_sources(schema)
     for rule in schema['allOf']:
         voice = rule.get('then', {}).get('properties', {}).get('voiceLab', {})
         if voice.get('$ref') == '#/$defs/voiceLabV3':
             supported = rule['if']['properties']['schemaVersion']['enum']
-            rule['if']['properties']['schemaVersion']['enum'] = sorted(set(supported) | {8, 9})
+            rule['if']['properties']['schemaVersion']['enum'] = sorted(set(supported) | {8, 9, 10})
 
     text = {'type': 'string'}
     boolean = {'type': 'boolean'}
@@ -79,8 +80,8 @@ def populate(schema):
         'check': {'type': 'string', 'minLength': 1, 'maxLength': 140},
         'review': choice('needsYou', 'applied', 'kept', 'undone', 'revising'),
         'version': positive,
-        'previousLabel': nullable(text),
-        'clipId': nullable(identifier),
+        'previousLabel': {**nullable(text), 'description': 'Schema v10 and later (ADR-R60).'},
+        'clipId': {**nullable(identifier), 'description': 'Schema v10 and later (ADR-R60).'},
     })
     defs['agentPatch'] = obj({'path': path, 'before': {}, 'after': {}}, {
         'beforeMissing': nullable({'const': True}), 'afterMissing': nullable({'const': True}),
@@ -114,8 +115,13 @@ def populate(schema):
     legacy_rule = {'properties': {'schemaVersion': {'const': 8}}}
     notes_rule = {'if': {'properties': {'schemaVersion': {'maximum': 8}}},
                   'then': {'not': {'required': ['notes']}}}
+    change_fields = {'not': {'anyOf': [{'required': ['clipId']}, {'required': ['previousLabel']}]}}
+    change_clip_rule = {'if': {'properties': {'schemaVersion': {'maximum': 9}}},
+                        'then': {'properties': {'agentThread': {'properties': {'turns': {'items': {
+                            'properties': {'changes': {'items': change_fields}}}}}}}}}
     schema['allOf'] = [existing for existing in schema['allOf']
-                       if existing.get('if') not in (legacy_rule, rule['if']) and existing != notes_rule] + [rule, notes_rule]
+                       if existing.get('if') not in (legacy_rule, rule['if'], change_clip_rule['if']) and existing != notes_rule] + [
+        rule, notes_rule, change_clip_rule]
 
 
 if __name__ == '__main__':

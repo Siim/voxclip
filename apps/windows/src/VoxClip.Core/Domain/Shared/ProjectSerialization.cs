@@ -14,7 +14,9 @@ public static class ProjectSerialization
     internal const int AgentThreadVersion = FrameVersion;
     internal const int ColorGradeVersion = FrameVersion;
     internal const int RecordingNotesVersion = 9;
-    internal const int CurrentVersion = RecordingNotesVersion;
+    /// <summary>A change row's clip and previous label (ADR-R60).</summary>
+    internal const int ChangeClipVersion = 10;
+    internal const int CurrentVersion = ChangeClipVersion;
     /// <summary>Read a project with source-generated metadata; unknown keys are refused except inside extensions and merge patches.</summary>
     public static Project Deserialize(string json) => Deserialize(json, CurrentVersion);
 
@@ -114,10 +116,11 @@ public static class ProjectSerialization
         return json;
     }
 
-    /// <summary>The version the fields present need: 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken
+    /// <summary>The version the fields present need: 10 when a change row names its clip or previous label, 9 with notes, 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken
     /// recordings, 4 with a recording fingerprint, otherwise none (1); story parts and timeline edit fields promote on their own.</summary>
     internal static int RequiredVersion(Project project) =>
-        project.Notes is { Count: > 0 } ? RecordingNotesVersion
+        project.AgentThread?.Turns.Any(turn => turn.Changes.Any(change => change.ClipId is not null || change.PreviousLabel is not null)) == true ? ChangeClipVersion
+        : project.Notes is { Count: > 0 } ? RecordingNotesVersion
         : project.AgentThread is not null || project.Edits.CutEdges is { Count: > 0 } || project.ClipControls.Any(entry => entry.ColorGrade is not null) ? FrameVersion
         : project.Media.SpokenSources is not null ? SpokenSourcesVersion : project.Media.Source.RecordingHash is not null ? 4 : 1;
 
@@ -127,7 +130,7 @@ public static class ProjectSerialization
     {
         var required = RequiredVersion(project);
         if (project.SchemaVersion >= 1 && project.SchemaVersion < required) return required;
-        if (project.SchemaVersion == RecordingNotesVersion && required < RecordingNotesVersion) return FrameVersion;
+        if (project.SchemaVersion >= RecordingNotesVersion && required < project.SchemaVersion) return Math.Max(required, FrameVersion);
         if (project.SchemaVersion >= SpokenSourcesVersion && project.SchemaVersion > required) return Math.Max(required, TimelineEditFields.Version);
         return project.SchemaVersion;
     }

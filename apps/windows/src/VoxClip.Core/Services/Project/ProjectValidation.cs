@@ -36,6 +36,14 @@ internal static class ProjectValidation
         var supportsNotes = schemaVersion >= ProjectSerialization.RecordingNotesVersion;
         Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle styleKit" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : "") + (supportsNotes ? " notes" : ""), path: "/");
         if (root.TryGetProperty("agentThread", out var thread)) ExpectObject(thread, "agentThread");
+        if (schemaVersion < ProjectSerialization.ChangeClipVersion && thread.ValueKind == JsonValueKind.Object &&
+            thread.TryGetProperty("turns", out var turns) && turns.ValueKind == JsonValueKind.Array)
+            foreach (var (turn, t) in turns.EnumerateArray().Select((turn, t) => (turn, t)))
+                if (turn.ValueKind == JsonValueKind.Object && turn.TryGetProperty("changes", out var changes) && changes.ValueKind == JsonValueKind.Array)
+                    foreach (var (change, c) in changes.EnumerateArray().Select((change, c) => (change, c)))
+                        foreach (var field in (string[])["clipId", "previousLabel"])
+                            if (change.ValueKind == JsonValueKind.Object && change.TryGetProperty(field, out _))
+                                throw Problem($"agentThread/turns/{t}/changes/{c}", "unknown field");
         if (root.TryGetProperty("notes", out var notes))
         {
             var ids = new HashSet<string>(StringComparer.Ordinal);

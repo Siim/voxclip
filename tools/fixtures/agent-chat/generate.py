@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from copy import deepcopy
 import json
+import re
 import math
 from pathlib import Path
 import sys
@@ -460,4 +461,41 @@ write(replays / "story-join.json", dict(
         call("check", clipId=join_clip, targets=[]))],
     warning="Not enough footage for a dissolve at 0:00; used ",
     audioWarning="Not enough quiet audio for a J cut at 0:00; used ",
+))
+
+# Schema v10 (ADR-R60): a change row's clipId and previousLabel are written only at v10; older readers refuse v10.
+def canonical_times(value):
+    """Timestamps as a save writes them (whole seconds gain .000), so the golden needs no non-canonical exception."""
+    if isinstance(value, dict):
+        return {key: canonical_times(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [canonical_times(item) for item in value]
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", value):
+        return value[:-1] + ".000Z"
+    return value
+
+
+change_clip = canonical_times(project_from(three[:1], clip=True, turn="kept"))
+change_clip["schemaVersion"] = 10
+change_clip["agentThread"]["turns"][0]["changes"][0].update(previousLabel="Captions on", clipId="clip-main", version=2)
+write(ROOT / "projects/change-clip-v10.voxclip", change_clip)
+write(ROOT / "projects/change-clip-versions.json", dict(
+    project="fixtures/projects/change-clip-v10.voxclip",
+    note=dict(id="note-change", recordingKey=change_clip["media"]["source"]["contentKey"], seconds=1, text="Synthetic note.",
+              spoken=False, createdAt="2026-12-01T12:00:00.000Z"),
+    writer=[
+        dict(name="a change row names its clip", clipId=True, previousLabel=False, notes=False, written=10),
+        dict(name="a revised row keeps its previous label", clipId=False, previousLabel=True, notes=False, written=10),
+        dict(name="clip rows with notes", clipId=True, previousLabel=True, notes=True, written=10),
+        dict(name="notes without clip rows", clipId=False, previousLabel=False, notes=True, written=9),
+        dict(name="no clip rows or notes", clipId=False, previousLabel=False, notes=False, written=8),
+    ],
+    reader=[
+        dict(name="v10 reads a row's clip", schemaVersion=10, clipId=True, previousLabel=True, opens=True),
+        dict(name="v10 without clip rows", schemaVersion=10, clipId=False, previousLabel=False, opens=True),
+        dict(name="v9 refuses a row's clip", schemaVersion=9, clipId=True, previousLabel=False, opens=False),
+        dict(name="v8 refuses a row's clip", schemaVersion=8, clipId=True, previousLabel=False, opens=False),
+        dict(name="v8 refuses a previous label", schemaVersion=8, clipId=False, previousLabel=True, opens=False),
+        dict(name="v11 is from a newer VoxClip", schemaVersion=11, clipId=True, previousLabel=True, opens=False, tooNew=True),
+    ],
 ))

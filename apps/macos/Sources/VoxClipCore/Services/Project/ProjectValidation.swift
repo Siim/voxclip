@@ -33,7 +33,8 @@ enum ProjectValidation {
         try ProjectMigrations.checkVersion(raw)
         let fields = try map(raw, at: "/")
         let wireVersion = fields["schemaVersion"]
-        let isV9 = wireVersion == .number(9)
+        let isV10 = wireVersion == .number(10)
+        let isV9 = isV10 || wireVersion == .number(9)
         let isV8 = isV9 || wireVersion == .number(8)
         let hasSpokenSources = wireVersion == .number(7) || (isV8 && (try? map(fields["media"], at: "media")["spokenSources"]) != nil)
         let isV6 = isV8 || hasSpokenSources || wireVersion == .number(6)
@@ -41,7 +42,7 @@ enum ProjectValidation {
         let isV4 = isV5 || wireVersion == .number(4)
         let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle styleKit" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : "") + (isV9 ? " notes" : ""), at: "/")
         if let kit = root["styleKit"] { _ = try StyleKit.read(JSONEncoder().encode(kit)) }
-        if let thread = root["agentThread"] { try AgentThreadWire.validate(thread) }
+        if let thread = root["agentThread"] { try AgentThreadWire.validate(thread, changeClips: isV10) }
         if let notes = root["notes"] { try validateNotes(notes) }
         if let clipStyle = root["clipStyle"] {
             let style = try object(clipStyle, required: "preset captions music maxLengthSec shapes rewording captionPicks", optional: "tone", at: "clipStyle")

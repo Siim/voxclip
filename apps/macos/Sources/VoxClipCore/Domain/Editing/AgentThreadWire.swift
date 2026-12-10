@@ -11,7 +11,8 @@ enum AgentThreadWire {
         return try encoder.encode(thread).count
     }
 
-    static func validate(_ raw: JSONValue?) throws {
+    /// `changeClips`: schema v10 and later, where a change row may name its clip and previous label (ADR-R60).
+    static func validate(_ raw: JSONValue?, changeClips: Bool) throws {
         func fields(_ value: JSONValue?, _ required: String, _ optional: String = "") throws -> [String: JSONValue] {
             try ProjectValidation.object(value, required: required, optional: optional, at: "agentThread")
         }
@@ -40,7 +41,7 @@ enum AgentThreadWire {
                 for link in try ProjectValidation.array(links) { _ = try fields(link, "panel label", "target") }
             }
             for item in try ProjectValidation.array(turn["changes"]) {
-                let change = try fields(item, "id label undoName state patch", "check review version previousLabel clipId")
+                let change = try fields(item, "id label undoName state patch", "check review version" + (changeClips ? " previousLabel clipId" : ""))
                 try patch(change["patch"])
             }
             for offer in try ProjectValidation.array(turn["offers"]) { _ = try fields(offer, "id kind label quoteUSD state", "assetId target brief words") }
