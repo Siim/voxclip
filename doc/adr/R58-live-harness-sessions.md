@@ -18,4 +18,6 @@ Codex uses `--output-schema` for the same final `agent_turn` result and complete
 
 Codex keeps its normal home for sign-in and creates its own temporary and lock files under `~/.codex/tmp` in both loops; VoxClip never writes, copies or moves files in that home.
 
+On Windows, the launcher shares .NET 10's process creation lock while it creates, passes and closes the inheritable pipe ends, so an unrelated `Process.Start` cannot keep them open after Stop closes the job. If the lock is unavailable, the launcher fails before opening pipes rather than launch without that protection.
+
 Where Claude Code offers its own [EndConversation safety tool](https://code.claude.com/docs/en/tools-reference#endconversation-tool-behavior), disabling built-ins cannot remove that tool while other tools remain. It can only end the session; it does not read or modify data or call VoxClip. Anthropic documents it for interactive terminals, not the non-interactive `-p` runs VoxClip uses. If a future headless CLI reports a distinct safety stop, treat it as a stopped turn, not an invalid summary.

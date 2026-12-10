@@ -19,8 +19,7 @@ public sealed partial class ProcessRunner
         var stopwatch = Stopwatch.StartNew();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(request.Timeout);
-        using var child = OperatingSystem.IsWindows() ? NativeWindows.Start(request)
-            : OperatingSystem.IsMacOS() ? Child.StartMac(request) : Child.StartManaged(request);
+        using var child = StartChild(request);
         using var drain = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         long stdoutBytes = 0;
         long stderrBytes = 0;
@@ -64,6 +63,9 @@ public sealed partial class ProcessRunner
             throw;
         }
     }
+
+    internal static Child StartChild(ProcessRequest request) => OperatingSystem.IsWindows() ? NativeWindows.Start(request)
+        : OperatingSystem.IsMacOS() ? Child.StartMac(request) : Child.StartManaged(request);
 
     private static void Validate(ProcessRequest request, CancellationToken ct)
     {
@@ -122,7 +124,7 @@ public sealed partial class ProcessRunner
         return (Encoding.UTF8.GetString(saved.GetBuffer(), 0, (int)saved.Length), count > limit);
     }
 
-    private sealed class Child(Stream input, Stream output, Stream error, int pid, System.Diagnostics.Process? managed,
+    internal sealed class Child(Stream input, Stream output, Stream error, int pid, System.Diagnostics.Process? managed,
         SafeFileHandle? windowsProcess = null, SafeFileHandle? job = null) : IDisposable
     {
         private readonly object stopGate = new();

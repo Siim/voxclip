@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -14,39 +15,54 @@ public sealed partial class ProcessRunner
         private const int HandleList = 0x00020002, JobList = 0x0002000D;
         private const uint ExtendedStartupInfoPresent = 0x00080000, CreateNoWindow = 0x08000000,
             CreateUnicodeEnvironment = 0x00000400, UseStdHandles = 0x00000100;
+        private static readonly object? ManagedCreateProcessLock = FindManagedCreateProcessLock();
+
+        private static object? FindManagedCreateProcessLock()
+        {
+            var field = typeof(System.Diagnostics.Process).GetField("s_createProcessLock", BindingFlags.NonPublic | BindingFlags.Static);
+            return field is { IsInitOnly: true } && field.FieldType == typeof(object) ? field.GetValue(null) : null;
+        }
 
         [SupportedOSPlatform("windows")]
         internal static Child Start(ProcessRequest request)
         {
-            var job = CreateJob();
-            AnonymousPipeServerStream? input = null, output = null, error = null;
-            try
-            {
-                input = new(PipeDirection.Out, HandleInheritability.Inheritable);
-                output = new(PipeDirection.In, HandleInheritability.Inheritable);
-                error = new(PipeDirection.In, HandleInheritability.Inheritable);
-                var handles = new[] { input.ClientSafePipeHandle.DangerousGetHandle(), output.ClientSafePipeHandle.DangerousGetHandle(),
-                    error.ClientSafePipeHandle.DangerousGetHandle() };
-                var process = Launch(request, handles, job);
-                input.DisposeLocalCopyOfClientHandle();
-                output.DisposeLocalCopyOfClientHandle();
-                error.DisposeLocalCopyOfClientHandle();
-                return new(input, output, error, 0, null, process, job);
-            }
-            catch
-            {
-                job.Dispose(); input?.Dispose(); output?.Dispose(); error?.Dispose();
-                throw;
-            }
-        }
-
-        private static SafeFileHandle Launch(ProcessRequest request, nint[] handles, SafeFileHandle job)
-        {
+            var launchLock = ManagedCreateProcessLock ?? throw new IOException("Could not safely launch a Windows process with redirected pipes.");
             var commandLine = new StringBuilder();
             AppendArgument(commandLine, request.Executable);
             foreach (var argument in request.Arguments) { commandLine.Append(' '); AppendArgument(commandLine, argument); }
             var environment = EnvironmentBlock(request.Environment);
 
+            // Share .NET's CreateProcess lock so another Process.Start cannot inherit these pipe ends.
+            lock (launchLock)
+            {
+                var job = CreateJob();
+                AnonymousPipeServerStream? input = null, output = null, error = null;
+                try
+                {
+                    input = new(PipeDirection.Out, HandleInheritability.Inheritable);
+                    output = new(PipeDirection.In, HandleInheritability.Inheritable);
+                    error = new(PipeDirection.In, HandleInheritability.Inheritable);
+                    var handles = new[] { input.ClientSafePipeHandle.DangerousGetHandle(), output.ClientSafePipeHandle.DangerousGetHandle(),
+                        error.ClientSafePipeHandle.DangerousGetHandle() };
+                    var process = Launch(request, commandLine, environment, handles, job);
+                    return new(input, output, error, 0, null, process, job);
+                }
+                catch
+                {
+                    job.Dispose(); input?.Dispose(); output?.Dispose(); error?.Dispose();
+                    throw;
+                }
+                finally
+                {
+                    input?.DisposeLocalCopyOfClientHandle();
+                    output?.DisposeLocalCopyOfClientHandle();
+                    error?.DisposeLocalCopyOfClientHandle();
+                }
+            }
+        }
+
+        private static SafeFileHandle Launch(ProcessRequest request, StringBuilder commandLine, string? environment, nint[] handles, SafeFileHandle job)
+        {
             nuint size = 0;
             InitializeProcThreadAttributeList(0, 2, 0, ref size);
             if (size == 0) throw new IOException("Could not prepare the process job.");

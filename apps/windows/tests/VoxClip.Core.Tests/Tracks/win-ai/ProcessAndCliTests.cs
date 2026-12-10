@@ -697,6 +697,68 @@ public sealed class ProcessAndCliTests
         }
     }
 
+    [Fact]
+    public async Task WindowsStopDrainsPipesWhileUnrelatedProcessKeepsRunning()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Windows handle inheritance verification requires Windows.");
+        var ct = TestContext.Current.CancellationToken;
+        var python = PythonPath();
+        var preparing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseLaunch = new ManualResetEventSlim();
+        string[] idleScript = ["-I", "-S", "-c", "import time; time.sleep(20)"];
+        var arguments = new GatedArguments(idleScript, () =>
+        {
+            preparing.SetResult();
+            if (!releaseLaunch.Wait(TimeSpan.FromSeconds(10), ct)) throw new TimeoutException("The concurrent launch did not finish setup.");
+        });
+        var request = new ProcessRequest(python, arguments, Path.GetTempPath(), null, TimeSpan.FromSeconds(15));
+        var startInfo = new ProcessStartInfo(python) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        foreach (var argument in idleScript) startInfo.ArgumentList.Add(argument);
+        using var unrelated = new System.Diagnostics.Process { StartInfo = startInfo };
+        var launch = Task.Run(() => ProcessRunner.StartChild(request), ct);
+        var started = false;
+        try
+        {
+            await preparing.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            started = unrelated.Start();
+            Assert.True(started);
+            releaseLaunch.Set();
+            var child = await launch;
+            var stdout = child.Output.ReadAsync(new byte[1], CancellationToken.None).AsTask();
+            var stderr = child.Error.ReadAsync(new byte[1], CancellationToken.None).AsTask();
+            await child.StopAsync();
+            Assert.Equal(new[] { 0, 0 }, await Task.WhenAll(stdout, stderr).WaitAsync(TimeSpan.FromSeconds(1), ct));
+            Assert.False(unrelated.HasExited);
+        }
+        finally
+        {
+            releaseLaunch.Set();
+            try
+            {
+                if (started && !unrelated.HasExited)
+                {
+                    unrelated.Kill(entireProcessTree: true);
+                    await unrelated.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+                }
+            }
+            finally { using var child = await launch; }
+        }
+    }
+
+    private sealed class GatedArguments(string[] arguments, Action onEnumerate) : IReadOnlyList<string>
+    {
+        public int Count => arguments.Length;
+        public string this[int index] => arguments[index];
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            onEnumerate();
+            return ((IEnumerable<string>)arguments).GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     private static string PythonPath()
     {
         var executable = OperatingSystem.IsWindows() ? "python.exe" : "python3";
