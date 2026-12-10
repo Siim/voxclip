@@ -170,6 +170,8 @@ In the recorded voice path, J/L offsets use the quiet handle on one side of the 
 
 Choose **Join into part N** on the clip track to open the inline row below the timeline. Set the kind, duration, or audio offset there; each committed change is one **Edit join** undo step. Duration is only available when a picture transition is selected. Zero audio offset leaves the ordinary audio seam in place.
 
+The Windows audio render test uses different tones for the quiet handle and the cut word. It checks that both a J cut and an L cut play the handle without bringing back the word.
+
 Preview and `voxclip-cli export --clip` on both platforms use the same part order and per-part framing. The opening and cover candidates come from the first part. Each part starts a new caption page, and audio joins do not interrupt the music bed. A source interval ending at a boundary belongs to the part on its left in source time, even when that part plays later. Saved lip-sync video plays only when its whole window fits in the part. Export checks treat part joins as expected cuts and check the words next to them. The Mac FCPXML spine preserves the same play order and source jumps.
 
 `setClipParts` replaces the ordered parts and recomputes the hull in one edit. Passing one part collapses the clip to an ordinary range; passing none is rejected. `updateClip` cannot trim a multi-part clip. `makeClipOfPart` adds an ordinary clip without changing the project-wide cuts. Use the project-level reducer for part edits: it checks effects and lip-sync windows, and selects a new story copy instead of overwriting a clip when the part edit would invalidate paid work. The new clip ID lets callers announce the copy in the same undo step.
