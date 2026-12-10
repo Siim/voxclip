@@ -1450,6 +1450,20 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(!chat.skillPickerOpen && chat.draft == "/")
     }
 
+    @Test func slashDraftSendsUnchangedAfterDismissingSkillPicker() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let text = "/usr/bin/ffmpeg appears in the transcript "
+        chat.draft = text
+        #expect(chat.skillPickerOpen)
+        await chat.submitDraft()
+        #expect(chat.turns.isEmpty)
+        chat.dismissSkills()
+        await chat.submitDraft()
+        #expect(chat.turns.last?.request.text == text)
+    }
+
     @Test func modeShortcutDoesNotReopenMenuOnComposerRemount() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }

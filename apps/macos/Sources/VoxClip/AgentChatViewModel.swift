@@ -135,7 +135,7 @@ import VoxClipCore
     }
     var draftReason: String? {
         if let disabledReason { return disabledReason }
-        if skillQuery != nil { return "Choose a skill or enter a message." }
+        if skillPickerOpen { return "Choose a skill or enter a message." }
         return chosenSkill == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter a message to send." : nil
     }
 
@@ -360,8 +360,9 @@ import VoxClipCore
         effectEditRedo = nil
     }
 
-    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], skill: ResolvedSkill? = nil) async {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], skill: ResolvedSkill? = nil,
+              preserveWhitespace: Bool = false) async {
+        let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
@@ -376,13 +377,14 @@ import VoxClipCore
     func submitDraft(steer: Bool = false) async {
         guard !closed, draftReason == nil else { return }
         let skill = chosenSkill
+        let preserveWhitespace = skillQuery != nil
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? "" : draft
         let context = attachments
         draft = ""
         chosenSkill = nil
         attachments = []
         selectionAttachments = []
-        await send(message, steer: steer && skill == nil, context: context, skill: skill)
+        await send(message, steer: steer && skill == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace)
     }
 
     func focusComposer(includeSelection: Bool) {

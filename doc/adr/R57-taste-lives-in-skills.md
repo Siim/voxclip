@@ -19,6 +19,8 @@ Resolve the comma-separated bases in order, then append the selected recipe.
 Separate the bodies with a Markdown horizontal rule. An invalid header,
 missing base or cycle gives the list a disabled row with a reason. A creator's
 override of a base also applies to every recipe that extends it.
+Escape closes the picker without changing the draft. Send can then send the
+slash-prefixed message as written.
 
 The saved chat request includes its resolved name and text, not a local path,
 so editing a library file does not change a request that already ran. Prompt

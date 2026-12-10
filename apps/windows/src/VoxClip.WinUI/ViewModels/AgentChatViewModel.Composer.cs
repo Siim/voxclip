@@ -81,7 +81,7 @@ internal sealed partial class AgentChatViewModel
     }
     internal IReadOnlyList<AgentContext> Attachments => attachments;
     internal string Placeholder => IsRunning ? "Queue a follow-up…" : Turns.Count == 0 ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…";
-    internal string? DraftReason => SendReason ?? (SkillQuery is not null ? "Choose a skill or enter a message." :
+    internal string? DraftReason => SendReason ?? (SkillPickerOpen ? "Choose a skill or enter a message." :
         ChosenSkill is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
         dispatching ? "Stop the running turn to change this setting." : editReason();
@@ -227,7 +227,8 @@ internal sealed partial class AgentChatViewModel
     internal AgentRequest? TakeDraft()
     {
         if (DraftReason is not null) return null;
-        var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" : Draft.Trim();
+        var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :
+            SkillQuery is not null ? Draft : Draft.Trim();
         var request = new AgentRequest(text, attachments.ToArray(), ChosenSkill);
         ChosenSkill = null;
         Draft = "";
