@@ -1546,12 +1546,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(kits.count == 2)
         chat.moveStyleKitHighlight(1)
         #expect(chat.highlightedStyleKit?.id == kits.last?.id)
-        #expect(editor.lastAnnouncement == "Weekend, Not current, \(other.summary)")
+        #expect(chat.styleKitAccessibilityName(other) == "Weekend, Not current, \(other.summary)")
+        #if DEBUG
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(other))
+        #endif
         chat.moveStyleKitHighlight(-1)
         #expect(chat.highlightedStyleKit?.id == kits.first?.id)
         let current = try #require(kits.first)
         #expect(chat.styleKitAccessibilityName(current) == "\(current.name), Current kit, \(current.summary)")
+        #if DEBUG
         #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(current))
+        #endif
         chat.moveStyleKitHighlight(1)
         #expect(chat.pickHighlightedStyleKit())
         #expect(chat.chosenStyleKit?.id == kits.last?.id && chat.draft == "Edit ")
