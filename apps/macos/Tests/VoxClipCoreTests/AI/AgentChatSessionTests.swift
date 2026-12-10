@@ -5,6 +5,35 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func aSkillSentWhileWaitingStartsASavedTurn() async throws {
+        struct Replay: Decodable {
+            let firstMessage: String
+            let waitingReply: JSONValue
+            let skillName: String
+            let skillMessage: String
+            let skillReply: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/skill-while-waiting.json")
+        let connector = ScriptedConnector(replies: [replay.waitingReply, reply(replay.skillReply)])
+        let session = try syntheticSession(connector)
+        let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let library = SkillLibrary.load(shared: try FixtureLoader.sharedRoot(), data: data)
+        let skill = try #require(library.entries.first { $0.name == replay.skillName }?.resolved)
+
+        await session.send(.init(text: replay.firstMessage))
+        guard case .question = session.status else { Issue.record("Expected a question"); return }
+        await session.send(.init(text: replay.skillMessage, skill: skill))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turns = try #require(saved.agentThread?.turns)
+        #expect(turns.map(\.request.text) == [replay.firstMessage, replay.skillMessage])
+        #expect(turns.first?.state == .stopped)
+        #expect(turns.last?.request.skill == skill)
+        let instruction = try #require(await connector.requests.last?.instruction)
+        #expect(instruction.contains("The creator's skill for this request: \(skill.name)\n\(skill.text)"))
+        #expect(!instruction.contains("The user added while you worked:"))
+    }
+
     @Test func carriesTheSelectedSkillInTheRequest() async throws {
         struct Replay: Decodable {
             let request: AgentTurn.Request

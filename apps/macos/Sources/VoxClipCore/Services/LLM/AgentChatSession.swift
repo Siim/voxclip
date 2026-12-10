@@ -118,7 +118,18 @@ import Foundation
     public func send(_ request: AgentTurn.Request) async {
         if active { queue.append(request); return }
         if case .approvalRequired = status { queue.append(request); return }
-        if case .question = status, suspended != nil { await resume(with: request); return }
+        if case .question = status {
+            if request.skill == nil, suspended != nil { await resume(with: request); return }
+            if request.skill != nil {
+                if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
+                    last.state = .stopped
+                    do { try save(last) }
+                    catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")); return }
+                }
+                suspended = nil
+                setStatus(.idle)
+            }
+        }
         queue.append(request)
         await drain()
     }

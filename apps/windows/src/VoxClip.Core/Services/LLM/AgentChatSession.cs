@@ -117,10 +117,20 @@ public sealed partial class AgentChatSession
 
     public async Task SendAsync(AgentRequest request, CancellationToken ct = default)
     {
-        if (!active && Status is SessionStatus.Waiting && suspended is not null)
+        if (!active && Status is SessionStatus.Waiting)
         {
-            await ResumeAsync(request, ct);
-            return;
+            if (request.Skill is null && suspended is not null)
+            {
+                await ResumeAsync(request, ct);
+                return;
+            }
+            if (request.Skill is not null)
+            {
+                if (Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } last && last.Id == suspended?.Turn.Id)
+                    Save(last with { State = AgentTurnState.Stopped });
+                suspended = null;
+                SetStatus(new SessionStatus.Idle());
+            }
         }
         queue.Enqueue(request);
         if (!active && Status is not SessionStatus.ApprovalRequired) await DrainAsync(ct);

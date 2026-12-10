@@ -14,6 +14,33 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class AgentChatSessionTests
 {
     [Fact]
+    public async Task ASkillSentWhileWaitingStartsASavedTurn()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-while-waiting.json"))!;
+        var firstMessage = replay["firstMessage"]!.GetValue<string>();
+        var skillName = replay["skillName"]!.GetValue<string>();
+        var skillMessage = replay["skillMessage"]!.GetValue<string>();
+        var connector = new ScriptedConnector([replay["waitingReply"]!, Reply(replay["skillReply"]!.GetValue<string>())]);
+        var session = SyntheticSession(connector);
+        var data = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var library = SkillLibrary.Load(FixtureLoader.SharedRoot, data);
+        var skill = Assert.IsType<ResolvedSkill>(Assert.Single(library.Entries, entry => entry.Name == skillName).Resolved);
+
+        await session.SendAsync(new(firstMessage, []), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        await session.SendAsync(new(skillMessage, [], skill), Cancellation);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var turns = saved.AgentThread!.Turns;
+        Assert.Equal([firstMessage, skillMessage], turns.Select(turn => turn.Request.Text));
+        Assert.Equal(AgentTurnState.Stopped, turns[0].State);
+        Assert.Equal(skill, turns[1].Request.Skill);
+        var instruction = connector.Requests[^1].Instruction;
+        Assert.Contains($"The creator's skill for this request: {skill.Name}\n{skill.Text}", instruction);
+        Assert.DoesNotContain("The user added while you worked:", instruction);
+    }
+
+    [Fact]
     public async Task CarriesTheSelectedSkillInTheRequest()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-request.json"))!;

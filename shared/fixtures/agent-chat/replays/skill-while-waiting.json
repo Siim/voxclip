@@ -1,0 +1,12 @@
+{
+  "firstMessage": "Which opening should we use?",
+  "waitingReply": {
+    "say": "I can start in two places.",
+    "calls": [],
+    "done": false,
+    "question": {"text": "Which moment matters?", "answers": ["The surprise", "The result"]}
+  },
+  "skillName": "hook",
+  "skillMessage": "Find a surprising opening",
+  "skillReply": "Here is an opening."
+}
