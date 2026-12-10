@@ -43,7 +43,7 @@ import VoxClipTestSupport
         undo.undo()
         #expect(editor.project.notes.first?.id == saved.id)
         let transcript = try #require(editor.project.transcript)
-        #expect(editor.makeStoryRequest(transcript).recordingNotesBlock.contains("Use the lantern payoff."))
+        #expect(editor.makeStoryRequest(transcript).notesBlock().contains("Use the lantern payoff."))
         undo.beginUndoGrouping()
         let aimed = editor.takeRecordingNoteForChat(saved.id)
         undo.endUndoGrouping()

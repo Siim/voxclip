@@ -13,6 +13,9 @@ public sealed record ClipFinderRequest(IReadOnlyList<TimedWord> Words, IReadOnly
 {
     /// <summary>Source-local creator notes for the project, already formatted for the request.</summary>
     public string RecordingNotesBlock { get; init; } = "";
+    /// <summary>Source notes to prioritize independently for each finder window.</summary>
+    public RecordingNotes.RequestContext? Notes { get; init; }
+    internal string NotesBlock((double Start, double End)? range = null) => Notes?.Block(range) ?? RecordingNotesBlock;
 }
 /// <summary>Progress without prompt or transcript text; AI §4.9.</summary>
 public sealed record ClipFinderProgress(string Stage, double? Fraction, int Window, int WindowCount);
@@ -97,7 +100,7 @@ public sealed class ClipFinder : IClipFinder
         var plan = prompts.Plan(lines, ClipPrompts.PresetId(input.Preset), instructions, input.Words[^1].End, context, catalog.Cap(input.Connector, 16000),
             localServer: input.Connector is ConnectorId.Ollama or ConnectorId.LmStudio, model: input.Model,
             takesBlock: input.Preset == ClipPreset.BestTakes ? ClipPrompts.RecordingBlock(input.Recordings, lines) : null,
-            notesBlock: input.RecordingNotesBlock);
+            notesBlock: input.NotesBlock());
         var windows = plan.Windows;
         var candidates = new List<RawClip>();
         var dryRequests = new List<LlmRequest>();

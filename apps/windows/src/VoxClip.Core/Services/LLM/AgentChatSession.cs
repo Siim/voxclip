@@ -482,8 +482,11 @@ public sealed partial class AgentChatSession
 
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
+        var aim = run.Turn.Request.Context.FirstOrDefault(context => context.Kind == AgentContextKind.TimeRange);
+        (double, double)? range = (aim?.StartSeconds ?? LiveContext.Playhead) is { } start && double.IsFinite(start)
+            ? (start, Math.Max(start, aim?.EndSeconds ?? start)) : null;
         var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request, run.Results, run.Steering, run.Feedback)
-            + RecordingNotes.RequestBlock(Project);
+            + RecordingNotes.RequestBlock(Project, range);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }

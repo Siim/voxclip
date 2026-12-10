@@ -168,7 +168,8 @@ internal sealed class ClipPrompts(LlmCatalog catalog)
         var entries = ClipText.Entries(input.Words, input.Corrections, Clips["limits"]!["maxWordTextLength"]!.GetValue<int>());
         var takes = input.Preset == ClipPreset.BestTakes;
         var system = Clips["system"]!.GetValue<string>() + (takes ? "\n\n" + Clips["takesSystem"]!.GetValue<string>() : "");
-        var block = SentenceBlock(entries, ClipText.Lines(entries), lines) + (takes ? "\n" + RecordingBlock(input.Recordings, lines) : "") + input.RecordingNotesBlock;
+        var range = lines.Count > 0 ? (lines[0].Line.Start, lines[^1].Line.End) : ((double, double)?)null;
+        var block = SentenceBlock(entries, ClipText.Lines(entries), lines) + (takes ? "\n" + RecordingBlock(input.Recordings, lines) : "") + input.NotesBlock(range);
         return new(LlmFeature.ClipFinder, system, block, instruction, Clips["output"]!["name"]!.GetValue<string>(), Schema(input.Preset),
             outputReserve ?? Clips["generation"]!["maxOutputTokens"]!.GetValue<int>(), GenerationEffort(Clips), timeout, input.Language, $"clips/{PresetId(input.Preset)} part {part} of {count}");
     }

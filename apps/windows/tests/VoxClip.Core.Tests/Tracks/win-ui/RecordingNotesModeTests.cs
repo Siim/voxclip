@@ -29,7 +29,7 @@ public sealed class RecordingNotesModeTests
         Assert.Empty(editor.CurrentRecordingNotes);
         editor.Undo();
         Assert.Equal(note.Id, Assert.Single(editor.CurrentRecordingNotes).Id);
-        Assert.Contains("Use the lantern payoff.", editor.MakeStoryRequest(project.Transcript!).RecordingNotesBlock);
+        Assert.Contains("Use the lantern payoff.", editor.MakeStoryRequest(project.Transcript!).NotesBlock());
         Assert.Equal("At 0:00 in DJI_0010.MOV: Use the lantern payoff.", editor.EditRecordingNoteNow(note.Id));
         Assert.Null(editor.NotesMode);
         Assert.Empty(editor.Project.Notes!);

@@ -2557,8 +2557,8 @@ extension EditorModel {
                     let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
                     let presets = try await finder.presets()
                     guard let preset = presets.first(where: { $0.id == selectedPreset }) else { throw ClipFinderGateError.needInstructions(message: "Choose a clip preset.") }
-                    let notesBlock = RecordingNotes.requestBlock(project)
-                    let found = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison, recordingNotesBlock: notesBlock), connector: connector, model: selectedModel)
+                    let notes = project.notes.isEmpty ? nil : RecordingNotes.RequestContext(project)
+                    let found = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison, recordingNotes: notes), connector: connector, model: selectedModel)
                     var result = found.result
                     if let draft {
                         claudeMode.clock?.end(.find)
@@ -2573,10 +2573,10 @@ extension EditorModel {
                         if result.clips.isEmpty {
                             guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
                             claudeMode.clock?.begin(.find)
-                            result = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions, recordingNotesBlock: notesBlock), connector: connector, model: selectedModel, deadline: found.deadline).result
+                            result = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions, recordingNotes: notes), connector: connector, model: selectedModel, deadline: found.deadline).result
                         } else {
                             let confirmedRequest = ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts,
-                                preset: preset, instruction: instructions, snap: false, recordingNotesBlock: notesBlock)
+                                preset: preset, instruction: instructions, snap: false, recordingNotes: notes)
                             result = try await finder.checkRemapped(result, request: confirmedRequest,
                                 connector: connector, model: selectedModel, allowed: canSearchClaudeDraft(provider), deadline: found.deadline,
                                 contextTokens: found.contextTokens)

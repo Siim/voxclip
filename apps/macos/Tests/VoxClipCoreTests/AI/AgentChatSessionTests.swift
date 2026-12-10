@@ -57,6 +57,31 @@ import VoxClipTestSupport
         #expect(request.instruction.contains(replay.expectedBlock))
     }
 
+    @Test func boundsRecordingNotesNearestTheAim() async throws {
+        struct Budget: Decodable { let noteCount: Int; let textLength: Int; let aim: Int; let maxText: Int; let maxBlock: Int }
+        struct Vector: Decodable { let budget: Budget }
+        let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+        let budget = try JSONDecoder().decode(Vector.self, from: fixture).budget
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+        let key = project.media.source.contentKey
+        project.notes = (0..<budget.noteCount).map { index in
+            .init(id: "note-\(index)", recordingKey: key, seconds: Double(index) / 10, text: "note-\(index) " + String(repeating: "z", count: budget.textLength), spoken: false, createdAt: project.createdAt)
+        }
+        let connector = ScriptedConnector(replies: [reply("Ready.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: "Find the hook.", context: [.init(kind: .timeRange, sourceKey: key, startSeconds: Double(budget.aim) / 10, endSeconds: 2.1)]))
+        let request = try #require(await connector.requests.first)
+        let section = try #require(request.instruction.range(of: "The creator's notes on the recordings:"))
+        let block = request.instruction[section.lowerBound...]
+        let rows = try block.split(separator: "\n").filter { $0.hasPrefix("{") }.map {
+            try JSONDecoder().decode([String: String].self, from: Data($0.utf8))
+        }
+        #expect(block.count <= budget.maxBlock)
+        #expect(rows.first?["text"]?.hasPrefix("note-\(budget.aim) ") == true)
+        #expect(rows.first?["text"]?.count == budget.maxText)
+        #expect(block.contains("and \(budget.noteCount - rows.count) more notes"))
+    }
+
     @Test func carriesTheSelectedSkillInTheRequest() async throws {
         struct Replay: Decodable {
             let skillName: String

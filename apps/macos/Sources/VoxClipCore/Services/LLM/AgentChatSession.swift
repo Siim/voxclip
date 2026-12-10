@@ -450,9 +450,13 @@ import Foundation
     }
 
     private func makeRequest(_ run: Run) async -> LLMRequest {
+        let aim = run.turn.request.context.first { $0.kind == .timeRange }
+        let range = (aim?.startSeconds ?? context.playhead).flatMap { start in
+            start.isFinite ? start...max(start, aim?.endSeconds ?? start) : nil
+        }
         let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
                                              message: run.turn.request, results: run.results,
-                                             steering: run.steering, feedback: run.feedback) + RecordingNotes.requestBlock(project)
+                                             steering: run.steering, feedback: run.feedback) + RecordingNotes.requestBlock(project, near: range)
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),
                                  tag: "agent-chat-v3", images: run.images)

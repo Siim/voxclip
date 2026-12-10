@@ -79,6 +79,8 @@ LLMResult {                      // what the runner returns to features
 
 Agent chat (including Claude mode), Make it postable, and Find clips carry saved recording notes under `The creator's notes on the recordings:`. Notes are framed as untrusted data, with one JSON object per line. The file name (without its path), source-local `m:ss` time or range, and creator text are JSON strings, not prompt sections. Saving a note does not make a request. Notes are not transcript lines and do not themselves make cuts.
 
+Each request includes at most 500 characters of text per note and 4,000 characters in the whole notes block. The notes closest to the requested time range or transcript window come first; ties keep project order. If notes do not fit, the block ends with `and N more notes`.
+
 ### 2.2 Canonical schema subset
 
 Every schema in `shared/prompts/` and the catalog's `testRequest` uses only these keywords: `type` (`object`, `array`, `string`, `integer`, `number`, `boolean`), `properties`, `required`, `additionalProperties: false`, `items`, and `enum` on strings. Every object sets `additionalProperties: false`; `required` is a subset of its properties, allowing optional additive fields such as Rewrite's `audioTags`. Supplied optional fields are structurally validated; absence is valid. Numeric ranges, string lengths, formats, `$ref`, `anyOf`, nullable types and defaults are not allowed.

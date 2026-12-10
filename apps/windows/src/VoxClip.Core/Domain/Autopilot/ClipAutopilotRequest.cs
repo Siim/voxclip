@@ -52,6 +52,16 @@ public sealed record ClipAutopilotRequest(TranscriptModel Transcript, ProjectEdi
     public string? Note { get; init; }
     /// <summary>Source-local creator notes for the project, already formatted for the request.</summary>
     public string RecordingNotesBlock { get; init; } = "";
+    /// <summary>Source notes to prioritize independently for each planner scope.</summary>
+    public RecordingNotes.RequestContext? Notes { get; init; }
+    /// <summary>Render the notes closest to the active word span.</summary>
+    public string NotesBlock(WordSpan? scope = null)
+    {
+        if (Notes is null) return RecordingNotesBlock;
+        if (scope is not { Start: >= 0 } span || span.End >= Transcript.Words.Count || span.End < span.Start) return Notes.Block();
+        var start = Transcript.Words[span.Start].Start;
+        return Notes.Block((start, Math.Max(start, Transcript.Words[span.End].End)));
+    }
     /// <summary>The tone of each clip's words; null sends no tone line.</summary>
     public ClipAutopilotTone? Tone { get; init; }
     /// <summary>Checked moments in rank order. For <c>series</c>, nonempty moments resume at planning.

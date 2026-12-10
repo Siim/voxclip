@@ -470,7 +470,7 @@ internal static class CliOperations
         var result = await finder.FindClipsAsync(new(clock?.Words ?? project.Transcript.Words, project.Edits.Corrections,
             project.Edits.CutWordIds.ToHashSet(StringComparer.Ordinal), preset, arguments.GetValue<string?>("--instruction"), project.Transcript.Language,
             connector, model, !arguments.GetValue<bool>("--no-snap"), dryRun, clock is null ? null : RecordingProposalContext.Create(clock))
-            { RecordingNotesBlock = RecordingNotes.RequestBlock(project) },
+            { Notes = new RecordingNotes.RequestContext(project) },
             Progress<ClipFinderProgress>(arguments, value => (value.Stage, value.Fraction)), ct).ConfigureAwait(false);
         if (dryRun)
         {

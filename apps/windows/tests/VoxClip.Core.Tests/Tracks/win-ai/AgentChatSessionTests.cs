@@ -56,6 +56,29 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task BoundsRecordingNotesNearestTheAim()
+    {
+        var budget = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!["budget"]!;
+        var count = budget["noteCount"]!.GetValue<int>();
+        var aim = budget["aim"]!.GetValue<int>();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var key = project.Media.Source.ContentKey;
+        project = project with { Notes = Enumerable.Range(0, count).Select(index => new RecordingNote(
+            $"note-{index}", key, index / 10.0, $"note-{index} " + new string('z', budget["textLength"]!.GetValue<int>()), false, project.CreatedAt)).ToArray() };
+        var connector = new ScriptedConnector([Reply("Ready.")]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "scripted");
+        await session.SendAsync(new("Find the hook.", [new(AgentContextKind.TimeRange, SourceKey: key, StartSeconds: aim / 10.0, EndSeconds: 2.1)]), Cancellation);
+        var prompt = Assert.Single(connector.Requests).Instruction;
+        var block = prompt[prompt.IndexOf("The creator's notes on the recordings:", StringComparison.Ordinal)..];
+        var rows = block.Split('\n').Where(line => line.StartsWith('{')).Select(line => JsonNode.Parse(line)!).ToArray();
+        Assert.True(block.Length <= budget["maxBlock"]!.GetValue<int>());
+        var text = rows[0]["text"]!.GetValue<string>();
+        Assert.StartsWith($"note-{aim} ", text);
+        Assert.Equal(budget["maxText"]!.GetValue<int>(), text.Length);
+        Assert.Contains($"and {count - rows.Length} more notes", block);
+    }
+
+    [Fact]
     public async Task CarriesTheSelectedSkillInTheRequest()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-request.json"))!;

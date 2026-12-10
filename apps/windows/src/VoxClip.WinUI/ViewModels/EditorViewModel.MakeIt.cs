@@ -384,7 +384,7 @@ public sealed partial class EditorViewModel
         new(transcript, EditsForStoryTranscript(transcript), new ClipAutopilotMode.Series(null))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = findNote is null ? MakeItNoteText() : NormalizeFindClipsNote(findNote), Tone = MakeItPlannerTone(),
-            RecordingNotesBlock = RecordingNotes.RequestBlock(project),
+            Notes = new RecordingNotes.RequestContext(project),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments
         };
 
@@ -772,7 +772,7 @@ public sealed partial class EditorViewModel
         return new(transcript, project.Edits with { ActiveClipId = clipId }, new ClipAutopilotMode.Clip(new(span.First, span.Last)))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
-            RecordingNotesBlock = RecordingNotes.RequestBlock(project),
+            Notes = new RecordingNotes.RequestContext(project),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments,
             SelectedParts = MakeItParts(clip, transcript.Words), SelectedKind = clip.Kind == StoryClipKind.Showreel ? "showreel" : null
         };

@@ -587,7 +587,7 @@ extension EditorModel {
         var request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
                              captionPreference: makeItStyle.captionPreference, note: findNote ?? makeItNoteText(), tone: makeItPlannerTone(),
                              footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
-        request.recordingNotesBlock = RecordingNotes.requestBlock(project)
+        request.recordingNotes = RecordingNotes.RequestContext(project)
         return request
     }
 
@@ -619,7 +619,6 @@ extension EditorModel {
         if !storyFirst { request.mode = .clips(ranked.map(\.span)) }
         request.moments = ranked.map(\.moment)
         request.creativeShapes = true
-        request.recordingNotesBlock = RecordingNotes.requestBlock(project)
         let musicProject = project
         let offerTracks = makeItStyle.music || ranked.contains { $0.moment.kind == .showreel }
         let task = Task { [weak self] () -> Void in
@@ -953,7 +952,7 @@ extension EditorModel {
                                     captionPreference: makeItStyle.captionPreference, note: consumesNote ? makeItNoteText() : nil,
                                     tone: consumesNote ? makeItPlannerTone() : nil,
                                     footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
-        request.recordingNotesBlock = RecordingNotes.requestBlock(project)
+        request.recordingNotes = RecordingNotes.RequestContext(project)
         request.creativeShapes = true
         if clip.parts != nil {
             request.selectedParts = clip.playPartIndices(in: transcript.words)?.map { .init(startWord: $0.lowerBound, endWord: $0.upperBound) }

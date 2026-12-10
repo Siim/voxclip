@@ -95,7 +95,7 @@ internal static class CliAutopilot
         }
         Line("Finding clips…");
         var request = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Series(null))
-            { Note = note, RecordingNotesBlock = RecordingNotes.RequestBlock(project) };
+            { Note = note, Notes = new RecordingNotes.RequestContext(project) };
         var service = new ClipAutopilotService(runner, catalog, root);
         var (moments, foundModel) = await clock.TimedAsync(ClaudeModeStage.Find, null, async () =>
         {
@@ -161,7 +161,7 @@ internal static class CliAutopilot
         var preset = request.Note is null ? ClipPreset.Best : ClipPreset.Custom;
         var found = await finder.FindClipsAsync(new(transcript.Words, request.Edits.Corrections,
             request.Edits.CutWordIds.ToHashSet(StringComparer.Ordinal), preset, request.Note, transcript.Language, id, model)
-            { RecordingNotesBlock = request.RecordingNotesBlock }, null, ct).ConfigureAwait(false);
+            { RecordingNotesBlock = request.RecordingNotesBlock, Notes = request.Notes }, null, ct).ConfigureAwait(false);
         var indices = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var index = 0; index < transcript.Words.Count; index++) indices.TryAdd(transcript.Words[index].Id, index);
         var moments = new List<ClipAutopilotMoment>();
