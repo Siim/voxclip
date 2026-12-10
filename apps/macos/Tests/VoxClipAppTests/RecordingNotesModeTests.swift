@@ -17,6 +17,13 @@ import VoxClipTestSupport
         editor.app.set("transcription.engineMode", .string("elevenlabs"))
         editor.openRecordingNotes(recording.contentKey)
         let mode = try #require(editor.recordingNotesMode)
+        let word = try #require(editor.words.first)
+        editor.select(word.id)
+        let cuts = editor.cutWordIDs
+        undo.beginUndoGrouping()
+        editor.toggleSelectionCut()
+        undo.endUndoGrouping()
+        #expect(editor.cutWordIDs == cuts)
         #expect(editor.spokenRecordingNoteDisabledReason == "Spoken notes need an on-device engine")
         mode.seek(0.75)
         undo.beginUndoGrouping()

@@ -679,7 +679,9 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         return job != .transcript || !chatViewerHidden
     }
     var viewerPaneShown: Bool { viewerShown && (editor.map { showsViewerPane(for: panelJob(for: $0)) } ?? true) }
-    var timelineShown: Bool { layout.variant.timelineInCanvas ? layout.canvasTab == .viewer && layout.canvasTimelineVisible : layout.timelineVisible }
+    var timelineShown: Bool {
+        !takingRecordingNotes && (layout.variant.timelineInCanvas ? layout.canvasTab == .viewer && layout.canvasTimelineVisible : layout.timelineVisible)
+    }
     var canHideTimeline: Bool { layout.variant.timelineInCanvas || layout.rightVisible && viewerPaneShown }
     /// This window's F6 stops (impl-plan §3.2): a hidden Explorer, right column or timeline is none.
     var paneOrder: [EditorPane] {

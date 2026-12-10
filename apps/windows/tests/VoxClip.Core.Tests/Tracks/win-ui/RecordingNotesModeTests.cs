@@ -15,6 +15,10 @@ public sealed class RecordingNotesModeTests
         var editor = new EditorViewModel(project);
         var recording = project.Media.AdditionalSources![0];
         Assert.True(editor.OpenNotesMode(recording.ContentKey));
+        editor.Select(0);
+        var cuts = editor.Project.Edits.CutWordIds.ToArray();
+        editor.CutSelection();
+        Assert.Equal(cuts, editor.Project.Edits.CutWordIds.ToArray());
         Assert.Equal("Spoken notes need an on-device engine", EditorViewModel.SpokenNoteReason("elevenlabs"));
         editor.NotesMode!.Seek(0.75);
         var note = Assert.IsType<RecordingNote>(editor.SaveRecordingNote("The lantern payoff."));

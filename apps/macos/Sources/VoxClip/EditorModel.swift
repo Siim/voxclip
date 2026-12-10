@@ -1616,6 +1616,7 @@ struct EditorRenderSnapshot {
         return fallback
     }
     func cutSelection(restore: Bool = false) {
+        guard recordingNotesMode == nil else { return }
         // An exact range cuts nothing yet: the words under it are only its highlight (issue #41).
         if timelineRange != nil { announce(Self.timelineCutRangeReason); return }
         let selected = selectedIDs + selectedPauseIDs.sorted()
@@ -1626,6 +1627,7 @@ struct EditorRenderSnapshot {
         apply(restore ? .restoreSelection(ids: ids) : .cutSelection(ids: ids), name: restore ? "Restore selection" : "Cut selection")
     }
     func toggleSelectionCut() {
+        guard recordingNotesMode == nil else { return }
         let ids = selectedIDs + selectedPauseIDs.sorted()
         let restore: Bool = !ids.isEmpty && ids.allSatisfy { (id: String) -> Bool in cutWordIDs.contains(id) || transcriptCutPauseIDs.contains(id) }
         cutSelection(restore: restore)
@@ -1653,6 +1655,7 @@ struct EditorRenderSnapshot {
         apply(.updateClip(id: clip.id, startIndex: start ? min(upper, max(0, lower + offset)) : lower, endIndex: start ? upper : max(lower, min(words.count - 1, upper + offset))), name: "Nudge clip edge")
     }
     func setClipEdge(start: Bool) {
+        guard recordingNotesMode == nil else { return }
         if activeClip?.parts != nil {
             if let id = selectedIDs.first, let caret = index(id) { trimStoryPart(start: start, at: caret) }
             return

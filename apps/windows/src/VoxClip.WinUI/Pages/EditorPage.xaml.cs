@@ -1292,6 +1292,7 @@ public sealed partial class EditorPage : Page
                 modifiers.HasFlag(VirtualKeyModifiers.Shift), modifiers.HasFlag(VirtualKeyModifiers.Menu));
             accelerator.Invoked += (_, args) =>
             {
+                if (ViewModel.NotesMode is not null) return;
                 var textFocus = InputState.IsTextFocus(FocusManager.GetFocusedElement(XamlRoot));
                 if (gesture == ShortcutPolicy.RecordingVersionsGesture)
                 {
@@ -1356,7 +1357,7 @@ public sealed partial class EditorPage : Page
     private void EditorKeyUp(object sender, KeyRoutedEventArgs args) => PictureCompareKey(args, false);
     private async void EditorKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (!ready || args.Handled || args.Key == VirtualKey.F6 || Timeline.ItemBarHasFocus()) return;
+        if (!ready || args.Handled || ViewModel.NotesMode is not null || args.Key == VirtualKey.F6 || Timeline.ItemBarHasFocus()) return;
         if (PictureCompareKey(args, true)) return;
         if (ViewModel.PartPickRecording is not null && !InputState.IsTextFocus(FocusManager.GetFocusedElement(XamlRoot)))
         {

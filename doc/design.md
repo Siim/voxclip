@@ -3142,7 +3142,7 @@ Rules:
 | Gallery | `LazyVGrid` with a `Picker` accessibility representation | `GridView` over a grouped `CollectionViewSource` |
 | Timeline | `Canvas` + `Slider` accessibility representation | `Canvas` shapes or Composition visuals with a `RangeValue` peer |
 | Find Clips | Inline Stage form | Inline right-column job |
-| Notes mode | Raw Stage and timestamped notes in the Chat column | Raw Stage and timestamped notes in the Chat column |
+| Notes mode | Raw Stage, a single read-only timeline with note dots, and timestamped notes in the Chat column | Same; clip edits and editing shortcuts stay off until Back or Esc |
 | Rewrite scope bar field | `TextField` with `textInputSuggestions` | `AutoSuggestBox` |
 | AI picker | `Menu` | `DropDownButton` with a `MenuFlyout` of `RadioMenuFlyoutItem`s |
 | Rewrite change list | rows with `Toggle(.checkbox)` | `ListView` with `CheckBox` templates |

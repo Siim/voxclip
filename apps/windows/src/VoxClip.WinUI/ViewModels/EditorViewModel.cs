@@ -558,6 +558,7 @@ public sealed partial class EditorViewModel : ObservableObject
 
     public void CutSelection(bool restore = false)
     {
+        if (NotesMode is not null) return;
         // An exact range cuts nothing yet: the words under it are only its highlight (issue #41).
         if (exactRange is not null) { Announce(TimelineCutRangeReason); return; }
         if (!HasSelection) return;
@@ -799,6 +800,7 @@ public sealed partial class EditorViewModel : ObservableObject
     }
     public void SetClipEdgeAtCaret(bool start)
     {
+        if (NotesMode is not null) return;
         if (!HasSelection || state?.ActiveClipId is not { } active || Clips.FirstOrDefault(clip => clip.Id == active) is not { } row) return;
         if (row.Clip.Parts is not null)
         {

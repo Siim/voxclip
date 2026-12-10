@@ -33,7 +33,8 @@ public sealed partial class EditorPage
         _ => CanvasViewer
     };
 
-    private bool TimelineShown => workspaceVariant.TimelineInCanvas() ? canvasTab == WorkspaceCanvasTab.Viewer && canvasTimelineVisible : timelineVisible;
+    private bool TimelineShown => ViewModel.NotesMode is null &&
+        (workspaceVariant.TimelineInCanvas() ? canvasTab == WorkspaceCanvasTab.Viewer && canvasTimelineVisible : timelineVisible);
 
     internal void ApplyWorkspaceLayout(WorkspaceVariant variant)
     {

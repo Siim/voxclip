@@ -53,6 +53,7 @@ public sealed partial class EditorPage
         notePreviousViewer = Viewer.IsChecked == true;
         ShowChatColumn(true);
         SetViewerVisible(true);
+        UpdateCanvasPresentation();
         _ = RunAsync(() => SourceTransportAsync(token => preview?.PauseAsync(token) ?? Task.CompletedTask), "Notes");
 
         var pane = new Grid { Padding = new Thickness(12), RowSpacing = 10 };
@@ -288,6 +289,6 @@ public sealed partial class EditorPage
         notePlayer?.Pause(); notePlayer?.Dispose(); notePlayer = null;
         DismissSavedNote(); noteRowById.Clear();
         ChatHost.Content = chatView;
-        if (!disposed) { ShowChatColumn(notePreviousChat); SetViewerVisible(notePreviousViewer); }
+        if (!disposed) { ShowChatColumn(notePreviousChat); SetViewerVisible(notePreviousViewer); UpdateCanvasPresentation(); }
     }
 }
