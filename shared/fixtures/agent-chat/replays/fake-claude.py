@@ -1,6 +1,8 @@
 #!/usr/bin/python3
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -43,8 +45,12 @@ send('initialize', {'protocolVersion': '2025-11-25'})
 listed = send('tools/list', {})['tools']
 assert {tool['name'] for tool in listed} == set(fixture['toolNames'])
 assert set(args[args.index('--allowedTools') + 1].split(',')) == {f"mcp__voxclip__{tool['name']}" for tool in listed}
+stop = 'Stop the fixture.' in prompt
+if stop:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
 print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'thinking', 'thinking': 'Checking the opening.'}]}}), flush=True)
-if 'Stop the fixture.' in prompt:
+if stop:
     time.sleep(20)
     sys.exit(1)
 replay = fixture['staleRead'] if fixture['staleRead']['message'] in prompt else fixture

@@ -102,7 +102,7 @@ struct CLIConnectorTests {
         let stoppedAt = ContinuousClock.now
         session.stop()
         await sending.value
-        #expect(stoppedAt.duration(to: .now) < .seconds(2))
+        #expect(stoppedAt.duration(to: .now) < .milliseconds(1500))
         #expect(session.status == .stopped)
         #expect(session.project.agentThread?.turns.last?.state == .stopped)
     }
