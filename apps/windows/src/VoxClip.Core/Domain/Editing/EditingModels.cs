@@ -190,6 +190,7 @@ public sealed record EditPlan(double SampleRate, long TotalSamples, IReadOnlyLis
 
     /// <summary>Output sample at the start of each nonempty part after the first.</summary>
     [JsonIgnore] public IReadOnlyList<long> PartSeams { get; init; } = [];
+    internal IReadOnlyList<string?> JoinPartIds { get; init; } = [];
     private readonly IReadOnlyList<MediaInterval>? recordingRegions;
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal IReadOnlyList<MediaInterval>? RecordingRegions { get => recordingRegions; init { recordingRegions = value; RebuildDerived(); } }

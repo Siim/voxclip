@@ -1,6 +1,12 @@
 import Foundation
 
 public enum StoryJoins {
+    private static func part(at index: Int, in parts: [ClipPart], plan: EditPlan) -> ClipPart? {
+        if plan.joinPartIDs.isEmpty, parts.count - 1 == plan.partSeams.count { return parts[index + 1] }
+        guard plan.joinPartIDs.indices.contains(index), let id = plan.joinPartIDs[index] else { return nil }
+        return parts.first { $0.id == id }
+    }
+
     public struct Audio: Sendable, Equatable {
         public let seam: Int64
         public let offset: Int64
@@ -28,7 +34,7 @@ public enum StoryJoins {
     }
 
     public static func audio(_ clip: ClipRange, clock: ProjectClock, plan: EditPlan, edits: ProjectEdits) -> [Audio] {
-        guard let parts = clip.parts, parts.count > 1, parts.count - 1 == plan.partSeams.count,
+        guard let parts = clip.parts,
               parts.dropFirst().contains(where: { ($0.audioOffsetSeconds ?? 0) != 0 }) else { return [] }
         let rate = plan.sampleRate
         let words = clock.words
@@ -45,8 +51,9 @@ public enum StoryJoins {
             guard joinIndex < plan.partSeams.count else { break }
             seam += outgoing.count
             guard seam == plan.partSeams[joinIndex] else { continue }
+            let part = part(at: joinIndex, in: parts, plan: plan)
             joinIndex += 1
-            let desired = Int64(((parts[joinIndex].audioOffsetSeconds ?? 0) * rate).rounded(.towardZero))
+            let desired = Int64(((part?.audioOffsetSeconds ?? 0) * rate).rounded(.towardZero))
             guard desired != 0, let tail = clock.region(at: Int(outgoing.endSample - 1)),
                   let head = clock.region(at: Int(incoming.startSample)) else { continue }
             let earlier = desired < 0
@@ -102,7 +109,7 @@ public enum StoryJoins {
     }
 
     public static func resolve(_ clip: ClipRange, clock: ProjectClock, plan: EditPlan) -> [Picture] {
-        guard let parts = clip.parts, parts.count > 1, parts.count - 1 == plan.partSeams.count,
+        guard let parts = clip.parts,
               parts.dropFirst().contains(where: { $0.transition != nil && $0.transition != .cut }) else { return [] }
         var result: [Picture] = []
         var joinIndex = 0
@@ -111,11 +118,11 @@ public enum StoryJoins {
             guard joinIndex < plan.partSeams.count else { break }
             offset += outgoing.count
             guard offset == plan.partSeams[joinIndex] else { continue }
+            let part = part(at: joinIndex, in: parts, plan: plan)
             joinIndex += 1
-            let part = parts[joinIndex]
-            guard let kind = part.transition, kind != .cut,
+            guard let kind = part?.transition, kind != .cut,
                   let tail = clock.region(at: Int(outgoing.endSample - 1)), let head = clock.region(at: Int(incoming.startSample)) else { continue }
-            let desired = Int64(((part.transitionSeconds ?? 0.4) * plan.sampleRate / 2).rounded(.down))
+            let desired = Int64(((part?.transitionSeconds ?? 0.4) * plan.sampleRate / 2).rounded(.down))
             let available = min(Int64(tail.endSample) - outgoing.endSample, incoming.startSample - Int64(head.offsetSamples),
                                 outgoing.count, incoming.count)
             let half = min(desired, available)

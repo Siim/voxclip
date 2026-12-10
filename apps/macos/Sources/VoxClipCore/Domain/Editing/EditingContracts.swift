@@ -416,6 +416,7 @@ public struct EditPlan: Codable, Sendable, Equatable {
     }
     public private(set) var fadeParts: [FadePart]
     public private(set) var partSeams: [Int64]
+    let joinPartIDs: [String?]
     private(set) var recordingRegions: [MediaInterval]
     var recordingSeams: [Int64] {
         guard !recordingRegions.isEmpty else { return [] }
@@ -429,7 +430,7 @@ public struct EditPlan: Codable, Sendable, Equatable {
         self.init(sampleRate: sampleRate, totalSamples: totalSamples, cuts: cuts, kept: kept, partSeams: partSeams, recordingRegions: [])
     }
 
-    init(sampleRate: Double, totalSamples: Int64, cuts: [MediaInterval], kept: [MediaInterval], partSeams: [Int64], recordingRegions: [MediaInterval]) {
+    init(sampleRate: Double, totalSamples: Int64, cuts: [MediaInterval], kept: [MediaInterval], partSeams: [Int64], recordingRegions: [MediaInterval], joinPartIDs: [String?] = []) {
         self.sampleRate = sampleRate
         self.totalSamples = totalSamples
         self.cuts = cuts
@@ -439,6 +440,7 @@ public struct EditPlan: Codable, Sendable, Equatable {
         self.joins = Self.makeJoins(parts: parts, outputSamples: self.outputSamples)
         self.fadeParts = parts
         self.partSeams = partSeams
+        self.joinPartIDs = joinPartIDs
         self.recordingRegions = recordingRegions
         self.sourceIndex = Self.makeSourceIndex(kept, parts: parts)
     }

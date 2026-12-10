@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Story joins stay in place when cuts remove an unrelated part.
 - Edit picture transitions and J/L cuts right on the story timeline. Agent chat can propose joins and check where they're shortened.
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.
 - Mac and Windows agent chat can suggest next steps based on the recordings, clip edits and export status.

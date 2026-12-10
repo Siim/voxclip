@@ -7,6 +7,13 @@ namespace VoxClip.Core.Domain.Editing;
 /// <summary>Resolves joins on the edited sample clock without changing the clip length.</summary>
 public static class StoryJoins
 {
+    private static ClipPart? PartAt(int index, IReadOnlyList<ClipPart> parts, EditPlan plan)
+    {
+        if (plan.JoinPartIds.Count == 0 && parts.Count - 1 == plan.PartSeams.Count) return parts[index + 1];
+        return index < plan.JoinPartIds.Count && plan.JoinPartIds[index] is { } id
+            ? parts.FirstOrDefault(part => part.Id == id) : null;
+    }
+
     public sealed record Audio(long Seam, long Offset, long RequestedOffset, MediaInterval Handle)
     {
         public long Start => Seam + Math.Min(0, Offset);
@@ -31,7 +38,7 @@ public static class StoryJoins
 
     public static IReadOnlyList<Audio> ResolveAudio(ClipRange clip, ProjectClock clock, EditPlan plan, ProjectEdits edits)
     {
-        if (clip.Parts is not { Count: > 1 } parts || parts.Count - 1 != plan.PartSeams.Count ||
+        if (clip.Parts is not { } parts ||
             !parts.Skip(1).Any(part => (part.AudioOffsetSeconds ?? 0) != 0)) return [];
         var rate = plan.SampleRate;
         var words = clock.Words;
@@ -50,7 +57,7 @@ public static class StoryJoins
             var incoming = plan.Kept[index];
             seam += outgoing.EndSample - outgoing.StartSample;
             if (seam != plan.PartSeams[joinIndex]) continue;
-            var desired = (long)((parts[++joinIndex].AudioOffsetSeconds ?? 0) * rate);
+            var desired = (long)((PartAt(joinIndex++, parts, plan)?.AudioOffsetSeconds ?? 0) * rate);
             if (desired == 0 || clock.RegionAt(outgoing.EndSample - 1) is not { } tail || clock.RegionAt(incoming.StartSample) is not { } head) continue;
             var earlier = desired < 0;
             var available = earlier
@@ -101,7 +108,7 @@ public static class StoryJoins
     /// <summary>Uses the spans actually played, not the clip's outer source hull.</summary>
     public static IReadOnlyList<Picture> Resolve(ClipRange clip, ProjectClock clock, EditPlan plan)
     {
-        if (clip.Parts is not { Count: > 1 } parts || parts.Count - 1 != plan.PartSeams.Count ||
+        if (clip.Parts is not { } parts ||
             !parts.Skip(1).Any(part => part.Transition is not (null or JoinTransition.Cut))) return [];
         var result = new List<Picture>();
         var joinIndex = 0;
@@ -113,8 +120,8 @@ public static class StoryJoins
             var previousLength = outgoing.EndSample - outgoing.StartSample;
             offset += previousLength;
             if (offset != plan.PartSeams[joinIndex]) continue;
-            var part = parts[++joinIndex];
-            if (part.Transition is not { } kind || kind == JoinTransition.Cut ||
+            var part = PartAt(joinIndex++, parts, plan);
+            if (part?.Transition is not { } kind || kind == JoinTransition.Cut ||
                 clock.RegionAt(outgoing.EndSample - 1) is not { } tail || clock.RegionAt(incoming.StartSample) is not { } head) continue;
             var desired = (long)Math.Floor((part.TransitionSeconds ?? 0.4) * plan.SampleRate / 2);
             var available = Math.Min(Math.Min(tail.EndSample - outgoing.EndSample, incoming.StartSample - head.OffsetSamples),

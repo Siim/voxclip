@@ -213,8 +213,26 @@ conflict = project_from(three[:1], clip=True, captions=False, turn="pending")
 empty = deepcopy(clean)
 empty["edits"]["cutWordIds"] = [word["id"] for word in empty["transcript"]["words"]]
 empty["media"]["source"]["durationSeconds"] = empty["transcript"]["durationSeconds"] = empty["transcript"]["words"][-1]["end"]
+def join_word(text, start, end):
+    return dict(text=text, kind="word", start=start, end=end, rawStart=None, rawEnd=None,
+                conf=None, speaker=None, timing="native")
+
+
+surviving_join = project_from([dict(key="seams", duration=10, words=[
+    join_word("Discard", 0, 1), join_word("Continue", 1, 2), join_word("Keep", 9.4, 10),
+])], clip=True, captions=False, cut_first=True)
+surviving_join["edits"]["clips"][0]["parts"] = [
+    dict(id="discard", startWordId="w1", endWordId="w1"),
+    dict(id="tail", startWordId="w3", endWordId="w3"),
+    dict(id="head", startWordId="w2", endWordId="w2", transition="dissolve", audioOffsetSeconds=0.2),
+]
+surviving_check = check_case("join-after-empty-part", surviving_join, "shortened_transition",
+    "Not enough footage for a dissolve at 0:00; used 0 s", "Shorten the transition", severity="note")
+surviving_check["lines"].append(dict(rule="shortened_audio_join", severity="note",
+    text="Not enough quiet audio for a L cut at 0:00; used 0.00 s", fix="Shorten the audio offset"))
 write(ROOT / "agent-chat/check-cases.json", dict(cases=[
     check_case("clean", clean),
+    surviving_check,
     check_case("portrait-caption", caption, "caption_band", "Captions reach into the 9:16 bottom band.",
                "Centre captions", targets=["9:16"]),
     check_case("portrait-title", title, "title_band", "A title reaches into the 9:16 bottom band.",
