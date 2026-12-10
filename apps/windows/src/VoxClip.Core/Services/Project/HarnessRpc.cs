@@ -43,7 +43,8 @@ internal sealed class HarnessRpc(IReadOnlyDictionary<string, HarnessTool> tools,
             if (method == "tools/list")
             {
                 // MCP allows `_meta` on any request (Codex sends a progress token); there is only one page, so no cursor.
-                if (hasParams && fields.EnumerateObject().Any(field => field.Name != "_meta" &&
+                if (hasParams && fields.EnumerateObject().Any(field =>
+                        !(field.Name == "_meta" && field.Value.ValueKind == JsonValueKind.Object) &&
                         !(field.Name == "cursor" && field.Value.ValueKind == JsonValueKind.Null)))
                     return Error(id, -32602, "There is no tools cursor.");
                 hasListedTools = true;

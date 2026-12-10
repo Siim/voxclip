@@ -61,6 +61,7 @@ public sealed class HarnessHttpTests
         var codexList = JsonNode.Parse("""{"_meta":{"progressToken":0},"cursor":null}""");
         Assert.Equal(listed.Count, (await Send("tools/list", codexList)).Body!["result"]!["tools"]!.AsArray().Count);
         Assert.Equal(-32602, (await Send("tools/list", new { cursor = "next" })).Body!["error"]!["code"]!.GetValue<int>());
+        Assert.Equal(-32602, (await Send("tools/list", new { _meta = 5 })).Body!["error"]!["code"]!.GetValue<int>());
         var call = (await Send("tools/call", new { name = "read_clips" })).Body!["result"]!;
         Assert.Empty(call["structuredContent"]!["clips"]!.AsArray());
         var refusal = (await Send("tools/call", new { name = "read_clips", arguments = new { project = "other" } })).Body!["result"]!;
