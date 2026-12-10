@@ -123,31 +123,43 @@ public sealed class SkillLibraryTests
             Assert.Equal(20, store.History(name).Count);
 
             var history = store.History(name).ToArray();
+            var historyFiles = Directory.GetFileSystemEntries(versions).Order().ToArray();
             var currentFile = Path.Combine(Path.GetDirectoryName(versions)!, "SKILL.md");
             var retired = Path.Combine(versions, "2.md");
             if (OperatingSystem.IsWindows())
             {
-                using var locked = File.Open(retired, FileMode.Open, FileAccess.Read, FileShare.Read);
-                ExpectArchiveFailure();
+                using (File.Open(retired, FileMode.Open, FileAccess.Read, FileShare.Read)) ExpectArchiveFailure();
                 using var watcher = File.Open(currentFile, FileMode.Open, FileAccess.Read, FileShare.Read);
-                ExpectArchiveFailure();
+                ExpectCurrentFailure();
             }
             else if (OperatingSystem.IsMacOS())
             {
                 SetMacFlag(retired, "uchg");
-                try
-                {
-                    SetMacFlag(currentFile, "uchg");
-                    try { ExpectArchiveFailure(); }
-                    finally { SetMacFlag(currentFile, "nouchg"); }
-                }
+                try { ExpectArchiveFailure(); }
                 finally { SetMacFlag(retired, "nouchg"); }
+                SetMacFlag(currentFile, "uchg");
+                try { ExpectCurrentFailure(); }
+                finally { SetMacFlag(currentFile, "nouchg"); }
             }
 
             void ExpectArchiveFailure()
             {
                 var error = Assert.Throws<SkillEditorStore.EditException>(() => store.Save(markdown, editing: name));
                 Assert.Equal("VoxClip couldn't remove the oldest skill version.", error.Message);
+                ExpectUnchanged();
+            }
+
+            void ExpectCurrentFailure()
+            {
+                var error = Record.Exception(() => store.Save(markdown, editing: name));
+                Assert.True(error is IOException or UnauthorizedAccessException);
+                Assert.IsNotType<SkillEditorStore.EditException>(error);
+                ExpectUnchanged();
+            }
+
+            void ExpectUnchanged()
+            {
+                Assert.Equal(historyFiles, Directory.GetFileSystemEntries(versions).Order().ToArray());
                 Assert.Equal(history, store.History(name).ToArray());
                 Assert.Equal(current, File.ReadAllText(currentFile));
             }
