@@ -31,7 +31,19 @@ public static class AgentSkillDraft
         public async Task<string> SendAsync(bool approved, CancellationToken cancellationToken)
         {
             if (MaximumUsd is not null && !approved) throw new SkillEditorStore.EditException("Confirm the price before drafting this skill.");
-            var response = await connector.SendAsync(request with { AgentChatKeyApproved = approved && MaximumUsd is not null }, model, cancellationToken);
+            RawCompletion response;
+            try
+            {
+                response = await connector.SendAsync(request with
+                {
+                    AgentChatKeyApproved = approved && MaximumUsd is not null,
+                    ClaudeBudgetUsd = connector.Id == ConnectorId.ClaudeCode ? MaximumUsd : null
+                }, model, cancellationToken);
+            }
+            catch (LlmException error) when (connector.Id == ConnectorId.ClaudeCode && MaximumUsd is not null && error.Error.Kind == LlmErrorKind.CliTooOld)
+            {
+                throw new SkillEditorStore.EditException("Update Claude Code to set a budget for this request.");
+            }
             if (response.Stop is not StopKind.Complete) throw new SkillEditorStore.EditException("The connector did not finish writing the skill.");
             JsonObject? output;
             try { output = response.Object as JsonObject ?? JsonNode.Parse(response.Text ?? "null") as JsonObject; }
@@ -57,6 +69,8 @@ public static class AgentSkillDraft
             ConnectorId.Ollama or ConnectorId.LmStudio or ConnectorId.AppleFoundation => false,
             _ => true
         };
+        if (usesKey && connector.Id == ConnectorId.Codex)
+            throw new SkillEditorStore.EditException("VoxClip can’t cap this request with a Codex API key.");
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(shared, "prompts", "save-as-skill.json")))!.AsObject();
         var evidence = new JsonObject
         {
@@ -72,7 +86,7 @@ public static class AgentSkillDraft
         if (!usesKey) return new(connector, turn.Model, request, null);
 
         var prices = JsonNode.Parse(File.ReadAllText(Path.Combine(shared, "catalog", "llm-image-prices.json")));
-        var priced = connector.Id switch { ConnectorId.ClaudeCode => ConnectorId.Anthropic, ConnectorId.Codex => ConnectorId.OpenAI, _ => connector.Id };
+        var priced = connector.Id == ConnectorId.ClaudeCode ? ConnectorId.Anthropic : connector.Id;
         var rates = prices?["connectors"]?[LlmCatalog.WireId(priced)]?["usdPerMillionInputTokens"] as JsonObject;
         if (rates is null || rates.Count == 0) throw new SkillEditorStore.EditException("VoxClip can't price this request against the video’s cap.");
         static decimal Rate(JsonNode? value) => decimal.Parse(value!.GetValue<string>(), CultureInfo.InvariantCulture);

@@ -212,6 +212,8 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                     throw Failure(LlmErrorKind.Unavailable, model, request.Feature, "Confirm how this connector is billed before sending an agent chat request.");
             }
             var detection = detected!;
+            if (request.ClaudeBudgetUsd is not null && (id != ConnectorId.ClaudeCode || !Supports(detection.Help, "--max-budget-usd")))
+                throw Failure(LlmErrorKind.CliTooOld, model, request.Feature);
             if (request.HarnessConnection is not null)
             {
                 string[] required = ["--mcp-config", "--allowedTools", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--verbose"];
@@ -236,6 +238,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 if (images.Count > 0) stdin = ClaudeImageMessage(text, images);
                 args.AddRange(new[] { "--json-schema", request.Schema.ToJsonString(LlmRuntime.CompactJson), "--system-prompt", request.System, "--tools", "", "--no-session-persistence" });
                 if (model != "default") args.AddRange(new[] { "--model", model });
+                if (request.ClaudeBudgetUsd is { } budget) args.AddRange(["--max-budget-usd", budget.ToString(CultureInfo.InvariantCulture)]);
                 if (request.Feature != LlmFeature.VoiceRewrite && !request.ExactSingleSend && catalog.Fallback(id, model) is { } fallback && Supports(detection.Help, "--fallback-model")) args.AddRange(new[] { "--fallback-model", fallback });
                 if (Supports(detection.Help, "--effort") && EffortLevel.Resolve(request.Effort, catalog.EffortLevels(id)) is { } claudeEffort) args.AddRange(new[] { "--effort", claudeEffort.Wire() });
                 // Safe mode also disables --mcp-config servers, so a live session relies on empty setting sources and the

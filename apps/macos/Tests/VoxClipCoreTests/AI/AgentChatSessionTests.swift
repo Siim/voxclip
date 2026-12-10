@@ -32,7 +32,7 @@ import VoxClipTestSupport
         #expect(session.project.agentThread?.turns.last == turn)
 
         let billed = ScriptedConnector(authMethod: "api_key", script: [{ request, model in
-            #expect(request.agentChatKeyApproved && request.exactSingleSend)
+            #expect(request.agentChatKeyApproved && request.exactSingleSend && (request.claudeBudgetUSD ?? 0) > 0)
             return RawCompletion(object: .object(["markdown": .string(replay.recipe)]), model: model, stop: .complete)
         }])
         let quote = try await AgentSkillDraft.prepare(turn, shared: shared, connector: billed)
@@ -40,6 +40,15 @@ import VoxClipTestSupport
         await #expect(throws: SkillEditorStore.EditError.self) { _ = try await quote.send(approved: false) }
         #expect(await billed.requests.isEmpty)
         #expect(try await quote.send(approved: true) == replay.recipe)
+
+        var codexTurn = turn
+        codexTurn.connector = ConnectorID.codex.rawValue
+        let codex = ScriptedConnector(id: .codex, authMethod: "api_key", script: [])
+        let uncapped = await #expect(throws: SkillEditorStore.EditError.self) {
+            _ = try await AgentSkillDraft.prepare(codexTurn, shared: shared, connector: codex)
+        }
+        #expect(uncapped?.message == "VoxClip can’t cap this request with a Codex API key.")
+        #expect(await codex.requests.isEmpty)
     }
 
     @Test func aSkillSentWhileWaitingStartsASavedTurn() async throws {

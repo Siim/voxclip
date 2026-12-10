@@ -20,7 +20,13 @@ public enum AgentSkillDraft {
             if maximumUSD != nil && !approved { throw SkillEditorStore.EditError(message: "Confirm the price before drafting this skill.") }
             var request = request
             request.agentChatKeyApproved = approved && maximumUSD != nil
-            let response = try await connector.send(request, model: model)
+            if connector.id == .claudeCode { request.claudeBudgetUSD = maximumUSD }
+            let response: RawCompletion
+            do {
+                response = try await connector.send(request, model: model)
+            } catch LLMError.cliTooOld where request.claudeBudgetUSD != nil {
+                throw SkillEditorStore.EditError(message: "Update Claude Code to set a budget for this request.")
+            }
             guard response.stop == .complete else { throw SkillEditorStore.EditError(message: "The connector did not finish writing the skill.") }
             let output = response.object ?? response.text.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
             guard let markdown = output?[ai: "markdown"].aiString, SkillLibrary.draftName(markdown) != nil else {
@@ -52,6 +58,9 @@ public enum AgentSkillDraft {
         case .ollama, .lmstudio, .appleFoundation: usesKey = false
         default: usesKey = true
         }
+        if usesKey && connector.id == .codex {
+            throw SkillEditorStore.EditError(message: "VoxClip can’t cap this request with a Codex API key.")
+        }
         let prompt = try JSONDecoder().decode(Prompt.self, from: Data(contentsOf: shared.root.appending(path: "prompts/save-as-skill.json")))
         let evidence = try JSONEncoder().encode(JSONValue.object([
             "request": .string(turn.request.text), "summary": .string(turn.summary),
@@ -65,7 +74,7 @@ public enum AgentSkillDraft {
                                  effort: .low, timeout: .seconds(prompt.timeoutSeconds), tag: "save-as-skill-v1")
         request.exactSingleSend = true
         guard usesKey else { return Prepared(maximumUSD: nil, connector: connector, model: turn.model, request: request) }
-        let priced: ConnectorID = connector.id == .claudeCode ? .anthropic : (connector.id == .codex ? .openai : connector.id)
+        let priced: ConnectorID = connector.id == .claudeCode ? .anthropic : connector.id
         let prices = try ClipAutopilotImagePrices(shared: shared)
         guard let rate = prices.usd(tokens: 1_000_000, connector: priced, model: turn.model) else {
             throw SkillEditorStore.EditError(message: "VoxClip can't price this request against the video’s cap.")

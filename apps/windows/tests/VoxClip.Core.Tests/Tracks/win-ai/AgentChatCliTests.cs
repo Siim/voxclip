@@ -74,6 +74,32 @@ public sealed class AgentChatCliTests
         Assert.Empty(runner.Generations);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClaudeDraftRequiresTheApprovedBudgetFlag(bool supportsBudget)
+    {
+        const ConnectorId id = ConnectorId.ClaudeCode;
+        var catalog = Catalog();
+        var flags = RequiredFlags(catalog, id).Concat(supportsBudget ? ["--max-budget-usd"] : Array.Empty<string>());
+        using var runner = new FixtureProcessRunner(id, catalog, Options(flags));
+        using var http = NoHttp();
+        var connector = Connector(id, catalog, runner, http);
+        var request = ChatRequest(id) with { ClaudeBudgetUsd = 0.03m };
+
+        if (supportsBudget)
+        {
+            await connector.SendAsync(request, "default", Cancellation);
+            Assert.Equal("0.03", ValueAfter(Assert.Single(runner.Generations).Arguments.ToArray(), "--max-budget-usd"));
+        }
+        else
+        {
+            var blocked = await Assert.ThrowsAsync<LlmException>(() => connector.SendAsync(request, "default", Cancellation));
+            Assert.Equal(LlmErrorKind.CliTooOld, blocked.Error.Kind);
+            Assert.Empty(runner.Generations);
+        }
+    }
+
     private static LlmRequest ChatRequest(ConnectorId id)
     {
         var prompt = new AgentChatPrompt(FixtureLoader.SharedRoot);

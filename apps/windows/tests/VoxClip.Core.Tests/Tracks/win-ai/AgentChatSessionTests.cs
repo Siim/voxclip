@@ -45,7 +45,7 @@ public sealed class AgentChatSessionTests
 
         var billed = new ScriptedConnector(new ScriptedConnector.Reply[] { (request, model, _) =>
         {
-            Assert.True(request.AgentChatKeyApproved && request.ExactSingleSend);
+            Assert.True(request.AgentChatKeyApproved && request.ExactSingleSend && request.ClaudeBudgetUsd > 0);
             return Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("recipe") }, model, new StopKind.Complete(), null, null));
         } }, authMethod: "api_key");
         var quote = await AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, billed, Cancellation);
@@ -53,6 +53,12 @@ public sealed class AgentChatSessionTests
         await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => quote.SendAsync(false, Cancellation));
         Assert.Empty(billed.Requests);
         Assert.Equal(Text("recipe"), await quote.SendAsync(true, Cancellation));
+
+        var codex = new ScriptedConnector(Array.Empty<ScriptedConnector.Reply>(), ConnectorId.Codex, "api_key");
+        var uncapped = await Assert.ThrowsAsync<SkillEditorStore.EditException>(() =>
+            AgentSkillDraft.PrepareAsync(turn with { Connector = "codex" }, FixtureLoader.SharedRoot, codex, Cancellation));
+        Assert.Equal("VoxClip can’t cap this request with a Codex API key.", uncapped.Message);
+        Assert.Empty(codex.Requests);
     }
 
     [Fact]

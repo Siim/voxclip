@@ -188,6 +188,9 @@ public actor CLIConnector: LLMConnector {
                 throw LLMError.unavailable(reason: "Confirm how this connector is billed before sending an agent chat request.")
             }
         }
+        if request.claudeBudgetUSD != nil, id != .claudeCode || !detected.flags.contains("--max-budget-usd") {
+            throw LLMError.cliTooOld(version: detected.version, missing: ["--max-budget-usd"])
+        }
         if request.harnessConnection != nil {
             let required = ["--mcp-config", "--allowedTools", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--verbose"]
             let missing = required.filter { !detected.flags.contains($0) }
@@ -617,6 +620,7 @@ public actor CLIConnector: LLMConnector {
         var arguments = ["-p"] + output + ["--json-schema", schema, "--system-prompt", request.system,
                          "--tools", "", "--no-session-persistence"]
         if model != "default" { arguments += ["--model", model] }
+        if let budget = request.claudeBudgetUSD { arguments += ["--max-budget-usd", NSDecimalNumber(decimal: budget).stringValue] }
         // A Voice Lab rewrite is billed for the quoted model only, so it never names a fallback (ai.md §12.8).
         if request.feature != .voiceRewrite, !request.exactSingleSend, detected.flags.contains("--fallback-model"),
            let fallback = configuration["fallbackOrder"]?.cliStrings.first(where: { $0 != model }) {
