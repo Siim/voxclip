@@ -43,6 +43,13 @@ internal sealed class SkillsSettingsPane : UserControl
         var matches = model.Matches;
         if (model.IsEditing && (model.Selected is null || !matches.Any(entry => entry.Name == model.Selected)))
             rows.Children.Add(Editor(model.Entry));
+        foreach (var draft in model.Drafts)
+        {
+            var draftRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            draftRow.Children.Add(Button($"{draft.Title} · Unsaved", () => { model.ReopenDraft(draft.Id); Refresh(); }));
+            draftRow.Children.Add(Button("Discard draft", () => { model.DiscardDraft(draft.Id); Refresh(); }));
+            rows.Children.Add(draftRow);
+        }
         if (matches.Count == 0 && model.Search.Length > 0) rows.Children.Add(new TextBlock { Text = "No matching skills" });
         foreach (var category in SkillLibrary.Categories)
         {
@@ -55,6 +62,8 @@ internal sealed class SkillsSettingsPane : UserControl
             {
                 rows.Children.Add(Row(entry));
                 if (model.Selected == entry.Name && model.IsEditing) rows.Children.Add(Editor(entry));
+                else if (model.IsUnsaved(entry.Name))
+                    rows.Children.Add(Button("Discard draft", () => { model.DiscardEdit(entry.Name); Refresh(); }));
             }
         }
         if (model.Error is { } error && !model.IsEditing) rows.Children.Add(Error(error));
@@ -96,15 +105,15 @@ internal sealed class SkillsSettingsPane : UserControl
     private StackPanel Editor(SkillLibrary.Entry? entry)
     {
         var editor = new StackPanel { Spacing = 6, Padding = new(8) };
-        if (entry is null) editor.Children.Add(new TextBlock { Text = "New skill" });
+        if (entry is null) editor.Children.Add(new TextBlock { Text = "New skill · Unsaved" });
         var markdown = new TextBox
         {
             Text = model.Markdown, AcceptsReturn = true, MinHeight = 160, MaxHeight = 320,
             TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas"),
         };
         AutomationProperties.SetName(markdown, "Skill Markdown");
-        markdown.TextChanged += (_, _) => model.Markdown = markdown.Text;
         editor.Children.Add(markdown);
+        var versionButtons = new List<Button>();
         if (entry is { Bases.Count: > 0 }) editor.Children.Add(new TextBlock { Text = $"extends: {string.Join(", ", entry.Bases)}" });
         if (model.Versions.Count > 0 || entry?.HasShipped == true)
         {
@@ -113,6 +122,7 @@ internal sealed class SkillsSettingsPane : UserControl
             foreach (var version in model.Versions)
             {
                 var button = Button($"v{version.Number} {SkillsSettingsModel.DateLabel(version.Modified)}", () => { model.Restore(version.Number); Refresh(); });
+                versionButtons.Add(button);
                 AutomationProperties.SetName(button, $"Restore version {version.Number}");
                 versions.Children.Add(button);
             }
@@ -121,15 +131,25 @@ internal sealed class SkillsSettingsPane : UserControl
         }
         if (model.Error is { } error) editor.Children.Add(Error(error));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        Button? reset = null;
         if (entry?.HasShipped == true)
         {
-            var reset = Button("Reset to shipped", () => { model.Reset(); Refresh(); });
-            reset.IsEnabled = entry.IsOverride;
+            reset = Button("Reset to shipped", () => { model.Reset(); Refresh(); });
             actions.Children.Add(reset);
         }
         actions.Children.Add(Button("Close editor", () => { model.CloseEditor(); Refresh(); }));
+        var discard = Button("Discard draft", () => { model.DiscardCurrentDraft(); Refresh(); });
+        actions.Children.Add(discard);
         actions.Children.Add(Button("Save", () => { model.Save(); Refresh(); }));
         editor.Children.Add(actions);
+        void UpdateDraftControls()
+        {
+            discard.Visibility = model.HasUnsaved ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var button in versionButtons) button.IsEnabled = !model.HasUnsaved;
+            if (reset is not null) reset.IsEnabled = entry?.IsOverride == true && !model.HasUnsaved;
+        }
+        markdown.TextChanged += (_, _) => { model.Markdown = markdown.Text; UpdateDraftControls(); };
+        UpdateDraftControls();
         return editor;
     }
 

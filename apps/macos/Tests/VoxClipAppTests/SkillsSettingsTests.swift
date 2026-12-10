@@ -4,6 +4,26 @@ import VoxClipCore
 @testable import VoxClip
 
 @MainActor struct SkillsSettingsTests {
+    @Test func keepsAnEditWhenStartingAnotherDraft() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SkillEditorStore(shared: root.appending(path: "shared"), data: root.appending(path: "data"))
+        let name = try store.save(SkillEditorStore.template, creating: true)
+        let model = SkillsSettingsModel()
+        model.load(store)
+        model.open(name)
+        model.markdown += "Keep this edit."
+        model.openDraft(SkillEditorStore.template + "Keep this draft too.")
+        model.open(name)
+        #expect(model.markdown.hasSuffix("Keep this edit."))
+        #expect(model.isUnsaved(name))
+        let draft = try #require(model.drafts.first)
+        model.reopenDraft(draft.id)
+        #expect(model.markdown.hasSuffix("Keep this draft too."))
+        model.discardCurrentDraft()
+        #expect(!model.isEditing && model.drafts.isEmpty && model.isUnsaved(name))
+    }
+
     @Test func reviewsEditsAndUpdatesThePicker() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

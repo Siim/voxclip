@@ -8,6 +8,32 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 public sealed class SkillsSettingsTests
 {
     [Fact]
+    public void KeepsAnEditWhenStartingAnotherDraft()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new SkillEditorStore(Path.Combine(root.FullName, "shared"), Path.Combine(root.FullName, "data"));
+            var name = store.Save(SkillEditorStore.Template, creating: true);
+            var model = new SkillsSettingsModel();
+            model.Load(store);
+            model.Open(name);
+            model.Markdown += "Keep this edit.";
+            model.OpenDraft(SkillEditorStore.Template + "Keep this draft too.");
+            model.Open(name);
+            Assert.EndsWith("Keep this edit.", model.Markdown);
+            Assert.True(model.IsUnsaved(name));
+            model.ReopenDraft(Assert.Single(model.Drafts).Id);
+            Assert.EndsWith("Keep this draft too.", model.Markdown);
+            model.DiscardCurrentDraft();
+            Assert.False(model.IsEditing);
+            Assert.Empty(model.Drafts);
+            Assert.True(model.IsUnsaved(name));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void ReviewsEditsAndUpdatesThePicker()
     {
         var root = Directory.CreateTempSubdirectory();

@@ -2,6 +2,12 @@ import SwiftUI
 import VoxClipCore
 
 @MainActor @Observable final class SkillsSettingsModel {
+    struct Draft: Identifiable {
+        let id = UUID()
+        let markdown: String
+        var title: String { SkillLibrary.draftName(markdown) ?? "New skill" }
+    }
+
     private(set) var store: SkillEditorStore?
     private(set) var library = SkillLibrary(shipped: [:], creator: [:])
     private(set) var selected: String?
@@ -9,10 +15,14 @@ import VoxClipCore
     private(set) var versions: [SkillEditorStore.Version] = []
     private(set) var error: String?
     private(set) var revision = 0
+    private(set) var drafts: [Draft] = []
+    private var edits: [String: String] = [:]
     var markdown = ""
     var search = ""
     var matches: [SkillLibrary.Entry] { library.search(search) }
     var entry: SkillLibrary.Entry? { library.entries.first { $0.name == selected } }
+    var hasUnsaved: Bool { isEditing && (selected == nil || entry?.markdown != markdown) }
+    func isUnsaved(_ name: String) -> Bool { selected == name ? hasUnsaved : edits[name] != nil }
 
     func load(_ store: SkillEditorStore) {
         self.store = store
@@ -20,6 +30,7 @@ import VoxClipCore
     }
 
     func openDraft(_ text: String) {
+        parkDraft()
         search = ""
         selected = nil
         isEditing = true
@@ -30,8 +41,9 @@ import VoxClipCore
 
     func open(_ name: String) {
         guard let entry = library.entries.first(where: { $0.name == name }) else { return }
+        parkDraft()
         selected = name
-        markdown = entry.markdown
+        markdown = edits.removeValue(forKey: name) ?? entry.markdown
         isEditing = true
         versions = []
         error = entry.reason
@@ -39,6 +51,35 @@ import VoxClipCore
     }
 
     func closeEditor() {
+        parkDraft()
+        clearEditor()
+    }
+
+    func reopenDraft(_ id: Draft.ID) {
+        guard let index = drafts.firstIndex(where: { $0.id == id }) else { return }
+        openDraft(drafts.remove(at: index).markdown)
+    }
+
+    func discardDraft(_ id: Draft.ID) { drafts.removeAll { $0.id == id } }
+
+    func discardEdit(_ name: String) {
+        edits.removeValue(forKey: name)
+        if selected == name { discardCurrentDraft() }
+    }
+
+    func discardCurrentDraft() {
+        let name = selected
+        clearEditor()
+        if let name { open(name) }
+    }
+
+    private func parkDraft() {
+        guard hasUnsaved else { return }
+        if let selected { edits[selected] = markdown }
+        else { drafts.append(Draft(markdown: markdown)) }
+    }
+
+    private func clearEditor() {
         isEditing = false
         selected = nil
         markdown = ""
@@ -50,6 +91,7 @@ import VoxClipCore
         guard let store else { return }
         perform {
             let name = try store.save(markdown, editing: selected, creating: selected == nil)
+            clearEditor()
             refresh(store)
             if !matches.contains(where: { $0.name == name }) { search = "" }
             open(name)
@@ -65,18 +107,20 @@ import VoxClipCore
     }
 
     func restore(_ version: Int) {
-        guard let store, let selected else { return }
+        guard !hasUnsaved, let store, let selected else { return }
         perform {
             try store.restore(selected, version: version)
+            clearEditor()
             refresh(store)
             open(selected)
         }
     }
 
     func reset() {
-        guard let store, let selected else { return }
+        guard !hasUnsaved, let store, let selected else { return }
         perform {
             try store.reset(selected)
+            clearEditor()
             refresh(store)
             open(selected)
         }
@@ -116,7 +160,15 @@ import VoxClipCore
             }
             if model.store == nil { Text("The skill library is unavailable.").foregroundStyle(.secondary) }
             if model.isEditing && (model.selected == nil || !model.matches.contains { $0.name == model.selected }) {
-                Section(model.selected ?? "New skill") { editor(model.entry) }
+                Section(model.selected ?? "New skill · Unsaved") { editor(model.entry) }
+            }
+            ForEach(model.drafts) { draft in
+                HStack {
+                    Button("\(draft.title) · Unsaved") { model.reopenDraft(draft.id) }
+                    Spacer()
+                    Button("Discard draft") { model.discardDraft(draft.id) }
+                }
+                .buttonStyle(.borderless)
             }
             if let error = model.error, !model.isEditing { Text(error).font(.caption).foregroundStyle(.secondary) }
             if model.matches.isEmpty && !model.search.isEmpty { Text("No matching skills").foregroundStyle(.secondary) }
@@ -127,6 +179,9 @@ import VoxClipCore
                         ForEach(entries) { entry in
                             row(entry)
                             if model.selected == entry.name && model.isEditing { editor(entry) }
+                            else if model.isUnsaved(entry.name) {
+                                Button("Discard draft") { model.discardEdit(entry.name) }
+                            }
                         }
                     }
                 }
@@ -140,7 +195,8 @@ import VoxClipCore
 
     private func row(_ entry: SkillLibrary.Entry) -> some View {
         let version = entry.isOverride ? "v\(((try? model.store?.history(entry.name))?.first?.number ?? 0) + 1) · yours" : "shipped"
-        let state = entry.preference.enabled ? version : "\(version) · off"
+        let availability = entry.preference.enabled ? version : "\(version) · off"
+        let state = model.isUnsaved(entry.name) ? "\(availability) · Unsaved" : availability
         return HStack(spacing: 10) {
             Button {
                 if model.selected == entry.name { model.closeEditor() } else { model.open(entry.name) }
@@ -189,6 +245,7 @@ import VoxClipCore
                         HStack {
                             ForEach(model.versions) { version in
                                 Button("v\(version.number) \(model.dateLabel(version.modified))") { model.restore(version.number) }
+                                    .disabled(model.hasUnsaved)
                                     .accessibilityLabel("Restore version \(version.number)")
                             }
                             if entry?.hasShipped == true { Text("Shipped").foregroundStyle(.secondary) }
@@ -200,10 +257,11 @@ import VoxClipCore
             if let error = model.error { Text(error).font(.caption).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently) }
             HStack {
                 if entry?.hasShipped == true {
-                    Button("Reset to shipped") { model.reset() }.disabled(entry?.isOverride != true)
+                    Button("Reset to shipped") { model.reset() }.disabled(entry?.isOverride != true || model.hasUnsaved)
                 }
                 Spacer()
                 Button("Close editor") { model.closeEditor() }
+                if model.hasUnsaved { Button("Discard draft") { model.discardCurrentDraft() } }
                 Button("Save") { model.save() }.buttonStyle(.borderedProminent)
             }
         }
