@@ -1187,6 +1187,8 @@ Regenerate `shared/fixtures/recordings/command-cases.json` with `python3 tools/f
 
 ## 14. Agent turns
 
+If the creator stops a turn during its final media check, save the turn as stopped and discard the late check result. Keep any edits already made.
+
 A clip card in a pending turn can be kept independently. Its reference records `wasKept` only when kept separately; the other cards remain pending, and one editor Undo restores the card's previous state.
 
 [ADR-R55](../adr/R55-the-agent-thread-is-part-of-the-project.md) stores one `agentThread` in the same file as the edits. The writer promotes to v8 only when a thread or cut edges exist (§10.4); the thread is optional at v8, and v8 can have zero or more spoken companions. A v7 reader refuses a v8 file. Pending turns are persisted applied, so reopening does not replay them. The project loader marks interrupted running turns stopped and leaves any applied changes available to Keep or Undo.

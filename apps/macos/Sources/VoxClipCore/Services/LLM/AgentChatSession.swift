@@ -263,9 +263,10 @@ import Foundation
                         .filter { !explicitTargets.contains($0) }
                     let input = CheckInput(project: project, clipID: clip, targets: names, turnID: run.turn.id)
                     if run.turn.check == nil || run.checkedInput != input {
-                        let result = (try? await check?(project, clip, names))
-                            ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL)
-                        run.turn.check = Self.readCheck(result)
+                        let result = try? await check?(project, clip, names)
+                        if stopping || Task.isCancelled { break }
+                        run.turn.check = Self.readCheck(result
+                            ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL))
                     }
                 } else {
                     run.turn.check = nil

@@ -302,6 +302,30 @@ import VoxClipTestSupport
         #expect(turn.check?.lines == ["\(expected): X"])
     }
 
+    @Test(arguments: [false, true]) func finalCheckDoesNotCompleteStoppedTurn(cancelTask: Bool) async throws {
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(replies: [reply("Ready.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+            model: "fixture", check: { _, _, _ in
+                started.yield(())
+                for await _ in released { break }
+                return .object(["ok": .bool(true), "lines": .array([.string("Late check result")])])
+            })
+
+        let sending = Task { await session.send(.init(text: "Check the cut")) }
+        for await _ in entered { break }
+        if cancelTask { sending.cancel() } else { session.stop() }
+        release.yield(())
+        await sending.value
+
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(session.status == .stopped)
+        #expect(turn.state == .stopped)
+        #expect(turn.check == nil)
+    }
+
     @Test(arguments: [false, true]) func finalCheckPreservesExplicitClipAndShape(editAfterCheck: Bool) async throws {
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let checkedClip = try #require(project.edits.clips.first { $0.id == "clip-9a0b" })
