@@ -753,7 +753,11 @@ public sealed partial class EditorPage : Page
         catch (Exception exception) { if (!disposed) ViewModel.Notice = UiError.Message(exception, label); }
     }
     private void FillersClicked(object sender, RoutedEventArgs args) => ViewModel.Apply(new EditOperation.CutFillers());
-    private void TimelineClicked(object sender, RoutedEventArgs args) => ToggleShellTimeline();
+    private void TimelineClicked(object sender, RoutedEventArgs args)
+    {
+        if (CanToggleShellTimeline) ToggleShellTimeline();
+        else noteScrubber?.Focus(FocusState.Programmatic);
+    }
     private void HookClicked(object sender, RoutedEventArgs args) => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Hook), "Hook");
     private void ShellAskClicked(object sender, RoutedEventArgs args) => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Rewrite, ShellAsk.Text), "Rewrite");
     private void ShellAskKeyDown(object sender, KeyRoutedEventArgs args) => HandleShellAskKeyDown(sender, args);

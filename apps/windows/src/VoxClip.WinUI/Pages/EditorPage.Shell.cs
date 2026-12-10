@@ -33,7 +33,8 @@ public sealed partial class EditorPage
         _ => CanvasViewer
     };
 
-    private bool TimelineShown => ViewModel.NotesMode is null &&
+    private bool CanToggleShellTimeline => ViewModel.NotesMode is null;
+    private bool TimelineShown => CanToggleShellTimeline &&
         (workspaceVariant.TimelineInCanvas() ? canvasTab == WorkspaceCanvasTab.Viewer && canvasTimelineVisible : timelineVisible);
 
     internal void ApplyWorkspaceLayout(WorkspaceVariant variant)
@@ -328,7 +329,8 @@ public sealed partial class EditorPage
             Command("job.export", ExportEntryLabel(ViewModel.State?.ActiveClipId), "Ctrl+E", () => ShellJobAvailable(ShellJob.Export),
                 () => _ = OpenExportTargetAsync(ViewModel.State?.ActiveClipId, startPending: true), ViewModel.ExportBlocked(demo, MediaPath is null || media is null, ViewModel.State?.ActiveClipId)),
             Command("view.cuts", ShowCuts.IsChecked == true ? "Hide cuts" : "Show cuts", "Ctrl+Alt+C", () => ViewModel.HasTranscript, ToggleShellCuts),
-            Command("view.timeline", TimelineShown ? "Hide timeline" : "Show timeline", "Ctrl+J", () => true, ToggleShellTimeline),
+            Command("view.timeline", TimelineShown ? "Hide timeline" : "Show timeline", "Ctrl+J",
+                () => CanToggleShellTimeline, ToggleShellTimeline, "Notes mode shows the recording's own timeline"),
             Command("view.notes", "Take notes on this recording", "", () => !demo && ViewModel.NotesEntryReason is null, () => OpenRecordingNotes(), ViewModel.NotesEntryReason),
             Command("view.viewer", Viewer.IsChecked == true ? "Hide viewer" : "Show viewer", "Ctrl+Shift+I", () => true, () => SetViewerVisible(Viewer.IsChecked != true)),
             Command("view.find", "Find transcript words", "Ctrl+F", () => ViewModel.HasTranscript, () => FindClicked(this, new())),
@@ -361,6 +363,7 @@ public sealed partial class EditorPage
     internal void ToggleShellCuts() { ShowCuts.IsChecked = ShowCuts.IsChecked != true; DisplayChanged(this, new()); }
     internal void ToggleShellTimeline()
     {
+        if (!CanToggleShellTimeline) return;
         var inside = InputState.DescendsFrom(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, TimelineHost);
         if (workspaceVariant.TimelineInCanvas())
         {
@@ -379,10 +382,10 @@ public sealed partial class EditorPage
             return;
         }
         timelineVisible = !timelineVisible;
-        TimelineHost.Visibility = timelineVisible ? Visibility.Visible : Visibility.Collapsed;
+        TimelineHost.Visibility = TimelineShown ? Visibility.Visible : Visibility.Collapsed;
         SizeStageLayout();
-        viewerHost?.SetPlayback(ViewModel.SourceTime, preview?.Position.IsPlaying == true, timelineVisible);
-        if (!timelineVisible && inside) FocusTranscript();
+        viewerHost?.SetPlayback(ViewModel.SourceTime, preview?.Position.IsPlaying == true, TimelineShown);
+        if (!TimelineShown && inside) FocusTranscript();
         owner.RefreshShellChrome();
     }
 }
