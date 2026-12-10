@@ -8,6 +8,18 @@ public struct ImportedLUTLibrary: Sendable, Hashable {
     }
 
     private let directory: URL
+
+    private var dLogMPreference: URL { directory.appendingPathComponent("d-log-m-default") }
+
+    public var dLogMDefault: String? {
+        guard let id = try? String(contentsOf: dLogMPreference, encoding: .utf8), Self.isID(id) else { return nil }
+        return id
+    }
+
+    public func setDLogMDefault(_ id: String) throws {
+        _ = try load(id: id)
+        try Data(id.utf8).write(to: dLogMPreference, options: .atomic)
+    }
     private static let maxBytes = 32 * 1024 * 1024
 
     public init(dataDirectory: URL = DataLocations().root) {
