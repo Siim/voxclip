@@ -528,6 +528,36 @@ import Testing
         return input
     }
 
+    @Test func listenThroughRanksNotesNearTheProposedClip() async throws {
+        let fixture = try FixtureLoader.decode(JSONValue.self, at: "fixtures/autopilot/listen-through-notes.json")
+        let part = fixture[ai: "part"].aiArray.compactMap(\.aiInt)
+        let note = try #require(fixture[ai: "clipNote"].aiString)
+        let count = try #require(fixture[ai: "earlyNoteCount"].aiInt)
+        let length = try #require(fixture[ai: "earlyTextLength"].aiInt)
+        let transcript = try Self.transcript()
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+        let key = project.media.source.contentKey
+        project.notes = (0..<count).map { index in
+            RecordingNote(id: "early-\(index)", recordingKey: key, seconds: 0,
+                          text: String(repeating: "a", count: length), spoken: false, createdAt: project.createdAt)
+        } + [RecordingNote(id: "near-clip", recordingKey: key, seconds: transcript.words[part[0]].start,
+                           text: note, spoken: false, createdAt: project.createdAt)]
+        var input = ClipAutopilotRequest(transcript: transcript, edits: ProjectEdits(), mode: .clip(0...(transcript.words.count - 1)))
+        input.recordingNotes = .init(project)
+        var reply = try #require(Self.sendable(Self.reply("valid-clip")).aiObject)
+        reply["parts"] = .array([.object(["startWord": .number(Double(part[0])), "endWord": .number(Double(part[1]))])])
+        reply["cuts"] = .array([])
+        let stub = AutopilotStub(replies: [try JSONValue.object(reply).aiCompact()])
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared())
+        let result = try await service.plan(input, connector: stub, model: "fixture")
+        #expect(result.plan?.parts.map { [$0.startWord, $0.endWord] } == [part])
+        let requests = await stub.requests
+        let planner = try #require(requests.first { $0.schemaName == "clip_autopilot_plan" })
+        let listen = try #require(requests.first { $0.schemaName == "clip_listen_through" })
+        #expect(planner.cachedBlock?.contains(note) == false)
+        #expect(listen.cachedBlock?.contains(note) == true)
+    }
+
     @Test func oneRecordingKeepsVersion12RequestBytes() async throws {
         let shared = try Self.shared()
         let files = FileManager.default

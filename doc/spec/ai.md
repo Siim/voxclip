@@ -85,7 +85,7 @@ Find Clips counts each window's rendered notes before sending. If ranking produc
 
 Each note includes its `recordingKey` and `offsetSeconds` on the take clock. Add that offset to a source-local time to find the corresponding point in the combined transcript. An unattached recording has a null offset.
 
-Listen Through carries the same bounded notes section as data when it checks a proposed clip in Find Clips or Make it postable.
+Listen Through carries the same bounded notes section as data in Find Clips and Make it postable. Initial and repair checks rank notes by the proposed clip's bounds, not the wider planner scope.
 
 ### 2.2 Canonical schema subset
 

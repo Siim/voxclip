@@ -1255,6 +1255,34 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
+    public async Task ListenThroughRanksNotesNearTheProposedClip()
+    {
+        var fixture = Fixture("listen-through-notes.json");
+        var part = Range(fixture["part"]);
+        var note = fixture["clipNote"]!.GetValue<string>();
+        var count = fixture["earlyNoteCount"]!.GetValue<int>();
+        var text = new string('a', fixture["earlyTextLength"]!.GetValue<int>());
+        var transcript = Transcript();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var key = project.Media.Source.ContentKey;
+        var notes = Enumerable.Range(0, count).Select(index => new RecordingNote($"early-{index}", key, 0, text, false, project.CreatedAt))
+            .Append(new("near-clip", key, transcript.Words[part.Start].Start, note, false, project.CreatedAt)).ToArray();
+        var input = new ClipAutopilotRequest(transcript, Edits(), new ClipAutopilotMode.Clip(new(0, transcript.Words.Count - 1)))
+        {
+            Notes = new(project with { Notes = notes }),
+        };
+        var reply = Sendable(Reply("valid-clip"));
+        reply["parts"] = new JsonArray(new JsonObject { ["startWord"] = part.Start, ["endWord"] = part.End });
+        reply["cuts"] = new JsonArray();
+        var stub = Stub(reply.ToJsonString());
+        var result = await Service().PlanAsync(input, stub, "fixture", ct: TestContext.Current.CancellationToken);
+        var kept = Assert.Single(Assert.IsType<ClipAutopilotPlan>(result.Plan).Parts);
+        Assert.Equal((part.Start, part.End), (kept.StartWord, kept.EndWord));
+        Assert.DoesNotContain(note, Assert.Single(stub.Requests, request => request.SchemaName == "clip_autopilot_plan").CachedBlock!, StringComparison.Ordinal);
+        Assert.Contains(note, Assert.Single(stub.Requests, request => request.SchemaName == "clip_listen_through").CachedBlock!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task SeriesCarriesValidatedTakeReasonsAcrossRecordings()
     {
         var vector = Fixture("plan-parts-cases.json")["withRecordings"]!;
