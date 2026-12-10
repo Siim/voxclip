@@ -102,6 +102,27 @@ public sealed class AgentChatReviewTests
     }
 
     [Fact]
+    public async Task TurnUndoAsksBeforeUndoingALaterKeptRange()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["undoLaterKeptRangeReplies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var first = session.Project.AgentThread!.Turns.Last();
+        await session.SendAsync(new("Trim the ending again.", []), TestContext.Current.CancellationToken);
+        var later = session.Project.AgentThread!.Turns.Last();
+        var laterChange = Assert.Single(later.Changes);
+        var kept = AgentTurns.Keep(session.Project, later.Id);
+
+        var plan = AgentTurns.PlanUndo(kept, first.Id);
+        Assert.True(plan.RequiresConfirmation);
+        var dependency = Assert.Single(plan.Dependants);
+        Assert.Equal(later.Id, dependency.TurnId);
+        Assert.Equal(laterChange.Id, dependency.ChangeId);
+    }
+
+    [Fact]
     public async Task TurnUndoRefusesToOverwriteAKeptRange()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;

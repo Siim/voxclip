@@ -330,7 +330,7 @@ public enum AgentTurns {
             for (isChange, index) in editOrder(turn) {
                 if isChange {
                     let change = turn.changes[index]
-                    if pendingOnly && turn.reviewState(for: change) == .kept {
+                    if pendingOnly && turnIndex == start && turn.reviewState(for: change) == .kept {
                         if started { keptPatches.append(contentsOf: change.patch.map { (actions.count, $0) }) }
                         continue
                     }

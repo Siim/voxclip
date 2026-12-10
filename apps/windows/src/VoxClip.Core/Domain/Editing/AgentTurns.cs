@@ -326,7 +326,7 @@ public static class AgentTurns
                 if (isChange)
                 {
                     var change = turn.Changes[index];
-                    if (pendingOnly && turn.ReviewState(change) == AgentReviewState.Kept)
+                    if (pendingOnly && turnIndex == start && turn.ReviewState(change) == AgentReviewState.Kept)
                     {
                         if (actions.SelectMany(action => action.Patch).Any(patch => change.Patch.Any(kept => AgentPatchPath.Overlaps(patch, kept))))
                             throw new AgentTurnException(AgentTurnError.Unavailable, "This undo would take back a kept change.");

@@ -259,6 +259,10 @@ review_reason = "Listen to whether the opening still makes sense."
 review_step = step("Named the story and cut a word.", call(
     "propose_timeline", clipId="clip-main", reason="Tighten the opening.", title="The paper desk",
     cuts=[dict(startWord=2, endWord=2, kind="other", reason="Shorten the opening.", check=review_reason)]))
+checked_range = call("propose_timeline", clipId="clip-main", reason="Check this ending.",
+                     parts=[dict(startWord=0, endWord=11, check=review_reason)])
+shorter_range = call("propose_timeline", clipId="clip-main", reason="Shorten the ending.",
+                     parts=[dict(startWord=0, endWord=9)])
 write(replays / "review-decisions.json", dict(
     project=clean,
     request="Name the story and tighten the opening.",
@@ -279,11 +283,8 @@ write(replays / "review-decisions.json", dict(
             dict(startWord=2, endWord=2, kind="other", reason="Check this word.", check=review_reason),
             dict(startWord=4, endWord=4, kind="other", reason="Shorten the aside."),
         ]))],
-    undoKeptRangeReplies=[step("Trimmed the clip twice.",
-        call("propose_timeline", clipId="clip-main", reason="Check this ending.",
-             parts=[dict(startWord=0, endWord=11, check=review_reason)]),
-        call("propose_timeline", clipId="clip-main", reason="Shorten the ending.",
-             parts=[dict(startWord=0, endWord=9)]))],
+    undoKeptRangeReplies=[step("Trimmed the clip twice.", checked_range, shorter_range)],
+    undoLaterKeptRangeReplies=[step("Check this ending.", checked_range), step("Shortened it further.", shorter_range)],
 ))
 
 def review_parts(*checks):

@@ -14,6 +14,7 @@ import VoxClipTestSupport
         let keepClipReplies: [JSONValue]
         let undoKeptReplies: [JSONValue]
         let undoKeptRangeReplies: [JSONValue]
+        let undoLaterKeptRangeReplies: [JSONValue]
     }
 
     private struct PartsReplay: Decodable {
@@ -170,6 +171,24 @@ import VoxClipTestSupport
         #expect(plan.requiresConfirmation)
         let undone = try AgentTurns.undo(kept, plan: plan, confirmed: true)
         #expect(undone.edits.cutWordIds == ["w5"])
+    }
+
+    @Test func turnUndoAsksBeforeUndoingALaterKeptRange() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.undoLaterKeptRangeReplies), model: "fixture")
+        await session.send(.init(text: replay.request))
+        let first = try #require(session.project.agentThread?.turns.last)
+        await session.send(.init(text: "Trim the ending again."))
+        let later = try #require(session.project.agentThread?.turns.last)
+        let laterChange = try #require(later.changes.first)
+        let kept = try AgentTurns.keep(session.project, turnId: later.id)
+
+        let plan = try AgentTurns.planUndo(kept, turnId: first.id)
+        #expect(plan.requiresConfirmation)
+        #expect(plan.dependants.map(\.turnId) == [later.id])
+        #expect(plan.dependants.map(\.changeId) == [laterChange.id])
     }
 
     @Test func turnUndoRefusesToOverwriteAKeptRange() async throws {

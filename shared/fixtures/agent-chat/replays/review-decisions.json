@@ -461,5 +461,46 @@
       ],
       "done": true
     }
+  ],
+  "undoLaterKeptRangeReplies": [
+    {
+      "say": "Check this ending.",
+      "calls": [
+        {
+          "tool": "propose_timeline",
+          "args": {
+            "clipId": "clip-main",
+            "reason": "Check this ending.",
+            "parts": [
+              {
+                "startWord": 0,
+                "endWord": 11,
+                "check": "Listen to whether the opening still makes sense."
+              }
+            ]
+          }
+        }
+      ],
+      "done": true
+    },
+    {
+      "say": "Shortened it further.",
+      "calls": [
+        {
+          "tool": "propose_timeline",
+          "args": {
+            "clipId": "clip-main",
+            "reason": "Shorten the ending.",
+            "parts": [
+              {
+                "startWord": 0,
+                "endWord": 9
+              }
+            ]
+          }
+        }
+      ],
+      "done": true
+    }
   ]
 }
