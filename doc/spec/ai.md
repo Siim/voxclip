@@ -1184,8 +1184,11 @@ Both platforms follow architecture §9's flattened JSON-object convention, not a
 - each clip is `{title: string, reason: string, score: integer, startWordId: string,
   endWordId: string}`. `clips` may be empty; nullable fields are present as JSON null.
 
-With `--dry-run --json`, the complete object is instead `{ok: true,
-command: "find-clips", version: string, prompts: array}`. In window order, each
+With `--dry-run --json`, the object is instead `{ok: true,
+command: "find-clips", version: string, prompts: array}`. On Mac, a recipe
+fallback adds `skillNotices`, an object keyed by skill name. Dry runs use the
+same quarter-context recipe limit as live sends, with catalog-only context.
+In window order, each
 prompt is `{system: string, cachedBlock: string, instruction: string}`; an absent
 cached block is the empty string. No run metadata or clips are emitted, no provider
 is contacted, and the project is unchanged. Failures use architecture §9's common

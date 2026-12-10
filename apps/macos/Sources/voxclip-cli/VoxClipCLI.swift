@@ -429,10 +429,10 @@ struct FindClips: AsyncParsableCommand {
             let id = try CLIExecution.connector(connector)
             let selectedModel = model ?? catalog.curatedModels(for: id).first?.id ?? ""
             if dryRun {
-                let builder = ClipRequestBuilder(prompt: prompt, skills: SkillLibrary.load(shared: shared.root, data: DataLocations().root))
+                let context = try catalog.resolvedContextTokens(for: id, model: selectedModel)
+                let builder = ClipFinder.requestBuilder(prompt: prompt, catalog: catalog, shared: shared, contextTokens: context)
                 try ClipFinder.checkGates(clipRequest, builder: builder)
                 let words = builder.clipWords(clipRequest.transcript, corrections: clipRequest.corrections)
-                let context = try catalog.resolvedContextTokens(for: id, model: selectedModel)
                 let windows = try builder.windows(words: words, preset: clipRequest.preset, instruction: clipRequest.instruction, contextTokens: context,
                     localServer: id == .ollama || id == .lmstudio, recordings: clipRequest.recordings)
                 let requests: [JSONValue] = windows.enumerated().map { index, window in
@@ -441,7 +441,9 @@ struct FindClips: AsyncParsableCommand {
                         language: clipRequest.transcript.language, recordings: clipRequest.recordings)
                     return .object(["system": .string(request.system), "cachedBlock": .string(request.cachedBlock ?? ""), "instruction": .string(request.instruction)])
                 }
-                return CLIWorkflow.success("find-clips", fields: ["prompts": .array(requests)])
+                var fields: [String: JSONValue] = ["prompts": .array(requests)]
+                if let notice = builder.skillNotice { fields["skillNotices"] = .object([notice.name: .string(notice.text)]) }
+                return CLIWorkflow.success("find-clips", fields: fields)
             }
             let logger = RedactingLogger(homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path)
             let keys = LLMEnvironmentKeyProvider(catalog: catalog)

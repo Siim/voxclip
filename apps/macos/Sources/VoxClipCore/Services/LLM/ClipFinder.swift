@@ -40,6 +40,12 @@ struct ClipFinderRunSummary: Sendable, Equatable {
 
 extension ClipFinder {
     private func requestBuilder(prompt: ClipPromptDocument, catalog: LLMCatalog, contextTokens: Int) -> ClipRequestBuilder {
+        Self.requestBuilder(prompt: prompt, catalog: catalog, shared: shared, contextTokens: contextTokens,
+                            skillRun: skillRun, preferredSkill: preferredSkill)
+    }
+
+    package static func requestBuilder(prompt: ClipPromptDocument, catalog: LLMCatalog, shared: SharedResources, contextTokens: Int,
+                                       skillRun: SkillLibrary.Run = .findClips, preferredSkill: String? = nil) -> ClipRequestBuilder {
         ClipRequestBuilder(prompt: prompt, policy: catalog.document[ai: "policy"], skills: SkillLibrary.forRequests(shared: shared.root),
                            skillRun: skillRun, preferredSkill: preferredSkill, contextTokens: contextTokens)
     }

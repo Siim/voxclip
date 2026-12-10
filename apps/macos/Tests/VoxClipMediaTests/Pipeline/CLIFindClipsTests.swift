@@ -55,6 +55,33 @@ struct CLIFindClipsTests {
         #expect(try Data(contentsOf: project) == original)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func dryRunFallsBackWhenTheRecipeExceedsTheModelBudget() throws {
+        let shared = try FixtureLoader.sharedRoot(environment: [:])
+        let project = shared.appending(path: "fixtures/projects/interview-take.voxclip")
+        let directory = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let data = directory.appending(path: "data")
+        let folder = data.appending(path: "skills/story-clip")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let body = String(repeating: "x", count: 32_768)
+        let override = "---\nname: story-clip\ndescription: An alternate cut.\ncategory: Clips\nruns: Find clips\n---\n\(body)"
+        try override.write(to: folder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        let overridden = try #require(SkillLibrary.load(shared: shared, data: data).binding(for: .findClips))
+        #expect(overridden.skill.text.contains(body))
+        let shipped = try #require(SkillLibrary.load(shared: shared, data: nil).binding(for: .findClips))
+        let result = try runCLI(["find-clips", "--open", project.path, "--dry-run", "--json", "--preset", "best",
+                                 "--connector", "ollama", "--model", "unknown-local"], directory: directory)
+        #expect(result.status == 0)
+        let output = try result.json
+        let prompts = try #require(output["prompts"] as? [[String: String]])
+        #expect(!prompts.isEmpty)
+        #expect(prompts.allSatisfy { $0["cachedBlock"]?.contains(shipped.skill.text) == true })
+        #expect(output["skillNotices"] as? [String: String] == [
+            "story-clip": "Your story-clip skill is too long for this model, so VoxClip used the shipped one."
+        ])
+    }
+
     @Test(arguments: [ConnectorID.ollama, .lmstudio])
     func localDryRunUsesFallbackWithoutQueryingConnector(_ connector: ConnectorID) throws {
         let shared = try FixtureLoader.sharedRoot(environment: [:])
