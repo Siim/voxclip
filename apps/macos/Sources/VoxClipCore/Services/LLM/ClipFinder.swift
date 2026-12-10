@@ -226,12 +226,18 @@ extension ClipFinder {
             return ClipListenThrough.heardParts(clip.playParts, words: words, excluded: { request.cutWordIds.contains(words[$0].id) },
                 text: { request.corrections[words[$0].id] ?? words[$0].text })
         }
-        func verdict(_ parts: [String]) async throws -> ClipListenThroughVerdict? {
-            try await check.check(parts, feature: .clipFinder, runner: runner, connector: connector,
-                model: model, timeout: remaining(), language: request.transcript.language)
+        func verdict(_ clip: ClipSuggestion) async throws -> ClipListenThroughVerdict? {
+            let words = request.transcript.words
+            let first = clip.playParts.map(\.lowerBound).min() ?? clip.startWord
+            let last = clip.playParts.map(\.upperBound).max() ?? clip.endWord
+            let start = words[first].start
+            let range = start...max(start, words[last].end)
+            let notes = request.recordingNotes?.block(near: range) ?? request.recordingNotesBlock
+            return try await check.check(heard(clip), feature: .clipFinder, runner: runner, connector: connector,
+                model: model, timeout: remaining(), language: request.transcript.language, notesBlock: notes)
         }
         let unchecked = verdicts.indices.filter { verdicts[$0] == nil }
-        for position in unchecked { verdicts[position] = try await verdict(heard(suggestions[position])) }
+        for position in unchecked { verdicts[position] = try await verdict(suggestions[position]) }
         var planning: RepairPlanning?
         for position in unchecked {
             let clip = suggestions[position]
@@ -255,7 +261,7 @@ extension ClipFinder {
                     preset: request.preset, lines: planning.lines, options: validation, corrections: request.corrections, recordings: request.recordings).first,
                     revised.playParts.allSatisfy({ $0.lowerBound >= start - check.repairContextWords && $0.upperBound <= end + check.repairContextWords }),
                     !suggestions.indices.contains(where: { $0 != position && clipsConflict(revised, suggestions[$0], preset: request.preset, options: validation) }),
-                    let checked = try await verdict(heard(revised)), checked.notChecked == nil else { continue }
+                    let checked = try await verdict(revised), checked.notChecked == nil else { continue }
                 revised.score = clip.score
                 suggestions[position] = revised
                 verdicts[position] = checked

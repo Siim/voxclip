@@ -92,14 +92,14 @@ internal sealed class ClipListenThrough(JsonObject document)
     }
 
     internal async Task<ClipListenThroughVerdict?> CheckAsync(IReadOnlyList<string> parts, LlmFeature feature, LlmRunner runner,
-        ILlmConnector connector, string model, TimeSpan timeout, string? language, CancellationToken ct)
+        ILlmConnector connector, string model, TimeSpan timeout, string? language, CancellationToken ct, string notesBlock = "")
     {
         ct.ThrowIfCancellationRequested();
         if (Skipped(connector) is { } skipped) return skipped;
         var limit = timeout < TimeLimit ? timeout : TimeLimit;
         if (limit <= TimeSpan.Zero) return Unavailable;
         var instruction = string.Join("\n", parts.Select((part, index) => $"Part {index + 1}: {part}"));
-        var request = new LlmRequest(feature, document["system"]!.GetValue<string>(), null, instruction,
+        var request = new LlmRequest(feature, document["system"]!.GetValue<string>(), notesBlock.Length == 0 ? null : notesBlock, instruction,
             document["schemaName"]!.GetValue<string>(), (JsonObject)document["schema"]!.DeepClone(),
             document["maxOutputTokens"]!.GetValue<int>(), null, limit, language, "clip-listen-through");
         try

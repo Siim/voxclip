@@ -392,12 +392,13 @@ public actor ClipAutopilotService {
                     candidate.cuts.contains { $0.startWord...$0.endWord ~= index }) }, text: context.text,
                 voiceSegments: source.input.voiceSegments)
         }
-        func verdict(_ parts: [String]) async throws -> ClipListenThroughVerdict? {
+        func verdict(_ parts: [String], in source: Prepared) async throws -> ClipListenThroughVerdict? {
             try await check.check(parts, feature: .clipAutopilot, runner: lane.runner, connector: lane.connector,
-                                  model: model, timeout: prepared.request.timeout, language: prepared.request.language)
+                                  model: model, timeout: prepared.request.timeout, language: prepared.request.language,
+                                  notesBlock: source.input.notesBlock(in: source.context.scope))
         }
         let playback = heard(plan, in: prepared)
-        plan.listenThrough = try await verdict(playback)
+        plan.listenThrough = try await verdict(playback, in: prepared)
         guard let failure = plan.listenThrough, failure.hasProblems, await ClipListenThrough.skipped(on: lane.connector) == nil else { return plan }
         do {
             var input = prepared.input
@@ -411,7 +412,7 @@ public actor ClipAutopilotService {
             request.instruction += try check.feedback(heard: playback, verdict: failure)
             let reply = try await lane.runner.run(request, on: lane.connector, model: model)
             guard var revised = ClipAutopilotValidator.checkedPlan(reply.object, context: repair.context).plan,
-                   let result = try await verdict(heard(revised, in: repair)), result.notChecked == nil else { return plan }
+                   let result = try await verdict(heard(revised, in: repair), in: repair), result.notChecked == nil else { return plan }
             revised.listenThrough = result
             return revised
         } catch LLMError.cancelled {

@@ -83,6 +83,8 @@ Each request includes at most 500 characters of text per note and 4,000 characte
 
 Each note includes its `recordingKey` and `offsetSeconds` on the take clock. Add that offset to a source-local time to find the corresponding point in the combined transcript. An unattached recording has a null offset.
 
+Listen Through carries the same bounded notes section as data when it checks a proposed clip in Find Clips or Make it postable.
+
 ### 2.2 Canonical schema subset
 
 Every schema in `shared/prompts/` and the catalog's `testRequest` uses only these keywords: `type` (`object`, `array`, `string`, `integer`, `number`, `boolean`), `properties`, `required`, `additionalProperties: false`, `items`, and `enum` on strings. Every object sets `additionalProperties: false`; `required` is a subset of its properties, allowing optional additive fields such as Rewrite's `audioTags`. Supplied optional fields are structurally validated; absence is valid. Numeric ranges, string lengths, formats, `$ref`, `anyOf`, nullable types and defaults are not allowed.

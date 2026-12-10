@@ -388,11 +388,11 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 index => !context.IsListed(index) || (!context.Words[index].IsUnclearSpeech &&
                     candidate.Cuts.Any(cut => cut.StartWord <= index && index <= cut.EndWord)), context.Text, prepared.Input.VoiceSegments);
         }
-        Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts) => check.CheckAsync(parts, LlmFeature.ClipAutopilot,
-            runner, connector, model, prepared.Request.Timeout, prepared.Request.Language, ct);
+        Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts, (int Start, int End) span) => check.CheckAsync(parts, LlmFeature.ClipAutopilot,
+            runner, connector, model, prepared.Request.Timeout, prepared.Request.Language, ct, prepared.Input.NotesBlock(new(span.Start, span.End)));
 
         var playback = Heard(plan, prepared.Context);
-        plan = plan with { ListenThrough = await Verdict(playback).ConfigureAwait(false) };
+        plan = plan with { ListenThrough = await Verdict(playback, (prepared.Context.Scope.Start, prepared.Context.Scope.End)).ConfigureAwait(false) };
         if (plan.ListenThrough is not { HasProblems: true } failure || ClipListenThrough.Skipped(connector) is not null) return plan;
         try
         {
@@ -408,7 +408,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             var request = repair.Request with { Instruction = repair.Request.Instruction + check.Feedback(playback, failure) };
             var reply = await runner.RunAsync(request, connector, model, ct).ConfigureAwait(false);
             if (ClipAutopilotValidator.Plan(reply.Object, context, out _) is not { } revised) return plan;
-            var result = await Verdict(Heard(revised, context)).ConfigureAwait(false);
+            var result = await Verdict(Heard(revised, context), (context.Scope.Start, context.Scope.End)).ConfigureAwait(false);
             return result is not { NotChecked: null } ? plan : revised with { ListenThrough = result };
         }
         catch (LlmException error) when (error.Error.Kind != LlmErrorKind.Cancelled && !ct.IsCancellationRequested) { return plan; }

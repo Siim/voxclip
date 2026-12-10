@@ -44,7 +44,11 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
 
 @Test func aiFinderKeepsOriginalWhenRepairOverlapsAnotherSuggestion() async throws {
     let (finder, _) = try aiIntegrationSetup()
-    let request = try aiIntegrationRequest(count: 105, preset: .topics)
+    let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+    let replay = try JSONDecoder().decode(JSONValue.self, from: fixture)
+    let block = try #require(replay[ai: "expectedBlock"].aiString)
+    var request = try aiIntegrationRequest(count: 105, preset: .topics)
+    request.recordingNotesBlock = "\n\n" + block
     let connector = AIIntegrationConnector(id: .ollama)
     await connector.setResponse { request in
         if request.schemaName == "clip_listen_through" {
@@ -61,6 +65,8 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
     #expect(result.clips.first?.listenThrough?.reason == "Introduce the lantern.")
     #expect(await connector.requests.filter { $0.instruction.contains("Introduce the lantern.") }.count == 1)
     #expect(await connector.requests.map(\.schemaName) == ["clips", "clip_listen_through", "clip_listen_through", "clips"])
+    let checks = await connector.requests.filter { $0.schemaName == "clip_listen_through" }
+    #expect(checks.allSatisfy { $0.cachedBlock?.contains(block) == true })
 }
 
 @Test func aiFinderRemappedClipsUseRemainingCheckBudget() async throws {

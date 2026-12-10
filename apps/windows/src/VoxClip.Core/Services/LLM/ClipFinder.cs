@@ -141,13 +141,18 @@ public sealed class ClipFinder : IClipFinder
                 index => input.Corrections.GetValueOrDefault(input.Words[index].Id, input.Words[index].Text));
             var checks = System.Diagnostics.Stopwatch.StartNew();
             TimeSpan Remaining() => check.TimeLimit - checks.Elapsed;
-            Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts) => check.CheckAsync(parts, LlmFeature.ClipFinder,
-                runner, connector, input.Model, Remaining(), input.Language, ct);
+            Task<ClipListenThroughVerdict?> Verdict(ClipCandidate clip)
+            {
+                var start = input.Words[clip.PlayParts.Min(part => part.Start)].Start;
+                var end = input.Words[clip.PlayParts.Max(part => part.End)].End;
+                return check.CheckAsync(Heard(clip), LlmFeature.ClipFinder, runner, connector, input.Model,
+                    Remaining(), input.Language, ct, input.NotesBlock((start, end)));
+            }
 
             for (var position = 0; position < suggestions.Length; position++)
             {
                 progress?.Report(new("Checking…", (double)position / suggestions.Length, position + 1, suggestions.Length));
-                verdicts[position] = await Verdict(Heard(suggestions[position])).ConfigureAwait(false);
+                verdicts[position] = await Verdict(suggestions[position]).ConfigureAwait(false);
             }
             for (var position = 0; position < suggestions.Length; position++)
             {
@@ -171,7 +176,7 @@ public sealed class ClipFinder : IClipFinder
                     if (items.Length != 1 || Validated(items).FirstOrDefault() is not { } revised ||
                         revised.PlayParts.Any(part => part.Start < start - check.RepairContextWords || part.End > end + check.RepairContextWords) ||
                         suggestions.Where((_, index) => position != index).Any(other => ClipValidation.ClipsConflict(revised, other, rules, windows.Count, limits))) continue;
-                    if (await Verdict(Heard(revised)).ConfigureAwait(false) is not { NotChecked: null } confirmed) continue;
+                    if (await Verdict(revised).ConfigureAwait(false) is not { NotChecked: null } confirmed) continue;
                     suggestions[position] = revised with { Score = clip.Score };
                     verdicts[position] = confirmed;
                 }

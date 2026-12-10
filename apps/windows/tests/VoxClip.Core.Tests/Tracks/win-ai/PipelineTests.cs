@@ -18,7 +18,9 @@ public sealed class PipelineTests
     {
         var words = Words(105).Select((word, index) => word with { Text = $"w{index}" + (index % 15 == 14 ? "." : ""),
             Start = index * .3, End = index * .3 + .25 }).ToArray();
-        var input = Input() with { Preset = ClipPreset.Topics, Words = words, Connector = ConnectorId.Ollama, Model = "fixture" };
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        var block = fixture["expectedBlock"]!.GetValue<string>();
+        var input = Input() with { Preset = ClipPreset.Topics, Words = words, Connector = ConnectorId.Ollama, Model = "fixture", RecordingNotesBlock = "\n\n" + block };
         var connector = new ScriptedConnector(ConnectorId.Ollama, (request, model, _) =>
         {
             if (request.SchemaName == "clip_listen_through")
@@ -36,6 +38,7 @@ public sealed class PipelineTests
         Assert.Equal("Introduce the lantern.", result.Clips[0].ListenThrough?.Reason);
         Assert.Single(connector.Requests, request => request.Instruction.Contains("Introduce the lantern.", StringComparison.Ordinal));
         Assert.Equal(new[] { "clips", "clip_listen_through", "clip_listen_through", "clips" }, connector.Requests.Select(request => request.SchemaName));
+        Assert.All(connector.Requests.Where(request => request.SchemaName == "clip_listen_through"), request => Assert.Contains(block, request.CachedBlock));
     }
 
     private static ClipFinderRequest Input(int count = 100) => new(Words(count), new Dictionary<string, string>(), new HashSet<string>(), ClipPreset.Best, "  Funny bits  ", "en", ConnectorId.OpenAI, "gpt-5.6-terra", Snap: false);

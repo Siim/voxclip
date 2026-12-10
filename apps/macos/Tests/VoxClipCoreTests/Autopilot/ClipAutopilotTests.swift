@@ -490,7 +490,7 @@ import Testing
     @Test func seriesKeepsTheHookWhenThePlannerReadsTheNote() async throws {
         let notes = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/projects/recording-notes.json"))
         let expectedBlock = try #require(notes[ai: "expectedBlock"].aiString)
-        let hook = try #require(notes[ai: "notes"].aiArray.first?[ai: "text"].aiString)
+        let hook = try #require(notes[ai: "hook"].aiString)
         let vector = try Self.recordingsVector()
         var input = try Self.recordingsInput(vector)
         input.recordingNotesBlock = "\n\n" + expectedBlock
@@ -502,6 +502,8 @@ import Testing
                                            try JSONValue.object(planReply).aiCompact()], requiredBlock: expectedBlock)
         let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared())
         let result = try await service.plan(input, connector: stub, model: "fixture")
+        let listen = try #require(await stub.requests.first { $0.schemaName == "clip_listen_through" })
+        #expect(listen.cachedBlock?.contains(expectedBlock) == true)
         let kept = try #require(result.series.plans.first)
         #expect(kept.hook == hook)
         let expectedParts = vector[ai: "planParts"].aiArray.map { $0.aiArray.compactMap(\.aiInt) }

@@ -1222,7 +1222,7 @@ public sealed class ClipAutopilotTests
     {
         var notes = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
         var expectedBlock = notes["expectedBlock"]!.GetValue<string>();
-        var hook = notes["notes"]![0]!["text"]!.GetValue<string>();
+        var hook = notes["hook"]!.GetValue<string>();
         var vector = Fixture("plan-parts-cases.json")["withRecordings"]!;
         var project = ProjectSerialization.Deserialize(vector["project"]!.ToJsonString());
         var clock = ProjectClock.Build(project);
@@ -1248,6 +1248,7 @@ public sealed class ClipAutopilotTests
         });
         var result = await Service().PlanAsync(input, stub, "fixture", ct: TestContext.Current.CancellationToken);
         var kept = Assert.Single(result.Series.Plans);
+        Assert.Contains(expectedBlock, Assert.Single(stub.Requests, request => request.SchemaName == "clip_listen_through").CachedBlock);
         Assert.Equal(hook, kept.Hook);
         Assert.Equal(vector["planParts"]!.AsArray().Select(part => (part![0]!.GetValue<int>(), part[1]!.GetValue<int>())),
             kept.Parts.Select(part => (part.StartWord, part.EndWord)));
