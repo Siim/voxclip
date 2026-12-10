@@ -37,7 +37,9 @@ public sealed partial class EditorPage
         {
             WorkspaceEditor = ViewModel,
             WorkspaceJobReason = ChatWorkspaceJobReason,
-            RunWorkspaceJob = RunChatWorkspaceJobAsync
+            RunWorkspaceJob = RunChatWorkspaceJobAsync,
+            PrepareSkill = PrepareSkillAsync,
+            OpenSkill = OpenSkillDraft
         };
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
@@ -223,6 +225,23 @@ public sealed partial class EditorPage
             UpdateChatContext(current);
             return current.SendAsync(request, steer, ct);
         });
+    }
+
+    private static Task<AgentSkillDraft.Prepared> PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)
+    {
+        if (App.Services.SharedRoot is not { } shared || !Enum.TryParse<ConnectorId>(turn.Connector.Replace("-", ""), true, out var connector))
+            throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The connector that ran this turn is unavailable.");
+        return AgentSkillDraft.PrepareAsync(turn, shared, App.Services.Connector(connector), cancellationToken);
+    }
+
+    private static void OpenSkillDraft(string markdown)
+    {
+        if (App.Services.SharedRoot is not { } shared)
+            throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The skill library is unavailable.");
+        var store = new VoxClip.Core.Services.Settings.SkillEditorStore(shared, VoxClip.Core.Services.Project.DataLocations.Resolve().Root);
+        store.Validate(markdown);
+        App.OpenSettings();
+        App.Settings?.ShowSkillDraft(markdown);
     }
 
     private Task RespondToChatAsync(AgentChatApproval approval, bool allow) => RunChatAsync((chat, ct) =>

@@ -1,0 +1,64 @@
+#if WIN_UI_TESTS
+using VoxClip.App.ViewModels;
+using VoxClip.Core.Services.Settings;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinUi;
+
+public sealed class SkillsSettingsTests
+{
+    [Fact]
+    public void ReviewsEditsAndUpdatesThePicker()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new SkillEditorStore(Path.Combine(root.FullName, "shared"), Path.Combine(root.FullName, "data"));
+            var model = new SkillsSettingsModel();
+            model.Load(store);
+            model.OpenDraft(SkillEditorStore.Template);
+            Assert.Empty(store.Library().Entries);
+            model.Save();
+            var entry = Assert.Single(model.Matches);
+            model.Search = "no-match";
+            Assert.Empty(model.Matches);
+            model.Search = "describe";
+            Assert.Equal(entry.Name, Assert.Single(model.Matches).Name);
+            model.SetPreference(entry, new(true, true));
+            Assert.True(Assert.Single(store.Library().Matching("")).Preference.Starred);
+            model.SetPreference(entry, new(false, true));
+            Assert.Empty(store.Library().Matching(""));
+            model.Markdown = "Invalid";
+            model.Save();
+            Assert.Equal("This skill has an invalid header.", model.Error);
+            Assert.Equal(SkillEditorStore.Template, Assert.Single(store.Library().Entries).Markdown);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void RestoresAndResetsAnInlineEdit()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var shared = Path.Combine(root.FullName, "shared");
+            var folder = Directory.CreateDirectory(Path.Combine(shared, "skills", "my-skill"));
+            File.WriteAllText(Path.Combine(folder.FullName, "SKILL.md"), SkillEditorStore.Template);
+            var model = new SkillsSettingsModel();
+            model.Load(new(shared, Path.Combine(root.FullName, "data")));
+            model.Open("my-skill");
+            model.Markdown += "\nKeep the closing beat.";
+            model.Save();
+            Assert.True(model.Entry?.IsOverride);
+            model.Restore(Assert.Single(model.Versions).Number);
+            Assert.Equal(SkillEditorStore.Template, model.Markdown);
+            Assert.Equal(2, model.Versions.Count);
+            model.Reset();
+            Assert.False(model.Entry?.IsOverride);
+            Assert.Equal(3, model.Versions.Count);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+}
+#endif

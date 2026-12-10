@@ -28,6 +28,7 @@ internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collaps
     IReadOnlyList<string> RetargetedEffectPaths, string? AdjustingEffectPath, IReadOnlyList<AskClaudeDetection> AdjustingEffectFaces,
     string? EffectTrackingProgress)
 {
+    internal AgentSkillDraftRow? SkillDraft { get; init; }
     private static bool SameEffect(ClipEffect? a, ClipEffect? b)
     {
         if (ReferenceEquals(a, b)) return true;
@@ -59,7 +60,7 @@ internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collaps
         EffectUndoReasons.SequenceEqual(other.EffectUndoReasons) && UndoAllEffectsReason == other.UndoAllEffectsReason &&
         CanRedoEffectUndo == other.CanRedoEffectUndo && RetargetedEffectPaths.SequenceEqual(other.RetargetedEffectPaths) &&
         AdjustingEffectPath == other.AdjustingEffectPath && AdjustingEffectFaces.SequenceEqual(other.AdjustingEffectFaces) &&
-        EffectTrackingProgress == other.EffectTrackingProgress;
+        EffectTrackingProgress == other.EffectTrackingProgress && SkillDraft == other.SkillDraft;
 
     internal string Title => $"Turn {Number} · {(Turn.Summary.Length == 0 ? "Working…" : Turn.Summary)}";
     internal string? TurnPlaybackReason => AgentChatViewModel.FirstAppliedChange(Turn) is null ? "No applied changes remain." : PlaybackReason;
@@ -343,7 +344,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             : effectCards.Length > 1 ? EffectUndoReason(activeEffects) : null;
         var retargetedEffects = effectCards.Where(HasRetargetedEffect).Select(card => card.Path).ToArray();
         var trackingProgress = adjustingPath is not null ? WorkspaceEditor?.EffectTrackingProgress : null;
-        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards, effectCards, effectUndoReasons, undoAllEffectsReason, CanRedoEffectUndoFor(turn.Id), retargetedEffects, adjustingPath, adjustingFaces, trackingProgress);
+        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards, effectCards, effectUndoReasons, undoAllEffectsReason, CanRedoEffectUndoFor(turn.Id), retargetedEffects, adjustingPath, adjustingFaces, trackingProgress)
+        { SkillDraft = SkillDraftRow(turn) };
     }
 
     private AgentChatOfferRow PresentOffer(AgentOffer offer)

@@ -11,6 +11,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Claude Code can reread your word edits and retry a proposal without restarting the chat.
 - On Mac, the transcript selection bar no longer disappears on a narrow Stage: when even its compact form doesn't fit, Ask Claude and the selection edits move into its ••• menu.
 - Type `/` in agent chat to choose an editing skill and send it as a new request, even when chat is waiting for an answer.
+- Edit, star, switch off, and restore recipes in Settings → Skills, or draft a new recipe from a finished chat turn.
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.
 - Mac and Windows agent chat can suggest next steps based on the recordings, clip edits and export status.
 - Paid voice and lip sync go stale when a shared cut-edge key moves their clip, and ignore keys that do not change its audio. Windows can still resume earlier whole-clip checkpoints.

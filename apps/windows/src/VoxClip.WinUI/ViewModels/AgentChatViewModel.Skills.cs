@@ -1,0 +1,92 @@
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Settings;
+
+namespace VoxClip.App.ViewModels;
+
+internal sealed record AgentSkillDraftRow(string? Reason, decimal? Price, string? PriceReason, bool Busy, string? Error);
+
+internal sealed partial class AgentChatViewModel
+{
+    private string? skillDraftTurn;
+    private string? skillDraftError;
+    private bool skillDraftBusy;
+    private AgentSkillDraft.Prepared? skillDraftQuote;
+
+    internal Func<AgentTurn, CancellationToken, Task<AgentSkillDraft.Prepared>>? PrepareSkill { get; set; }
+    internal Action<string>? OpenSkill { get; set; }
+
+    private string? SkillReason => PrepareSkill is null || OpenSkill is null ? "The skill library is unavailable." :
+        IsRunning ? "Wait until the running turn finishes." : skillDraftBusy ? "VoxClip is drafting a skill." :
+        skillDraftQuote is not null ? "Answer the skill price first." : null;
+
+    private string? SkillPriceReason => IsRunning ? "Wait until the running turn finishes." :
+        skillDraftQuote?.MaximumUsd is { } amount && cap()?.Remaining >= amount ? null : "This request would exceed the video's cap.";
+
+    private AgentSkillDraftRow? SkillDraftRow(AgentTurn turn)
+    {
+        if (!AgentSkillDraft.CanDraft(turn)) return null;
+        return turn.Id == skillDraftTurn
+            ? new(SkillReason, skillDraftQuote?.MaximumUsd, SkillPriceReason, skillDraftBusy, skillDraftError)
+            : new(SkillReason, null, null, false, null);
+    }
+
+    internal async Task PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)
+    {
+        if (SkillReason is not null || PrepareSkill is not { } prepare) return;
+        skillDraftTurn = turn.Id;
+        skillDraftError = null;
+        await RunSkillDraftAsync(async () =>
+        {
+            var prepared = await prepare(turn, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (prepared.MaximumUsd is not null) skillDraftQuote = prepared;
+            else await OpenDraftAsync(prepared, false, cancellationToken);
+        }, cancellationToken);
+    }
+
+    internal async Task ConfirmSkillAsync(CancellationToken cancellationToken)
+    {
+        if (skillDraftBusy || SkillPriceReason is not null || skillDraftQuote is not { MaximumUsd: { } amount } prepared ||
+            cap()?.ReservePurchase(amount) is not { } hold) return;
+        using (hold)
+        {
+            skillDraftQuote = null;
+            await RunSkillDraftAsync(async () =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                hold.Capture(amount);
+                await OpenDraftAsync(prepared, true, cancellationToken);
+            }, cancellationToken);
+        }
+    }
+
+    internal void CancelSkillQuote()
+    {
+        skillDraftQuote = null;
+        Refresh();
+    }
+
+    private async Task RunSkillDraftAsync(Func<Task> work, CancellationToken cancellationToken)
+    {
+        skillDraftBusy = true;
+        Refresh();
+        try { await work(); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (SkillEditorStore.EditException error) { skillDraftError = error.Message; }
+        catch (Exception) { skillDraftError = "VoxClip couldn't draft the skill. Your turn is unchanged."; }
+        finally
+        {
+            skillDraftBusy = false;
+            if (!cancellationToken.IsCancellationRequested) Refresh();
+        }
+    }
+
+    private async Task OpenDraftAsync(AgentSkillDraft.Prepared prepared, bool approved, CancellationToken cancellationToken)
+    {
+        var markdown = await prepared.SendAsync(approved, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        OpenSkill?.Invoke(markdown);
+        skillDraftTurn = null;
+    }
+}

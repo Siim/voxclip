@@ -2697,6 +2697,8 @@ Step 3 of 3   Five keys to know
 
 macOS: one retained native Settings window hosting a toolbar-style SwiftUI `TabView` with `.formStyle(.grouped)`, minimum 600×480, resizable. The Settings command reopens that window after close; appearance updates while it is open and follows System when selected. Closing it preserves app-owned model downloads and text-field drafts. Windows: a separate Settings window on Mica with a left `NavigationView` (inside the Settings window only) and `SettingsCard` / `SettingsExpander` rows (Windows Community Toolkit); default 760×600, min 560×480.
 
+**Skills** has **Search skills** and **New skill**, then the library grouped by recipe category. Each row gives the description, version, source, time last changed, star and on/off switch. Opening a row expands its Markdown, inheritance, version history, **Reset to shipped**, and **Save** inline. **Save as skill** under a finished chat turn opens a draft here. API-key sends ask for one priced confirmation under the turn; opening a draft does not save it.
+
 ```text
 macOS                                                    Windows
 ┌ General  Transcription  AI  Export  About ┐            ┌ Settings ──────────────────────────────── ─ ▢ ✕ ┐
