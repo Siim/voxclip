@@ -76,6 +76,10 @@ extension AgentChatViewModel {
         let index = proposalIndex(in: changes) + offset
         guard changes.indices.contains(index) else { return }
         let (turnID, change) = changes[index]
+        revealProposal(turnID: turnID, change: change)
+    }
+
+    func revealProposal(turnID: String, change: AgentChange) {
         let cursor = ProposalCursor(turnID: turnID, changeID: change.id)
         proposalCursor = cursor
         let project = editor.project

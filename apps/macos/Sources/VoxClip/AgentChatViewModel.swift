@@ -6,6 +6,9 @@ import VoxClipCore
 @MainActor @Observable final class AgentChatViewModel {
     static let runningEditReason = "Stop the running turn to change this proposal."
 
+    enum ReviewTab: Hashable { case chat, changes }
+    var reviewTab: ReviewTab = .chat
+
     enum Steps: String, CaseIterable {
         case show = "Show", hideSuccessful = "Hide successful", hide = "Hide"
     }
@@ -318,6 +321,7 @@ import VoxClipCore
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = []) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
+        session.reviewLevel = editor.app.agentReviewLevel
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
         notice = nil
@@ -563,6 +567,17 @@ import VoxClipCore
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
+    func keepSafeReviewRows() {
+        let count = safeReviewRows.count
+        if change("Keep safe changes", AgentTurns.keepSafe) { editor.announce("You kept \(count) changes.") }
+    }
+
+    func keepReviewRow(_ row: ReviewRow) {
+        if change("Keep chat change", { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
+            editor.announce("You kept \(row.change.label).")
+        }
+    }
+
     func redo(_ id: String, change changeID: String) {
         change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
     }
@@ -779,7 +794,7 @@ import VoxClipCore
         return project.edits.clips.first { $0.id == id }
     }
 
-    private func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
+    func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
         let wordIDs = change.changedIDs(at: "/edits/cutWordIds").union(change.changedCorrectionIDs)
         let pauseIDs = change.changedIDs(at: "/edits/cutPauseIds")
         let wordTimes = wordIDs.compactMap(editor.index).map { editor.words[$0].start }

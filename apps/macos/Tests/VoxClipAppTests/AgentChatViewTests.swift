@@ -13,6 +13,36 @@ private struct ChatTestKeys: ProviderKeyStore {
 }
 
 @MainActor final class AgentChatViewTests {
+    @Test func changesViewKeepsItsSelectionAndKeepsOnlySafeRows() throws {
+        let editor = try open(withThreeTakes: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(chat.reviewTab == .chat)
+        #expect(chat.reviewRows.isEmpty)
+        chat.reviewTab = .changes
+
+        let url = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/pending-turn.voxclip")
+        let fixture = try ProjectJSON.decode(Data(contentsOf: url))
+        var thread = try #require(fixture.agentThread)
+        var flagged = try #require(thread.turns.first?.changes.first)
+        flagged.id = "flagged"
+        flagged.check = "Listen for a rough join."
+        flagged.review = .needsYou
+        thread.turns[0].changes.append(flagged)
+        var project = editor.project
+        project.schemaVersion = 8
+        project.agentThread = thread
+        editor.replace(project, name: "Fixture review rows")
+
+        #expect(chat.reviewTab == .changes)
+        #expect(chat.reviewRows.filter { $0.state == .needsYou }.count == 1)
+        let row = try #require(chat.reviewRows.first { $0.change.id == "flagged" })
+        chat.openReviewRow(row)
+        #expect(chat.proposalCursor?.changeID == flagged.id)
+        chat.keepSafeReviewRows()
+        #expect(chat.reviewRows.map(\.state) == [.kept, .needsYou])
+    }
+
     @Test func projectGroupSuggestionIsPrivateUnmeteredAndOptIn() async throws {
         struct NoKeys: KeyProvider {
             func key(for provider: String) async throws -> String? { nil }
