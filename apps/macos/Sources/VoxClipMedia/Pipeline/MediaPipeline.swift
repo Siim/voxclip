@@ -4,6 +4,10 @@ import ImageIO
 import VoxClipCore
 
 public actor AVMediaProbe: MediaProbe {
+    public static func cameraLogProfile(at source: URL) async -> CameraLogProfile? {
+        guard source.isFileURL else { return nil }
+        return try? await CompositionRecording(url: source, includesAudio: false).cameraLogProfile
+    }
     private let allowsDJIPreviews: Bool
 
     public init(allowsDJIPreviews: Bool = false) { self.allowsDJIPreviews = allowsDJIPreviews }
@@ -249,6 +253,7 @@ public struct CompositionBuilder: Sendable {
         }
         let videoComposition = try makeVideoComposition(request, trackID: video.trackID, duration: duration,
             orientation: orientation, videoSpans: videoSpans, recordingOrientations: sources.mapValues(\.orientation),
+            recordingLogProfiles: sources.compactMapValues(\.cameraLogProfile),
             demoLayers: demos.layers, contextDemoLease: demos.lease, lipsyncLayers: lipsync, footageLayers: footage,
             includeDisclosure: includeDisclosure, colorCorrection: colorCorrection, previewFailures: previewFailures)
         let size = videoComposition.renderSize
@@ -295,6 +300,7 @@ public struct CompositionBuilder: Sendable {
     func makeVideoComposition(_ request: RenderRequest, trackID: CMPersistentTrackID, duration: CMTime,
                               orientation: CGImagePropertyOrientation, videoSpans: [CompositionVideoSpan] = [],
                               recordingOrientations: [String: CGImagePropertyOrientation] = [:],
+                              recordingLogProfiles: [String: CameraLogProfile] = [:],
                               demoLayers: [CompositionDemoLayer] = [],
                               contextDemoLease: ContextDemoCompositionLease? = nil,
                               lipsyncLayers: [LipsyncVideoLayer] = [], footageLayers: [FootageLayer] = [], includeDisclosure: Bool = true,
@@ -353,6 +359,9 @@ public struct CompositionBuilder: Sendable {
             guard !range.isEmpty else { return nil }
             return RenderInstruction(timeRange: range, sourceTrackID: trackID,
                 request: request, orientation: span?.recordingKey.flatMap { recordingOrientations[$0] } ?? orientation, rasterizer: captionRasterizer,
+                sourceLogProfile: recordingLogProfiles[span?.recordingKey ?? request.sourceContentKey ?? ""],
+                sourceLogChoice: request.recordingLogChoices[span?.recordingKey ?? request.sourceContentKey ?? ""],
+                recordingLogProfiles: recordingLogProfiles,
                 legacyRasterizer: rasterizer, disclosure: disclosure, demoLayer: layer,
                 contextDemoLease: contextDemoLease, videoZoom: span?.zoom ?? 1,
                 videoAnchorX: span?.anchorX ?? 0.5, videoAnchorY: span?.anchorY ?? 0.5,
@@ -361,9 +370,14 @@ public struct CompositionBuilder: Sendable {
                 effects: effects, previewFailures: request.forPreview ? previewFailures : nil, captionDrawHook: captionDrawHook,
                 footage: footageLayers.first { $0.output.start <= start && $0.output.end > start })
         }
+        let usesLogConversion = instructions.contains { instruction in
+            RecordingLogChoice.resolve(instruction.sourceLogChoice,
+                detected: instruction.sourceLogProfile, dLogMLUT: request.dLogMLUT) != nil
+        }
         let config = AVVideoComposition.Configuration(colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
             colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2, colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
-            customVideoCompositorClass: FrameCompositor.self, frameDuration: frameDuration, instructions: instructions, renderSize: size)
+            customVideoCompositorClass: usesLogConversion ? LogFrameCompositor.self : FrameCompositor.self,
+            frameDuration: frameDuration, instructions: instructions, renderSize: size)
         return AVVideoComposition(configuration: config)
     }
 }
@@ -373,6 +387,7 @@ struct CompositionRecording {
     let video: AVAssetTrack
     let audio: AVAssetTrack?
     let orientation: CGImagePropertyOrientation
+    let cameraLogProfile: CameraLogProfile?
     let trackRange: CMTimeRange
     let videoRange: CMTimeRange
     let frameDuration: CMTime
@@ -390,6 +405,21 @@ struct CompositionRecording {
         self.video = video
         audio = includesAudio ? try await MediaSupport.audioTrack(in: asset) : nil
         orientation = MediaSupport.orientation(transform)
+        var makerProfile: String?
+        for item in (try? await asset.load(.metadata)) ?? [] {
+            let key = item.identifier?.rawValue.split(separator: "/").last
+            if key == "camera_profile" || key == "picture_profile" || key == "com.apple.quicktime.colorProfile" {
+                makerProfile = try? await item.load(.stringValue)
+                if makerProfile != nil { break }
+            }
+        }
+        let formats = (try? await video.load(.formatDescriptions)) ?? []
+        cameraLogProfile = formats.compactMap { format in
+            let transfer = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_LogTransferFunction)
+                ?? CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction)
+            let primaries = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries)
+            return CameraLogProfile.detect(transfer: transfer as? String, primaries: primaries as? String, makerProfile: makerProfile)
+        }.first
         trackRange = range
         videoRange = pictures
         frameDuration = frame

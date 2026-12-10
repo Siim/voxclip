@@ -11,6 +11,7 @@ import os
 /// Custom kernels need a Metal GPU. Without one, or when the library doesn't load (logged with its error), every render
 /// that needs them fails with `VoxClipError.looksNeedMetal` instead of leaving the picture ungraded.
 final class ClipGradeKernels: @unchecked Sendable {
+    let appleLog: CIColorKernel
     /// Stage P, the Fix.
     let fix: CIColorKernel
     /// Stage T and the Amount mix.
@@ -22,7 +23,8 @@ final class ClipGradeKernels: @unchecked Sendable {
 
     var names: [String] { [fix.name, tone.name, toning.name, finish.name] }
 
-    private init(fix: CIColorKernel, tone: CIColorKernel, toning: CIColorKernel, finish: CIColorKernel) {
+    private init(fix: CIColorKernel, tone: CIColorKernel, toning: CIColorKernel, finish: CIColorKernel, appleLog: CIColorKernel) {
+        self.appleLog = appleLog
         self.fix = fix; self.tone = tone; self.toning = toning; self.finish = finish
     }
 
@@ -49,7 +51,8 @@ final class ClipGradeKernels: @unchecked Sendable {
             return .success(ClipGradeKernels(fix: try CIColorKernel(functionName: "clipGradeFix", fromMetalLibraryData: data),
                                              tone: try CIColorKernel(functionName: "clipGradeTone", fromMetalLibraryData: data),
                                              toning: try CIColorKernel(functionName: "clipGradeToning", fromMetalLibraryData: data),
-                                             finish: try CIColorKernel(functionName: "clipGradeFinish", fromMetalLibraryData: data)))
+                                             finish: try CIColorKernel(functionName: "clipGradeFinish", fromMetalLibraryData: data),
+                                             appleLog: try CIColorKernel(functionName: "cameraAppleLog", fromMetalLibraryData: data)))
         } catch {
             return .failure(Unavailable(detail: "the kernel library failed to load: \(error.localizedDescription)"))
         }

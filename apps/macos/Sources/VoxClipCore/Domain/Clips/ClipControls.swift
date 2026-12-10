@@ -160,7 +160,8 @@ public struct ProjectClipControls: Codable, Sendable, Equatable {
     /// 2026-11-28, section 5.8). At amount 0 with no Fix the picture is as filmed.
     public var changesPicture: Bool {
         guard !flipHorizontal, rotationDegrees == 0, colorGrade?.fix ?? .neutral == .neutral else { return true }
-        return (colorGrade?.amount ?? 100) > 0 && (look != .original || colorAdjustments != nil || colorGrade?.lookValues.isNeutral == false)
+        return (colorGrade?.amount ?? 100) > 0 && (look != .original || colorAdjustments != nil || colorGrade?.lookValues.isNeutral == false ||
+            ImportedLUTLibrary.isID(colorGrade?.preset))
     }
     /// A quarter turn swaps the picture's width and height.
     public var isQuarterTurn: Bool { rotationDegrees == 90 || rotationDegrees == 270 }
@@ -525,7 +526,7 @@ extension ProjectClipControls {
     /// `settingLookPreset`'s rule on one clip's controls: the look's base, adjustments and expanded grade with `preset` and
     /// `amount` (clamped to 0…100), keeping the Fix unless `fix` replaces it. As filmed stores no preset and a full amount.
     public mutating func applyLook(_ preset: ClipLookPreset, amount: Int = 100, fix: ClipColorFix? = nil) {
-        let neutralLook = preset.base == .original && preset.adjustments == nil && preset.grade == .neutral
+        let neutralLook = !ImportedLUTLibrary.isID(preset.id) && preset.base == .original && preset.adjustments == nil && preset.grade == .neutral
         var grade = preset.grade
         grade.fix = fix ?? colorGrade?.fix ?? .neutral
         grade.amount = neutralLook ? 100 : amount.clamped(to: ClipColorGrade.amountRange)

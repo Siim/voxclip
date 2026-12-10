@@ -19,6 +19,178 @@ private let gradeClipRoot: URL = {
 /// 70% with the reference task's edits, a Fix, a vignette and grain; frames are read where the exporter reads them, before
 /// the encoder.
 @Suite(.serialized, .offlineFixtures) struct ClipGradeExportTests {
+    private struct LUTVector: Decodable {
+        let cube: String
+        let input: [Int]?
+        let conversion: String?
+        let amount: Int
+        let expected: [Int]
+    }
+
+    @Test func importedLookInterpolatesExtendedSamplesBeforeAmount() throws {
+        let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/camera-lut-renders.json")
+        let vector = try #require(JSONDecoder().decode([String: LUTVector].self, from: Data(contentsOf: fixture))["extendedLook"])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("extended.cube")
+        try Data(vector.cube.utf8).write(to: source)
+        let library = ImportedLUTLibrary(dataDirectory: directory)
+        let entry = try library.importFile(at: source)
+        let recipe = ClipGradeRecipe(look: .original, adjustments: nil, grade: .init(preset: entry.id, amount: vector.amount))
+        let input = try #require(vector.input).map { CGFloat($0) / 255 }
+        let samples = try Self.floats(ClipPicture.grade(CIImage(color: CIColor(red: input[0], green: input[1], blue: input[2])),
+                                                       recipe: recipe, library: library))
+        for (sample, expected) in zip(samples, vector.expected) { #expect(abs(sample * 255 - Float(expected)) <= 2) }
+    }
+
+    @Test func savedDLogMDefaultAndImportedLookMatchInPreviewAndExport() async throws {
+        let fixtures = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render")
+        let vectors = try JSONDecoder().decode([String: LUTVector].self, from: Data(contentsOf: fixtures.appendingPathComponent("camera-lut-renders.json")))
+        let vector = try #require(vectors["stacked"])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = ImportedLUTLibrary(dataDirectory: directory)
+        func importTable(_ text: String, named title: String) throws -> String {
+            let source = directory.appendingPathComponent(title).appendingPathExtension("cube")
+            try Data(text.utf8).write(to: source)
+            return try library.importFile(at: source).id
+        }
+        let conversion = try importTable(#require(vector.conversion), named: "conversion")
+        let look = try importTable(vector.cube, named: "look")
+        try library.setDLogMDefault(conversion)
+        var controls = ProjectClipControls(clipId: "synthetic-camera")
+        controls.colorGrade = .init(preset: look, amount: vector.amount)
+        let plan = EditPlan(sampleRate: 48_000, totalSamples: 16_000, kept: [MediaInterval(startSample: 0, endSample: 16_000)])
+        let output = OutputSpec(size: PixelSize(width: 512, height: 64), fps: 30, videoBitrate: 4_000_000)
+        let source = fixtures.appendingPathComponent("apple-log-gradient.mov")
+        var request = RenderRequest(sourceURL: source, plan: plan, output: output)
+        request.sourceContentKey = "synthetic-camera"
+        request.recordingLogChoices = RecordingLogChoice.read(RecordingLogChoice.setting("d-log-m", for: "synthetic-camera", in: nil))
+        request.cameraLUTLibrary = ImportedLUTLibrary(dataDirectory: directory)
+        request.dLogMLUT = request.cameraLUTLibrary?.dLogMDefault
+        request.clipControls = controls
+        request.forPreview = true
+        let previewGraph = try await CompositionBuilder().build(request)
+        let still = try await ClipStillFrame.capture(previewGraph, renderedSeconds: 0)
+        let preview = try Self.frame(try await still.still(colorOf: controls))
+        request.forPreview = false
+        let exportGraph = try await CompositionBuilder().build(request)
+        let exported = try await Self.exportFrames(exportGraph, [0])
+        let export = try #require(exported[0])
+        for frame in [preview, export] {
+            let actual = frame.rgb(frame.width / 2, frame.height / 2)
+            for (sample, expected) in zip(actual, vector.expected) { #expect(abs(sample - expected) <= 3) }
+        }
+    }
+
+    @Test func detectsNativeAppleLogInTheSharedGradientMovie() async throws {
+        let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/apple-log-gradient.mov")
+        #expect(await AVMediaProbe.cameraLogProfile(at: fixture) == .appleLog)
+    }
+
+    @Test func taggedTenBitGradientKeepsItsLevelsInPreviewAndExport() async throws {
+        let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/apple-log-gradient.mov")
+        try await Self.checkGradientLevels(Self.gradientRequest(fixture), minimum: 96)
+        let nonLog = try await CompositionBuilder().build(Self.request(Self.clip(), controls: nil))
+        #expect(nonLog.videoComposition.customVideoCompositorClass == FrameCompositor.self)
+    }
+
+    @Test func manualDLogMDefaultKeepsUntaggedTenBitGradientLevels() async throws {
+        let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/untagged-log-gradient.mov")
+        try #require(await AVMediaProbe.cameraLogProfile(at: fixture) == nil)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("conversion.cube")
+        try Data("LUT_1D_SIZE 2\nDOMAIN_MAX 0.5 0.5 0.5\n0 0 0\n1 1 1\n".utf8).write(to: source)
+        let library = ImportedLUTLibrary(dataDirectory: directory)
+        try library.setDLogMDefault(library.importFile(at: source).id)
+        var request = Self.gradientRequest(fixture)
+        request.sourceContentKey = "untagged-camera"
+        request.recordingLogChoices = RecordingLogChoice.read(RecordingLogChoice.setting("d-log-m", for: "untagged-camera", in: nil))
+        request.cameraLUTLibrary = ImportedLUTLibrary(dataDirectory: directory)
+        request.dLogMLUT = try #require(request.cameraLUTLibrary?.dLogMDefault)
+        try await Self.checkGradientLevels(request, minimum: 128)
+    }
+
+    private static func gradientRequest(_ fixture: URL) -> RenderRequest {
+        let plan = EditPlan(sampleRate: 48_000, totalSamples: 16_000, kept: [MediaInterval(startSample: 0, endSample: 16_000)])
+        let output = OutputSpec(size: PixelSize(width: 512, height: 64), fps: 30, videoBitrate: 4_000_000)
+        return RenderRequest(sourceURL: fixture, plan: plan, output: output)
+    }
+
+    private static func checkGradientLevels(_ input: RenderRequest, minimum: Int) async throws {
+        var request = input
+        request.forPreview = true
+        let previewGraph = try await CompositionBuilder().build(request)
+        let preview = try await ClipStillFrame.capture(previewGraph, renderedSeconds: 0)
+        let previewFrame = try Self.frame(try await preview.still(colorOf: nil))
+        request.forPreview = false
+        let exportGraph = try await CompositionBuilder().build(request)
+        let exported = try await Self.exportFrames(exportGraph, [0])
+        let export = try #require(exported[0])
+        for (stage, frame) in [("preview", previewFrame), ("export", export)] {
+            let levels = Set((0..<frame.width).map { frame.rgb($0, frame.height / 2)[0] })
+            #expect(levels.count > minimum, "Distinct \(stage) levels: \(levels.count)")
+        }
+    }
+
+    @Test func importedLookMixesTheLibraryTableTowardIdentity() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("synthetic.cube")
+        try Data("LUT_1D_SIZE 2\n0 0 0\n0 1 1\n".utf8).write(to: source)
+        let library = ImportedLUTLibrary(dataDirectory: directory)
+        let entry = try library.importFile(at: source)
+        try FileManager.default.removeItem(at: source)
+        let recipe = ClipGradeRecipe(look: .original, adjustments: nil, grade: .init(preset: entry.id, amount: 50))
+        let input = CIImage(color: CIColor(red: 0.8, green: 0.5, blue: 0.1))
+        let output = try ClipPicture.grade(input, recipe: recipe, library: library)
+        let samples = Self.floats(output)
+        #expect(abs(samples[0] - 0.4) < 0.012)
+        #expect(abs(samples[1] - 0.5) < 0.012)
+        #expect(abs(samples[2] - 0.1) < 0.012)
+    }
+
+    @Test func taggedAppleLogPassesThroughTheCompositorBeforeLooks() throws {
+        let shades: [UInt8] = [38, 53, 124, 177]
+        var buffer: CVPixelBuffer?
+        let size = CGSize(width: Self.width, height: Self.height)
+        let status = CVPixelBufferCreate(nil, Self.width, Self.height, kCVPixelFormatType_32BGRA, nil, &buffer)
+        try #require(status == kCVReturnSuccess)
+        let source = try #require(buffer)
+        CVPixelBufferLockBaseAddress(source, [])
+        let base = try #require(CVPixelBufferGetBaseAddress(source)).assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRow(source)
+        for row in 0..<Self.height {
+            for column in 0..<Self.width {
+                let offset = row * stride + column * 4
+                let shade = shades[column * shades.count / Self.width]
+                base[offset] = shade
+                base[offset + 1] = shade
+                base[offset + 2] = shade
+                base[offset + 3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(source, [])
+        CVBufferSetAttachment(source, kCVImageBufferLogTransferFunctionKey, kCVImageBufferLogTransferFunction_AppleLog, .shouldPropagate)
+        let timeline = Self.request(URL(fileURLWithPath: "/tmp/synthetic-camera-log.mov"), controls: nil)
+        let instruction = RenderInstruction(timeRange: CMTimeRange(start: .zero, duration: CMTime(seconds: 1, preferredTimescale: 600)),
+                                            sourceTrackID: 1, request: timeline)
+        let request = StillFrameRequest(compositionTime: .zero, renderSize: size, frames: [1: source])
+        let rendered = try FrameCompositor.framedPicture(request, instruction: instruction)
+        let samples = Self.floats(rendered.image)
+        for (index, shade) in shades.enumerated() {
+            let expected = CameraLogProfile.appleLogToDisplay(SIMD3(repeating: Double(shade) / 255))
+            let column = (index * 2 + 1) * Self.width / (shades.count * 2)
+            let offset = (Self.height / 2 * Self.width + column) * 4
+            #expect(abs(Double(samples[offset]) - expected.x) < 0.012)
+        }
+    }
+
     static let output = OutputSpec(size: PixelSize(width: 360, height: 640), fps: 30, videoBitrate: 4_000_000)
     static let width = 360, height = 640
     static let context: CIContext = {
@@ -210,6 +382,29 @@ private let gradeClipRoot: URL = {
         for index in frame.bytes.indices where index % 4 != 3 { total += abs(Int(frame.bytes[index]) - Int(expected.bytes[index])) }
         let mean = Double(total) / Double(3 * Self.width * Self.height)
         #expect(mean < 3, "mean difference \(mean)")
+    }
+
+    @Test(.timeLimit(.minutes(3))) func logOverrideMatchesThePreviewAndExportOfASyntheticGradient() async throws {
+        let source = try await Self.clip()
+        var render = Self.request(source, controls: nil)
+        let key = try JSONProjectStore.contentKey(for: source)
+        render.sourceContentKey = key
+        let untreated = try await CompositionBuilder().build(render)
+        render.recordingLogChoices[key] = "apple-log"
+        let treated = try await CompositionBuilder().build(render)
+        let preview = try await ClipStillFrame.capture(treated, renderedSeconds: 0.5)
+        let frame = try Self.frame(try await preview.still(colorOf: nil))
+        #expect(frame != (try #require(try await Self.exportFrames(untreated, [15])[15])))
+        #expect(frame == (try #require(try await Self.exportFrames(treated, [15])[15])))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("normalized.mp4")
+        _ = try await AVExporter(appVersion: "0.1.0").export(ExportJob(render: render, outputURL: url)) { _ in }
+        let decoded = try await Self.decodedFrame(url, index: 15)
+        var total = 0
+        for index in decoded.bytes.indices where index % 4 != 3 { total += abs(Int(frame.bytes[index]) - Int(decoded.bytes[index])) }
+        #expect(Double(total) / Double(3 * Self.width * Self.height) < 3)
     }
 
     /// Through the CLI, a project's grade reaches the render: the clip exported with a Fix decodes, above the captions,

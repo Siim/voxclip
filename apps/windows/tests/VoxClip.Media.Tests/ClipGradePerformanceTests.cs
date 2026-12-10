@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
@@ -7,6 +8,54 @@ using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Media.Tests;
+
+public sealed class AppleLogNormalizationTests(ITestOutputHelper output)
+{
+    [Fact]
+    public void BytePathMatchesTheReferenceCurveAndPreservesAlpha()
+    {
+        var source = ClipGradeMediaTests.Gradient(256, 256);
+        var frame = source with { Pixels = source.Pixels.ToArray() };
+        ClipPicture.NormalizeCameraLog(frame, "apple-log", CancellationToken.None);
+        var original = source.Pixels.Span;
+        var actual = frame.Pixels.Span;
+        var worst = 0;
+        for (var index = 0; index < original.Length; index += 4)
+        {
+            var encoded = new Vector3(original[index + 2], original[index + 1], original[index]) / 255;
+            var expected = CameraLog.AppleLogToDisplay(encoded);
+            for (var channel = 0; channel < 3; channel++)
+                worst = Math.Max(worst, Math.Abs(actual[index + channel] - (int)MathF.Round(expected[2 - channel] * 255, MidpointRounding.AwayFromZero)));
+            Assert.Equal(original[index + 3], actual[index + 3]);
+        }
+        Assert.InRange(worst, 0, 1);
+    }
+
+    [Fact]
+    public void OptInMeasuresNormalizationWithoutDecodeCopyOrCompose()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("VOXCLIP_PERF_TESTS") == "1", "Set VOXCLIP_PERF_TESTS=1 for the Apple Log budget.");
+        var medians = new List<double>();
+        foreach (var (width, height) in new[] { (1920, 1080), (3840, 2160) })
+        {
+            var source = ClipGradeMediaTests.Gradient(width, height);
+            var frame = source with { Pixels = source.Pixels.ToArray() };
+            var samples = new List<double>();
+            for (var run = -5; run < 11; run++)
+            {
+                source.Pixels.CopyTo(frame.Pixels);
+                var start = Stopwatch.GetTimestamp();
+                ClipPicture.NormalizeCameraLog(frame, "apple-log", CancellationToken.None);
+                if (run >= 0) samples.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            }
+            samples.Sort();
+            var median = samples[samples.Count / 2];
+            medians.Add(median);
+            output.WriteLine($"Apple Log {width}×{height} median {median:F2} ms");
+        }
+        Assert.True(medians[0] < 8, $"Apple Log medians: 1080p {medians[0]:F2} ms, 4K {medians[1]:F2} ms (1080p budget < 8 ms)");
+    }
+}
 
 [CollectionDefinition("Grade budgets", DisableParallelization = true)]
 public sealed class GradeBudgetCollection;

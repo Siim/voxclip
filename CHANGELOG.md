@@ -4,6 +4,9 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Preserve smoother gradients on Mac when applying a Log conversion to untagged 10-bit footage in preview and export.
+- Normalize Apple Log and set recording color inline, use a conversion LUT for D-Log M, and import `.cube` files as Looks with Amount.
+- Recognize native Apple Log in QuickTime recordings on Windows even when the decoder reports no transfer curve.
 - Claude Code keeps one session open per chat request and reads or edits the open project without reloading it on every step.
 - Claude Code can reread your word edits and retry a proposal without restarting the chat.
 - On Mac, the transcript selection bar no longer disappears on a narrow Stage: when even its compact form doesn't fit, Ask Claude and the selection edits move into its ••• menu.
