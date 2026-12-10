@@ -13,10 +13,13 @@ internal enum NativeGateOutcome { Run, Skip, Fail }
 internal static class NativeTest
 {
     private static string? isolatedDataRoot;
-    internal static async Task RequireAsync(bool windows = false)
+    private static readonly object DataRootLock = new();
+
+    internal static void EnsureIsolatedData()
     {
-        if (Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR") is null)
+        lock (DataRootLock)
         {
+            if (Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR") is not null) return;
             isolatedDataRoot ??= Directory.CreateTempSubdirectory("voxclip-native-data-").FullName;
             Environment.SetEnvironmentVariable("VOXCLIP_DATA_DIR", isolatedDataRoot);
             AppDomain.CurrentDomain.ProcessExit += (_, _) =>
@@ -26,6 +29,11 @@ internal static class NativeTest
                 catch (UnauthorizedAccessException) { }
             };
         }
+    }
+
+    internal static async Task RequireAsync(bool windows = false)
+    {
+        EnsureIsolatedData();
         if (windows && !OperatingSystem.IsWindows())
             Require(false, "Windows WASAPI/H.264 tests require Windows; run: sh tests/VoxClip.Media.Tests/verify-vm.sh (set VOXCLIP_VM_HOST first)");
         FfmpegLoader.RootOverride = Environment.GetEnvironmentVariable("VOXCLIP_FFMPEG_DIR");

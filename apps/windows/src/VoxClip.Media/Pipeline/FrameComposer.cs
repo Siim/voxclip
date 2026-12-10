@@ -197,13 +197,27 @@ public sealed class FrameComposer : IFrameComposer
         ct.ThrowIfCancellationRequested();
         Validate(decoded); Validate(output);
         // Callers that decode pass the rotation of the recording they read; the rest infer it from the edited time.
-        var rotation = renderedVoicePicture ? 0 : sourceRotation ?? snapshot.RecordingAtTime(snapshot.Timeline.SourceTime(editedTime))?.RotationDegrees
+        var recording = renderedVoicePicture ? null : snapshot.RecordingAtTime(snapshot.Timeline.SourceTime(editedTime));
+        var rotation = renderedVoicePicture ? 0 : sourceRotation ?? recording?.RotationDegrees
             ?? snapshot.Media.Video?.RotationDegrees ?? 0;
         var controls = snapshot.Clip?.Controls;
+        byte[]? normalized = null;
         byte[]? oriented = null;
         byte[]? turned = null;
         try
         {
+            var recordingKey = recording?.ContentKey ?? snapshot.PrimaryRecordingKey;
+            var choice = recordingKey is null ? null : snapshot.RecordingLogChoices.GetValueOrDefault(recordingKey);
+            var conversion = renderedVoicePicture ? null : RecordingLogChoice.Resolve(choice, decoded.CameraLogProfile, snapshot.DLogMLut);
+            if (conversion is not null)
+            {
+                var length = checked(decoded.Stride * decoded.Height);
+                normalized = ArrayPool<byte>.Shared.Rent(length);
+                var pixels = normalized.AsMemory(0, length);
+                decoded.Pixels[..length].CopyTo(pixels);
+                decoded = new PixelBuffer(pixels, decoded.Width, decoded.Height, decoded.Stride);
+                ClipPicture.NormalizeCameraLog(decoded, conversion, ct, snapshot.LutDataRoot);
+            }
             if (rotation != 0)
             {
                 var width = rotation is 90 or 270 ? decoded.Height : decoded.Width;
@@ -272,6 +286,7 @@ public sealed class FrameComposer : IFrameComposer
         }
         finally
         {
+            if (normalized is not null) ArrayPool<byte>.Shared.Return(normalized);
             if (oriented is not null) ArrayPool<byte>.Shared.Return(oriented);
             if (turned is not null) ArrayPool<byte>.Shared.Return(turned);
         }
@@ -335,10 +350,13 @@ public sealed class FrameComposer : IFrameComposer
             "original" => ClipLook.Original, _ => baseLook };
         var adjustments = colour?.ColorAdjustments;
         var grade = colour?.ColorGrade;
-        void Grade(PixelBuffer frame, ClipLook value) => ClipPicture.Grade(frame, new ClipGradeRecipe(value, adjustments, grade), ct);
-        if (look != baseLook && timedLook is { } effect && (effect.FadeInSeconds.HasValue || effect.FadeOutSeconds.HasValue))
-            DrawBlended(output, effect.ExplicitFadeOpacityAt(sourceTime), frame => Grade(frame, look), frame => Grade(frame, baseLook));
-        else Grade(output, look);
+        var timedReplacesLut = ImportedLutLibrary.IsId(grade?.Preset) && timedLook?.Look is "warm" or "muted" or "bw" or "original";
+        var timedGrade = timedReplacesLut ? grade! with { Preset = null } : grade;
+        void Grade(PixelBuffer frame, ClipLook value, ClipColorGrade? colorGrade) =>
+            ClipPicture.Grade(frame, new ClipGradeRecipe(value, adjustments, colorGrade), ct, snapshot.LutDataRoot);
+        if ((look != baseLook || timedReplacesLut) && timedLook is { } effect && (effect.FadeInSeconds.HasValue || effect.FadeOutSeconds.HasValue))
+            DrawBlended(output, effect.ExplicitFadeOpacityAt(sourceTime), frame => Grade(frame, look, timedGrade), frame => Grade(frame, baseLook, grade));
+        else Grade(output, look, timedGrade);
         if (frames is { HasPicture: true }) frames.DrawPicture(output, pictureWidth, pictureHeight, crop, clip!.Effects!.PictureTime(sourceTime), clip.Controls, ct);
         var motion = clip is { Motion.Count: > 0 } && !(forPreview && clip.ReduceMotionInPreview)
             ? MotionCueRendering.Transform(clip.Motion, sourceTime) : MotionCropTransform.Identity;

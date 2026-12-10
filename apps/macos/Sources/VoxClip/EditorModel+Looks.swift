@@ -69,6 +69,8 @@ struct ClipLookTileCache {
 /// The Picture panel's view state and previews (looks spec 2026-11-28): none of it is an undo step or a project change.
 /// The chosen category is remembered per editor; Claude's picks and Auto's measurements live for the session.
 @MainActor @Observable final class ClipLookState {
+    var imports = ImportedLUTLibrary().entries()
+    var importError: String?
     /// The chosen category chip.
     var category = ClipLookPanel.suggested
     /// Claude's look per clip, from Make it postable (spec section 9.6), held for the session.
@@ -134,16 +136,32 @@ enum ClipLookChoice: Equatable {
 /// announced, and refused (returning false) when it would change nothing, the clip has no picture, or the editor can't
 /// edit. With no `clipID` they act on the open clip.
 extension EditorModel {
+    @discardableResult func importLook(at source: URL, library: ImportedLUTLibrary = ImportedLUTLibrary()) async -> Bool {
+        guard source.isFileURL, source.pathExtension.lowercased() == "cube", lookEditReason == nil else { return false }
+        looks.importError = nil
+        do {
+            looks.imports = try await Task.detached {
+                try library.importFile(at: source)
+                return library.entries()
+            }.value
+            looks.category = "imported"
+            return true
+        } catch {
+            looks.importError = error.localizedDescription
+            return false
+        }
+    }
+
     /// The open clip's look panel; nil on Full Take, without a picture, or without the looks file.
     var lookPanel: ClipLookPanel? {
         guard project.media.source.video != nil, let library = ClipLookLibrary.app, let controls = currentClipControls else { return nil }
-        return ClipLookPanel(library: library, controls: controls, pick: looks.picks[controls.clipId])
+        return ClipLookPanel(library: library.includingImported(looks.imports), controls: controls, pick: looks.picks[controls.clipId])
     }
 
     private func lookPanel(for clipID: String?) -> ClipLookPanel? {
         guard project.media.source.video != nil, let library = ClipLookLibrary.app, let id = clipID ?? renderedActiveClipID,
               let controls = ClipControlsProject.controls(for: id, in: project) else { return nil }
-        return ClipLookPanel(library: library, controls: controls, pick: looks.picks[id])
+        return ClipLookPanel(library: library.includingImported(looks.imports), controls: controls, pick: looks.picks[id])
     }
 
     /// The reason every look control is disabled, as the editor's line says it (spec section 10); nil while they act.

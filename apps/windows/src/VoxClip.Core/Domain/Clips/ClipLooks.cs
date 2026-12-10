@@ -66,6 +66,15 @@ public sealed class ClipLookLibrary
     /// <summary>The look with <paramref name="id"/>, hidden or not.</summary>
     public ClipLookPreset? Look(string id) => Looks.FirstOrDefault(look => look.Id == id);
 
+    /// <summary>Adds the creator's imported Looks to an editor's picker, not to the planner's catalogue.</summary>
+    public ClipLookLibrary IncludingImported(IReadOnlyList<ImportedLutLibrary.Entry> entries)
+    {
+        if (entries.Count == 0) return this;
+        var imported = entries.Select(entry => new ClipLookPreset(entry.Id, entry.Label, "imported", ClipLookStrength.Medium,
+            "Imported lookup table", "", 100, false, false, ClipLook.Original, null, ClipColorGrade.Neutral));
+        return new ClipLookLibrary([.. Categories, new("imported", "Imported")], [.. Looks, .. imported], Measure);
+    }
+
     /// <summary>Reads the file under <paramref name="sharedRoot"/>.</summary>
     public static ClipLookLibrary Load(string sharedRoot)
     {

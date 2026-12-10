@@ -29,6 +29,14 @@ public sealed record ComposeSnapshot(MediaInfo Media, EditPlan Plan, CaptionTrac
 {
     private readonly IReadOnlyList<RecordingRenderSource> recordingSources = [];
     private readonly IReadOnlyList<RecordingRenderSource> spanSources = [];
+    /// <summary>Content key for the primary recording when no spans are bound.</summary>
+    public string? PrimaryRecordingKey { get; init; }
+    /// <summary>Explicit camera color choices keyed by recording identity.</summary>
+    public IReadOnlyDictionary<string, string> RecordingLogChoices { get; init; } = new Dictionary<string, string>();
+    /// <summary>Creator's D-Log M conversion for this render.</summary>
+    public string? DLogMLut { get; init; }
+    /// <summary>Root for the render's imported LUT library; null uses the configured data directory.</summary>
+    public string? LutDataRoot { get; init; }
     /// <summary>Verified recordings, parallel to the kept intervals. Empty keeps the single-file path.</summary>
     public IReadOnlyList<RecordingRenderSource> SpanSources
     {

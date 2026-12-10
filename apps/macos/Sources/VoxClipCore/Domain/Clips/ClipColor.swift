@@ -206,8 +206,10 @@ public struct ClipColorGrade: Codable, Sendable, Equatable {
         return values
     }
 
-    /// Nothing to store: every slider 0, no toning, full amount. The preset is ignored.
-    public var isNeutral: Bool { Control.allCases.allSatisfy { self[$0] == 0 } && curve == nil && splitTone == nil && amount == 100 }
+    /// Nothing to store: every slider 0, no toning or imported LUT, full amount.
+    public var isNeutral: Bool {
+        Control.allCases.allSatisfy { self[$0] == 0 } && curve == nil && splitTone == nil && amount == 100 && !ImportedLUTLibrary.isID(preset)
+    }
 
     var isValid: Bool {
         !isNeutral && Self.amountRange.contains(amount) && Control.allCases.allSatisfy { $0.range.contains(self[$0]) } &&

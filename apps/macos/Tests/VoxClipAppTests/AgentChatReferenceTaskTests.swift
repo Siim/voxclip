@@ -90,18 +90,27 @@ import VoxClipTestSupport
             $0.undoName == "Trim part" && $0.target == "part 3's end by \(String(format: "%.1f", duration)) s"
         })
 
+        let cameraReplay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: fixtures.deletingLastPathComponent().appendingPathComponent("camera-look-replay.json")))
+        let lookLabel = try #require(cameraReplay[ai: "label"].aiString)
         await connector.append(reply([
             proposal(["clipId": .string(clip.id), "musicTrackId": .string("reference-bed"), "label": .string("Library music")]),
             proposal(["clipId": .string(clip.id), "captionStyle": .string("vox-highlight"), "label": .string("Captions")]),
-            proposal(["clipId": .string(clip.id), "look": .object(["id": .string("warm"), "amount": .number(60), "reason": .string("Warm colour")]), "label": .string("Warm look")]),
+            proposal(["clipId": .string(clip.id), "look": cameraReplay[ai: "look"], "label": .string(lookLabel)]),
             .object(["tool": .string("offer"), "args": .object(["kind": .string("generateMusic"), "target": .string(clip.id), "brief": .string("Quiet piano")])])
         ]))
         let polish = try #require(chat.chips.first { $0.label == "Add music and captions, then export" && $0.enabled })
-        actions.append("chip"); await chat.send(polish.prompt)
+        actions.append("chip"); await chat.send(polish.prompt + " " + (try #require(cameraReplay[ai: "words"].aiString)))
         let last = try #require(chat.turns.last)
         #expect(last.steps.map(\.ok) == [true, true, true, true], "\(last.steps.map(\.digest))")
         #expect(last.offers.first?.state == .offered)
-        let look = try #require(last.changes.first { $0.label == "Warm look" })
+        let look = try #require(last.changes.first { $0.label == lookLabel })
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let replay = try #require(ClipControlsProject.controls(for: clip.id, in: saved))
+        #expect(replay.colorGrade?.preset == cameraReplay[ai: "look"][ai: "id"].aiString)
+        #expect(replay.colorGrade?.amount == cameraReplay[ai: "look"][ai: "amount"].aiInt)
+        #expect(replay.colorAdjustments?.contrast == cameraReplay[ai: "contrast"].aiInt)
+        #expect(replay.colorAdjustments?.warmth == cameraReplay[ai: "warmth"].aiInt)
+        #expect(replay.colorGrade?.highlights == cameraReplay[ai: "highlights"].aiInt)
         let canvas = TimelineCanvasView(model: editor)
         canvas.renderContent()
         #expect(canvas.content.scope == clip.id)

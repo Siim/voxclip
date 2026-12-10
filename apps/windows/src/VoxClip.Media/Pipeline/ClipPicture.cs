@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -6,6 +7,7 @@ using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.Project;
 using SkiaSharp;
 
 namespace VoxClip.Media.Pipeline;
@@ -15,6 +17,49 @@ namespace VoxClip.Media.Pipeline;
 /// before effects and captions.</summary>
 internal static class ClipPicture
 {
+    private static readonly Dictionary<(string Root, string Id), CubeLut> ImportedTables = [];
+
+    private static CubeLut ImportedTable(string id, string? lutDataRoot)
+    {
+        var key = (Root: lutDataRoot ?? DataLocations.Resolve().Root, Id: id);
+        lock (ImportedTables)
+        {
+            if (ImportedTables.TryGetValue(key, out var saved)) return saved;
+            var table = new ImportedLutLibrary(key.Root).Load(id);
+            if (ImportedTables.Count >= 8) ImportedTables.Remove(ImportedTables.Keys.First());
+            return ImportedTables[key] = table;
+        }
+    }
+
+    internal static void NormalizeCameraLog(PixelBuffer frame, string? profile, CancellationToken ct, string? lutDataRoot = null)
+    {
+        if (profile != "apple-log" && !ImportedLutLibrary.IsId(profile)) return;
+        var table = profile == "apple-log" ? null : ImportedTable(profile!, lutDataRoot);
+        Parallel.For(0, (frame.Height + BlockRows - 1) / BlockRows, new ParallelOptions { CancellationToken = ct }, block =>
+        {
+            for (var row = block * BlockRows; row < Math.Min(frame.Height, (block + 1) * BlockRows); row++)
+            {
+                var line = frame.Pixels.Span.Slice(row * frame.Stride, frame.Width * 4);
+                for (var offset = 0; offset < line.Length; offset += 4)
+                {
+                    if (table is null)
+                    {
+                        var (red, green, blue) = CameraLog.AppleLogBytesToDisplay(line[offset + 2], line[offset + 1], line[offset]);
+                        line[offset + 2] = red;
+                        line[offset + 1] = green;
+                        line[offset] = blue;
+                        continue;
+                    }
+                    var encoded = new Vector3(line[offset + 2], line[offset + 1], line[offset]) / 255;
+                    var normalized = table.Apply(encoded);
+                    line[offset + 2] = Encode(normalized.X);
+                    line[offset + 1] = Encode(normalized.Y);
+                    line[offset] = Encode(normalized.Z);
+                }
+            }
+        });
+    }
+
     /// <summary>The size of <paramref name="width"/> × <paramref name="height"/> after the controls' quarter turn.</summary>
     internal static (int Width, int Height) OrientedSize(int width, int height, ProjectClipControls? controls)
         => controls?.IsQuarterTurn() == true ? (height, width) : (width, height);
@@ -62,10 +107,11 @@ internal static class ClipPicture
     /// Amount's mix over the Fix's output f then run four pixels at a time on each row. Without a Fix, without T and at full amount
     /// the arithmetic, and so every byte, is exactly that of the look and adjustments alone. A recipe that changes no colour leaves
     /// the frame untouched.</summary>
-    internal static void Grade(PixelBuffer frame, ClipGradeRecipe recipe, CancellationToken ct)
+    internal static void Grade(PixelBuffer frame, ClipGradeRecipe recipe, CancellationToken ct, string? lutDataRoot = null)
     {
         if (!recipe.ChangesColor) return;
-        var plan = new GradePlan(recipe);
+        var lut = recipe.Amount > 0 && recipe.ImportedLutId is { } id ? ImportedTable(id, lutDataRoot) : null;
+        var plan = new GradePlan(recipe, lut);
         var memory = frame.Pixels;
         var stride = frame.Stride;
         var width = frame.Width;
@@ -233,13 +279,16 @@ internal static class ClipPicture
         private readonly float[]? fixedTables;
         private readonly ToneKernel? tone;
         private readonly float amount;
+        private readonly CubeLut? imported;
 
-        internal GradePlan(ClipGradeRecipe recipe)
+        internal GradePlan(ClipGradeRecipe recipe, CubeLut? imported)
         {
+            this.imported = imported;
             ClipLookRecipe? first = null, second = null;
             if (recipe.Amount > 0)
             {
-                if (!recipe.Look.IsIdentity) (first, second) = (recipe.Look, recipe.Adjustments);
+                if (imported is not null) second = recipe.Adjustments;
+                else if (!recipe.Look.IsIdentity) (first, second) = (recipe.Look, recipe.Adjustments);
                 else first = recipe.Adjustments;
             }
             var primary = recipe.Primary;
@@ -344,6 +393,11 @@ internal static class ClipPicture
                 v0 = Channel(ref table, 0, red, green, blue);
                 v1 = Channel(ref table, 1, red, green, blue);
                 v2 = Channel(ref table, 2, red, green, blue);
+            }
+            if (imported is not null)
+            {
+                var sample = imported.Apply(new Vector3(v0, v1, v2));
+                (v0, v1, v2) = (sample.X, sample.Y, sample.Z);
             }
             if (after is null || afterBias is null) { r = v0; g = v1; b = v2; return; }
             r = afterBias[0] + after[0] * v0 + after[1] * v1 + after[2] * v2;

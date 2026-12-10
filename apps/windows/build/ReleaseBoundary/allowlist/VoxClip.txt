@@ -840,6 +840,8 @@ member VoxClip.App.Controls.PicturePanel :: field private header
 member VoxClip.App.Controls.PicturePanel :: field private hover
 member VoxClip.App.Controls.PicturePanel :: field private hoverWaitsForMove
 member VoxClip.App.Controls.PicturePanel :: field private hovered
+member VoxClip.App.Controls.PicturePanel :: field private importError
+member VoxClip.App.Controls.PicturePanel :: field private importLut
 member VoxClip.App.Controls.PicturePanel :: field private lookValue
 member VoxClip.App.Controls.PicturePanel :: field private pinned
 member VoxClip.App.Controls.PicturePanel :: field private pinnedHeader
@@ -884,6 +886,7 @@ member VoxClip.App.Controls.PicturePanel :: method private BuildChips()
 member VoxClip.App.Controls.PicturePanel :: method private BuildClaude()
 member VoxClip.App.Controls.PicturePanel :: method private BuildFineTune()
 member VoxClip.App.Controls.PicturePanel :: method private BuildHeader()
+member VoxClip.App.Controls.PicturePanel :: method private BuildLutImport()
 member VoxClip.App.Controls.PicturePanel :: method private BuildSlider(VoxClip.App.Controls.PicturePanel+SliderRow)
 member VoxClip.App.Controls.PicturePanel :: method private BuildTiles()
 member VoxClip.App.Controls.PicturePanel :: method private ChipKey(Microsoft.UI.Xaml.Input.KeyRoutedEventArgs,Microsoft.UI.Xaml.Controls.Primitives.ToggleButton)
@@ -2739,6 +2742,7 @@ member VoxClip.App.Pages.EditorPage :: field private projectWrites
 member VoxClip.App.Pages.EditorPage :: field private readingHarness
 member VoxClip.App.Pages.EditorPage :: field private readingRecording
 member VoxClip.App.Pages.EditorPage :: field private ready
+member VoxClip.App.Pages.EditorPage :: field private recordingColorTags
 member VoxClip.App.Pages.EditorPage :: field private recordingMediaInput
 member VoxClip.App.Pages.EditorPage :: field private recordingProgress
 member VoxClip.App.Pages.EditorPage :: field private recordingProgressText
@@ -2971,6 +2975,7 @@ member VoxClip.App.Pages.EditorPage :: method private ProposalComparisonChanged(
 member VoxClip.App.Pages.EditorPage :: method private ProposalKeepClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private ProposalUndoClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private ReadMakeItVoiceCapAsync(System.Threading.CancellationToken)
+member VoxClip.App.Pages.EditorPage :: method private RecordingColorRow(VoxClip.Core.Domain.Shared.MediaReference)
 member VoxClip.App.Pages.EditorPage :: method private RecordingDragOver(object,Microsoft.UI.Xaml.DragEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private RecordingDrop(object,Microsoft.UI.Xaml.DragEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private RediscoverRewriteAsync(VoxClip.App.ViewModels.RewriteSession,System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.RewriteGeneration>)
@@ -5553,6 +5558,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLineAu
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLineCopyReason(VoxClip.App.ViewModels.RecordingClipLine,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLineDisabledReason(VoxClip.App.ViewModels.RecordingClipLine,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLocateDisabledReason(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLogFor(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingOf(int)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingOffersLocate(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingOmission(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TakeMatch+Take>)
@@ -5613,6 +5619,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExportActivi
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExportRecords(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.ExportRecord>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetImportPreview(string,VoxClip.Core.Domain.Shared.MediaInfo)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetOtherRecordingLinesExpanded(bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SetRecordingLog(string,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetRecordingTransportHold(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetTimelineRangeEdge(bool,VoxClip.App.ViewModels.TimelineStory,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetVoiceLabLabelPosition(VoxClip.Core.Domain.VoiceLab.VoiceLabLabelPosition)
@@ -5670,6 +5677,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeR
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeReviewUnavailable()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClipParts()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClipsAutopilot()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ColorRecording()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CutEdgeOffer()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_EffectAssets()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_EffectPrices()
@@ -7751,6 +7759,7 @@ member VoxClip.App.ViewModels.PicturePanelModel :: field public CompareName
 member VoxClip.App.ViewModels.PicturePanelModel :: field public FineTuneSetting
 member VoxClip.App.ViewModels.PicturePanelModel :: field public PauseToPreview
 member VoxClip.App.ViewModels.PicturePanelModel :: field public Suggested
+member VoxClip.App.ViewModels.PicturePanelModel :: method internal RefuseImport(string)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private .cctor()
 member VoxClip.App.ViewModels.PicturePanelModel :: method private AmountOf(VoxClip.Core.Domain.Clips.ProjectClipControls)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private Announce(string)
@@ -7775,6 +7784,8 @@ member VoxClip.App.ViewModels.PicturePanelModel :: method private get_Origin()
 member VoxClip.App.ViewModels.PicturePanelModel :: method private get_PreviewBlocked()
 member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Category(string)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Comparing(bool)
+member VoxClip.App.ViewModels.PicturePanelModel :: method private set_ImportError(string)
+member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Looks(VoxClip.Core.Domain.Clips.ClipLookLibrary)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Measuring(System.Threading.Tasks.Task)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Playing(bool)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Preview(VoxClip.App.ViewModels.PicturePreview)
@@ -7787,6 +7798,7 @@ member VoxClip.App.ViewModels.PicturePanelModel :: method public BeginCompare()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public Clear()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public EndCompare()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public EndPreview()
+member VoxClip.App.ViewModels.PicturePanelModel :: method public ImportLutAsync(string,VoxClip.Core.Domain.Clips.ImportedLutLibrary)
 member VoxClip.App.ViewModels.PicturePanelModel :: method public NoteClaudePick(string,VoxClip.App.ViewModels.PictureClaudePick)
 member VoxClip.App.ViewModels.PicturePanelModel :: method public Opened()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public Parse(VoxClip.App.ViewModels.PictureControl,string)
@@ -7838,6 +7850,7 @@ member VoxClip.App.ViewModels.PicturePanelModel :: method public get_Controls()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_FineTuneOpen()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_Groups()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_HoverReason()
+member VoxClip.App.ViewModels.PicturePanelModel :: method public get_ImportError()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_IsAvailable()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_LookName()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_LookText()
@@ -7870,12 +7883,14 @@ member VoxClip.App.ViewModels.PicturePanelServices :: method public Equals(objec
 member VoxClip.App.ViewModels.PicturePanelServices :: method public GetHashCode()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public ToString()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public get_FineTuneOpen()
+member VoxClip.App.ViewModels.PicturePanelServices :: method public get_ImportedLuts()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public get_Looks()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public get_Measure()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public get_RememberFineTune()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public op_Equality(VoxClip.App.ViewModels.PicturePanelServices,VoxClip.App.ViewModels.PicturePanelServices)
 member VoxClip.App.ViewModels.PicturePanelServices :: method public op_Inequality(VoxClip.App.ViewModels.PicturePanelServices,VoxClip.App.ViewModels.PicturePanelServices)
 member VoxClip.App.ViewModels.PicturePanelServices :: method public set_FineTuneOpen(bool)
+member VoxClip.App.ViewModels.PicturePanelServices :: method public set_ImportedLuts(VoxClip.Core.Domain.Clips.ImportedLutLibrary)
 member VoxClip.App.ViewModels.PicturePanelServices :: method public set_Looks(VoxClip.Core.Domain.Clips.ClipLookLibrary)
 member VoxClip.App.ViewModels.PicturePanelServices :: method public set_Measure(System.Func`3<string,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<System.Nullable`1<VoxClip.Core.Domain.Clips.ClipColorFix>>>)
 member VoxClip.App.ViewModels.PicturePanelServices :: method public set_RememberFineTune(System.Action`1<bool>)
