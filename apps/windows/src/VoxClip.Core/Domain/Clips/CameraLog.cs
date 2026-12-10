@@ -1,6 +1,64 @@
 using System.Numerics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace VoxClip.Core.Domain.Clips;
+
+/// <summary>Project-local overrides for recording color conversion.</summary>
+public static class RecordingLogChoice
+{
+    private const string Key = "recordingLog";
+
+    /// <summary>Read supported camera choices by recording key.</summary>
+    public static Dictionary<string, string> Read(IReadOnlyDictionary<string, JsonElement>? extensions)
+    {
+        if (extensions is null || !extensions.TryGetValue(Key, out var value) || value.ValueKind != JsonValueKind.Object)
+            return new(StringComparer.Ordinal);
+        var choices = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var item in value.EnumerateObject())
+            if (item.Value.ValueKind == JsonValueKind.String && item.Value.GetString() is { } choice &&
+                (choice is "none" or "apple-log" or "d-log-m" || ImportedLutLibrary.IsId(choice)))
+                choices[item.Name] = choice;
+        return choices;
+    }
+
+    /// <summary>Return the updated extensions, preserving unrelated values.</summary>
+    public static Dictionary<string, JsonElement> Setting(string? choice, string recording, IReadOnlyDictionary<string, JsonElement>? extensions)
+    {
+        var choices = Read(extensions);
+        if (choice is null) choices.Remove(recording); else choices[recording] = choice;
+        var result = CopyExtensions(extensions);
+        if (choices.Count == 0) result.Remove(Key);
+        else
+        {
+            var node = new JsonObject();
+            foreach (var item in choices) node[item.Key] = item.Value;
+            result[Key] = JsonElement.Parse(node.ToJsonString());
+        }
+        return result;
+    }
+
+    /// <summary>Restore only the recording choices, leaving unrelated extension data alone.</summary>
+    public static IReadOnlyDictionary<string, JsonElement>? Restore(IReadOnlyDictionary<string, JsonElement>? current,
+        IReadOnlyDictionary<string, JsonElement>? previous)
+    {
+        var result = CopyExtensions(current);
+        if (previous?.TryGetValue(Key, out var saved) == true) result[Key] = saved; else result.Remove(Key);
+        return result.Count == 0 ? null : result;
+    }
+
+    private static Dictionary<string, JsonElement> CopyExtensions(IReadOnlyDictionary<string, JsonElement>? extensions) =>
+        extensions is null ? new(StringComparer.Ordinal) : new(extensions, StringComparer.Ordinal);
+
+    /// <summary>Resolve the technical conversion, honoring explicit None over metadata.</summary>
+    public static string? Resolve(string? choice, string? detected, string? dLogMLut) => (choice ?? detected) switch
+    {
+        "apple-log" => "apple-log",
+        "d-log-m" => dLogMLut,
+        { } id when ImportedLutLibrary.IsId(id) => id,
+        _ => null,
+    };
+}
 
 /// <summary>Camera log transfer detection and conversion to standard display RGB.</summary>
 public static class CameraLog

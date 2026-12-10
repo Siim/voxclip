@@ -1,5 +1,34 @@
 import Foundation
 
+public enum RecordingLogChoice {
+    private static let key = "recordingLog"
+
+    public static func read(_ extensions: [String: JSONValue]?) -> [String: String] {
+        guard case let .object(values) = extensions?[key] else { return [:] }
+        return values.compactMapValues { value in
+            guard case let .string(choice) = value, choice == "none" || CameraLogProfile(rawValue: choice) != nil || ImportedLUTLibrary.isID(choice) else { return nil }
+            return choice
+        }
+    }
+
+    public static func setting(_ choice: String?, for recording: String, in extensions: [String: JSONValue]?) -> [String: JSONValue] {
+        var result = extensions ?? [:]
+        var choices = read(extensions)
+        choices[recording] = choice
+        result[key] = choices.isEmpty ? nil : .object(choices.mapValues(JSONValue.string))
+        return result
+    }
+
+    public static func resolve(_ choice: String?, detected: CameraLogProfile?, dLogMLUT: String?) -> String? {
+        switch choice ?? detected?.rawValue {
+        case CameraLogProfile.appleLog.rawValue: return CameraLogProfile.appleLog.rawValue
+        case CameraLogProfile.dLogM.rawValue: return dLogMLUT
+        case let id? where ImportedLUTLibrary.isID(id): return id
+        default: return nil
+        }
+    }
+}
+
 public enum CameraLogProfile: String, Codable, Sendable {
     case appleLog = "apple-log"
     case dLogM = "d-log-m"

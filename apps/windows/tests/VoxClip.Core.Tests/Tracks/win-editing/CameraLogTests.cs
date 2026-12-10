@@ -8,6 +8,20 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 
 public sealed class CameraLogTests
 {
+    [Fact]
+    public void RecordingChoicesRoundTripAndOverrideDetection()
+    {
+        var extensions = RecordingLogChoice.Setting("none", "first", new Dictionary<string, JsonElement> { ["other"] = JsonSerializer.SerializeToElement(true) });
+        var saved = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(JsonSerializer.Serialize(extensions))!;
+        var choices = RecordingLogChoice.Read(saved);
+        Assert.True(saved["other"].GetBoolean());
+        Assert.Null(RecordingLogChoice.Resolve(choices.GetValueOrDefault("first"), "apple-log", null));
+        Assert.Equal("apple-log", RecordingLogChoice.Resolve(choices.GetValueOrDefault("second"), "apple-log", null));
+        var lut = "lut" + new string('a', 37);
+        Assert.Equal(lut, RecordingLogChoice.Resolve("d-log-m", null, lut));
+        Assert.Null(RecordingLogChoice.Resolve(null, "d-log-m", null));
+    }
+
     private sealed record Detection(string? Transfer, string? Primaries, string? Profile, string? Expected);
     private sealed record Conversion(float[] Encoded, float[] Display);
     private sealed record Cases(Detection[] Detection, Conversion[] Conversion);

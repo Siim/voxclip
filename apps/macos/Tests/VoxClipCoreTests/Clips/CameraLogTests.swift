@@ -3,6 +3,18 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct CameraLogTests {
+    @Test func recordingChoicesRoundTripAndOverrideDetection() throws {
+        let extensions = RecordingLogChoice.setting("none", for: "first", in: ["other": .bool(true)])
+        let saved = try JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(extensions))
+        let choices = RecordingLogChoice.read(saved)
+        #expect(saved["other"] == .bool(true))
+        #expect(RecordingLogChoice.resolve(choices["first"], detected: .appleLog, dLogMLUT: nil) == nil)
+        #expect(RecordingLogChoice.resolve(choices["second"], detected: .appleLog, dLogMLUT: nil) == "apple-log")
+        let lut = "lut" + String(repeating: "a", count: 37)
+        #expect(RecordingLogChoice.resolve("d-log-m", detected: nil, dLogMLUT: lut) == lut)
+        #expect(RecordingLogChoice.resolve(nil, detected: .dLogM, dLogMLUT: nil) == nil)
+    }
+
     private struct Detection: Decodable {
         let transfer: String?
         let primaries: String?
