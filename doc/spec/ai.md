@@ -1315,7 +1315,8 @@ context       = connector.contextTokens(model) ?? selected model metadata ?? cur
                 (cloud API and CLI 128000; Ollama from /api/show, else 4096; LM Studio §6.6, else 4096; Apple runtime)
 outputReserve = min(generation.maxOutputTokens, connector.maxOutputTokensCap ?? generation.maxOutputTokens)
                 Ollama and LM Studio only: outputReserve = min(outputReserve, max(1024, floor(context / 4)))
-overhead      = est(system) + est(instruction rendered with the longest window lines, k = 99) + est(compact schema) + 64
+envelopeReserve = 256 for Ollama or LM Studio, 64 otherwise
+overhead      = est(system) + est(instruction rendered with the longest window lines, k = 99) + est(compact schema) + est(bound skill taste) + envelopeReserve
 budget        = floor((context - overhead - outputReserve) * 0.9)
 if budget < 600: contextTooLong
 ```

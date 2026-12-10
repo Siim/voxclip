@@ -80,7 +80,7 @@ public struct ClipRequestBuilder: Sendable {
         let document = prompt.document
         let outputReserve = aiOutputReserve(generation: document[ai: "generation"][ai: "maxOutputTokens"].aiInt ?? 16000, cap: maxOutputTokensCap, context: contextTokens, localServer: localServer)
         let overheadInstruction = renderInstruction(words: words, lines: AIWindowPacking.longestTimeLines(formatted.lines), preset: preset, instruction: instruction, windowCount: 2, maxClips: 99, lastTopicEnd: words.last?.index)
-        let overhead = tokenPolicy.estimate(document[ai: "system"].aiString ?? "") + tokenPolicy.estimate(overheadInstruction) + tokenPolicy.estimate(try prompt.schema(for: preset.id).aiCompact()) + tokenPolicy.estimate(taste) + 64
+        let overhead = tokenPolicy.estimate(document[ai: "system"].aiString ?? "") + tokenPolicy.estimate(overheadInstruction) + tokenPolicy.estimate(try prompt.schema(for: preset.id).aiCompact()) + tokenPolicy.estimate(taste) + (localServer ? 256 : 64)
         let budget = Int(floor(Double(contextTokens - overhead - outputReserve) * tokenPolicy.safetyFactor))
         guard budget >= 600 else { throw LLMError.contextTooLong }
         let maxWords = document[ai: "limits"][ai: "maxWordsPerRequest"].aiInt ?? 8000

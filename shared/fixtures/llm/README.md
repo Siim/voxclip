@@ -1,6 +1,6 @@
 # Shared LLM golden fixtures
 
-- Find Clips requests carry the bound recipe in cached taste data; window planning reserves its tokens.
+- Find Clips requests carry the bound recipe in cached taste data; W1 windows reserve its tokens and local windows reserve the Ollama envelope as well.
 - The Find Clips request table uses one-space indentation to keep the full wire examples under the fixture size limit.
 - Connector-only autopilot samples use the version 22 plan and version 3 outline contracts without the moved taste.
 

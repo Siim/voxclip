@@ -119,7 +119,7 @@ internal sealed class ClipPrompts(LlmCatalog catalog, string skillRun = SkillLib
         var preset = tighten ? ClipPreset.Best : Enum.Parse<ClipPreset>(choice, true);
         var instruction = tighten ? TightenInstruction(choice, instructions, longest, 2) :
             Instruction(preset, instructions, duration, longest, 2, 99, preset == ClipPreset.Topics ? lines[^1].Line.LastIndex : null, lines);
-        var overhead = catalog.Estimate(prompt["system"]!.GetValue<string>()) + catalog.Estimate(instruction) + catalog.Estimate((tighten ? prompt["output"]!["schema"]! : Schema(preset)).ToJsonString()) + (tighten ? 0 : catalog.Estimate(taste.Value)) + 64;
+        var overhead = catalog.Estimate(prompt["system"]!.GetValue<string>()) + catalog.Estimate(instruction) + catalog.Estimate((tighten ? prompt["output"]!["schema"]! : Schema(preset)).ToJsonString()) + (tighten ? 0 : catalog.Estimate(taste.Value)) + (!tighten && localServer ? 256 : 64);
         var reserve = Math.Min(prompt["generation"]!["maxOutputTokens"]!.GetValue<int>(), outputCap);
         if (localServer) reserve = Math.Min(reserve, Math.Max(1024, context / 4));
         var budget = (int)Math.Floor((context - overhead - reserve) * catalog.Data["policy"]!["tokenEstimate"]!["contextSafetyFactor"]!.GetValue<double>());

@@ -298,7 +298,8 @@ private func aiGoldenWindows(_ input: JSONValue, expected: JSONValue) throws {
         }
         sample = builder.request(words: entries, window: ClipWindow(lines: AIWindowPacking.longestTimeLines(lines), estimatedTokens: 0, tokenBudget: 0, maxClips: 99), preset: preset, windowIndex: 1, windowCount: 2, lastTopicEnd: entries.last?.index, timeout: .seconds(180))
     }
-    let overhead = AIText.estimate(sample.system) + AIText.estimate(sample.instruction) + AIText.estimate(try sample.schema.aiCompact()) + tasteTokens + 64
+    let envelopeTokens = input[ai: "feature"].aiString != "aiTighten" && input[ai: "localServer"].aiBool == true ? 256 : 64
+    let overhead = AIText.estimate(sample.system) + AIText.estimate(sample.instruction) + AIText.estimate(try sample.schema.aiCompact()) + tasteTokens + envelopeTokens
     #expect(overhead == expected[ai: "overhead"].aiInt)
     #expect(windows.first?.tokenBudget == expected[ai: "budget"].aiInt)
     #expect(windows.allSatisfy { $0.maxOutputTokens == expected[ai: "outputReserve"].aiInt })
