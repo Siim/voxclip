@@ -43,6 +43,10 @@ public sealed class AgentChatTests
         chat.OpenReviewRow(row);
         Assert.Equal(flagged.Id, revealed?.Change.Id);
         Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("down"));
+        Assert.Equal(safe.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("up"));
+        Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
         Assert.False(chat.HandleChangeKey("r", editingText: true));
         Assert.True(chat.HandleChangeKey("r"));
         Assert.Equal(AgentAim.Change(turn.Id, flagged.Id), chat.CurrentAim);

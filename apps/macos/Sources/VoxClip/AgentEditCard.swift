@@ -49,7 +49,7 @@ extension AgentChatViewModel {
         let rows: [ReviewRow] = switch card.source {
         case .needsYou: reviewRows.filter { $0.state == .needsYou || $0.cursor == card.cursor }
         case .turn: reviewRows.filter { $0.turnID == card.cursor.turnID }
-        case .changes: reviewRows
+        case .changes: visibleReviewRows
         case .timeline: reviewRows.filter { $0.cursor == card.cursor || editor.timelineAgentGhost(matching: $0.cursor) != nil }
         }
         guard let index = rows.firstIndex(where: { $0.cursor == card.cursor }), rows.indices.contains(index + direction) else { return }
@@ -66,7 +66,7 @@ extension AgentChatViewModel {
         let remaining = waitingReviewRows
         guard !remaining.isEmpty else { closeChangeCard(); return }
         let next = remaining[min(index, remaining.count - 1)]
-        openChangeCard(turnID: next.turnID, changeID: next.change.id, from: .needsYou)
+        openChangeCard(turnID: next.turnID, changeID: next.change.id, from: changeCard?.source == .changes ? .changes : .needsYou)
     }
 
     func keepCardReason(_ row: ReviewRow) -> String? {

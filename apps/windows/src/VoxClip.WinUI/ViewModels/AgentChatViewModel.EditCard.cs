@@ -40,7 +40,7 @@ internal sealed partial class AgentChatViewModel
     private void StepChangeCard(int offset)
     {
         if (changeCard is not { } card) return;
-        var rows = ReviewRows.Where(row => card.Source switch
+        var rows = card.Source == ChangeCardSource.Changes ? VisibleReviewRows : ReviewRows.Where(row => card.Source switch
         {
             ChangeCardSource.NeedsYou => row.State == AgentReviewState.NeedsYou || Key(row.Entry) == card.Cursor,
             ChangeCardSource.Turn => row.Entry.Turn.Id == card.Cursor.Turn,
@@ -65,7 +65,8 @@ internal sealed partial class AgentChatViewModel
         var remaining = ReviewRows.Where(item => item.State == AgentReviewState.NeedsYou).ToArray();
         if (index < 0 || remaining.Length == 0) CloseChangeCard();
         else if (!remaining.Any(item => Key(item.Entry) == Key(row.Entry)))
-            OpenChangeCard(remaining[Math.Min(index, remaining.Length - 1)].Entry, ChangeCardSource.NeedsYou);
+            OpenChangeCard(remaining[Math.Min(index, remaining.Length - 1)].Entry,
+                changeCard?.Source == ChangeCardSource.Changes ? ChangeCardSource.Changes : ChangeCardSource.NeedsYou);
     }
 
     internal string? ReviseCardReason(ReviewRow row)

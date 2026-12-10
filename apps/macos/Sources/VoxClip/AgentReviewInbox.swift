@@ -44,12 +44,13 @@ extension AgentChatViewModel {
     var safeReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .applied && $0.change.check == nil } }
     var waitingReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .needsYou } }
     var doneReviewRows: [ReviewRow] { reviewRows.filter { $0.state != .needsYou && ($0.state != .applied || $0.change.check != nil) } }
+    var visibleReviewRows: [ReviewRow] { waitingReviewRows + safeReviewRows + (reviewDoneOpen ? doneReviewRows : []) }
     var reviewQuestion: AgentChatSession.Question? { if case .question(let question) = status { question } else { nil } }
     var needsYouCount: Int { waitingReviewRows.count + (reviewQuestion == nil ? 0 : 1) }
     var reviewEditReason: String? { isRunning ? Self.runningEditReason : editor.capabilities.edit ? nil : "This project can't be edited." }
 
     func openReviewRow(_ row: ReviewRow) {
-        openChangeCard(row, from: row.state == .needsYou ? .needsYou : .changes)
+        openChangeCard(row, from: .changes)
     }
 
     func reviewTime(_ row: ReviewRow) -> String {
@@ -117,8 +118,7 @@ extension AgentChatViewModel {
 
 @MainActor struct AgentReviewInbox: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let chat: AgentChatViewModel
-    @State private var doneOpen = false
+    @Bindable var chat: AgentChatViewModel
 
     var body: some View {
         ScrollView {
@@ -167,7 +167,7 @@ extension AgentChatViewModel {
                     }
                     .accessibilityElement(children: .combine)
                 }
-                DisclosureGroup(isExpanded: $doneOpen) {
+                DisclosureGroup(isExpanded: $chat.reviewDoneOpen) {
                     ForEach(chat.doneReviewRows) { row($0) }
                 } label: { heading("Done", chat.doneReviewRows.count) }
                 if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
@@ -184,7 +184,7 @@ extension AgentChatViewModel {
     }
 
     private func step(_ offset: Int) -> KeyPress.Result {
-        let rows = chat.waitingReviewRows + chat.safeReviewRows + (doneOpen ? chat.doneReviewRows : [])
+        let rows = chat.visibleReviewRows
         let selected = rows.firstIndex { $0.cursor == chat.proposalCursor }
         let next = selected.map { $0 + offset } ?? (offset > 0 ? 0 : rows.count - 1)
         guard rows.indices.contains(next) else { return .ignored }

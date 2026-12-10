@@ -30,14 +30,23 @@ internal sealed partial class AgentChatViewModel
     internal ReviewRow[] ReviewRows => (project().AgentThread?.Turns ?? [])
         .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change), turn.ReviewState(change),
             RevisingChange == (turn.Id, change.Id)))).ToArray();
+    internal bool ReviewDoneOpen { get; set; }
+    internal ReviewRow[] VisibleReviewRows
+    {
+        get
+        {
+            var rows = ReviewRows;
+            return rows.Where(row => row.State == AgentReviewState.NeedsYou).Concat(rows.Where(row => row.IsSafe))
+                .Concat(rows.Where(row => ReviewDoneOpen && row.State != AgentReviewState.NeedsYou && !row.IsSafe)).ToArray();
+        }
+    }
     internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + (Question is null ? 0 : 1);
     internal string? ReviewClipTitle => project().Edits is { ActiveClipId: { } id } edits ? edits.Clips.FirstOrDefault(clip => clip.Id == id)?.Title : null;
     internal Func<AgentReviewLevel> ReadReviewLevel { get; set; } = () => AgentReviewLevel.Balanced;
     internal Action<AgentReviewLevel>? WriteReviewLevel { get; set; }
 
     internal bool IsOpenReviewRow(ReviewRow row) => cursor == (row.Entry.Turn.Id, row.Change.Id);
-    internal void OpenReviewRow(ReviewRow row) => OpenChangeCard(row.Entry,
-        row.State == AgentReviewState.NeedsYou ? ChangeCardSource.NeedsYou : ChangeCardSource.Changes);
+    internal void OpenReviewRow(ReviewRow row) => OpenChangeCard(row.Entry, ChangeCardSource.Changes);
     internal void KeepSafeReviewRows() => Edit("Keep safe changes", AgentTurns.KeepSafe);
     internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
 
