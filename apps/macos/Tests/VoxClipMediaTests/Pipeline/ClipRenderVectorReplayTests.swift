@@ -10,6 +10,35 @@ import Testing
 /// and bitrates, rendered lengths, the 1.25× bleep, silence, pop and title bounds, SRT cues and × masking. Windows replays
 /// the same file (ClipRenderVectorTests); a case that fails here is wrong in the generator, not in the renderer.
 @Suite(.serialized, .offlineFixtures) struct ClipRenderVectorReplayTests {
+    @Test func storyJoinPictureVectorsUseTheSharedMotionAndPixelValues() throws {
+        struct Vector: Decodable {
+            struct Case: Decodable {
+                let kind: JoinTransition
+                let progress: Double
+                let offsetFraction: Double?
+                let pixels: [Int]
+            }
+            let outgoing: [Int]
+            let incoming: [Int]
+            let cases: [Case]
+        }
+        let vectors = try JSONDecoder().decode(Vector.self, from: FixtureLoader.data("fixtures/clip-render/story-join-pictures.json"))
+        func frame(_ pixels: [Int]) -> CIImage {
+            pixels.enumerated().reduce(CIImage.empty()) { image, pixel in
+                let value = Double(pixel.element) / 255
+                return CIImage(color: CIColor(red: value, green: value, blue: value))
+                    .cropped(to: CGRect(x: pixel.offset, y: 0, width: 1, height: 1)).composited(over: image)
+            }
+        }
+        for item in vectors.cases {
+            if let expected = item.offsetFraction { #expect(abs(StoryPictureLayer.offset(item.kind, item.progress) - expected) < 1e-9) }
+            let rendered = StoryPictureLayer.composite(frame(vectors.outgoing), frame(vectors.incoming), kind: item.kind, progress: item.progress)
+            let values = Self.bytes(rendered).pixels.compactMap(\.first)
+            #expect(values.count == item.pixels.count)
+            #expect(zip(values, item.pixels).allSatisfy { abs($0 - $1) <= 1 })
+        }
+    }
+
     @Test func storyDissolveUsesHandlesInPreviewAndExport() async throws {
         var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
         let clip = try #require(project.edits.clips.first)

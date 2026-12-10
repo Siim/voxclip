@@ -58,8 +58,12 @@ struct StoryPictureLayer {
         let first = framed(left, side: outgoing)
         let second = framed(right, side: incoming)
         let progress = min(1, max(0, (editedTime - output.start.seconds) / output.duration.seconds))
+        return Self.composite(first, second, kind: kind, progress: progress)
+    }
+
+    static func composite(_ first: CIImage, _ second: CIImage, kind: JoinTransition, progress: Double) -> CIImage {
         switch kind {
-        case .cut: return nil
+        case .cut: return second
         case .dissolve: return FrameCompositor.dissolve(second, over: first, opacity: progress)
         case .dipBlack, .dipWhite:
             let color: CIColor = kind == .dipBlack ? .black : .white
@@ -67,9 +71,10 @@ struct StoryPictureLayer {
             return progress < 0.5 ? FrameCompositor.dissolve(solid, over: first, opacity: 2 * progress) :
                 FrameCompositor.dissolve(second, over: solid, opacity: 2 * progress - 1)
         case .push, .whip:
-            let shift = (size.width * Self.offset(kind, progress)).rounded()
+            let width = first.extent.width
+            let shift = (width * Self.offset(kind, progress)).rounded()
             let movedOut = first.transformed(by: .init(translationX: -shift, y: 0))
-            let movedIn = second.transformed(by: .init(translationX: size.width - shift, y: 0))
+            let movedIn = second.transformed(by: .init(translationX: width - shift, y: 0))
             return movedIn.composited(over: movedOut).cropped(to: first.extent)
         }
     }

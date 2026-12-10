@@ -1,6 +1,7 @@
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
 using VoxClip.Media.Ffmpeg;
 
@@ -112,14 +113,34 @@ public static class RecordingRendering
 
 internal sealed class RecordingVideo(string primaryPath, bool hardware = true) : IDisposable
 {
-    private readonly Dictionary<string, VideoDecoder> decoders = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Key, int Stream), VideoDecoder> decoders = [];
 
-    internal PixelBuffer Read(RecordingRenderSource? source, double localTime, CancellationToken ct)
+    internal PixelBuffer Read(RecordingRenderSource? source, double localTime, CancellationToken ct, int stream = 0)
     {
-        var key = source?.ContentKey ?? "";
+        var key = (source?.ContentKey ?? "", stream);
         if (!decoders.TryGetValue(key, out var decoder))
             decoders.Add(key, decoder = new(source is null ? primaryPath : RecordingRendering.RequirePath(source), hardware));
         return decoder.ReadAt(localTime, false, ct);
+    }
+
+    internal StoryPictureFrames? ReadStory(ComposeSnapshot snapshot, double editedTime, CancellationToken ct)
+    {
+        if (snapshot.Clip?.StoryPictureJoins is not { Count: > 0 } joins || snapshot.Timeline is not RenderTimeline.Legacy) return null;
+        var rate = snapshot.Plan.SampleRate;
+        foreach (var join in joins)
+        {
+            if (join.HalfLength == 0) continue;
+            var delta = editedTime * rate - join.Seam;
+            if (delta < -join.HalfLength || delta >= join.HalfLength) continue;
+            var before = snapshot.RecordingAt(join.Outgoing.EndSample - 1);
+            var after = snapshot.RecordingAt(join.Incoming.StartSample);
+            var beforeTime = (join.Outgoing.EndSample + delta) / rate;
+            var afterTime = (join.Incoming.StartSample + delta) / rate;
+            return new(join.Kind, (delta + join.HalfLength) / (2 * join.HalfLength),
+                Read(before, before?.LocalTime(beforeTime, rate) ?? beforeTime, ct, 1), beforeTime, before?.RotationDegrees,
+                Read(after, after?.LocalTime(afterTime, rate) ?? afterTime, ct, 2), afterTime, after?.RotationDegrees);
+        }
+        return null;
     }
 
     public void Dispose()

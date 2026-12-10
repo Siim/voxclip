@@ -192,7 +192,7 @@ public sealed class FrameComposer : IFrameComposer
     /// export (<paramref name="forPreview"/> false) fails exactly as before.</summary>
     internal unsafe void Compose(PixelBuffer decoded, PixelBuffer output, ComposeSnapshot snapshot, double editedTime, bool forPreview,
         PreviewFrameFailures? failures, CancellationToken ct, bool pictureOnly = false, bool renderedVoicePicture = false, int? sourceRotation = null,
-        FrameStill still = default)
+        FrameStill still = default, StoryPictureFrames? story = null, double? pictureTime = null)
     {
         ct.ThrowIfCancellationRequested();
         Validate(decoded); Validate(output);
@@ -222,7 +222,7 @@ public sealed class FrameComposer : IFrameComposer
             }
             var crop = ExportPresets.CenterCrop(new(decoded.Width, decoded.Height), new(output.Width, output.Height), snapshot.Output.PreserveSource);
             // "9:16 follows your face" (ADR-R48 part 2): the 9:16 and 1:1 crops centre on the clip's measured face.
-            var part = snapshot.Clip is { PartReframes.Count: > 0 } clip ? clip.PartReframeAt(snapshot.Timeline.SourceTime(editedTime)) : null;
+            var part = snapshot.Clip is { PartReframes.Count: > 0 } clip ? clip.PartReframeAt(pictureTime ?? snapshot.Timeline.SourceTime(editedTime)) : null;
             crop = ClipFaceCrop.Centered(crop, decoded.Width, decoded.Height, controls, (double)output.Width / output.Height, part);
             if (!renderedVoicePicture) crop = VideoCrop(snapshot, crop, decoded.Width, decoded.Height, editedTime);
             var left = (int)Math.Floor(crop.X);
@@ -246,6 +246,22 @@ public sealed class FrameComposer : IFrameComposer
             var target = new byte_ptrArray4(); target[0] = (byte*)outputMemory.Pointer;
             var targetStride = new int_array4(); targetStride[0] = output.Stride;
             Native.Check(ffmpeg.sws_scale((SwsContext*)scaling.Handle!.Pointer, source, sourceStride, 0, heightCrop, target, targetStride), "Crop and scale video");
+            if (story is not null)
+            {
+                var rawPicture = snapshot with { ContextDemo = null };
+                var count = checked(output.Stride * output.Height);
+                var data = ArrayPool<byte>.Shared.Rent(count);
+                try
+                {
+                    var other = new PixelBuffer(data.AsMemory(0, count), output.Width, output.Height, output.Stride);
+                    Compose(story.Outgoing, output, rawPicture, editedTime, forPreview, failures, ct, pictureOnly: true,
+                        sourceRotation: story.OutgoingRotation, pictureTime: story.OutgoingTime);
+                    Compose(story.Incoming, other, rawPicture, editedTime, forPreview, failures, ct, pictureOnly: true,
+                        sourceRotation: story.IncomingRotation, pictureTime: story.IncomingTime);
+                    StoryPictureFrames.Composite(output, other, story.Kind, story.Progress);
+                }
+                finally { ArrayPool<byte>.Shared.Return(data); }
+            }
             try { DrawContextDemo(output, snapshot, editedTime, forPreview, ct); }
             catch (Exception exception) { PreviewFrameFailures.Failed(failures, forPreview, PreviewFailureReason.DemoFrame, exception); throw; }
             if (!pictureOnly)

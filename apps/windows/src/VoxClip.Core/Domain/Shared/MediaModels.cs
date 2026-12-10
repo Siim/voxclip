@@ -150,6 +150,8 @@ public sealed record ClipRenderInput(ProjectClipControls? Controls, ClipEffectsR
     public IReadOnlyList<ContextDemo.MotionCue> Motion { get; init; } = [];
     /// <summary>Windows "Animation effects" off: a preview shows no motion (export always renders it), as the Mac's Reduce Motion.</summary>
     public bool ReduceMotionInPreview { get; init; }
+    /// <summary>Picture transitions resolved on the edited sample clock.</summary>
+    public IReadOnlyList<StoryJoins.Picture> StoryPictureJoins { get; init; } = [];
 
     /// <summary>The input for a render of <paramref name="clipId"/> (null: the full video), or null when nothing changes it.</summary>
     public static ClipRenderInput? Resolve(Project project, string? clipId, string dataRoot, string sharedRoot)
@@ -159,12 +161,18 @@ public sealed record ClipRenderInput(ProjectClipControls? Controls, ClipEffectsR
         var music = MusicRenderInput.Resolve(project, clipId, dataRoot);
         var motion = ContextDemo.MotionCueRendering.For(project, clipId);
         (TimeRange Source, ReframeSettings Reframe)[] reframes = [];
-        if (clipId is not null && ProjectClock.Build(project).Transcript is { } transcript &&
-            project.Edits.Clips.FirstOrDefault(clip => clip.Id == clipId) is { Parts: { } parts } story)
+        IReadOnlyList<StoryJoins.Picture> joins = [];
+        if (clipId is not null &&
+            project.Edits.Clips.FirstOrDefault(clip => clip.Id == clipId) is { Parts: { } parts } story &&
+            ProjectClock.Build(project) is { Transcript: { } transcript } clock)
+        {
             reframes = StoryClips.Times(story, transcript.Words).Zip(parts)
                 .Where(pair => pair.Second.Reframe is not null).Select(pair => (pair.First, pair.Second.Reframe!)).ToArray();
-        return controls is null && effects is null && music is null && motion.Count == 0 && reframes.Length == 0
-            ? null : new(controls, effects) { Music = music, Motion = motion, PartReframes = reframes };
+            if (parts.Skip(1).Any(part => part.Transition is not null))
+                joins = StoryJoins.Resolve(story, clock, RenderCallerInputs.PlacementPlan(project, clipId));
+        }
+        return controls is null && effects is null && music is null && motion.Count == 0 && reframes.Length == 0 && joins.Count == 0
+            ? null : new(controls, effects) { Music = music, Motion = motion, PartReframes = reframes, StoryPictureJoins = joins };
     }
 
     /// <summary>The same input for the edited WAV: 1× with no controls, bleeps and mutes kept, no sound effects and no music

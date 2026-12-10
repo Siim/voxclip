@@ -21,6 +21,55 @@ namespace VoxClip.Media.Tests;
 /// synthetic frames. The Mac's decisions come from shared/fixtures/clip-render and its goldens from shared/fixtures/media/effects.</summary>
 public sealed class ClipRenderMediaTests(ITestOutputHelper output)
 {
+    [Fact]
+    public void StoryJoinPictureVectorsUseTheSharedMotionAndPixelValues()
+    {
+        using var vectors = FixtureLoader.ReadJson("fixtures/clip-render/story-join-pictures.json");
+        var fixture = vectors.RootElement;
+        PixelBuffer Frame(string key) => new(fixture.GetProperty(key).EnumerateArray()
+            .SelectMany(pixel => new[] { pixel.GetByte(), pixel.GetByte(), pixel.GetByte(), (byte)255 }).ToArray(), 4, 1, 16);
+        foreach (var vector in fixture.GetProperty("cases").EnumerateArray())
+        {
+            var kind = Enum.Parse<JoinTransition>(vector.GetProperty("kind").GetString()!, ignoreCase: true);
+            var progress = vector.GetProperty("progress").GetDouble();
+            if (vector.TryGetProperty("offsetFraction", out var offset))
+                Assert.Equal(offset.GetDouble(), StoryPictureFrames.Offset(kind, progress), 9);
+            var first = Frame("outgoing");
+            StoryPictureFrames.Composite(first, Frame("incoming"), kind, progress);
+            Assert.Equal(vector.GetProperty("pixels").EnumerateArray().Select(pixel => pixel.GetByte()),
+                first.Pixels.ToArray().Where((_, index) => index % 4 == 0));
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "RequiresFFmpeg")]
+    public async Task StoryDissolveUsesHandlesInPreview()
+    {
+        await NativeTest.RequireAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"));
+        var story = Assert.Single(project.Edits.Clips);
+        var source = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "media", "counter-1080p.mp4");
+        var media = await new FfmpegMediaProbe().ProbeAsync(source, ct);
+        var plan = RenderCallerInputs.PlacementPlan(project, story.Id);
+        var seam = Assert.Single(plan.PartSeams) / plan.SampleRate;
+        var plain = new ComposeSnapshot(media, plan, null, new(new(320, 180), 30, 500_000))
+            { Clip = ClipRenderInput.Resolve(project, story.Id, FixtureLoader.SharedRoot, FixtureLoader.SharedRoot) };
+        var withJoin = story with { Parts = [story.PlayParts[0], story.PlayParts[1] with { Transition = JoinTransition.Dissolve, TransitionSeconds = 1 }] };
+        var edited = project with { Edits = project.Edits with { Clips = [withJoin] } };
+        var snapshot = plain with { Clip = ClipRenderInput.Resolve(edited, story.Id, FixtureLoader.SharedRoot, FixtureLoader.SharedRoot) };
+        async Task<byte[]> Picture(ComposeSnapshot input)
+        {
+            await using var preview = new PreviewEngine();
+            await preview.LoadAsync(input, null, ct);
+            await preview.SeekAsync(seam, true, ct);
+            return (await preview.StillAsync(new(story.Id, 1, null, ClipLook.Original, 0, 0, 0, false, false, 0), ct)).Pixels.ToArray();
+        }
+        var cut = await Picture(plain);
+        var joined = await Picture(snapshot);
+        Assert.False(cut.SequenceEqual(joined));
+    }
+
     [Theory]
     [InlineData(6)]
     [InlineData(60)]
