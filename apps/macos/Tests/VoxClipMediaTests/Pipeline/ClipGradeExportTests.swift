@@ -19,6 +19,42 @@ private let gradeClipRoot: URL = {
 /// 70% with the reference task's edits, a Fix, a vignette and grain; frames are read where the exporter reads them, before
 /// the encoder.
 @Suite(.serialized, .offlineFixtures) struct ClipGradeExportTests {
+    @Test func taggedAppleLogPassesThroughTheCompositorBeforeLooks() throws {
+        let shades: [UInt8] = [38, 53, 124, 177]
+        var buffer: CVPixelBuffer?
+        let size = CGSize(width: Self.width, height: Self.height)
+        let status = CVPixelBufferCreate(nil, Self.width, Self.height, kCVPixelFormatType_32BGRA, nil, &buffer)
+        try #require(status == kCVReturnSuccess)
+        let source = try #require(buffer)
+        CVPixelBufferLockBaseAddress(source, [])
+        let base = try #require(CVPixelBufferGetBaseAddress(source)).assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRow(source)
+        for row in 0..<Self.height {
+            for column in 0..<Self.width {
+                let offset = row * stride + column * 4
+                let shade = shades[column * shades.count / Self.width]
+                base[offset] = shade
+                base[offset + 1] = shade
+                base[offset + 2] = shade
+                base[offset + 3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(source, [])
+        CVBufferSetAttachment(source, kCVImageBufferLogTransferFunctionKey, kCVImageBufferLogTransferFunction_AppleLog, .shouldPropagate)
+        let timeline = Self.request(URL(fileURLWithPath: "/tmp/synthetic-camera-log.mov"), controls: nil)
+        let instruction = RenderInstruction(timeRange: CMTimeRange(start: .zero, duration: CMTime(seconds: 1, preferredTimescale: 600)),
+                                            sourceTrackID: 1, request: timeline)
+        let request = StillFrameRequest(compositionTime: .zero, renderSize: size, frames: [1: source])
+        let rendered = try FrameCompositor.framedPicture(request, instruction: instruction)
+        let samples = Self.floats(rendered.image)
+        for (index, shade) in shades.enumerated() {
+            let expected = CameraLogProfile.appleLogToDisplay(SIMD3(repeating: Double(shade) / 255))
+            let column = (index * 2 + 1) * Self.width / (shades.count * 2)
+            let offset = (Self.height / 2 * Self.width + column) * 4
+            #expect(abs(Double(samples[offset]) - expected.x) < 0.012)
+        }
+    }
+
     static let output = OutputSpec(size: PixelSize(width: 360, height: 640), fps: 30, videoBitrate: 4_000_000)
     static let width = 360, height = 640
     static let context: CIContext = {

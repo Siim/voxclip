@@ -131,7 +131,8 @@ public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sen
         let controls = instruction.request.clipControls
         // Captions, motion, effects and Voice Lab layers keep edited times; a clip's speed scales the rendered clock.
         let editedTime = instruction.request.speedTiming.edited(request.compositionTime.seconds)
-        var image = ClipPicture.orient(CIImage(cvPixelBuffer: source).oriented(instruction.orientation), controls: controls)
+        let cameraImage = try Self.cameraImage(source, profile: instruction.sourceLogProfile)
+        var image = ClipPicture.orient(cameraImage.oriented(instruction.orientation), controls: controls)
         let sourceExtent = image.extent
         let aspectCrop = Self.aspectCrop(source: image.extent, output: size, controls: controls, part: instruction.partReframe)
         var crop = aspectCrop
@@ -159,7 +160,7 @@ public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sen
             guard let frame = request.sourceFrame(byTrackID: layer.trackID) else {
                 throw FrameFailure(reason: .lipsyncFrame, error: LipsyncError.invalidMedia)
             }
-            let captured = ClipPicture.orient(CIImage(cvPixelBuffer: frame).oriented(layer.orientation), controls: controls)
+            let captured = ClipPicture.orient(try Self.cameraImage(frame).oriented(layer.orientation), controls: controls)
             let replacement = CompositionFrameGeometry.fill(captured,
                 crop: Self.aspectCrop(source: captured.extent, output: size, controls: controls, part: instruction.partReframe), output: size)
             image = replacement.applyingFilter("CIDissolveTransition", parameters: [
@@ -179,6 +180,18 @@ public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sen
         let sourceTime = instruction.request.timeline.sourceTime(editedTime)
         if let illustration = instruction.effects?.illustration(at: sourceTime, output: size, over: image) { image = illustration }
         return FramedPicture(image: image, sourceExtent: sourceExtent, crop: crop, editedTime: editedTime, sourceTime: sourceTime)
+    }
+
+    private static func cameraImage(_ source: CVPixelBuffer, profile: CameraLogProfile? = nil) throws -> CIImage {
+        let attachment = CVBufferCopyAttachment(source, kCVImageBufferLogTransferFunctionKey, nil) as? String
+        let detected = CameraLogProfile.detect(transfer: attachment, primaries: nil, makerProfile: nil)
+        guard (profile ?? detected) == .appleLog else { return CIImage(cvPixelBuffer: source) }
+        let encoded = CIImage(cvPixelBuffer: source, options: [.colorSpace: NSNull()])
+        let kernel = try ClipGradeKernels.require().appleLog
+        guard let normalized = kernel.apply(extent: encoded.extent, arguments: [encoded]) else {
+            throw VoxClipError.decodeFailed("Apple Log could not be converted to standard color")
+        }
+        return normalized
     }
 
     /// The whole picture before captions and the disclosure: the framed picture, the grade, Ask Claude's picture effects,
@@ -402,6 +415,8 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
     }
     public let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
     let orientation: CGImagePropertyOrientation
+    let sourceLogProfile: CameraLogProfile?
+    let recordingLogProfiles: [String: CameraLogProfile]
     let rasterizer: CoreTextCaptionRasterizer?
     let legacyRasterizer: (any CaptionRasterizer)?
     let disclosure: VoiceLabDisclosureOverlay?
@@ -428,6 +443,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
     }
     init(timeRange: CMTimeRange, sourceTrackID: CMPersistentTrackID, request: RenderRequest,
          orientation: CGImagePropertyOrientation, rasterizer: CoreTextCaptionRasterizer?,
+         sourceLogProfile: CameraLogProfile? = nil, recordingLogProfiles: [String: CameraLogProfile] = [:],
          legacyRasterizer: (any CaptionRasterizer)? = nil, disclosure: VoiceLabDisclosureOverlay? = nil,
          demoLayer: CompositionDemoLayer? = nil, contextDemoLease: ContextDemoCompositionLease? = nil,
          videoZoom: Double = 1, videoAnchorX: Double = 0.5, videoAnchorY: Double = 0.5, partReframe: ReframeSettings? = nil,
@@ -446,6 +462,8 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
         self.captionDrawHook = captionDrawHook
         self.footage = footage
         self.stillCapture = stillCapture
+        self.sourceLogProfile = sourceLogProfile
+        self.recordingLogProfiles = recordingLogProfiles
         super.init()
     }
 
@@ -453,7 +471,8 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
     /// preview failure reports, so a still never marks the player's item as failed.
     func forStill(request: RenderRequest? = nil, capture: ClipStillCapture? = nil) -> RenderInstruction {
         RenderInstruction(timeRange: timeRange, sourceTrackID: sourceTrackID, request: request ?? self.request, orientation: orientation,
-            rasterizer: rasterizer, legacyRasterizer: legacyRasterizer, disclosure: disclosure, demoLayer: demoLayer,
+            rasterizer: rasterizer, sourceLogProfile: sourceLogProfile, recordingLogProfiles: recordingLogProfiles,
+            legacyRasterizer: legacyRasterizer, disclosure: disclosure, demoLayer: demoLayer,
             contextDemoLease: contextDemoLease, videoZoom: videoZoom, videoAnchorX: videoAnchorX, videoAnchorY: videoAnchorY,
             partReframe: partReframe, lipsyncLayers: lipsyncLayers, colorCorrection: colorCorrection, effects: effects,
             previewFailures: nil, captionDrawHook: captionDrawHook, footage: footage, stillCapture: capture)
