@@ -869,6 +869,8 @@ On Windows, the inline error reads “{cli} couldn't reach its server from VoxCl
 
 ### 6.9 Codex CLI (`codex exec`)
 
+**Agent chat.** Each request runs one ephemeral Codex process against the [open-project MCP tools](../harness.md#in-app-tool-surface). Codex keeps the step-loop sandbox, with web and approvals off, no user config, and a scratch working directory. Only the `mcp_servers` override changes, from empty to the single VoxClip endpoint. `--json` streams completed reasoning for the Working header; the live tool calls supply its steps and clip rows. `--output-schema` gives the same final turn result as Claude Code. Stop cancels the process tree; a revision carries forward the pending turn without resuming a saved CLI session. See [ADR-R58](../adr/R58-live-harness-sessions.md).
+
 **Verified on this machine (2026-10-25, codex-cli 0.163.0-alpha.10.2 bundled in the ChatGPT desktop app, macOS 27.0.1, signed in with ChatGPT).** That bundled copy is a private component of the ChatGPT app, not a Codex install, so VoxClip does not search for it (catalog `searchPaths`); the behaviour below must be re-verified on a standalone Codex release (Homebrew or npm `@openai/codex`) before 0.1.0 (§14 item 5). `$EMPTY` and `$IO` were two fresh temporary directories:
 
 ```sh

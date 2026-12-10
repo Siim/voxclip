@@ -188,7 +188,7 @@ public actor CLIConnector: LLMConnector {
                 throw LLMError.unavailable(reason: "Confirm how this connector is billed before sending an agent chat request.")
             }
         }
-        if request.harnessConnection != nil {
+        if id == .claudeCode, request.harnessConnection != nil {
             let required = ["--mcp-config", "--allowedTools", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--verbose"]
             let missing = required.filter { !detected.flags.contains($0) }
             guard missing.isEmpty else { throw LLMError.cliTooOld(version: detected.version, missing: missing) }
@@ -224,15 +224,19 @@ public actor CLIConnector: LLMConnector {
             var exitCode: Int32 = -1
             do {
                 var environment = try await resolvedEnvironment()
-                if request.harnessConnection != nil {
+                if let connection = request.harnessConnection {
                     let bypass = [environment["no_proxy"] ?? environment["NO_PROXY"], "127.0.0.1"].compactMap { $0 }.joined(separator: ",")
                     environment["NO_PROXY"] = bypass
                     environment["no_proxy"] = bypass
-                    // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
-                    environment["CLAUDE_CODE_PLUGIN_DIRS"] = nil
-                    environment["CLAUDE_CODE_USE_COWORK_PLUGINS"] = nil
-                    // Memory paths from the environment are honoured even with empty setting sources.
-                    environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+                    if id == .codex {
+                        environment[Self.harnessBearerVariable] = connection.secret
+                    } else {
+                        // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
+                        environment["CLAUDE_CODE_PLUGIN_DIRS"] = nil
+                        environment["CLAUDE_CODE_USE_COWORK_PLUGINS"] = nil
+                        // Memory paths from the environment are honoured even with empty setting sources.
+                        environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+                    }
                 }
                 var processRequest = ProcessRequest(
                 executable: detected.fingerprint.url, arguments: arguments, workingDirectory: directories.cwd,
@@ -633,6 +637,8 @@ public actor CLIConnector: LLMConnector {
         return arguments
     }
 
+    private static let harnessBearerVariable = "VOXCLIP_HARNESS_BEARER"
+
     private func codexArguments(_ request: LLMRequest, model: String, directories: CLIWorkspace,
                                 detected: CLICapabilities, configuration: [String: JSONValue], images: [URL]) -> [String] {
         var arguments = ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config"]
@@ -645,7 +651,10 @@ public actor CLIConnector: LLMConnector {
         if let effort = Effort.resolved(request.effort, supported: supported) {
             arguments += ["-c", "model_reasoning_effort=\"\(effort.rawValue)\""]
         }
-        arguments += ["-c", "web_search=\"disabled\"", "-c", "approval_policy=\"never\"", "-c", "mcp_servers={}",
+        let servers = request.harnessConnection.map {
+            "{voxclip={url=\(cliTOMLString($0.url.absoluteString)),bearer_token_env_var=\(cliTOMLString(Self.harnessBearerVariable))}}"
+        } ?? "{}"
+        arguments += ["-c", "web_search=\"disabled\"", "-c", "approval_policy=\"never\"", "-c", "mcp_servers=" + servers,
                       "-c", "developer_instructions=" + cliTOMLString(request.system)]
         for feature in configuration["cli"]?.cliObject?["disableFeatures"]?.cliStrings ?? [] where detected.features.contains(feature) {
             arguments += ["--disable", feature]

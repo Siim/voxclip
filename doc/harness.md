@@ -178,6 +178,8 @@ Both commands exit `2` for invalid command-line arguments. Close the project in 
 
 The live host can serve the same MCP protocol on `127.0.0.1` for one chat request ([ADR-R58](adr/R58-live-harness-sessions.md)). The port and bearer secret are generated for that request. The endpoint accepts JSON-RPC over Streamable HTTP, not an external project's path or a request to switch projects. Stdio remains the transport for a separately launched CLI.
 
+Claude Code and Codex use this live endpoint. Both must list the tools before calling them. Codex receives the one server in its `mcp_servers` override, not from user config, and takes the bearer secret from its process environment. The rest of the Codex sandbox is the same as for its step loop.
+
 Both hosts dispatch through Core's `HarnessTools`. The live host supplies the open project snapshot; the CLI still reads one saved file and is the only host that stages a `.voxclip.proposal.json` sidecar. The CLI's tool list and timeline schema do not change.
 
 A successful session read refreshes the proposal baseline to the snapshot it returned. If the creator changes the words again, proposals are refused until the session rereads the project.

@@ -55,8 +55,11 @@ import Foundation
         let outputTokens: Int?
         let cacheReadTokens: Int?
         let cacheWriteTokens: Int?
+        let inputIncludesCache: Bool
         var totalTokens: Int? {
-            guard let inputTokens, let outputTokens, let cacheReadTokens, let cacheWriteTokens else { return nil }
+            guard let inputTokens, let outputTokens else { return nil }
+            if inputIncludesCache { return inputTokens + outputTokens }
+            guard let cacheReadTokens, let cacheWriteTokens else { return nil }
             return inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
         }
     }
@@ -224,7 +227,8 @@ import Foundation
     }
 
     private func execute(_ initial: Run) async {
-        let harness = connector.id == .claudeCode && connector is CLIConnector
+        let harness = (connector.id == .claudeCode || connector.id == .codex) && connector is CLIConnector
+        let harnessName = connector.id == .codex ? "Codex" : "Claude Code"
         let started = ContinuousClock.now
         var usage: [LLMUsage?] = []
         lastRequestMetrics = nil
@@ -242,7 +246,8 @@ import Foundation
             lastRequestMetrics = .init(loop: harness ? "session" : "step", elapsedMS: Int(aiDurationSeconds(started.duration(to: .now)) * 1000),
                                        replies: usage.count, inputTokens: total(\.input), outputTokens: total(\.output),
                                        cacheReadTokens: total(\.cacheRead, missingAsZero: true),
-                                       cacheWriteTokens: total(\.cacheWrite, missingAsZero: true))
+                                       cacheWriteTokens: total(\.cacheWrite, missingAsZero: true),
+                                       inputIncludesCache: connector.id == .codex)
             if !steering.isEmpty { queue.insert(contentsOf: steering, at: 0) }
             steering.removeAll()
         }
@@ -309,7 +314,7 @@ import Foundation
                     return
                 }
                 guard reply.done else {
-                    if harness { throw LLMError.invalidOutput(reason: "The Claude Code session did not finish its turn.") }
+                    if harness { throw LLMError.invalidOutput(reason: "The \(harnessName) session did not finish its turn.") }
                     continue
                 }
                 if !harness, !steering.isEmpty, index < stepBudget { continue }
@@ -348,7 +353,7 @@ import Foundation
                 try finish(&run, status: .budget(stepBudget), resumable: true)
             }
         } catch HarnessFailure.toolDiscovery where !stopping && !Task.isCancelled {
-            setStatus(.failed("Claude Code couldn't connect to VoxClip's tools. Try again."))
+            setStatus(.failed("\(harnessName) couldn't connect to VoxClip's tools. Try again."))
         } catch {
             let outcome: Status = stopping || Task.isCancelled ? .stopped : failure(error)
             do { try finish(&run, status: outcome, resumable: outcome != .stopped) }
@@ -461,7 +466,9 @@ import Foundation
     private func failure(_ error: Error) -> Status {
         switch error as? LLMError {
         case .modelNotFound(let name): .modelUnavailable(name)
-        case .invalidOutput: .failed("Claude's reply couldn't be read. What's done is pending.")
+        case .invalidOutput:
+            .failed(connector.id == .codex ? "Codex's reply couldn't be read. What's done is pending."
+                                          : "Claude's reply couldn't be read. What's done is pending.")
         case .network, .timeout: .failed("Couldn't reach \(connector.id.rawValue). Nothing changed in this step.")
         case .cancelled: .stopped
         default: .failed("The chat step failed. The project and paid output are intact.")
