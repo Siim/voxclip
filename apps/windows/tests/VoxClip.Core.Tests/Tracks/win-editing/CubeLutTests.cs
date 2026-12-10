@@ -46,11 +46,13 @@ public sealed class CubeLutTests
             File.WriteAllText(original, row.Text);
             var library = new ImportedLutLibrary(directory.FullName);
             library.ImportFile(original);
+            library.SetDLogMDefault(row.Id);
             File.Delete(original);
 
             var reopened = new ImportedLutLibrary(directory.FullName);
             Assert.Equal(new ImportedLutLibrary.Entry(row.Id, row.Label), Assert.Single(reopened.Entries()));
             Assert.Equal(row.Label, reopened.Load(row.Id).Title);
+            Assert.Equal(row.Id, reopened.DLogMDefault);
             Assert.False(new ClipColorGrade { Preset = row.Id }.IsNeutral);
         }
         finally { directory.Delete(recursive: true); }
