@@ -4,7 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
-- Undoing a checked story replacement restores the previous part; unchanged parts no longer ask for review.
+- Undoing a checked story replacement restores the previous part only if it occupied the same playback slot; undoing a new part just removes it.
 - Each story part Claude asks you to check appears on its own row in Changes.
 - Chat's Changes tab separates decisions that need you from safe edits you can keep together.
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.

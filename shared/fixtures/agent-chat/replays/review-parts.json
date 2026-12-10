@@ -528,6 +528,47 @@
           "done": true
         }
       ]
+    },
+    {
+      "setupStory": true,
+      "checks": [
+        null,
+        "Does the new tail belong?"
+      ],
+      "restoredStarts": [
+        "w1",
+        "w13"
+      ],
+      "replies": [
+        {
+          "say": "Move on to a new tail.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "reason": "Move on to a new tail.",
+                "parts": [
+                  {
+                    "startWord": 0,
+                    "endWord": 1
+                  },
+                  {
+                    "startWord": 12,
+                    "endWord": 13
+                  },
+                  {
+                    "startWord": 14,
+                    "endWord": 14,
+                    "check": "Does the new tail belong?"
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
     }
   ]
 }

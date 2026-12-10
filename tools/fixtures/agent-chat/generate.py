@@ -324,6 +324,8 @@ write(replays / "review-parts.json", dict(project=clean, request="Choose the sto
          replies=[story_edit("Shorten the detail.", story_parts((0, 1), (5, 5, "Does the shorter detail work?"), (12, 13)))]),
     dict(setupStory=True, checks=[None], restoredStarts=["w1", "w5", "w14"],
          replies=[story_edit("Shorten the ending.", story_parts((0, 1), (4, 5, "Does this detail belong?"), (13, 13)))]),
+    dict(setupStory=True, checks=[None, "Does the new tail belong?"], restoredStarts=["w1", "w13"],
+         replies=[story_edit("Move on to a new tail.", story_parts((0, 1), (12, 13), (14, 14, "Does the new tail belong?")))]),
 ]))
 
 

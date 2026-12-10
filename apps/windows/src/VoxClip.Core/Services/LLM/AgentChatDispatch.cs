@@ -155,8 +155,12 @@ public sealed partial class AgentChatSession
         var parts = clip.PlayParts;
         var pending = Enumerable.Range(0, parts.Count).Where(index => checks.ContainsKey(PartKey(index))).ToArray();
         var priorParts = before.Edits.Clips.FirstOrDefault(candidate => candidate.Id == clipId)?.Parts ?? [];
-        var proposedIds = parts.Select(part => part.Id).ToHashSet();
-        var unmatched = priorParts.Where(part => !proposedIds.Contains(part.Id)).ToArray();
+        var survivingIds = parts.Select(part => part.Id).Intersect(priorParts.Select(part => part.Id)).ToHashSet();
+        (string?, string?) Slot(IReadOnlyList<ClipPart> arrangement, int index) => (
+            arrangement.Take(index).LastOrDefault(part => survivingIds.Contains(part.Id))?.Id,
+            arrangement.Skip(index + 1).FirstOrDefault(part => survivingIds.Contains(part.Id))?.Id);
+        var priorSlots = priorParts.Select((part, index) => (Part: part, Slot: Slot(priorParts, index))).ToArray();
+        var unmatched = priorSlots.Where(prior => !survivingIds.Contains(prior.Part.Id)).ToArray();
         var words = ProjectClock.Build(after).Words;
         var order = words.Select((word, index) => (word.Id, index)).ToDictionary(word => word.Id, word => word.index);
         var staged = parts.Cast<ClipPart?>().ToArray();
@@ -165,11 +169,19 @@ public sealed partial class AgentChatSession
         foreach (var index in pending)
         {
             var part = parts[index];
-            var overlapping = unmatched.Where(prior => order[prior.StartWordId] <= order[part.EndWordId] &&
+            var proposedSlot = Slot(parts, index);
+            var matching = priorSlots.FirstOrDefault(prior => prior.Part.Id == part.Id);
+            if (matching.Part is { } priorPart)
+            {
+                staged[index] = priorPart == part || matching.Slot == proposedSlot ? priorPart : null;
+                continue;
+            }
+            var candidates = unmatched.Where(prior => prior.Slot == proposedSlot).Select(prior => prior.Part).ToArray();
+            var overlapping = candidates.Where(prior => order[prior.StartWordId] <= order[part.EndWordId] &&
                 order[part.StartWordId] <= order[prior.EndWordId]).ToArray();
             if (overlapping.Length > 1) return AppendCombined();
-            staged[index] = priorParts.FirstOrDefault(prior => prior.Id == part.Id) ?? overlapping.FirstOrDefault() ??
-                (priorParts.Count == parts.Count && unmatched.Length == 1 ? unmatched[0] : null);
+            staged[index] = overlapping.FirstOrDefault() ??
+                (priorParts.Count == parts.Count && unmatched.Length == 1 ? candidates.FirstOrDefault() : null);
         }
 
         if (!Capture(checks.GetValueOrDefault("clip"))) return AppendCombined();

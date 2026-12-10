@@ -125,7 +125,13 @@ extension AgentChatSession {
         let pending = parts.indices.filter { checks["part-\($0)"] != nil }
         let priorParts = before.edits.clips.first { $0.id == clipID }?.parts ?? []
         let proposedIDs = Set(parts.map(\.id))
-        let unmatched = priorParts.filter { !proposedIDs.contains($0.id) }
+        let survivingIDs = proposedIDs.intersection(priorParts.map(\.id))
+        func slot(_ arrangement: [ClipPart], at index: Int) -> (String?, String?) {
+            (arrangement.prefix(index).last { survivingIDs.contains($0.id) }?.id,
+             arrangement.dropFirst(index + 1).first { survivingIDs.contains($0.id) }?.id)
+        }
+        let priorSlots = priorParts.enumerated().map { (part: $0.element, slot: slot(priorParts, at: $0.offset)) }
+        let unmatched = priorSlots.filter { !survivingIDs.contains($0.part.id) }
         let words = ProjectClock.build(after).words
         let order = Dictionary(uniqueKeysWithValues: words.enumerated().map { ($0.element.id, $0.offset) })
         var staged = parts.map(Optional.some)
@@ -138,13 +144,19 @@ extension AgentChatSession {
 
         for index in pending {
             let part = parts[index]
-            let overlapping = unmatched.filter {
+            let proposedSlot = slot(parts, at: index)
+            if let prior = priorSlots.first(where: { $0.part.id == part.id }) {
+                staged[index] = prior.part == part || prior.slot == proposedSlot ? prior.part : nil
+                continue
+            }
+            let candidates = unmatched.filter { $0.slot == proposedSlot }.map(\.part)
+            let overlapping = candidates.filter {
                 order[$0.startWordId, default: 0] <= order[part.endWordId, default: 0] &&
                 order[part.startWordId, default: 0] <= order[$0.endWordId, default: 0]
             }
             guard overlapping.count <= 1 else { try appendCombined(); return }
-            staged[index] = priorParts.first { $0.id == part.id } ?? overlapping.first ??
-                (priorParts.count == parts.count && unmatched.count == 1 ? unmatched.first : nil)
+            staged[index] = overlapping.first ??
+                (priorParts.count == parts.count && unmatched.count == 1 ? candidates.first : nil)
         }
 
         func capture(_ check: String?) -> Bool {

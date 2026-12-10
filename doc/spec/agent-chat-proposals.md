@@ -4,7 +4,7 @@ An agent change row can store a one-line model `check` reason (at most 140 chara
 
 In agent chat, `propose_timeline` accepts `check` on parts, new clips, word cuts, pause cuts, effects (including text overlays), and music. A part arrangement applies as one edit, but each changed part with a check has its own review row. Unchecked parts stay together in the arrangement row and do not inherit another part's reason. Only the edit that produced a patch inherits its reason. In Claude mode a reason remains attached for later review and does not hold up the run.
 
-A checked replacement keeps the prior part in the arrangement checkpoint, so undo restores it rather than removing the part. An unchanged part makes no review row. If the parts cannot be split into valid arrangements, the arrangement stays together for review.
+A checked replacement keeps the prior part in the arrangement checkpoint only when it has the same surviving neighbors in playback order, counting the start and end as boundaries. Undo restores that prior part. Otherwise the checked part is new, and undo removes it without bringing back another part. An unchanged part makes no review row. If the parts cannot be split into valid arrangements, the arrangement stays together for review.
 
 A new story's check belongs to its creation row, even when all its parts have checks. In that case the creation checkpoint holds the story's enclosing range; the part rows record the arrangement. A new stretch and its only part are the same change, so only one of them can carry a check.
 

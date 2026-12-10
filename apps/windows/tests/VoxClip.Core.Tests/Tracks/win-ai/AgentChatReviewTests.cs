@@ -14,6 +14,7 @@ public sealed class AgentChatReviewTests
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]
+    [InlineData(4)]
     public async Task CheckedPartsKeepTheirOwnRows(int index)
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-parts.json"))!;
