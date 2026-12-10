@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Preserve smoother gradients on Mac when applying a Log conversion to untagged 10-bit footage in preview and export.
 - Normalize Apple Log and set recording color inline, use a conversion LUT for D-Log M, and import `.cube` files as Looks with Amount.
 - Recognize native Apple Log in QuickTime recordings on Windows even when the decoder reports no transfer curve.
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.

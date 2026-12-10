@@ -33,3 +33,5 @@ with `VOXCLIP_RECORD_CLIP_GRADE_GOLDENS=1` and review the diff. Do not hand-edit
 ## Apple Log gradient
 
 `apple-log-gradient.mov` contains only a synthetic 10-bit luma ramp and neutral chroma. Regenerate it at a new path on macOS 27 with `swift tools/fixtures/clip-render/generate_apple_log.swift <output.mov>`. The generator checks for the native `logs` atom; FFmpeg sees Rec.2020 with no named transfer function.
+
+`untagged-log-gradient.mov` is the same synthetic ramp encoded without the Log transfer tag. Generate it with `swift tools/fixtures/clip-render/generate_apple_log.swift <output.mov> --untagged`. It exercises the Mac 10-bit path when D-Log M is chosen manually.

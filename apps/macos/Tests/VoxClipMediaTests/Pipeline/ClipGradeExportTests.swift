@@ -92,9 +92,37 @@ private let gradeClipRoot: URL = {
 
     @Test func taggedTenBitGradientKeepsItsLevelsInPreviewAndExport() async throws {
         let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/apple-log-gradient.mov")
+        try await Self.checkGradientLevels(Self.gradientRequest(fixture), minimum: 96)
+        let nonLog = try await CompositionBuilder().build(Self.request(Self.clip(), controls: nil))
+        #expect(nonLog.videoComposition.customVideoCompositorClass == FrameCompositor.self)
+    }
+
+    @Test func manualDLogMDefaultKeepsUntaggedTenBitGradientLevels() async throws {
+        let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/untagged-log-gradient.mov")
+        try #require(await AVMediaProbe.cameraLogProfile(at: fixture) == nil)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("conversion.cube")
+        try Data("LUT_1D_SIZE 2\nDOMAIN_MAX 0.5 0.5 0.5\n0 0 0\n1 1 1\n".utf8).write(to: source)
+        let library = ImportedLUTLibrary(dataDirectory: directory)
+        try library.setDLogMDefault(library.importFile(at: source).id)
+        var request = Self.gradientRequest(fixture)
+        request.sourceContentKey = "untagged-camera"
+        request.recordingLogChoices = RecordingLogChoice.read(RecordingLogChoice.setting("d-log-m", for: "untagged-camera", in: nil))
+        request.cameraLUTLibrary = ImportedLUTLibrary(dataDirectory: directory)
+        request.dLogMLUT = try #require(request.cameraLUTLibrary?.dLogMDefault)
+        try await Self.checkGradientLevels(request, minimum: 128)
+    }
+
+    private static func gradientRequest(_ fixture: URL) -> RenderRequest {
         let plan = EditPlan(sampleRate: 48_000, totalSamples: 16_000, kept: [MediaInterval(startSample: 0, endSample: 16_000)])
         let output = OutputSpec(size: PixelSize(width: 512, height: 64), fps: 30, videoBitrate: 4_000_000)
-        var request = RenderRequest(sourceURL: fixture, plan: plan, output: output)
+        return RenderRequest(sourceURL: fixture, plan: plan, output: output)
+    }
+
+    private static func checkGradientLevels(_ input: RenderRequest, minimum: Int) async throws {
+        var request = input
         request.forPreview = true
         let previewGraph = try await CompositionBuilder().build(request)
         let preview = try await ClipStillFrame.capture(previewGraph, renderedSeconds: 0)
@@ -103,12 +131,10 @@ private let gradeClipRoot: URL = {
         let exportGraph = try await CompositionBuilder().build(request)
         let exported = try await Self.exportFrames(exportGraph, [0])
         let export = try #require(exported[0])
-        for frame in [previewFrame, export] {
+        for (stage, frame) in [("preview", previewFrame), ("export", export)] {
             let levels = Set((0..<frame.width).map { frame.rgb($0, frame.height / 2)[0] })
-            #expect(levels.count > 96, "Distinct levels: \(levels.count)")
+            #expect(levels.count > minimum, "Distinct \(stage) levels: \(levels.count)")
         }
-        let nonLog = try await CompositionBuilder().build(Self.request(Self.clip(), controls: nil))
-        #expect(nonLog.videoComposition.customVideoCompositorClass == FrameCompositor.self)
     }
 
     @Test func importedLookMixesTheLibraryTableTowardIdentity() throws {

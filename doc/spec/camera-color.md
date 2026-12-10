@@ -8,7 +8,7 @@ Recognize explicit Apple Log (including `com.apple.rec2020.apple-log`) and D-Log
 
 When FFmpeg does not expose a recognized tag, Windows reads the selected video track's QuickTime sample entry for Apple's native `logs` atom. Mac reads the same tag through Core Media.
 
-Mac compositions with an active conversion on tagged Log footage accept 10-bit source buffers. They normalize those samples before the existing 8-bit output. Compositions without active tagged Log keep the original source formats. Windows currently normalizes decoded 8-bit BGRA.
+Mac compositions with an active Log conversion accept 10-bit source buffers, whether the conversion was detected or chosen in **Shot in Log?**, including D-Log M with a saved default LUT. They normalize those samples before the existing 8-bit output. Compositions without an active conversion keep the original source formats. Windows currently normalizes decoded 8-bit BGRA.
 
 For decoded 8-bit RGB on Windows, the inverse transfer and weighted matrix contributions are precomputed. The vector sum and shoulder feed a display lookup with extra resolution near black; the byte result stays within one output code of the reference curve.
 

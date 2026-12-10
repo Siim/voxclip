@@ -370,13 +370,13 @@ public struct CompositionBuilder: Sendable {
                 effects: effects, previewFailures: request.forPreview ? previewFailures : nil, captionDrawHook: captionDrawHook,
                 footage: footageLayers.first { $0.output.start <= start && $0.output.end > start })
         }
-        let usesTaggedLog = instructions.contains { instruction in
-            instruction.sourceLogProfile != nil && RecordingLogChoice.resolve(instruction.sourceLogChoice,
+        let usesLogConversion = instructions.contains { instruction in
+            RecordingLogChoice.resolve(instruction.sourceLogChoice,
                 detected: instruction.sourceLogProfile, dLogMLUT: request.dLogMLUT) != nil
         }
         let config = AVVideoComposition.Configuration(colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
             colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2, colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,
-            customVideoCompositorClass: usesTaggedLog ? LogFrameCompositor.self : FrameCompositor.self,
+            customVideoCompositorClass: usesLogConversion ? LogFrameCompositor.self : FrameCompositor.self,
             frameDuration: frameDuration, instructions: instructions, renderSize: size)
         return AVVideoComposition(configuration: config)
     }
