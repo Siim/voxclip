@@ -16,4 +16,6 @@ Codex reuses the step loop's `exec --json --ephemeral --skip-git-repo-check --ig
 
 Codex uses `--output-schema` for the same final `agent_turn` result and completed reasoning events for brief, redacted thoughts. Actual MCP calls drive the step and worker rows, not stdout announcements. A live turn that reports a missing model is not retried with another process: it may already have applied changes. A revision starts a fresh process with the previous pending turn's summary and changes. API and local connectors retain the VoxClip-run step loop.
 
+Codex keeps its normal home for sign-in and creates its own temporary and lock files under `~/.codex/tmp` in both loops; VoxClip never writes, copies or moves files in that home.
+
 Where Claude Code offers its own [EndConversation safety tool](https://code.claude.com/docs/en/tools-reference#endconversation-tool-behavior), disabling built-ins cannot remove that tool while other tools remain. It can only end the session; it does not read or modify data or call VoxClip. Anthropic documents it for interactive terminals, not the non-interactive `-p` runs VoxClip uses. If a future headless CLI reports a distinct safety stop, treat it as a stopped turn, not an invalid summary.
