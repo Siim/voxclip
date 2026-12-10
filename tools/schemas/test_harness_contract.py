@@ -8,6 +8,7 @@ import selectors
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CLI = Path(os.environ.get("VOXCLIP_CLI", ROOT / "apps/macos/.build/debug/voxclip-cli"))
 TEMPLATES = json.loads((ROOT / "shared/fixtures/clip-effects/motion-template-cases.json").read_text())
 INVALID_TEMPLATES = json.loads((ROOT / "shared/fixtures/clip-effects/motion-template-invalid-cases.json").read_text())
-LIVE_REPLAY = json.loads((ROOT / "shared/fixtures/agent-chat/replays/harness-session.json").read_text())
+LIVE_REPLAY = json.loads((ROOT / "shared/fixtures/agent-chat/replays/harness-session.json").read_text(encoding="utf-8"))
 
 
 def proposal_validator():
@@ -33,6 +34,46 @@ def proposal_validator():
 
 
 class ProposalSchema(unittest.TestCase):
+    def test_codex_session_keeps_step_loop_isolation(self):
+        catalog = json.loads((ROOT / "shared/catalog/llm-providers.json").read_text(encoding="utf-8"))
+        codex = next(connector["cli"] for connector in catalog["connectors"] if connector["id"] == "codex")
+        script = ROOT / "shared/fixtures/agent-chat/replays/fake-codex.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cwd = root / "cwd"
+            cwd.mkdir()
+            schema, output = root / "schema.json", root / "last.json"
+            schema.write_text('{"type":"object","properties":{}}', encoding="utf-8")
+            server = 'mcp_servers={voxclip={url="http://127.0.0.1:1/mcp",bearer_token_env_var="VOXCLIP_HARNESS_BEARER"}}'
+            args = []
+            for entry in codex["invocation"]["args"]:
+                if isinstance(entry, str):
+                    args.append({"{cwd}": str(cwd), "{schemaFile}": str(schema), "{outFile}": str(output),
+                                 "mcp_servers={}": server}.get(entry, entry))
+                elif entry.get("when") == "supports:--ignore-rules":
+                    args.extend(entry["args"])
+                elif "forEach" in entry:
+                    for feature in codex["disableFeatures"]:
+                        args.extend(arg.replace("{feature}", feature) for arg in entry["args"])
+            env = dict(os.environ, VOXCLIP_HARNESS_BEARER="fixture-only", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+
+            def replay(argv):
+                return subprocess.run([sys.executable, str(script), *argv], cwd=cwd, env=env,
+                                      input=LIVE_REPLAY["noConnection"]["message"], encoding="utf-8",
+                                      capture_output=True, timeout=5)
+
+            result = replay(args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            replacements = {"--ignore-user-config": "--profile", "read-only": "workspace-write",
+                            'web_search="disabled"': 'web_search="live"', 'approval_policy="never"': 'approval_policy="on-request"',
+                            server: 'mcp_servers={other={url="http://127.0.0.1:1/mcp"}}', codex["disableFeatures"][0]: "other_feature"}
+            for old, new in replacements.items():
+                with self.subTest(replacement=old):
+                    self.assertNotEqual(replay([new if arg == old else arg for arg in args]).returncode, 0)
+            for forbidden in codex["forbiddenFlags"]:
+                with self.subTest(forbidden=forbidden):
+                    self.assertNotEqual(replay([*args[:-1], forbidden, "-"]).returncode, 0)
+
     def test_live_session_replay_does_not_add_privileged_inputs(self):
         definitions = json.loads((ROOT / "shared/schemas/agent-tools.schema.json").read_text())["$defs"]
         self.assertLessEqual(set(definitions), set(LIVE_REPLAY["toolNames"]))
