@@ -101,8 +101,8 @@ public sealed class AgentChatSessionTests
         Assert.Equal("Checking [REDACTED]", codex.Consume("""{"type":"item.completed","item":{"type":"reasoning","text":"Checking sk-test-0000"}}"""u8.ToArray()));
         var claude = new CliThoughtStream(ConnectorId.ClaudeCode);
         Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}"""u8.ToArray()));
-        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"""u8.ToArray()));
-        Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"""u8.ToArray()));
+        Assert.Equal("Checking s", claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"""u8.ToArray()));
+        Assert.Equal("Checking [REDACTED]", claude.Consume("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"""u8.ToArray()));
         Assert.Null(claude.Consume("""{"type":"stream_event","event":{"type":"content_block_stop","index":1}}"""u8.ToArray()));
         Assert.Null(claude.Consume("""{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"arg":"private arguments"}},{"type":"unknown","thinking":"private text"}]}}"""u8.ToArray()));
         Assert.Equal("Checking [REDACTED]", claude.Consume("""{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Checking sk-test-0000"}]}}"""u8.ToArray()));

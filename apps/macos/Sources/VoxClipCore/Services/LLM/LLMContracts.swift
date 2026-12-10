@@ -71,6 +71,7 @@ public enum Effort: String, Codable, Sendable, Hashable, CaseIterable {
 /// Canonical request; AI §3.1. Credentials never enter this value.
 public struct LLMRequest: Sendable, Equatable {
     var agentChatKeyApproved = false
+    var harnessConnection: HarnessConnection?
     var thoughtObserver: LLMThoughtObserver?
     public var feature: LLMFeature
     public var system: String

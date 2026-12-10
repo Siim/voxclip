@@ -8,6 +8,22 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class AgentChatProtocolTests
 {
+    /// <summary>A /skill request run as a live Claude Code session carries the recipe under its heading, once.</summary>
+    [Fact]
+    public void LiveSessionInstructionCarriesTheSkillOnce()
+    {
+        var prompt = new VoxClip.Core.Services.LLM.AgentChatPrompt(FixtureLoader.SharedRoot);
+        var request = new VoxClip.Core.Domain.Editing.AgentRequest("Open the clip well", [],
+            new VoxClip.Core.Domain.Editing.ResolvedSkill("hook", "Start on the strongest line."));
+        var turn = new VoxClip.Core.Domain.Editing.AgentTurn("t1", VoxClip.Core.Domain.Editing.AgentTurnKind.Agent, DateTimeOffset.UnixEpoch,
+            request, "claudeCode", "default", "", [], VoxClip.Core.Domain.Editing.AgentTurnState.Running, [], [], []);
+        var message = JsonSerializer.SerializeToNode(new { text = request.Text })!;
+        var instruction = prompt.HarnessInstruction(turn, new System.Text.Json.Nodes.JsonArray(), message, []);
+        Assert.Contains("hook\nStart on the strongest line.", instruction);
+        Assert.Equal(2, instruction.Split("Start on the strongest line.").Length);
+        Assert.Contains("Open the clip well", instruction);
+    }
+
     [Fact]
     public void StepLabelsCoverExactlyTheChatTools()
     {

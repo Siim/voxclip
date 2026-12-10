@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Process;
+using VoxClip.Core.Services.Project;
 
 namespace VoxClip.Core.Services.LLM;
 
@@ -211,6 +212,12 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                     throw Failure(LlmErrorKind.Unavailable, model, request.Feature, "Confirm how this connector is billed before sending an agent chat request.");
             }
             var detection = detected!;
+            if (request.HarnessConnection is not null)
+            {
+                string[] required = ["--mcp-config", "--allowedTools", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--verbose"];
+                var missing = required.Where(flag => !Supports(detection.Help, flag)).ToArray();
+                if (missing.Length > 0) throw Failure(LlmErrorKind.CliTooOld, model, request.Feature, $"{detection.Version}: {string.Join(", ", missing)}");
+            }
             using var workspace = new CliWorkspace(onDiagnostic);
             var schemaFile = Path.Combine(workspace.Io, "schema.json");
             var outputFile = Path.Combine(workspace.Io, "last.json");
@@ -218,7 +225,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
             var images = SendableImages(request, detection);
             var text = LlmConnector.UserContent(request);
             var stdin = text;
-            var streamsThought = request.OnThought is not null && (id == ConnectorId.Codex || Supports(detection.Help, "--verbose"));
+            var streamsThought = request.HarnessConnection is not null || request.OnThought is not null && (id == ConnectorId.Codex || Supports(detection.Help, "--verbose"));
             if (id == ConnectorId.ClaudeCode)
             {
                 // ai.md §19.3: images go as one stream-json user message, which the CLI takes only with stream-json output and
@@ -231,8 +238,18 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 if (model != "default") args.AddRange(new[] { "--model", model });
                 if (request.Feature != LlmFeature.VoiceRewrite && catalog.Fallback(id, model) is { } fallback && Supports(detection.Help, "--fallback-model")) args.AddRange(new[] { "--fallback-model", fallback });
                 if (Supports(detection.Help, "--effort") && EffortLevel.Resolve(request.Effort, catalog.EffortLevels(id)) is { } claudeEffort) args.AddRange(new[] { "--effort", claudeEffort.Wire() });
-                args.Add("--safe-mode");
+                // Safe mode also disables --mcp-config servers, so a live session relies on empty setting sources and the
+                // strict MCP config instead (ADR-R58).
+                if (request.HarnessConnection is null) args.Add("--safe-mode");
                 foreach (var optional in new[] { "--strict-mcp-config", "--disable-slash-commands" }) if (Supports(detection.Help, optional)) args.Add(optional);
+                if (request.HarnessConnection is { } connection)
+                {
+                    var config = Path.Combine(workspace.Io, "mcp.json");
+                    await File.WriteAllTextAsync(config, connection.Config.ToJsonString(), ct).ConfigureAwait(false);
+                    var allowed = string.Join(",", HarnessToolDefinition.AgentTools.Keys.Select(name => $"mcp__voxclip__{name}"));
+                    args.AddRange(["--setting-sources", "", "--mcp-config", config, "--allowedTools", allowed]);
+                    if (Supports(detection.Help, "--include-partial-messages")) args.Add("--include-partial-messages");
+                }
             }
             else
             {
@@ -258,9 +275,24 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
             }
             attempted = true;
             stopwatch.Restart();
-            var thoughtStream = streamsThought ? new CliThoughtStream(id) : null;
+            var thoughtStream = streamsThought && request.OnThought is not null ? new CliThoughtStream(id) : null;
+            var environment = await EnvironmentAsync(ct).ConfigureAwait(false);
+            if (request.HarnessConnection is not null)
+            {
+                var inherited = Environment.GetEnvironmentVariable("no_proxy") ?? Environment.GetEnvironmentVariable("NO_PROXY");
+                var bypass = string.IsNullOrEmpty(inherited) ? "127.0.0.1" : $"{inherited},127.0.0.1";
+                var overrides = environment?.ToDictionary(pair => pair.Key, pair => pair.Value) ?? new();
+                overrides["NO_PROXY"] = bypass;
+                if (!OperatingSystem.IsWindows()) overrides["no_proxy"] = bypass;
+                // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
+                overrides["CLAUDE_CODE_PLUGIN_DIRS"] = null;
+                overrides["CLAUDE_CODE_USE_COWORK_PLUGINS"] = null;
+                // Memory paths from the environment are honoured even with empty setting sources.
+                overrides["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1";
+                environment = overrides;
+            }
             var result = await processes.RunAsync(new(detection.Executable, detection.Prefix.Concat(args).ToArray(), workspace.Cwd,
-                stdin, request.Timeout, await EnvironmentAsync(ct).ConfigureAwait(false))
+                stdin, request.Timeout, environment)
             {
                 CaptureTimeoutOutput = true,
                 OnOutputLine = thoughtStream is null ? null : line => thoughtStream.Consume(line) is { } summary ? request.OnThought!(summary) : ValueTask.CompletedTask,

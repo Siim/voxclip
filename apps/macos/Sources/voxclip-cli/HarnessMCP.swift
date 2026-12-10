@@ -13,7 +13,11 @@ struct HarnessMCP: AsyncParsableCommand {
     func run() async throws {
         let project = try HarnessProject(path: scope.project)
         let shared = try SharedResources.locate()
-        var server = HarnessSession(project: project, tools: try HarnessTool.cliTools.map { try $0.definition(shared: shared) })
+        let server = HarnessRPC(tools: try HarnessTool.cliTools.map { try $0.definition(shared: shared) },
+                                allowed: HarnessTool.cliTools,
+                                instructions: "Read the saved VoxClip project. Only VoxClip can keep edits or run priced actions.") { tool, arguments in
+            try await project.call(tool, arguments: arguments)
+        }
         let input = FileHandle.standardInput
         var line = Data()
         var discard = false
@@ -25,7 +29,7 @@ struct HarnessMCP: AsyncParsableCommand {
                 let end = block[start...].firstIndex(of: 10) ?? block.endIndex
                 let finished = end != block.endIndex
                 if !discard && line.count + (end - start) > HarnessInbox.maximumBytes {
-                    try Self.write(HarnessSession.error(.null, code: -32700, "Message is too large."))
+                    try Self.write(HarnessRPC.error(.null, code: -32700, "Message is too large."))
                     discard = true
                     line.removeAll(keepingCapacity: true)
                 }
@@ -46,76 +50,5 @@ struct HarnessMCP: AsyncParsableCommand {
         var data = try encoder.encode(reply)
         data.append(10)
         try FileHandle.standardOutput.write(contentsOf: data)
-    }
-}
-
-private struct HarnessSession {
-    let project: HarnessProject
-    let tools: [JSONValue]
-    private var initialized = false
-
-    init(project: HarnessProject, tools: [JSONValue]) {
-        self.project = project
-        self.tools = tools
-    }
-
-    mutating func receive(_ data: Data) async -> JSONValue? {
-        guard let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return Self.error(.null, code: -32700, "Invalid JSON.") }
-        guard case .object(let request) = value, request["jsonrpc"] == .string("2.0"), case .string(let method) = request["method"] else {
-            return Self.error(.null, code: -32600, "Invalid request.")
-        }
-        guard let id = request["id"] else { return nil }
-        switch id {
-        case .number(let number) where number.rounded() == number: break
-        case .string: break
-        default: return Self.error(.null, code: -32600, "Invalid request id.")
-        }
-        let params = request["params"] ?? .object([:])
-        let fields: [String: JSONValue]
-        if case .object(let object) = params { fields = object }
-        else { return Self.error(id, code: -32602, "Expected an object for params.") }
-        if method == "initialize" {
-            guard case .string(let asked) = fields["protocolVersion"] else { return Self.error(id, code: -32602, "Missing protocol version.") }
-            let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-            initialized = true
-            return Self.reply(id, ["protocolVersion": .string(versions.contains(asked) ? asked : "2025-11-25"),
-                                   "capabilities": .object(["tools": .object([:])]),
-                                   "serverInfo": .object(["name": .string("voxclip"), "version": .string(AppVersion.current)]),
-                                   "instructions": .string("Read the saved VoxClip project. Only VoxClip can keep edits or run priced actions.")])
-        }
-        if method == "ping" { return Self.reply(id, [:]) }
-        guard initialized else { return Self.error(id, code: -32002, "Initialize first.") }
-        switch method {
-        case "tools/list":
-            guard fields.isEmpty else { return Self.error(id, code: -32602, "There is no tools cursor.") }
-            return Self.reply(id, ["tools": .array(tools)])
-        case "tools/call":
-            guard Set(fields.keys).isSubset(of: ["name", "arguments", "_meta"]), case .string(let name) = fields["name"], let tool = HarnessTool(rawValue: name), HarnessTool.cliTools.contains(tool) else {
-                return Self.error(id, code: -32602, "Unknown tool or invalid call.")
-            }
-            do {
-                let result = try await project.call(tool, arguments: fields["arguments"] ?? .object([:]))
-                let metadata = try JSONEncoder().encode(JSONValue.object(result.fields))
-                let content = [Self.text(String(decoding: metadata, as: UTF8.self))] + result.images.map {
-                    JSONValue.object(["type": .string("image"), "mimeType": .string("image/jpeg"), "data": .string($0.jpeg)])
-                }
-                return Self.reply(id, ["content": .array(content), "structuredContent": .object(result.fields)])
-            } catch let error as HarnessError {
-                return Self.reply(id, ["isError": .bool(true), "content": .array([Self.text(error.localizedDescription)])])
-            } catch {
-                return Self.reply(id, ["isError": .bool(true), "content": .array([Self.text("VoxClip couldn't complete this request. No project edits were applied.")])])
-            }
-        default: return Self.error(id, code: -32601, "Method not found.")
-        }
-    }
-
-    private static func text(_ value: String) -> JSONValue { .object(["type": .string("text"), "text": .string(value)]) }
-
-    private static func reply(_ id: JSONValue, _ result: [String: JSONValue]) -> JSONValue {
-        .object(["jsonrpc": .string("2.0"), "id": id, "result": .object(result)])
-    }
-
-    static func error(_ id: JSONValue, code: Double, _ message: String) -> JSONValue {
-        .object(["jsonrpc": .string("2.0"), "id": id, "error": .object(["code": .number(code), "message": .string(message)])])
     }
 }

@@ -1101,6 +1101,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         #expect(editor.setScope(nil))
         await editor.start()
+        try #require(await TestDeadline.until { editor.preview.installedTimeline != nil })
         let before = try #require(editor.preview.installedTimeline)
         let chat = editor.agentChat
         await chat.send("Make a lantern clip")
@@ -1231,6 +1232,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         #expect(editor.setScope(nil))
         await editor.start()
+        try #require(await TestDeadline.until { editor.preview.installedTimeline != nil })
         let before = try #require(editor.preview.installedTimeline)
         await editor.agentChat.send("Reorder the two passages")
         let clip = try #require(editor.project.edits.clips.first { $0.title == "Reordered" })
