@@ -833,6 +833,7 @@ literal "--include-partial-messages"
 literal "--input-format"
 literal "--json"
 literal "--json-schema"
+literal "--max-budget-usd"
 literal "--mcp-config"
 literal "--model"
 literal "--no-session-persistence"
@@ -21467,10 +21468,12 @@ member VoxClip.Core.Services.LLM.LlmOutput :: method internal Validate(VoxClip.C
 member VoxClip.Core.Services.LLM.LlmOutput :: method private Build(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.LLM.LlmOutput :: method private Matches(System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_AgentChatKeyApproved()
+member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_ClaudeBudgetUsd()
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_ExactSingleSend()
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_HarnessConnection()
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_OnThought()
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_AgentChatKeyApproved(bool)
+member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_ClaudeBudgetUsd(System.Nullable`1<System.Decimal>)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_ExactSingleSend(bool)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_HarnessConnection(VoxClip.Core.Services.Project.HarnessConnection)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_OnThought(System.Func`2<string,System.Threading.Tasks.ValueTask>)
