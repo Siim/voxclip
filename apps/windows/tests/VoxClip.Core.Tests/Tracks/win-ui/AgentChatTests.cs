@@ -1850,6 +1850,15 @@ public sealed class AgentChatTests
             Assert.Equal(2, saved.Version);
             Assert.Contains(saved.EffectTemplates!.Values, part => part.GetProperty("text").GetString() == "Copper lantern");
             Assert.Same(projectBeforeSaving, editor.Project);
+            var secondary = saved with { Id = "evening" };
+            library.Save(secondary);
+            var useKit = new AgentChatViewModel(() => editor.Project with { StyleKit = secondary }, (_, _) => false) { OpenStyleKits = () => library };
+            var overlay = cards.Single(card => card.Title == "Overlay text");
+            Assert.Null(useKit.StyleKitSaveReason(overlay));
+            library.Remove(secondary.Id);
+            Assert.NotNull(StyleKit.EffectPart(overlay));
+            Assert.Equal("Your style kit was deleted. Pick a kit to save to.", useKit.StyleKitSaveReason(overlay));
+            Assert.Equal(useKit.StyleKitSaveReason(overlay), useKit.SaveToStyleKit(overlay));
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }

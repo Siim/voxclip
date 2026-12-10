@@ -3,12 +3,25 @@ import VoxClipCore
 import VoxClipMedia
 
 extension AgentChatViewModel {
+    private static let deletedStyleKitReason = "Your style kit was deleted. Pick a kit to save to."
+
+    func styleKitSaveReason(_ card: AgentEffectCard) -> String? {
+        if let reason = card.actionReason { return reason }
+        guard let snapshot = editor.project.styleKit else { return nil }
+        do {
+            let library = try editor.app.openStyleKitLibrary()
+            return try library.kit(id: snapshot.id) == nil ? Self.deletedStyleKitReason : nil
+        } catch { return error.localizedDescription }
+    }
+
     func saveToStyleKit(_ card: AgentEffectCard) -> String {
         if let reason = card.actionReason { return reason }
         do {
             let library = try editor.app.openStyleKitLibrary()
-            guard let id = editor.project.styleKit?.id ?? library.defaultID,
-                  let kit = try library.kit(id: id) else { return "This style kit is no longer in the library." }
+            let snapshot = editor.project.styleKit
+            guard let id = snapshot?.id ?? library.defaultID, let kit = try library.kit(id: id) else {
+                return snapshot == nil ? "This style kit is no longer in the library." : Self.deletedStyleKitReason
+            }
             let saved = try library.update(kit.saving(card))
             editor.app.styleKitRevision += 1
             return "Saved to \(saved.name)"
@@ -184,11 +197,12 @@ extension AgentChatViewModel {
             if isAdjusting && !chat.isRunning && chat.editor.capabilities.edit { inlineControls }
             else if card.motion != nil { motionLink }
             if StyleKit.effectPart(card) != nil {
+                let reason = chat.styleKitSaveReason(card)
                 Button("Save this to my style") {
                     styleKitNotice = chat.saveToStyleKit(card)
-                }.buttonStyle(.link).font(.caption).disabled(card.actionReason != nil)
-                    .help(card.actionReason ?? "Save the settings of this effect to the current kit.")
-                if let styleKitNotice { Text(styleKitNotice).font(.caption).foregroundStyle(.secondary) }
+                }.buttonStyle(.link).font(.caption).disabled(reason != nil)
+                    .help(reason ?? "Save the settings of this effect to the current kit.")
+                if let notice = reason ?? styleKitNotice { Text(notice).font(.caption).foregroundStyle(.secondary) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

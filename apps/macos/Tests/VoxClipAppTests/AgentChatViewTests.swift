@@ -651,6 +651,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(saved?.version == (before?.version ?? 0) + 1)
         #expect(saved?.effectTemplates?.values.contains { $0[ai: "text"] == .string("Copper lantern") } == true)
         #expect(editor.project == projectBeforeSaving)
+        var secondary = try #require(saved)
+        secondary.id = "evening"
+        try library.save(secondary)
+        var useKit = editor.project
+        useKit.styleKit = secondary
+        editor.replace(useKit, name: "Use style kit")
+        #expect(chat.styleKitSaveReason(overlay) == nil)
+        try library.remove(id: secondary.id)
+        #expect(StyleKit.effectPart(overlay) != nil)
+        #expect(chat.styleKitSaveReason(overlay) == "Your style kit was deleted. Pick a kit to save to.")
+        #expect(chat.saveToStyleKit(overlay) == chat.styleKitSaveReason(overlay))
     }
 
     private func effectProposal(_ effects: [(String, String, JSONValue)]) -> JSONValue {

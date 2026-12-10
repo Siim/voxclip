@@ -445,8 +445,9 @@ public sealed partial class AgentChatView : UserControl
         panel.Children.Add(Line(EffectDetail(card, range), small: true));
         if (StyleKit.EffectPart(card) is not null)
         {
-            var feedback = Line("", small: true);
-            panel.Children.Add(ActionButton("Save this to my style", card.ActionReason,
+            var saveReason = model.StyleKitSaveReason(card);
+            var feedback = Line(saveReason ?? "", small: true);
+            panel.Children.Add(ActionButton("Save this to my style", saveReason,
                 () => feedback.Text = model.SaveToStyleKit(card), "Save this to my style"));
             panel.Children.Add(feedback);
         }
