@@ -27,14 +27,16 @@ internal sealed partial class AgentChatViewModel
 
     internal bool ShowChanges { get; set; }
     internal ReviewRow[] ReviewRows => (project().AgentThread?.Turns ?? [])
-        .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change), turn.ReviewState(change)))).ToArray();
+        .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change),
+            RevisingChange == (turn.Id, change.Id) ? AgentReviewState.Revising : turn.ReviewState(change)))).ToArray();
     internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + (Question is null ? 0 : 1);
     internal string? ReviewClipTitle => project().Edits is { ActiveClipId: { } id } edits ? edits.Clips.FirstOrDefault(clip => clip.Id == id)?.Title : null;
     internal Func<AgentReviewLevel> ReadReviewLevel { get; set; } = () => AgentReviewLevel.Balanced;
     internal Action<AgentReviewLevel>? WriteReviewLevel { get; set; }
 
     internal bool IsOpenReviewRow(ReviewRow row) => cursor == (row.Entry.Turn.Id, row.Change.Id);
-    internal void OpenReviewRow(ReviewRow row) => Review(row.Entry, false);
+    internal void OpenReviewRow(ReviewRow row) => OpenChangeCard(row.Entry,
+        row.State == AgentReviewState.NeedsYou ? ChangeCardSource.NeedsYou : ChangeCardSource.Changes);
     internal void KeepSafeReviewRows() => Edit("Keep safe changes", AgentTurns.KeepSafe);
     internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
 
@@ -93,7 +95,7 @@ internal sealed partial class AgentChatViewModel
         foreach (var id in pending) originalScopes.TryAdd(id, presentedProject is null ? next.Edits.ActiveClipId : presentedProject.Edits.ActiveClipId);
         ReviewChanges = AgentProposalChange.Pending(next).ToArray();
         beforeSource = beforeProject = null;
-        if (pending.Count == 0) { ComparingBefore = false; cursor = null; }
+        if (pending.Count == 0 && changeCard is null) { ComparingBefore = false; cursor = null; }
     }
 
     private bool chatVisible = true;
@@ -148,9 +150,12 @@ internal sealed partial class AgentChatViewModel
         if (ReferenceEquals(current, beforeSource) && beforeProject is not null) return beforeProject;
         var earlier = current;
         var pending = (current.AgentThread?.Turns ?? []).Where(turn => turn.IsPending).ToArray();
-        foreach (var turn in pending.Reverse())
-            if (earlier.AgentThread!.Turns.First(item => item.Id == turn.Id).IsPending)
-                earlier = AgentTurns.Undo(earlier, AgentTurns.PlanUndo(earlier, turn.Id), confirmed: true);
+        if (changePreview is { } selected)
+            earlier = AgentTurns.Undo(earlier, AgentTurns.PlanUndo(earlier, selected.Turn, selected.Change));
+        else
+            foreach (var turn in pending.Reverse())
+                if (earlier.AgentThread!.Turns.First(item => item.Id == turn.Id).IsPending)
+                    earlier = AgentTurns.Undo(earlier, AgentTurns.PlanUndo(earlier, turn.Id), confirmed: true);
         bool Exists(string? id) => earlier.Edits.Clips.Any(clip => clip.Id == id);
         var original = pending.Length > 0 && originalScopes.TryGetValue(pending[0].Id, out var saved) ? saved : earlier.Edits.ActiveClipId;
         var scope = Exists(current.Edits.ActiveClipId) ? current.Edits.ActiveClipId : Exists(original) ? original : null;
@@ -162,6 +167,7 @@ internal sealed partial class AgentChatViewModel
 
     internal void SetBefore(bool before)
     {
+        EndChangePreview();
         ComparingBefore = before && PendingCount > 0;
         try { _ = PreviewProject(); }
         catch (InvalidOperationException)

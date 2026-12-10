@@ -67,6 +67,10 @@ public sealed partial class EditorPage
             RefreshProposalBar();
         };
         chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
+        chat.ChangeComposerRequested += () => RevealChat();
+        chat.ChangePreviewEnded += () => RefreshComparisonPreview(stopEarlier: true);
+        chat.ChangePreviewRequested += (entry, context) => _ = RunAsync(() => PlayChangePreviewAsync(entry, context), "Preview");
+        Timeline.ReviewMarkerRequested += entry => chat.OpenChangeCard(entry, AgentChatViewModel.ChangeCardSource.Timeline);
         chat.ClipPlayRequested += id => _ = RunAsync(() => PlayChatClipAsync(id), "Preview");
         chat.EffectPlayRequested += card => _ = RunAsync(() => PlayChatEffectAsync(card), "Preview");
         chat.EffectAdjustRevealRequested += card => _ = RunAsync(() => RevealChatEffectAsync(card), "Preview");

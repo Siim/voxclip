@@ -357,8 +357,11 @@ public sealed partial class AgentChatView : UserControl
         {
             if (change.Patch.Count > 0 && change.Patch.All(patch => effectPaths.Contains(patch.Path))) continue;
             var undone = change.State == AgentChangeState.Undone;
-            var label = Line(undone ? $"– {change.Label}" : $"✓ {change.Label}", small: true);
-            if (undone) label.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
+            var changeText = Line(undone ? $"– {change.Label}" : $"✓ {change.Label}", small: true);
+            if (undone) changeText.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
+            var label = ActionButton(change.Label, null, () => model.OpenChangeCard(new(turn, change), AgentChatViewModel.ChangeCardSource.Turn),
+                $"Review {change.Label}", IdFor("change-review", change.Id));
+            label.Content = changeText;
             var action = row.UndoActions[index + 1];
             var button = undone ? ActionButton("Redo", action.Reason, () => model.Redo(turn.Id, change.Id), $"Redo {change.Label}", IdFor("change-edit", change.Id))
                 : ActionButton(action.Label, action.Reason, () => { if (action.Plan is { } plan) model.UndoReviewed(plan); }, $"{(action.Confirmed ? "Undo Both" : "Undo")} {change.Label}", IdFor("change-edit", change.Id));

@@ -42,8 +42,28 @@ public sealed class AgentChatTests
         chat.ReviewRequested += (entry, _) => revealed = entry;
         chat.OpenReviewRow(row);
         Assert.Equal(flagged.Id, revealed?.Change.Id);
+        Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
+        Assert.False(chat.HandleChangeKey("r", editingText: true));
+        Assert.True(chat.HandleChangeKey("r"));
+        Assert.Equal(AgentAim.Change(turn.Id, flagged.Id), chat.CurrentAim);
+        var saved = project;
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.True(chat.ComparingBefore);
+        Assert.Same(saved, project);
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.False(chat.ComparingBefore);
+        Assert.True(chat.HandleChangeKey("escape"));
+        Assert.Null(chat.OpenChange);
+        chat.OpenChangeCard(row.Entry, AgentChatViewModel.ChangeCardSource.Turn);
+        Assert.True(chat.HandleChangeKey("up"));
+        Assert.Equal(safe.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("down"));
+        Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
         chat.KeepSafeReviewRows();
         Assert.Equal([AgentReviewState.Kept, AgentReviewState.NeedsYou], chat.ReviewRows.Select(row => row.State));
+        Assert.True(chat.HandleChangeKey("k"));
+        Assert.Null(chat.OpenChange);
+        Assert.Equal([AgentReviewState.Kept, AgentReviewState.Kept], chat.ReviewRows.Select(row => row.State));
     }
 
     [Fact]
@@ -53,18 +73,18 @@ public sealed class AgentChatTests
         var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
         var (editor, chat) = OpenReview(basis, proposed);
         Assert.True(editor.Apply(new EditOperation.Correct("w3", "first hand edit")));
-        var displayed = chat.UndoAction("turn", "change");
-        Assert.True(displayed.Confirmed);
-        var plan = Assert.IsType<AgentTurns.UndoPlan>(displayed.Plan);
+        var row = Assert.Single(chat.ReviewRows);
+        chat.OpenChangeCard(row.Entry, AgentChatViewModel.ChangeCardSource.Timeline);
+        Assert.Equal(row.Change.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("x"));
+        Assert.True(Assert.IsType<AgentTurns.UndoPlan>(chat.ChangeUndoConfirmation).RequiresConfirmation);
         Assert.True(editor.Apply(new EditOperation.Correct("w3", "second hand edit")));
 
-        chat.UndoReviewed(plan);
+        chat.ResolveChangeUndo(true);
 
         Assert.Equal("second hand edit", editor.Project.Edits.Corrections["w3"]);
         Assert.Equal("The affected changes have changed. Review them again before undoing.", chat.Notice?.Text);
-        var inbox = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.Inbox.cs"));
-        Assert.Contains("reviewUndoConfirmation = undo", inbox);
-        Assert.Contains("model.UndoReviewed(plan)", inbox);
+        Assert.Null(chat.ChangeUndoConfirmation);
     }
 
     [Theory]

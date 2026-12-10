@@ -314,7 +314,11 @@
             <ContentControl x:Name="ClipStripHost" Grid.Row="1" Grid.ColumnSpan="3" IsTabStop="False" HorizontalContentAlignment="Stretch"
                 BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0"/>
             <Border x:Name="TimelineHost" Grid.Row="2" Grid.ColumnSpan="3" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
-                <controls:TimelineView x:Name="Timeline"/>
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <Border x:Name="ChangeCardHost" Visibility="Collapsed" Padding="8,4" Background="{ThemeResource VcBgSurfaceBrush}" AutomationProperties.AutomationId="Chat.ChangeCard"/>
+                    <controls:TimelineView x:Name="Timeline" Grid.Row="1"/>
+                </Grid>
             </Border>
         </Grid>
     </Grid>

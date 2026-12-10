@@ -1,0 +1,147 @@
+using VoxClip.Core.Domain.Editing;
+
+namespace VoxClip.App.ViewModels;
+
+internal sealed partial class AgentChatViewModel
+{
+    internal enum ChangeCardSource { NeedsYou, Changes, Turn, Timeline }
+    private ((string Turn, string Change) Cursor, ChangeCardSource Source)? changeCard;
+    private (string Turn, string Change)? changePreview;
+    internal ReviewRow? OpenChange => ReviewRows.FirstOrDefault(row => changeCard?.Cursor == Key(row.Entry));
+    internal AgentTurns.UndoPlan? ChangeUndoConfirmation { get; private set; }
+    internal bool ChangeShowingBefore => changePreview is not null && ComparingBefore;
+    internal event Action? ChangeComposerRequested;
+    internal event Action? ChangePreviewEnded;
+    internal event Action<AgentProposalChange, AgentChangeContext>? ChangePreviewRequested;
+
+    private (string Turn, string Change)? RevisingChange => IsRunning &&
+        project().AgentThread?.Turns.LastOrDefault()?.Request.Aim is { Kind: AgentAimKind.Change, TurnId: { } turn, ChangeId: { } change }
+            ? (turn, change) : null;
+
+    private static (string Turn, string Change) Key(AgentProposalChange entry) => (entry.Turn.Id, entry.Change.Id);
+
+    internal void OpenChangeCard(AgentProposalChange entry, ChangeCardSource source)
+    {
+        var target = Key(entry);
+        if (changeCard?.Cursor != target) { EndChangePreview(); ChangeUndoConfirmation = null; }
+        changeCard = (target, source);
+        Review(entry, false);
+    }
+
+    internal void CloseChangeCard()
+    {
+        changeCard = null;
+        cursor = null;
+        ChangeUndoConfirmation = null;
+        EndChangePreview();
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void StepChangeCard(int offset)
+    {
+        if (changeCard is not { } card) return;
+        var rows = ReviewRows.Where(row => card.Source switch
+        {
+            ChangeCardSource.NeedsYou => row.State == AgentReviewState.NeedsYou || Key(row.Entry) == card.Cursor,
+            ChangeCardSource.Turn => row.Entry.Turn.Id == card.Cursor.Turn,
+            ChangeCardSource.Timeline => ReviewChanges.Any(entry => Key(entry) == Key(row.Entry)) || Key(row.Entry) == card.Cursor,
+            _ => true,
+        }).ToArray();
+        var index = Array.FindIndex(rows, row => Key(row.Entry) == card.Cursor);
+        if (index >= 0 && index + offset >= 0 && index + offset < rows.Length) OpenChangeCard(rows[index + offset].Entry, card.Source);
+    }
+
+    internal string? KeepCardReason(ReviewRow row) => EditReason ?? (row.State switch
+    {
+        AgentReviewState.Kept => "You already kept this change.", AgentReviewState.Undone => "This change is undone.", _ => null,
+    });
+
+    internal void KeepChangeCard(ReviewRow row)
+    {
+        if (KeepCardReason(row) is not null) return;
+        var waiting = ReviewRows.Where(item => item.State == AgentReviewState.NeedsYou).ToArray();
+        var index = Array.FindIndex(waiting, item => Key(item.Entry) == Key(row.Entry));
+        KeepReviewRow(row);
+        var remaining = ReviewRows.Where(item => item.State == AgentReviewState.NeedsYou).ToArray();
+        if (index < 0 || remaining.Length == 0) CloseChangeCard();
+        else if (!remaining.Any(item => Key(item.Entry) == Key(row.Entry)))
+            OpenChangeCard(remaining[Math.Min(index, remaining.Length - 1)].Entry, ChangeCardSource.NeedsYou);
+    }
+
+    internal string? ReviseCardReason(ReviewRow row)
+    {
+        var undo = UndoAction(row.Entry.Turn.Id, row.Change.Id);
+        return undo.Reason ?? (undo.Confirmed ? "A later edit overlaps this change." : null);
+    }
+
+    internal void ReviseChangeCard(ReviewRow row)
+    {
+        if (ReviseCardReason(row) is not null) return;
+        SetAim(AgentAim.Change(row.Entry.Turn.Id, row.Change.Id));
+        ChangeComposerRequested?.Invoke();
+    }
+
+    internal void UndoChangeCard(ReviewRow row)
+    {
+        var undo = UndoAction(row.Entry.Turn.Id, row.Change.Id);
+        if (undo.Plan is not { } plan) return;
+        EndChangePreview();
+        if (undo.Confirmed) { ChangeUndoConfirmation = plan; Changed?.Invoke(this, EventArgs.Empty); }
+        else UndoReviewed(plan);
+    }
+
+    internal void ResolveChangeUndo(bool confirm)
+    {
+        var displayed = ChangeUndoConfirmation;
+        ChangeUndoConfirmation = null;
+        if (confirm && displayed is not null) UndoReviewed(displayed);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal string? ChangeCompareReason(ReviewRow row)
+    {
+        if (PlaybackReason() is { } reason) return reason;
+        try
+        {
+            return AgentTurns.PlanUndo(project(), row.Entry.Turn.Id, row.Change.Id).RequiresConfirmation
+                ? "This change can't be compared on its own." : null;
+        }
+        catch (AgentTurnException) { return "This change can't be compared on its own."; }
+    }
+
+    internal void CompareChangeCard(ReviewRow row)
+    {
+        if (ChangeCompareReason(row) is not null) return;
+        ComparingBefore = !ChangeShowingBefore;
+        changePreview = Key(row.Entry);
+        beforeSource = beforeProject = null;
+        Changed?.Invoke(this, EventArgs.Empty);
+        ChangePreviewRequested?.Invoke(row.Entry, AgentChangeContext.Build(row.Change, project()));
+    }
+
+    private void EndChangePreview()
+    {
+        if (changePreview is null) return;
+        changePreview = null;
+        ComparingBefore = false;
+        beforeSource = beforeProject = null;
+        ChangePreviewEnded?.Invoke();
+    }
+
+    internal bool HandleChangeKey(string key, bool editingText = false)
+    {
+        if (editingText || OpenChange is not { } row) return false;
+        switch (key)
+        {
+            case "k": KeepChangeCard(row); break;
+            case "r": ReviseChangeCard(row); break;
+            case "x": UndoChangeCard(row); break;
+            case "\\": CompareChangeCard(row); break;
+            case "up": StepChangeCard(-1); break;
+            case "down": StepChangeCard(1); break;
+            case "escape": CloseChangeCard(); break;
+            default: return false;
+        }
+        return true;
+    }
+}

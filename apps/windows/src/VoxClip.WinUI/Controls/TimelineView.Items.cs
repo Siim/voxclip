@@ -198,8 +198,12 @@ public sealed partial class TimelineView
     }
 
     private ProposalGhost[] proposalGhosts = [];
+    private readonly List<(ProposalGhost Ghost, Rect Bounds)> reviewMarkerHits = [];
+    private (string Turn, string Change)? focusedProposal;
+    internal event Action<AgentProposalChange>? ReviewMarkerRequested;
     internal void FocusProposal(ProposalGhost? ghost)
     {
+        focusedProposal = ghost is null ? null : (ghost.Entry.Turn.Id, ghost.Entry.Change.Id);
         SetItemSelection(ghost is { Entry.Undone: false, Historical: false, Item: { } id } && itemLayout?.Items.Any(item => item.Id == id) == true ? [id] : []);
         if (ghost is not null)
         {
@@ -210,12 +214,13 @@ public sealed partial class TimelineView
                 var start = ItemToScreen(mark.Range.Start);
                 if (start < view.Start || start >= view.End) ChangeWindow(new(start - view.Duration / 4, start + view.Duration * .75));
             }
-            RedrawItems();
         }
+        RedrawItems();
     }
 
     private void DrawProposalGhosts(double width)
     {
+        reviewMarkerHits.Clear();
         HashSet<AgentProposalChange> captionEntries = [];
         foreach (var ghost in proposalGhosts)
         {
@@ -235,8 +240,11 @@ public sealed partial class TimelineView
             var extent = Math.Min(width, end) - left;
             var row = metrics.RowHeight(ghost.Lane);
             var top = metrics.Top(ghost.Lane) + Math.Min(ghost.Row * row, metrics.LaneHeight(ghost.Lane) - row) + 2;
-            var outline = new Rectangle { Width = extent, Height = Math.Max(1, row - 4), Stroke = Brush("VcAiTintBrush"),
-                StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 4, 3 }, IsHitTestVisible = false };
+            var height = Math.Max(1, row - 4);
+            var focused = focusedProposal == (ghost.Entry.Turn.Id, ghost.Entry.Change.Id);
+            var outline = new Rectangle { Width = extent, Height = height, Stroke = Brush("VcAiTintBrush"),
+                StrokeThickness = focused ? 2 : 1, StrokeDashArray = new DoubleCollection { 4, 3 }, IsHitTestVisible = false };
+            reviewMarkerHits.Add((ghost, new Rect(left - 3, top, extent + 6, height)));
             Canvas.SetLeft(outline, left); Canvas.SetTop(outline, top);
             AutomationProperties.SetName(outline, ghost.Entry.Hint);
             AutomationProperties.SetAccessibilityView(outline, AccessibilityView.Content);
@@ -361,6 +369,11 @@ public sealed partial class TimelineView
     {
         if (model is null) return false;
         var ctrl = InputState.Down(VirtualKey.Control); var shift = InputState.Down(VirtualKey.Shift); var alt = InputState.Down(VirtualKey.Menu);
+        if (!ctrl && !shift && !alt && ReviewMarkerRequested is { } review)
+        {
+            var marker = reviewMarkerHits.LastOrDefault(hit => hit.Bounds.Contains(point)).Ghost;
+            if (marker is not null) { review(marker.Entry); args.Handled = true; return true; }
+        }
         if (HitItem(point) is not { } hit)
         {
             if (point.Y < metrics.Top(TimelineLane.T1) || point.Y >= metrics.Top(TimelineLane.M1) + metrics.MusicHeight ||
