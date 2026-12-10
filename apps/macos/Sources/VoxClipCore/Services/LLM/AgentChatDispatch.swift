@@ -108,6 +108,15 @@ extension AgentChatSession {
         return savedProposal
     }
 
+    private func appendReviewChange(from before: Project, to after: Project, label: String, check: String?, turn: inout AgentTurn) throws {
+        guard var change = try AgentTurns.change(from: before, to: after, id: "\(turn.id)-c\(turn.changes.count + 1)",
+                                                 label: label, undoName: "Agent edit") else { return }
+        change.check = check
+        change.review = check != nil && mode != .claude ? .needsYou : .applied
+        change.version = 1
+        turn.changes.append(change)
+    }
+
     private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,
                        turn: inout AgentTurn, revision: String?) throws -> (project: Project, clipIDs: [String], changes: [AgentChange]) {
         let refused = Set(result.fields["refusals"]?.aiArray.compactMap { $0[ai: "timelineIndex"].aiInt } ?? [])
@@ -118,11 +127,26 @@ extension AgentChatSession {
         for (index, timeline) in proposal.timelines.enumerated() where !refused.contains(index) {
             let pinned = try proposal.pin(to: edited)
             let transcript = timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: DataLocations().cache) }
-            let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript, preparedMusic: result.preparedMusic)
-            if revision == nil, let change = try AgentTurns.change(from: edited, to: review.project,
-                id: "\(turn.id)-c\(turn.changes.count + 1)", label: labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason,
-                undoName: "Agent edit") { turn.changes.append(change) }
             let target = try pinned.clipID(at: index)
+            let checks = result.reviewChecks.indices.contains(index) ? result.reviewChecks[index] : [:]
+            var checkpoints: [(ClipAutopilotOperation, Project)] = []
+            let capture: ((ClipAutopilotOperation, Project) -> Void)? = revision != nil || checks.isEmpty ? nil : {
+                checkpoints.append(($0, $1))
+            }
+            let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript,
+                                           preparedMusic: result.preparedMusic, checkpoint: capture)
+            if revision == nil {
+                let label = labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason
+                var previous = edited
+                let effectPrefix = "\(target.prefix(48))-plan-fx-"
+                for (operation, project) in checkpoints {
+                    let key = operation.id.hasPrefix(effectPrefix) ? "effect-" + operation.id.dropFirst(effectPrefix.count) : operation.id
+                    try appendReviewChange(from: previous, to: project, label: operation.reason.isEmpty ? label : operation.reason,
+                                           check: checks[key], turn: &turn)
+                    previous = project
+                }
+                try appendReviewChange(from: previous, to: review.project, label: label, check: nil, turn: &turn)
+            }
             clipIDs.append(target)
             var rewrites = review.pending.filter { $0.decision == .rewrite }.makeIterator()
             for action in result.fields["pricedActions"]?.aiArray ?? [] where action[ai: "timelineIndex"].aiInt == index {

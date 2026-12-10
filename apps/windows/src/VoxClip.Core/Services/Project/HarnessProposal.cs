@@ -346,7 +346,7 @@ public sealed class HarnessProposal
     /// <summary>Validate the revision and map a single timeline through the shared operation apply path.</summary>
     public (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
         Review(Domain.Shared.Project snapshot, string sharedRoot, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
-            IReadOnlyList<ProjectMusic>? preparedMusic = null)
+            IReadOnlyList<ProjectMusic>? preparedMusic = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null)
     {
         ValidateRevision(snapshot);
         var original = snapshot;
@@ -377,7 +377,7 @@ public sealed class HarnessProposal
             ? snapshot.ClipStyle ?? ClipStyleCatalog.Load(sharedRoot).Initial(null) : null;
         var looks = proposal.Look is null ? null : ClipLookLibrary.Load(sharedRoot);
         var result = ClipAutopilotMapping.Apply(operations, snapshot, clipStyle is null ? null : (clipId, clipStyle),
-            savedTracks: preparedMusic, looks: looks);
+            savedTracks: preparedMusic, looks: looks, checkpoint: checkpoint);
         if (!result.Project.Edits.Clips.Any(clip => clip.Id == clipId))
             throw new HarnessException("The proposed clip duplicates an existing clip or doesn't have valid parts.");
         if (result.Pending.Any(operation => operation.Action is not (ClipAutopilotAction.Asset or ClipAutopilotAction.Music or ClipAutopilotAction.Rewrite)))

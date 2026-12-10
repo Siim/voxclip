@@ -140,6 +140,14 @@ public sealed partial class AgentChatSession
         return savedProposal;
     }
 
+    private AgentTurn AppendReviewChange(ClipProject before, ClipProject after, string label, string? check, AgentTurn turn)
+    {
+        var change = AgentTurns.Change(before, after, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit");
+        if (change is null) return turn;
+        var review = check is not null && Mode != AgentMode.Claude ? AgentReviewState.NeedsYou : AgentReviewState.Applied;
+        return turn with { Changes = [.. turn.Changes, change with { Check = check, Review = review, Version = 1 }] };
+    }
+
     private (ClipProject Project, AgentTurn Turn) Apply(HarnessProposal proposal, HarnessResult result, JsonObject fields, ClipProject basis,
         ClipProject live, AgentTurn turn, string? revision, Run run)
     {
@@ -155,11 +163,25 @@ public sealed partial class AgentChatSession
             if (refused.Contains(index)) continue;
             var single = proposal.PinTimeline(index, edited);
             var transcript = proposal.RecordingKeyAt(index) is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
-            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic);
-            var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
-            if (revision is null && AgentTurns.Change(edited, review.Project, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit") is { } change)
-                turn = turn with { Changes = [.. turn.Changes, change] };
             var target = proposal.ClipIdAt(index);
+            var checks = result.ReviewChecks is { } allChecks && index < allChecks.Count ? allChecks[index] : null;
+            var checkpoints = new List<(ClipAutopilotOperation Operation, ClipProject Project)>();
+            Action<ClipAutopilotOperation, ClipProject>? capture = revision is null && checks is { Count: > 0 }
+                ? (operation, project) => checkpoints.Add((operation, project)) : null;
+            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic, checkpoint: capture);
+            if (revision is null)
+            {
+                var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
+                var previous = edited;
+                var effectPrefix = $"{target[..Math.Min(48, target.Length)]}-plan-fx-";
+                foreach (var (operation, snapshot) in checkpoints)
+                {
+                    var reviewKey = operation.Id.StartsWith(effectPrefix, StringComparison.Ordinal) ? "effect-" + operation.Id[effectPrefix.Length..] : operation.Id;
+                    turn = AppendReviewChange(previous, snapshot, operation.Reason.Length == 0 ? label : operation.Reason, checks?.GetValueOrDefault(reviewKey), turn);
+                    previous = snapshot;
+                }
+                turn = AppendReviewChange(previous, review.Project, label, null, turn);
+            }
             targets.Add(target);
             using var rewrites = review.Pending.Select(operation => operation.Action).OfType<ClipAutopilotAction.Rewrite>().GetEnumerator();
             foreach (var action in fields["pricedActions"] as JsonArray ?? [])

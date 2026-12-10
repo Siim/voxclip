@@ -2,6 +2,8 @@
 
 An agent change row can store a one-line model `check` reason (at most 140 characters), a `review` state and a positive `version`. The review metadata is optional in the v8 project wire. For older rows, the review state follows the original apply, Keep and Undo decisions, and the version is 1. Review metadata does not change or replace the row's undo patch.
 
+In agent chat, `propose_timeline` accepts `check` on parts, new clips, word cuts, pause cuts, effects (including text overlays), and music. A part arrangement is one editing operation and takes one reason. Only the operation that produced a patch inherits its reason; other edits in the same proposal remain safe. In Claude mode a reason remains attached for later review and does not hold up the run.
+
 Each proposal in a chat reply checks for edits made outside the reply before it applies. Once the editor saves a proposal, the next proposal compares against that saved project, including any cut edges seated during the save.
 
 ## Paid offers (macOS and Windows)

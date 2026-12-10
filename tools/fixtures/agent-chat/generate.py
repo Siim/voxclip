@@ -255,6 +255,17 @@ def step(say, *calls, done=True):
     return dict(say=say, calls=calls, done=done)
 
 
+write(replays / "review-decisions.json", dict(
+    project=clean,
+    request="Name the story and tighten the opening.",
+    reason="Listen to whether the opening still makes sense.",
+    replies=[step("Named the story and cut a word.", call(
+        "propose_timeline", clipId="clip-main", reason="Tighten the opening.", title="The paper desk",
+        cuts=[dict(startWord=2, endWord=2, kind="other", reason="Shorten the opening.",
+                   check="Listen to whether the opening still makes sense.")]))],
+))
+
+
 paid = "fixtures/projects/clip-from-long-take.voxclip"
 paid_clip = json.loads((ROOT.parent / paid).read_text())["edits"]["clips"][0]
 target = paid_clip["id"]

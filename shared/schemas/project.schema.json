@@ -5731,6 +5731,38 @@
             }
           ]
         },
+        "completedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "proposedClips": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "number",
+              "title"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "number": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "title": {
+                "type": "string"
+              },
+              "wasKept": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
         "links": {
           "type": "array",
           "items": {
