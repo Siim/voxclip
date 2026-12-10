@@ -51,6 +51,13 @@ public sealed partial class SettingsWindow
             details.Children.Add(Ui.Text($"Captions: {current.ClipStyle.Captions} · {string.Join(", ", current.ClipStyle.Shapes)} · {current.ClipStyle.MaxLengthSec} s"));
             details.Children.Add(Ui.Text($"Look: {current.Look ?? "Not set"} · Title: {current.TitleTemplateId ?? "Not set"} · Motion: {current.MotionTemplateId ?? "Not set"}"));
             details.Children.Add(Ui.Text($"Sounds: {string.Join(", ", current.SoundEffectIds ?? [])} · Intro: {current.Intro ?? "Not set"} · Outro: {current.Outro ?? "Not set"}"));
+            var effects = StyleKitSettingsModel.SavedEffects(current);
+            if (effects.Count > 0)
+            {
+                details.Children.Add(Ui.Text("Saved effects"));
+                foreach (var (kind, description) in effects)
+                    details.Children.Add(new TextBlock { Text = $"{kind} — {description}", TextWrapping = TextWrapping.Wrap });
+            }
             var save = new Button { Content = "Save changes" };
             save.Click += (_, _) =>
             {

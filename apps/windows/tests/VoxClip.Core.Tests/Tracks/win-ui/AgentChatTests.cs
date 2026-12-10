@@ -27,6 +27,19 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void SettingsDescribeSavedEffects()
+    {
+        var kit = new StyleKit("weekend", "Weekend", 1, new ClipStyle("auto", "auto", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()),
+            EffectTemplates: new Dictionary<string, JsonElement>
+            {
+                ["overlay-text"] = JsonSerializer.SerializeToElement(new { text = "Copper lantern", position = "bottom", animation = "fade" }),
+                ["look"] = JsonSerializer.SerializeToElement(new { look = "softSkin", amount = 65 })
+            });
+        Assert.Equal(new[] { ("Look", "Look: softSkin · Amount: 65%"), ("Overlay text", "Copper lantern · Position: bottom · Animation: fade") },
+            StyleKitSettingsModel.SavedEffects(kit));
+    }
+
+    [Fact]
     public void StaleStyleKitSaveReloadsAndKeepsTheTypedName()
     {
         var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Services.Settings;
 
@@ -5,6 +6,45 @@ namespace VoxClip.App.ViewModels;
 
 internal static class StyleKitSettingsModel
 {
+    internal static IReadOnlyList<(string Kind, string Details)> SavedEffects(StyleKit kit)
+    {
+        static string? Display(JsonElement element, string key)
+        {
+            if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(key, out var value)) return null;
+            return value.ValueKind switch
+            {
+                JsonValueKind.String when value.GetString() is { Length: > 0 } text => text,
+                JsonValueKind.Number => value.GetRawText(),
+                _ => null
+            };
+        }
+
+        if (kit.EffectTemplates is not { } templates) return [];
+        var fields = new (string Key, string Label, string Unit)[]
+        {
+            ("position", "Position", ""), ("animation", "Animation", ""), ("scale", "Scale", "×"),
+            ("template", "Template", ""), ("look", "Look", ""), ("amount", "Amount", "%"),
+            ("id", "Sound", ""), ("gainDb", "Gain", " dB")
+        };
+        var effects = new List<(string Kind, string Details)>();
+        foreach (var (kind, template) in templates.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+        {
+            if (template.ValueKind != JsonValueKind.Object) continue;
+            var details = new List<string>();
+            if (Display(template, "text") is { } title) details.Add(title);
+            foreach (var (key, label, unit) in fields)
+                if (Display(template, key) is { } value) details.Add($"{label}: {value}{unit}");
+            if (template.TryGetProperty("keyframes", out var keyframes) && keyframes.ValueKind == JsonValueKind.Array)
+            {
+                var scales = keyframes.EnumerateArray().Select(frame => Display(frame, "scale")).OfType<string>().Select(scale => $"{scale}×").ToArray();
+                if (scales.Length > 0) details.Add($"Scales: {string.Join(" → ", scales)}");
+            }
+            var labelText = char.ToUpperInvariant(kind[0]) + kind[1..].Replace('-', ' ');
+            effects.Add((labelText, details.Count == 0 ? "No details saved" : string.Join(" · ", details)));
+        }
+        return effects;
+    }
+
     internal static (StyleKit Kit, string Name, string? Notice) Save(StyleKitLibrary library, StyleKit loaded, string name, string music)
     {
         try

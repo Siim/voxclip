@@ -27,6 +27,18 @@ private actor PickFixtureConnector: LLMConnector {
 /// Stub connectors only, settings in memory, nothing shown on screen.
 @Suite("Clip style", .serialized, .offlineFixtures)
 @MainActor final class ClipStyleTests {
+    @Test func settingsDescribeSavedEffects() throws {
+        let style = ClipStyle(preset: .auto, captions: .auto, music: .auto, maxLengthSec: 30, shapes: [.portrait], rewording: .fixOnly)
+        var kit = StyleKit(id: "weekend", name: "Weekend", clipStyle: style)
+        kit.effectTemplates = [
+            "overlay-text": .object(["text": .string("Copper lantern"), "position": .string("bottom"), "animation": .string("fade")]),
+            "look": .object(["look": .string("softSkin"), "amount": .number(65)])
+        ]
+        let effects = StyleKitSettings.savedEffects(kit)
+        #expect(effects.map(\.kind) == ["Look", "Overlay text"])
+        #expect(effects.map(\.details) == ["Look: softSkin · Amount: 65%", "Copper lantern · Position: bottom · Animation: fade"])
+    }
+
     @Test func staleStyleKitSaveReloadsAndKeepsTheTypedName() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

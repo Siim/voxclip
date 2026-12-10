@@ -62,6 +62,13 @@ extension AppModel {
             LabeledContent("Title and motion", value: [kit.titleTemplateId, kit.motionTemplateId].compactMap { $0 }.joined(separator: " · "))
             LabeledContent("Sound effects", value: kit.soundEffectIds?.joined(separator: ", ") ?? "Not set")
             LabeledContent("Intro and outro", value: [kit.intro, kit.outro].compactMap { $0 }.joined(separator: " · "))
+            let effects = Self.savedEffects(kit)
+            if !effects.isEmpty {
+                Text("Saved effects").font(.headline)
+                ForEach(effects, id: \.kind) { effect in
+                    LabeledContent(effect.kind, value: effect.details)
+                }
+            }
             HStack {
                 Button("Save changes") {
                     run { library in
@@ -111,6 +118,38 @@ extension AppModel {
         } catch let error as StyleKitError where error.field == "version" {
             guard let latest = try library.kit(id: loaded.id), latest.version != loaded.version else { throw error }
             return (latest, name, "This kit changed elsewhere. Reloaded it.")
+        }
+    }
+
+    struct SavedEffect {
+        let kind: String
+        let details: String
+    }
+
+    static func savedEffects(_ kit: StyleKit) -> [SavedEffect] {
+        func display(_ value: JSONValue?) -> String? {
+            switch value {
+            case .string(let text): return text.isEmpty ? nil : text
+            case .number(let number): return number.formatted(.number.grouping(.never))
+            default: return nil
+            }
+        }
+        let fields = [("position", "Position", ""), ("animation", "Animation", ""), ("scale", "Scale", "×"),
+                      ("template", "Template", ""), ("look", "Look", ""), ("amount", "Amount", "%"),
+                      ("id", "Sound", ""), ("gainDb", "Gain", " dB")]
+        return (kit.effectTemplates ?? [:]).sorted { $0.key < $1.key }.compactMap { key, template in
+            guard case .object(let values) = template else { return nil }
+            var details = [display(values["text"])].compactMap { $0 }
+            details += fields.compactMap { key, label, unit in display(values[key]).map { "\(label): \($0)\(unit)" } }
+            if case .array(let keyframes) = values["keyframes"] {
+                let scales = keyframes.compactMap { frame -> String? in
+                    guard case .object(let values) = frame else { return nil }
+                    return display(values["scale"]).map { "\($0)×" }
+                }
+                if !scales.isEmpty { details.append("Scales: \(scales.joined(separator: " → "))") }
+            }
+            let kind = key.prefix(1).uppercased() + key.dropFirst().replacingOccurrences(of: "-", with: " ")
+            return SavedEffect(kind: kind, details: details.isEmpty ? "No details saved" : details.joined(separator: " · "))
         }
     }
 
