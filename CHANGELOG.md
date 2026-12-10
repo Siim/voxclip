@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Transitions keep each recording's camera color instead of flashing flat Log footage.
 - A dissolve that falls back to a cut no longer shortens the next dissolve.
 - Stopping an agent turn during its final media check leaves it stopped and keeps any edits already made.
 - Story joins stay in place when cuts remove an unrelated part.

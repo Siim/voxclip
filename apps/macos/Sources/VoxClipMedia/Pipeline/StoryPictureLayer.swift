@@ -6,6 +6,7 @@ import VoxClipCore
 struct StoryPictureLayer {
     struct Side {
         let trackID: CMPersistentTrackID
+        let recordingKey: String
         let orientation: CGImagePropertyOrientation
         let reframe: ReframeSettings?
     }
@@ -41,7 +42,7 @@ struct StoryPictureLayer {
             let incomingRange = CMTimeRange(start: after.localSource.start - half, duration: output.duration)
             let placement = CMTime(seconds: timing.rendered(output.start.seconds), preferredTimescale: scale)
             let end = CMTime(seconds: timing.rendered(output.end.seconds), preferredTimescale: scale)
-            func add(_ source: CompositionRecording, _ range: CMTimeRange, _ reframe: ReframeSettings?) throws -> Side {
+            func add(_ source: CompositionRecording, _ range: CMTimeRange, _ span: CompositionVideoSpan) throws -> Side {
                 guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
                     throw VoxClipError.exportFailed("Cannot add the story transition footage")
                 }
@@ -49,10 +50,11 @@ struct StoryPictureLayer {
                 if end - placement != range.duration {
                     track.scaleTimeRange(CMTimeRange(start: placement, duration: range.duration), toDuration: end - placement)
                 }
-                return Side(trackID: track.trackID, orientation: source.orientation, reframe: reframe)
+                return Side(trackID: track.trackID, recordingKey: span.recordingKey ?? primaryKey,
+                            orientation: source.orientation, reframe: span.partReframe)
             }
-            return try .init(output: output, kind: join.kind, outgoing: add(left, outgoingRange, before.partReframe),
-                             incoming: add(right, incomingRange, after.partReframe))
+            return try .init(output: output, kind: join.kind, outgoing: add(left, outgoingRange, before),
+                             incoming: add(right, incomingRange, after))
         }
     }
 
@@ -61,16 +63,17 @@ struct StoryPictureLayer {
               endSample: offset + CMTimeConvertScale(range.end, timescale: scale, method: .roundTowardNegativeInfinity).value)
     }
 
-    func picture(_ request: any CompositorFrame, at editedTime: Double, controls: ProjectClipControls?) -> CIImage? {
+    func picture(_ request: any CompositorFrame, at editedTime: Double, controls: ProjectClipControls?,
+                 normalize: (CVPixelBuffer, String) throws -> CIImage) throws -> CIImage? {
         guard let left = request.sourceFrame(byTrackID: outgoing.trackID), let right = request.sourceFrame(byTrackID: incoming.trackID) else { return nil }
         let size = request.renderSize
-        func framed(_ buffer: CVPixelBuffer, side: Side) -> CIImage {
-            let image = ClipPicture.orient(CIImage(cvPixelBuffer: buffer).oriented(side.orientation), controls: controls)
+        func framed(_ buffer: CVPixelBuffer, side: Side) throws -> CIImage {
+            let image = ClipPicture.orient(try normalize(buffer, side.recordingKey).oriented(side.orientation), controls: controls)
             let crop = FrameCompositor.aspectCrop(source: image.extent, output: size, controls: controls, part: side.reframe)
             return CompositionFrameGeometry.fill(image, crop: crop, output: size)
         }
-        let first = framed(left, side: outgoing)
-        let second = framed(right, side: incoming)
+        let first = try framed(left, side: outgoing)
+        let second = try framed(right, side: incoming)
         let progress = min(1, max(0, (editedTime - output.start.seconds) / output.duration.seconds))
         return Self.composite(first, second, kind: kind, progress: progress)
     }

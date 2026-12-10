@@ -144,7 +144,11 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                 faceX: anchor.x, faceY: anchor.y)
         }
         image = CompositionFrameGeometry.fill(image, crop: crop, output: size)
-        if let joined = instruction.storyLayer?.picture(request, at: editedTime, controls: controls) { image = joined }
+        image = try instruction.storyLayer?.picture(request, at: editedTime, controls: controls) { buffer, recordingKey in
+            try Self.cameraImage(buffer, profile: instruction.recordingLogProfiles[recordingKey],
+                choice: instruction.request.recordingLogChoices[recordingKey], dLogMLUT: instruction.request.dLogMLUT,
+                library: instruction.request.cameraLUTLibrary)
+        } ?? image
         if let correction = instruction.colorCorrection {
             image = image.applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: correction.scale, y: 0, z: 0, w: 0),

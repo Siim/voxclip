@@ -90,6 +90,62 @@ private let gradeClipRoot: URL = {
         #expect(await AVMediaProbe.cameraLogProfile(at: fixture) == .appleLog)
     }
 
+    @Test(arguments: ["d-log-m", "auto"])
+    func dissolveConvertsEachRecordingBeforeBlending(_ choice: String) async throws {
+        let fixtures = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render")
+        let source = fixtures.appendingPathComponent("apple-log-gradient.mov")
+        let plain = fixtures.appendingPathComponent("untagged-log-gradient.mov")
+        let vectors = try JSONDecoder().decode([String: LUTVector].self, from: Data(contentsOf: fixtures.appendingPathComponent("camera-lut-renders.json")))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cube = directory.appendingPathComponent("conversion.cube")
+        try Data(#require(vectors["stacked"]?.conversion).utf8).write(to: cube)
+        let library = ImportedLUTLibrary(dataDirectory: directory)
+
+        let outgoing = MediaInterval(startSample: 4_800, endSample: 14_400)
+        let incoming = MediaInterval(startSample: 24_000, endSample: 33_600)
+        let plan = EditPlan(sampleRate: 48_000, totalSamples: 38_400, kept: [outgoing, incoming])
+        var request = Self.gradientRequest(source)
+        request.plan = plan
+        request.sourceContentKey = "log-take"
+        request.recordings = [
+            .init(region: .init(key: "log-take", label: "Log", colourIndex: 0, offsetSamples: 0,
+                                durationSamples: 19_200, gainDb: 0, prefix: ""), url: source),
+            .init(region: .init(key: "plain-take", label: "Plain", colourIndex: 1, offsetSamples: 19_200,
+                                durationSamples: 19_200, gainDb: 0, prefix: ""), url: plain)
+        ]
+        request.spanSources = ["log-take", "plain-take"]
+        request.recordingLogChoices = ["plain-take": "none"]
+        if choice != "auto" { request.recordingLogChoices["log-take"] = choice }
+        request.cameraLUTLibrary = library
+        request.dLogMLUT = try library.importFile(at: cube).id
+
+        let cut = try await CompositionBuilder().build(request, includesSourceAudio: false)
+        let references = try await Self.exportFrames(cut, [5, 6])
+        let left = try #require(references[5])
+        let right = try #require(references[6])
+        request.storyPictureJoins = [.init(kind: .dissolve, seam: 9_600, halfLength: 4_800, requestedHalfLength: 4_800,
+                                           outgoing: outgoing, incoming: incoming)]
+        let dissolve = try await CompositionBuilder().build(request, includesSourceAudio: false)
+        let indices = [5, 6, 7]
+        let blended = try await Self.exportFrames(dissolve, indices)
+        var largestError = 0.0
+        for index in indices {
+            let frame = try #require(blended[index])
+            let progress = Double(index - 3) / 6
+            for column in [64, 192, 320, 448] {
+                let row = frame.height / 2
+                let sides = zip(left.rgb(column, row), right.rgb(column, row))
+                for (sample, (outgoing, incoming)) in zip(frame.rgb(column, row), sides) {
+                    let expected = Double(outgoing) * (1 - progress) + Double(incoming) * progress
+                    largestError = max(largestError, abs(Double(sample) - expected))
+                }
+            }
+        }
+        #expect(largestError <= 3)
+    }
+
     @Test func taggedTenBitGradientKeepsItsLevelsInPreviewAndExport() async throws {
         let fixture = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/clip-render/apple-log-gradient.mov")
         try await Self.checkGradientLevels(Self.gradientRequest(fixture), minimum: 96)
