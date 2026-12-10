@@ -232,7 +232,7 @@ extension ClipFinder {
             let last = clip.playParts.map(\.upperBound).max() ?? clip.endWord
             let start = words[first].start
             let range = start...max(start, words[last].end)
-            let notes = request.recordingNotes?.block(near: range) ?? request.recordingNotesBlock
+            let notes = request.recordingNotes?.block(near: range) ?? ""
             return try await check.check(heard(clip), feature: .clipFinder, runner: runner, connector: connector,
                 model: model, timeout: remaining(), language: request.transcript.language, notesBlock: notes)
         }

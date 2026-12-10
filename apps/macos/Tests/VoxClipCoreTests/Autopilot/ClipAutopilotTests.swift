@@ -448,7 +448,10 @@ import Testing
 
     @Test func seriesCarriesValidatedTakeReasonsAcrossRecordings() async throws {
         let vector = try Self.recordingsVector()
-        let input = try Self.recordingsInput(vector)
+        let notes = try FixtureLoader.decode(JSONValue.self, at: "fixtures/projects/recording-notes.json")
+        let path = try #require(notes[ai: "bestTakesPath"].aiString)
+        let label = try #require(notes[ai: "bestTakesLabel"].aiString)
+        let input = try Self.recordingsInput(vector, primaryPath: path)
         var planReply = try #require(try Self.sendable(try Self.reply("valid-clip")).aiObject)
         planReply["parts"] = vector[ai: "planReply"][ai: "parts"]
         planReply["cuts"] = vector[ai: "planReply"][ai: "cuts"]
@@ -475,7 +478,9 @@ import Testing
         #expect(requests.count == 2)
         let momentsRequest = try #require(requests.first)
         let block = try #require(momentsRequest.cachedBlock)
-        #expect(block.contains("Recording take-3:"))
+        #expect(block.contains("Recording \"take-3\":"))
+        #expect(block.contains("Recording \(label):"))
+        #expect(!block.contains("take\none.mov"))
         #expect(block.contains("<takes>") && block.contains("Solo:"))
         #expect(momentsRequest.system.contains("Use one take of each beat"))
         #expect(momentsRequest.schema[ai: "properties"][ai: "clips"][ai: "items"][ai: "properties"][ai: "parts"][ai: "items"][ai: "properties"][ai: "takeReason"][ai: "maxLength"].aiInt == 160)
@@ -493,7 +498,7 @@ import Testing
         let hook = try #require(notes[ai: "hook"].aiString)
         let vector = try Self.recordingsVector()
         var input = try Self.recordingsInput(vector)
-        input.recordingNotesBlock = "\n\n" + expectedBlock
+        input.recordingNotes = try replayRecordingNotes()
         var planReply = try #require(try Self.sendable(try Self.reply("valid-clip")).aiObject)
         planReply["parts"] = vector[ai: "planReply"][ai: "parts"]
         planReply["cuts"] = vector[ai: "planReply"][ai: "cuts"]
@@ -514,8 +519,9 @@ import Testing
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-parts-cases.json"))[ai: "withRecordings"]
     }
 
-    static func recordingsInput(_ vector: JSONValue) throws -> ClipAutopilotRequest {
-        let project = try ProjectJSON.decode(vector[ai: "project"].aiEncoded())
+    static func recordingsInput(_ vector: JSONValue, primaryPath: String? = nil) throws -> ClipAutopilotRequest {
+        var project = try ProjectJSON.decode(vector[ai: "project"].aiEncoded())
+        if let primaryPath { project.media.source.absolutePath = primaryPath }
         let clock = ProjectClock.build(project)
         var input = ClipAutopilotRequest(transcript: try #require(clock.transcript), edits: project.edits, mode: .series(nil))
         input.recordings = try #require(RecordingProposalContext(clock: clock))

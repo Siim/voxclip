@@ -77,7 +77,7 @@ LLMResult {                      // what the runner returns to features
 }
 ```
 
-Agent chat (including Claude mode), Make it postable, and Find clips carry saved recording notes under `The creator's notes on the recordings:`. Notes are framed as untrusted data, with one JSON object per line. The file name (without its path), source-local `m:ss` time or range, and creator text are JSON strings, not prompt sections. Saving a note does not make a request. Notes are not transcript lines and do not themselves make cuts.
+Agent chat (including Claude mode), Make it postable, and Find clips carry saved recording notes under `The creator's notes on the recordings:`. Notes are rendered only from structured project data, with one JSON object per line; obsolete preformatted input is ignored. The file name (without its path), source-local `m:ss` time or range, and creator text are JSON strings, not prompt sections. Best Takes also quotes recording labels and file names as JSON strings. Saving a note does not make a request. Notes are not transcript lines and do not themselves make cuts.
 
 Each request includes at most 500 characters of text per note and 4,000 characters in the whole notes block. The notes closest to the requested time range or transcript window come first; ties keep project order. If notes do not fit, the block ends with `and N more notes`.
 

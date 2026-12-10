@@ -48,7 +48,7 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
     let replay = try JSONDecoder().decode(JSONValue.self, from: fixture)
     let block = try #require(replay[ai: "expectedBlock"].aiString)
     var request = try aiIntegrationRequest(count: 105, preset: .topics)
-    request.recordingNotesBlock = "\n\n" + block
+    request.recordingNotes = try replayRecordingNotes()
     let connector = AIIntegrationConnector(id: .ollama)
     await connector.setResponse { request in
         if request.schemaName == "clip_listen_through" {
@@ -180,19 +180,38 @@ func aiFinderTitleAndProvenance() async throws {
 }
 
 @Test func aiFinderIncludesRecordingNotes() async throws {
+    let fixture = try FixtureLoader.decode(JSONValue.self, at: "fixtures/projects/recording-notes.json")
+    let expectedBlock = try #require(fixture[ai: "expectedBlock"].aiString)
+    let (finder, _) = try aiIntegrationSetup()
+    var request = try aiIntegrationRequest()
+    request.recordingNotes = try replayRecordingNotes()
+    let connector = AIIntegrationConnector(replies: [aiIntegrationReply(start: 1, end: 4)])
+    _ = try await finder.find(request, connector: connector, model: "chosen")
+    let sent = try #require(await connector.requests.first { $0.schemaName == "clips" })
+    #expect(sent.cachedBlock?.contains(expectedBlock) == true)
+}
+
+func replayRecordingNotes() throws -> RecordingNotes.RequestContext {
     let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
-    struct Replay: Decodable { let notes: [RecordingNote]; let expectedBlock: String; let recordingPath: String }
+    struct Replay: Decodable { let notes: [RecordingNote]; let recordingPath: String }
     let replay = try ProjectJSON.decoder().decode(Replay.self, from: fixture)
     var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
     project.media.additionalSources[0].absolutePath = replay.recordingPath
     project.notes = replay.notes
+    return .init(project)
+}
+
+@Test func aiFinderIgnoresLegacyRawNotes() async throws {
+    let fixture = try FixtureLoader.decode(JSONValue.self, at: "fixtures/projects/recording-notes.json")
+    let encoded = try JSONEncoder().encode(aiIntegrationRequest())
+    var wire = try #require(JSONDecoder().decode(JSONValue.self, from: encoded).aiObject)
+    wire["recordingNotesBlock"] = fixture[ai: "legacyBlock"]
+    let request = try JSONDecoder().decode(ClipFinderRequest.self, from: JSONValue.object(wire).aiEncoded())
     let (finder, _) = try aiIntegrationSetup()
-    var request = try aiIntegrationRequest()
-    request.recordingNotes = .init(project)
     let connector = AIIntegrationConnector(replies: [aiIntegrationReply(start: 1, end: 4)])
     _ = try await finder.find(request, connector: connector, model: "chosen")
-    let sent = try #require(await connector.requests.first { $0.schemaName == "clips" })
-    #expect(sent.cachedBlock?.contains(replay.expectedBlock) == true)
+    let sent = try #require(await connector.requests.first)
+    #expect(sent.cachedBlock?.contains("<recording_notes>") == false)
 }
 
 @Test("Custom Finder keeps the requested playback order and drops an invented quote")

@@ -1229,7 +1229,7 @@ public sealed class ClipAutopilotTests
         var transcript = Assert.IsType<Transcript>(clock.Transcript);
         var input = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Series(null))
         {
-            Recordings = RecordingProposalContext.Create(clock), RecordingNotesBlock = "\n\n" + expectedBlock,
+            Recordings = RecordingProposalContext.Create(clock), Notes = AiTestSupport.ReplayRecordingNotes(notes),
         };
         var planReply = Sendable(Reply("valid-clip"));
         planReply["parts"] = vector["planReply"]!["parts"]!.DeepClone();
@@ -1258,6 +1258,8 @@ public sealed class ClipAutopilotTests
     public async Task SeriesCarriesValidatedTakeReasonsAcrossRecordings()
     {
         var vector = Fixture("plan-parts-cases.json")["withRecordings"]!;
+        var notes = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        vector["project"]!["media"]!["source"]!["absolutePath"] = notes["bestTakesPath"]!.DeepClone();
         var project = ProjectSerialization.Deserialize(vector["project"]!.ToJsonString());
         var clock = ProjectClock.Build(project);
         var recordings = Assert.IsType<RecordingProposalContext>(RecordingProposalContext.Create(clock));
@@ -1283,7 +1285,9 @@ public sealed class ClipAutopilotTests
         Assert.Equal(loaded.Parts.Select(part => part.TakeReason), clip.PlayParts.Select(part => part.TakeReason));
         Assert.Equal(loaded.Parts.Select(part => (part.StartWord, part.EndWord)), clip.PlayPartIndices(transcript.Words)!.Select(part => (part.Start, part.End)));
         Assert.Equal(2, stub.Requests.Count(request => request.SchemaName != "clip_listen_through"));
-        Assert.Contains("Recording take-3:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
+        Assert.Contains("Recording \"take-3\":", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
+        Assert.Contains($"Recording {notes["bestTakesLabel"]!.GetValue<string>()}:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("take\none.mov", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("<takes>", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("Solo:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("Use one take of each beat", stub.Requests[0].System, StringComparison.Ordinal);

@@ -59,19 +59,20 @@ public enum RecordingNotes {
         }
     }
 
-    private static func block(_ entries: [RequestContext.Entry], near range: ClosedRange<Double>?) -> String {
-        guard !entries.isEmpty else { return "" }
+    static func quoted(_ value: String) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
-        func quoted(_ value: String) -> String {
-            guard let data = try? encoder.encode(value) else { return "\"\"" }
-            return String(decoding: data, as: UTF8.self)
-                .replacingOccurrences(of: "<", with: "\\u003C")
-                .replacingOccurrences(of: ">", with: "\\u003E")
-                .replacingOccurrences(of: "\u{85}", with: "\\u0085")
-                .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
-                .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
-        }
+        guard let data = try? encoder.encode(value) else { return "\"\"" }
+        return String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: "<", with: "\\u003C")
+            .replacingOccurrences(of: ">", with: "\\u003E")
+            .replacingOccurrences(of: "\u{85}", with: "\\u0085")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    private static func block(_ entries: [RequestContext.Entry], near range: ClosedRange<Double>?) -> String {
+        guard !entries.isEmpty else { return "" }
         func distance(_ entry: RequestContext.Entry) -> Double {
             guard let range else { return 0 }
             guard let rawOffset = entry.offset else { return .infinity }

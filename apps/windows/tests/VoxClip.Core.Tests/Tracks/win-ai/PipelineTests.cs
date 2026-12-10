@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
@@ -14,13 +15,27 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class PipelineTests
 {
     [Fact]
+    public async Task FindClipsIgnoresLegacyRawNotes()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        var input = Input();
+        var wire = JsonSerializer.SerializeToNode(input)!.AsObject();
+        wire.Remove(nameof(input.CutWordIds));
+        wire["RecordingNotesBlock"] = fixture["legacyBlock"]!.DeepClone();
+        var decoded = wire.Deserialize<ClipFinderRequest>()! with { CutWordIds = input.CutWordIds, DryRun = true };
+        var finder = new ClipFinder(Catalog(), new MemoryKeys(null), new Redactor(), null);
+        await finder.FindClipsAsync(decoded, null, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("<recording_notes>", Assert.Single(finder.DryRunRequests).CachedBlock!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task FindClipsKeepsOriginalWhenRepairOverlapsAnotherSuggestion()
     {
         var words = Words(105).Select((word, index) => word with { Text = $"w{index}" + (index % 15 == 14 ? "." : ""),
             Start = index * .3, End = index * .3 + .25 }).ToArray();
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
         var block = fixture["expectedBlock"]!.GetValue<string>();
-        var input = Input() with { Preset = ClipPreset.Topics, Words = words, Connector = ConnectorId.Ollama, Model = "fixture", RecordingNotesBlock = "\n\n" + block };
+        var input = Input() with { Preset = ClipPreset.Topics, Words = words, Connector = ConnectorId.Ollama, Model = "fixture", Notes = ReplayRecordingNotes(fixture) };
         var connector = new ScriptedConnector(ConnectorId.Ollama, (request, model, _) =>
         {
             if (request.SchemaName == "clip_listen_through")
@@ -134,14 +149,9 @@ public sealed class PipelineTests
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
         var notes = fixture["expectedBlock"]!.GetValue<string>();
-        var wire = JsonNode.Parse(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"))!;
-        wire["schemaVersion"] = 9;
-        wire["notes"] = fixture["notes"]!.DeepClone();
-        wire["media"]!["additionalSources"]![0]!["absolutePath"] = fixture["recordingPath"]!.DeepClone();
-        var project = ProjectSerialization.Deserialize(wire.ToJsonString());
         var connector = new ScriptedConnector(ConnectorId.OpenAI, (_, _, _) => throw new InvalidOperationException());
         var finder = new ClipFinder(Catalog(), new MemoryKeys(null), new Redactor(), _ => connector);
-        var result = await finder.FindClipsAsync(Input(9000) with { DryRun = true, Notes = new RecordingNotes.RequestContext(project) }, null, TestContext.Current.CancellationToken);
+        var result = await finder.FindClipsAsync(Input(9000) with { DryRun = true, Notes = ReplayRecordingNotes(fixture) }, null, TestContext.Current.CancellationToken);
         Assert.Empty(result.Clips);
         Assert.Equal(0, connector.StatusCalls);
         Assert.Equal(0, connector.ContextCalls);

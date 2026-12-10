@@ -5,6 +5,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 
 - Take timestamped notes while watching a raw recording. Claude reads them when you ask for an edit, spoken notes stay on your device, and **Edit now instead** starts a separate request at the saved moment.
+- Clip requests keep recording names and notes separate from instructions, even when a name or note contains a line break.
 - On Mac, the transcript selection bar no longer disappears on a narrow Stage: when even its compact form doesn't fit, Ask Claude and the selection edits move into its ••• menu.
 - Type `/` in agent chat to choose an editing skill and send it as a new request, even when chat is waiting for an answer.
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.

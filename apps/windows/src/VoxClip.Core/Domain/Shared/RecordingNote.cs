@@ -89,6 +89,6 @@ public static class RecordingNotes
         return block.Append(suffix).ToString();
     }
 
-    private static string Quoted(string value) => "\"" + JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(value)
+    internal static string Quoted(string value) => "\"" + JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(value)
         .Replace("<", "\\u003C", StringComparison.Ordinal).Replace(">", "\\u003E", StringComparison.Ordinal) + "\"";
 }

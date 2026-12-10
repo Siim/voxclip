@@ -11,11 +11,9 @@ public sealed record ClipFinderRequest(IReadOnlyList<TimedWord> Words, IReadOnly
     IReadOnlySet<string> CutWordIds, ClipPreset Preset, string? Instructions, string? Language,
     ConnectorId Connector, string Model, bool Snap = true, bool DryRun = false, RecordingProposalContext? Recordings = null)
 {
-    /// <summary>Source-local creator notes for the project, already formatted for the request.</summary>
-    public string RecordingNotesBlock { get; init; } = "";
     /// <summary>Source notes to prioritize independently for each finder window.</summary>
     public RecordingNotes.RequestContext? Notes { get; init; }
-    internal string NotesBlock((double Start, double End)? range = null) => Notes?.Block(range) ?? RecordingNotesBlock;
+    internal string NotesBlock((double Start, double End)? range = null) => Notes?.Block(range) ?? "";
 }
 /// <summary>Progress without prompt or transcript text; AI §4.9.</summary>
 public sealed record ClipFinderProgress(string Stage, double? Fraction, int Window, int WindowCount);

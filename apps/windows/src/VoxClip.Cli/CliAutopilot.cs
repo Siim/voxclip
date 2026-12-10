@@ -161,7 +161,7 @@ internal static class CliAutopilot
         var preset = request.Note is null ? ClipPreset.Best : ClipPreset.Custom;
         var found = await finder.FindClipsAsync(new(transcript.Words, request.Edits.Corrections,
             request.Edits.CutWordIds.ToHashSet(StringComparer.Ordinal), preset, request.Note, transcript.Language, id, model)
-            { RecordingNotesBlock = request.RecordingNotesBlock, Notes = request.Notes }, null, ct).ConfigureAwait(false);
+            { Notes = request.Notes }, null, ct).ConfigureAwait(false);
         var indices = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var index = 0; index < transcript.Words.Count; index++) indices.TryAdd(transcript.Words[index].Id, index);
         var moments = new List<ClipAutopilotMoment>();

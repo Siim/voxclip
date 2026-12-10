@@ -274,7 +274,7 @@ extension CLIWorkflow {
         let transcript = request.transcript
         let found = try await finder.find(ClipFinderRequest(transcript: transcript, corrections: request.edits.corrections,
             cutWordIds: Set(request.edits.cutWordIds), preset: preset, instruction: request.note,
-            recordingNotesBlock: request.recordingNotesBlock, recordingNotes: request.recordingNotes), connector: connector, model: model)
+            recordingNotes: request.recordingNotes), connector: connector, model: model)
         let indices = Dictionary(transcript.words.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         let moments = found.clips.compactMap { clip -> ClipAutopilotMoment? in
             guard let start = indices[clip.startWordId], let end = indices[clip.endWordId], start <= end else { return nil }

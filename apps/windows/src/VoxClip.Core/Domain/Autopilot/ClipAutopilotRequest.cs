@@ -50,14 +50,12 @@ public sealed record ClipAutopilotRequest(TranscriptModel Transcript, ProjectEdi
     public string? Language { get; init; }
     /// <summary>An optional note from the creator, sent as data.</summary>
     public string? Note { get; init; }
-    /// <summary>Source-local creator notes for the project, already formatted for the request.</summary>
-    public string RecordingNotesBlock { get; init; } = "";
     /// <summary>Source notes to prioritize independently for each planner scope.</summary>
     public RecordingNotes.RequestContext? Notes { get; init; }
     /// <summary>Render the notes closest to the active word span.</summary>
     public string NotesBlock(WordSpan? scope = null)
     {
-        if (Notes is null) return RecordingNotesBlock;
+        if (Notes is null) return "";
         if (scope is not { Start: >= 0 } span || span.End >= Transcript.Words.Count || span.End < span.Start) return Notes.Block();
         var start = Transcript.Words[span.Start].Start;
         return Notes.Block((start, Math.Max(start, Transcript.Words[span.End].End)));

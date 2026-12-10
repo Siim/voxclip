@@ -1,5 +1,6 @@
 using System.Globalization;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Core.Domain.Clips;
 
@@ -54,7 +55,7 @@ public sealed class RecordingProposalContext
         var labels = recordings.ToDictionary(recording => recording.Key, recording => recording.Label);
         var lines = new List<string> { "<recordings>" };
         foreach (var recording in recordings)
-            if (Visible(recording.Words) is { } words) lines.Add($"Recording {recording.Label}: {Describe(words)}");
+            if (Visible(recording.Words) is { } words) lines.Add($"Recording {RecordingNotes.Quoted(recording.Label)}: {Describe(words)}");
         lines.AddRange(["</recordings>", "<takes>"]);
         foreach (var beat in beats)
         {
@@ -65,7 +66,7 @@ public sealed class RecordingProposalContext
                 var take = version.Take;
                 var signals = take.Signals;
                 var flags = take.Flags.Count == 0 ? "none" : string.Join(", ", take.Flags);
-                versionLines.Add(string.Create(CultureInfo.InvariantCulture, $"- {labels.GetValueOrDefault(take.Key, take.Key)} {Describe(words)}; flags: {flags}; fillers: {signals.Fillers}; longest pause: {EditingFormat.ToFixed1(signals.LongestPause)}s; restarts: {signals.Restarts}; cut off: {signals.CutOff.ToString().ToLowerInvariant()}"));
+                versionLines.Add(string.Create(CultureInfo.InvariantCulture, $"- {RecordingNotes.Quoted(labels.GetValueOrDefault(take.Key, take.Key))} {Describe(words)}; flags: {flags}; fillers: {signals.Fillers}; longest pause: {EditingFormat.ToFixed1(signals.LongestPause)}s; restarts: {signals.Restarts}; cut off: {signals.CutOff.ToString().ToLowerInvariant()}"));
             }
             if (versionLines.Count == 0) continue;
             lines.Add($"Beat {beat.Id}:");
