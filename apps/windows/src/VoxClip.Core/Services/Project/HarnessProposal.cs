@@ -385,7 +385,10 @@ public sealed class HarnessProposal
         var candidate = result.Project;
         foreach (var edit in timelines[index].Edits) candidate = edit.Apply(candidate, clipId).Project;
         if (styleKit is not null)
-            candidate = styleKit.Applying(candidate, CaptionStyleLibrary.Load(sharedRoot).Styles.Select(style => style.Id).ToHashSet(StringComparer.Ordinal), clipId);
+        {
+            var styles = CaptionStyleLibrary.Load(sharedRoot).Styles.Select(style => style.Id).ToHashSet(StringComparer.Ordinal);
+            candidate = styleKit.Applying(candidate, styles, clipId, styleKit.Look is null ? null : ClipLookLibrary.Load(sharedRoot));
+        }
         _ = ProjectSerialization.Serialize(candidate);
         if (BaseRevision == Revision(candidate, timelines, version) && Equals(candidate.StyleKit, original.StyleKit))
         {

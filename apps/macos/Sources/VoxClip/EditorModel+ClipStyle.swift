@@ -61,11 +61,18 @@ extension EditorModel {
     }
 
     func updateToLatestStyleKit() {
-        guard capabilities.edit, let kit = latestStyleKit else { return }
+        guard capabilities.edit, let snapshot = project.styleKit, let kit = latestStyleKit else { return }
         do {
-            replace(try kit.applying(to: project, captionStyles: Set(app.styles.map(\.id))), name: "Update to latest kit")
-            clipStyleState.kitNotice = "Updated to \(kit.name)"
+            let updated = try applyStyleKit(kit)
+            let notice = kit.updateNotice(from: snapshot, before: project, after: updated)
+            replace(updated, name: "Update to latest kit")
+            clipStyleState.kitNotice = notice
         } catch { clipStyleState.kitNotice = error.localizedDescription }
+    }
+
+    private func applyStyleKit(_ kit: StyleKit) throws -> Project {
+        let looks = kit.look == nil ? nil : try app.shared.map { try ClipLookLibrary.load(shared: $0) }
+        return try kit.applying(to: project, captionStyles: Set(app.styles.map(\.id)), looks: looks)
     }
 
     /// The card shows once above the clip list, the first time the project has clips, until the user chooses; the
@@ -105,7 +112,7 @@ extension EditorModel {
         if capabilities.edit, project.clipStyle == nil {
             if let kit = defaultStyleKit {
                 do {
-                    replace(try kit.applying(to: project, captionStyles: Set(app.styles.map(\.id))), name: "Choose clip style")
+                    replace(try applyStyleKit(kit), name: "Choose clip style")
                 } catch { clipStyleState.kitNotice = error.localizedDescription; return }
             } else if let style = cardClipStyle {
                 commitClipStyle(style, name: "Choose clip style", collapse: true)

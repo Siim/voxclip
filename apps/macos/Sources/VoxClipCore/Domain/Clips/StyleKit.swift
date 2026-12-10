@@ -113,7 +113,7 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
         return next
     }
 
-    public func applying(to project: Project, captionStyles: Set<String>, clipID: String? = nil) throws -> Project {
+    public func applying(to project: Project, captionStyles: Set<String>, clipID: String? = nil, looks: ClipLookLibrary? = nil) throws -> Project {
         var next = try recording(in: project)
         var style = clipStyle
         style.captionPicks = project.clipStyle?.captionPicks ?? [:]
@@ -124,7 +124,10 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
                 style = style.choosingCaptionStyle(caption, forClip: target, current: project.captionSettings(forClip: target))
             }
             next.clipStyle = style
-            if let look, let choice = ClipLook(rawValue: look) {
+            if let look, let looks, looks.look(look) != nil {
+                let amount = effectTemplates?["look"]?[ai: "amount"].aiInt ?? 100
+                next = try ClipControlsProject.settingLookPreset(id: look, amount: amount, clipId: target, in: next, looks: looks)
+            } else if let look, let choice = ClipLook(rawValue: look) {
                 next = try ClipControlsProject.settingLook(choice, clipId: target, in: next)
             }
         } else {
@@ -137,6 +140,29 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
     public func isNewer(than snapshot: Self?) -> Bool {
         guard let snapshot else { return false }
         return id == snapshot.id && version > snapshot.version
+    }
+
+    public func updateNotice(from snapshot: Self, before: Project, after: Project) -> String {
+        let clipID = before.edits.activeClipId
+        var updated: [String] = []
+        if before.captionSettings(forClip: clipID).styleId != after.captionSettings(forClip: clipID).styleId { updated.append("captions") }
+        if before.clipStyle?.settingsDefault != after.clipStyle?.settingsDefault { updated.append("clip settings") }
+        if ClipControlsProject.controls(for: clipID, in: before) != ClipControlsProject.controls(for: clipID, in: after) { updated.append("look") }
+        let names = updated.dropLast().joined(separator: ", ")
+        let summary = updated.last.map { names.isEmpty ? $0 : "\(names) and \($0)" }
+        var sentences = [summary.map { "Updated \($0)." } ?? "Updated to \(name)."]
+        if titleTemplateId != snapshot.titleTemplateId || ["title", "overlay-text"].contains(where: { effectTemplates?[$0] != snapshot.effectTemplates?[$0] }) {
+            let hasTitle = titleTemplateId != nil || effectTemplates?["title"] != nil || effectTemplates?["overlay-text"] != nil
+            sentences.append(hasTitle ? "New title template applies to the next title." : "Cleared the title template.")
+        }
+        if motionTemplateId != snapshot.motionTemplateId || effectTemplates?["zoom"] != snapshot.effectTemplates?["zoom"] {
+            sentences.append(motionTemplateId != nil || effectTemplates?["zoom"] != nil
+                             ? "New motion template applies to the next motion effect." : "Cleared the motion template.")
+        }
+        if musicTaste != snapshot.musicTaste {
+            sentences.append(musicTaste != nil ? "New music note applies to the next music choice." : "Cleared the music note.")
+        }
+        return sentences.joined(separator: " ")
     }
 
     public static func effectPart(_ card: AgentEffectCard) -> String? {

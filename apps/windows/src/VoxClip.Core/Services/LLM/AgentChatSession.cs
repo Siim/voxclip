@@ -481,7 +481,8 @@ public sealed partial class AgentChatSession
 
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request, run.Results, run.Steering, run.Feedback);
+        var message = run.Turn.Request with { StyleKit = run.Turn.Request.StyleKit ?? Project.StyleKit };
+        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), message, run.Results, run.Steering, run.Feedback);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v2") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }

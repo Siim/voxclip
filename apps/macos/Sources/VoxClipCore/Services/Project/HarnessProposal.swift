@@ -313,7 +313,8 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         for edit in timelines[index].edits { candidate = try edit.applying(to: candidate, scope: clipID).project }
         if let styleKit {
             let styles = try CaptionStyleLibrary(shared: shared).styles
-            candidate = try styleKit.applying(to: candidate, captionStyles: Set(styles.map(\.id)), clipID: clipID)
+            let kitLooks = styleKit.look == nil ? nil : try ClipLookLibrary.load(shared: shared)
+            candidate = try styleKit.applying(to: candidate, captionStyles: Set(styles.map(\.id)), clipID: clipID, looks: kitLooks)
         }
         _ = try JSONProjectStore.encode(candidate)
         return (candidate, operations, result.pending)

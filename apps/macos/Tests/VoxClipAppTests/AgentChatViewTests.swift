@@ -1477,8 +1477,12 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.latestStyleKit == nil)
         var renamed = kit
         renamed.name = "Studio notes"
+        renamed.clipStyle.captions = .off
+        renamed.look = "softSkin"
+        renamed.titleTemplateId = "title"
         let latest = try library.update(renamed)
         #expect(editor.latestStyleKit?.version == latest.version && editor.project.styleKit?.name == kit.name)
+        let before = editor.project
         let undo = UndoManager()
         undo.groupsByEvent = false
         editor.undoManager = undo
@@ -1486,8 +1490,13 @@ private struct ChatTestKeys: ProviderKeyStore {
         editor.updateToLatestStyleKit()
         undo.endUndoGrouping()
         #expect(editor.project.styleKit?.name == latest.name)
+        #expect(editor.clipStyleState.kitNotice == "Updated captions and look. New title template applies to the next title.")
+        #expect(editor.project.captionSettings(forClip: editor.project.edits.activeClipId).styleId == "off")
+        #expect(ClipControlsProject.controls(for: editor.project.edits.activeClipId, in: editor.project)?.colorGrade?.preset == "softSkin")
+        #expect(editor.project.clipEffects == before.clipEffects)
         undo.undo()
         #expect(editor.project.styleKit?.name == kit.name)
+        #expect(editor.project.clipControls == before.clipControls && editor.project.clipStyle == before.clipStyle)
     }
 
     @Test func skillPickerFiltersPicksRemovesAndClosesInline() async throws {

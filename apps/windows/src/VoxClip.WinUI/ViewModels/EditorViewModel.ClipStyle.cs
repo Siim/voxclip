@@ -1,5 +1,6 @@
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.Project;
 
 namespace VoxClip.App.ViewModels;
 
@@ -19,11 +20,11 @@ public sealed partial class EditorViewModel
     public bool ShowsClipStyleCard => ClipStyleCard.Shows(project, clipStyleReopened, !IsReadOnly && !isLeaving);
 
     /// <summary>Stores <paramref name="style"/> as one undo step and, when <paramref name="collapse"/>, folds the card.</summary>
-    public void ChooseClipStyle(ClipStyle style, IReadOnlySet<string> libraryStyles, bool collapse, StyleKit? defaultKit = null)
+    public void ChooseClipStyle(ClipStyle style, IReadOnlySet<string> libraryStyles, bool collapse, StyleKit? defaultKit = null, ClipLookLibrary? looks = null)
     {
         if (isLeaving || IsReadOnly || Busy) return;
         if (collapse && project.ClipStyle is null && defaultKit is not null && style.SameAs(defaultKit.ClipStyle))
-            ReplaceProject(defaultKit.Applying(project, libraryStyles), "Choose clip style");
+            ReplaceProject(ApplyStyleKit(defaultKit, libraryStyles, looks), "Choose clip style");
         else
             RecordClipStyle(ClipStyleCard.Choose(project, style, libraryStyles));
         if (collapse) ClipStyleReopened = false;
@@ -35,11 +36,21 @@ public sealed partial class EditorViewModel
     /// <summary>The Captions panel's line: "This clip: Bold Pop · Claude's pick" or "Project default".</summary>
     public string CaptionStyleSource(Func<string, string> name) => ClipCaptionStyles.Source(project, project.Edits.ActiveClipId, name);
 
-    internal bool UpdateToLatestStyleKit(StyleKit kit, IReadOnlySet<string> styles)
+    internal string? StyleKitNotice { get; private set; }
+
+    internal bool UpdateToLatestStyleKit(StyleKit kit, IReadOnlySet<string> styles, ClipLookLibrary? looks = null)
     {
-        if (isLeaving || IsReadOnly || Busy || !kit.IsNewerThan(project.StyleKit)) return false;
-        return ReplaceProject(kit.Applying(project, styles), "Update to latest kit");
+        if (isLeaving || IsReadOnly || Busy || project.StyleKit is not { } snapshot || !kit.IsNewerThan(snapshot)) return false;
+        var updated = ApplyStyleKit(kit, styles, looks);
+        var previousNotice = StyleKitNotice;
+        StyleKitNotice = kit.UpdateNotice(snapshot, project, updated);
+        if (ReplaceProject(updated, "Update to latest kit")) return true;
+        StyleKitNotice = previousNotice;
+        return false;
     }
+
+    private Project ApplyStyleKit(StyleKit kit, IReadOnlySet<string> styles, ClipLookLibrary? looks) =>
+        kit.Applying(project, styles, looks: kit.Look is null ? null : looks ?? ClipLookLibrary.Load(SharedResources.ResolveRoot()));
 
     private void RecordClipStyle(Project next)
     {

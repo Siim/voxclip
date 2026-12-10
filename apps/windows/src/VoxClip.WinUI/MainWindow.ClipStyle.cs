@@ -93,14 +93,15 @@ public sealed partial class MainWindow
         clipStyleCard.Show(ClipStyleCard.Showing(model.Project, clipStyles!, saved), clipStyles!, clipStyleLibrary, saved,
             App.Services.Settings.GetClipsAutopilot(), rewriteTones is null ? null : rewriteTones.Tones.Concat(SavedRewriteTones()).ToArray(),
             ClaudeTranscriptionChoice.ForWindows(App.Services.Get("transcription.engineMode", "local")).Label, model.Project.StyleKit,
-            latest is { } update && !model.Busy ? () => model.UpdateToLatestStyleKit(update, clipStyleLibrary.Select(item => item.Id).ToHashSet()) : null);
+            latest is { } update && !model.Busy ? () => model.UpdateToLatestStyleKit(update, clipStyleLibrary.Select(item => item.Id).ToHashSet(), App.Services.Looks) : null,
+            model.StyleKitNotice);
         ClipStyleHost.Visibility = Visibility.Visible;
     }
 
     private async void ClipStyleChosen(ClipStyle style, bool collapse)
     {
         if (editor?.ViewModel is not { } model) return;
-        model.ChooseClipStyle(style, clipStyleLibrary.Select(caption => caption.Id).ToHashSet(StringComparer.Ordinal), collapse, clipStyleCardDefaultKit);
+        model.ChooseClipStyle(style, clipStyleLibrary.Select(caption => caption.Id).ToHashSet(StringComparer.Ordinal), collapse, clipStyleCardDefaultKit, App.Services.Looks);
         // Settings keeps the style without its picks (settings schema clipStyle.default).
         var saved = style.SettingsDefault;
         try

@@ -43,12 +43,18 @@ public sealed class ClipStyleViewModelTests
         var baseKit = StyleKit.Create("workshop", "Workshop", catalog.Find("auto").Style);
         Assert.True(model.ReplaceProject(baseKit.Applying(model.Project, styles), "Apply style kit"));
         Assert.False(model.UpdateToLatestStyleKit(baseKit, styles));
-        var latest = baseKit with { Version = 2, ClipStyle = catalog.Find("calm").Style };
+        var before = model.Project;
+        var latest = baseKit with { Version = 2, ClipStyle = baseKit.ClipStyle with { Captions = "off" }, Look = "softSkin", TitleTemplateId = "title" };
         Assert.True(model.UpdateToLatestStyleKit(latest, styles));
+        Assert.Equal("Updated captions and look. New title template applies to the next title.", model.StyleKitNotice);
+        Assert.Equal("off", model.CaptionStyleId);
+        Assert.Equal("softSkin", ClipControlsProject.Controls(model.Project.Edits.ActiveClipId, model.Project)?.ColorGrade?.Preset);
+        Assert.Equal(before.ClipEffects, model.Project.ClipEffects);
         Assert.Equal(2, model.Project.StyleKit?.Version);
-        Assert.Equal("calm", model.Project.ClipStyle?.Preset);
+        Assert.Equal("auto", model.Project.ClipStyle?.Preset);
         model.Undo();
         Assert.Equal(1, model.Project.StyleKit?.Version);
+        Assert.Equal(before.ClipControls, model.Project.ClipControls);
         Assert.Equal("auto", model.Project.ClipStyle?.Preset);
     }
 

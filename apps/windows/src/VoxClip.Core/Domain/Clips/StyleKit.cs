@@ -84,7 +84,7 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
         return project with { StyleKit = this };
     }
 
-    public Project Applying(Project project, IReadOnlySet<string> captionStyles, string? targetClipId = null)
+    public Project Applying(Project project, IReadOnlySet<string> captionStyles, string? targetClipId = null, ClipLookLibrary? looks = null)
     {
         var next = Recording(project);
         var style = ClipStyle with { CaptionPicks = project.ClipStyle?.CaptionPicks ?? ClipStyle.CaptionPicks };
@@ -100,12 +100,50 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
                 By = "user", Overrides = current.StyleId == caption && current.Overrides.ValueKind == JsonValueKind.Object ? current.Overrides : null
             });
         }
-        if (Look is "original" or "muted" or "warm" or "bw" && Enum.TryParse<ClipLook>(Look, true, out var choice))
+        if (Look is { } look && looks?.Look(look) is not null)
+        {
+            var amount = EffectTemplates?.TryGetValue("look", out var template) == true && template.ValueKind == JsonValueKind.Object &&
+                template.TryGetProperty("amount", out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var expected) ? expected : 100;
+            next = ClipControlsProject.SettingLookPreset(look, amount, null, clipId, next, looks);
+        }
+        else if (Look is "original" or "muted" or "warm" or "bw" && Enum.TryParse<ClipLook>(Look, true, out var choice))
             next = ClipControlsProject.SettingLook(choice, clipId, next);
         return next;
     }
 
     public bool IsNewerThan(StyleKit? snapshot) => snapshot is not null && Id == snapshot.Id && Version > snapshot.Version;
+
+    public string UpdateNotice(StyleKit snapshot, Project before, Project after)
+    {
+        var clipId = before.Edits.ActiveClipId;
+        var updated = new List<string>();
+        if (before.CaptionsFor(clipId).StyleId != after.CaptionsFor(clipId).StyleId) updated.Add("captions");
+        if (before.ClipStyle?.SettingsDefault.SameAs(after.ClipStyle?.SettingsDefault) != true) updated.Add("clip settings");
+        if (ClipControlsProject.Controls(clipId, before) != ClipControlsProject.Controls(clipId, after)) updated.Add("look");
+        var summary = updated.Count switch
+        {
+            0 => $"Updated to {Name}.",
+            1 => $"Updated {updated[0]}.",
+            _ => $"Updated {string.Join(", ", updated.SkipLast(1))} and {updated[^1]}."
+        };
+        var sentences = new List<string> { summary };
+        bool Changed(string key)
+        {
+            var current = EffectTemplates?.GetValueOrDefault(key) ?? default;
+            var previous = snapshot.EffectTemplates?.GetValueOrDefault(key) ?? default;
+            return current.ValueKind != previous.ValueKind || current.ValueKind != JsonValueKind.Undefined && !JsonElement.DeepEquals(current, previous);
+        }
+        bool Has(string key) => EffectTemplates?.ContainsKey(key) == true;
+        if (TitleTemplateId != snapshot.TitleTemplateId || Changed("title") || Changed("overlay-text"))
+            sentences.Add(TitleTemplateId is not null || Has("title") || Has("overlay-text")
+                ? "New title template applies to the next title." : "Cleared the title template.");
+        if (MotionTemplateId != snapshot.MotionTemplateId || Changed("zoom"))
+            sentences.Add(MotionTemplateId is not null || Has("zoom")
+                ? "New motion template applies to the next motion effect." : "Cleared the motion template.");
+        if (MusicTaste != snapshot.MusicTaste)
+            sentences.Add(MusicTaste is not null ? "New music note applies to the next music choice." : "Cleared the music note.");
+        return string.Join(' ', sentences);
+    }
 
     public static string? EffectPart(AgentEffectCard card) => card.CatalogueLook is not null ? "look" : card.Effect?.Kind switch
     {
