@@ -79,6 +79,21 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task RangeAimDoesNotDriftAfterAnInScopeCut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector([Reply("Cutting.", false, fixture["cut"]!.DeepClone()),
+            Reply("Correcting.", false, fixture["outside"]!.DeepClone()), Reply("Done.")]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(request, TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal([true, false], turn.Steps.Select(step => step.Ok));
+        Assert.False(session.Project.Edits.Corrections.ContainsKey("w3"));
+    }
+
+    [Fact]
     public void WorkerStaysActiveAfterPlanning()
     {
         var workers = new AgentChatWorkers();

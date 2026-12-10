@@ -68,8 +68,9 @@ public sealed partial class AgentChatSession
     private bool stopping;
     private Run? suspended;
 
-    private sealed class Run(AgentTurn turn)
+    private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range)
     {
+        public AgentAimBounds.Range? Range { get; set; } = range;
         internal AgentTurn Turn = turn;
         internal (ClipProject Project, string ClipId, IReadOnlyList<string> Targets)? Checked;
         internal JsonArray Results { get; } = [];
@@ -201,7 +202,7 @@ public sealed partial class AgentChatSession
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
-                await ExecuteAsync(new(turn), ct);
+                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)), ct);
             }
         }
         finally { active = false; }
@@ -474,7 +475,7 @@ public sealed partial class AgentChatSession
     {
         var aim = run.Turn.Request.Aim ?? AgentAim.Clip(OpenClipId);
         var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id),
-            JsonSerializer.SerializeToNode(run.Turn.Request with { Aim = null }, Wire.AgentRequest)!, AgentAimContext.Build(aim, Project),
+            JsonSerializer.SerializeToNode(run.Turn.Request with { Aim = null }, Wire.AgentRequest)!, run.Range?.Context ?? AgentAimContext.Build(aim, Project),
             run.Results, run.Steering, run.Feedback);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v2") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };

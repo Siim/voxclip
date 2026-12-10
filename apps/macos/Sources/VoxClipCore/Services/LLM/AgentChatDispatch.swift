@@ -30,7 +30,7 @@ extension AgentChatSession {
             }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
             let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
-            if let timeline { try AgentAimBounds.require(turn.request.aim, project: snapshot, arguments: timeline.0, revision: timeline.1) }
+            if let timeline { try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0, revision: timeline.1) }
             let revision = timeline?.1
             if let revision {
                 guard snapshot.agentThread?.turns.first(where: { $0.id == revision })?.isPending == true else {

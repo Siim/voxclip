@@ -79,6 +79,7 @@ import Foundation
 
     struct Run {
         var turn: AgentTurn
+        var range: AgentAimBounds.Range?
         var checkedInput: CheckInput?
         var results: [JSONValue] = []
         var images: [LLMImage] = []
@@ -180,7 +181,7 @@ import Foundation
             let turns = project.agentThread?.turns ?? []
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
             let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
-            await execute(Run(turn: turn))
+            await execute(Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project)))
         }
     }
 
@@ -444,7 +445,7 @@ import Foundation
         let aim = message.aim ?? .clip(openClipID)
         message.aim = nil
         let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
-                                             message: AgentChatPrompt.json(message), aim: AgentAimContext.build(aim, project: project), results: run.results,
+                                             message: AgentChatPrompt.json(message), aim: run.range?.context ?? AgentAimContext.build(aim, project: project), results: run.results,
                                              steering: run.steering, feedback: run.feedback)
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),

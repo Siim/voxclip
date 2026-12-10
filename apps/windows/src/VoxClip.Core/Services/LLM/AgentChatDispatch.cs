@@ -54,7 +54,7 @@ public sealed partial class AgentChatSession
             if (tool == HarnessTool.ProposeTimeline && Mode == AgentMode.AskFirst) throw new HarnessException("Waiting for Go.");
             var arguments = JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject);
             var timeline = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments) : default;
-            if (tool == HarnessTool.ProposeTimeline) AgentAimBounds.Require(run.Turn.Request.Aim, snapshot, timeline.Arguments, timeline.Revises);
+            if (tool == HarnessTool.ProposeTimeline) AgentAimBounds.Require(run.Turn.Request.Aim, run.Range, snapshot, timeline.Arguments, timeline.Revises);
             var revision = timeline.Revises;
             var basis = snapshot;
             if (revision is not null)

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.Project;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
@@ -7,33 +8,44 @@ namespace VoxClip.Core.Services.LLM;
 
 internal static class AgentAimBounds
 {
-    internal static void Require(AgentAim? aim, ClipProject project, JsonElement arguments, string? revision)
+    internal sealed record Range(HashSet<string> WordIds, string Caption, JsonNode Context);
+
+    internal static Range? ResolveRange(AgentAim? aim, ClipProject project)
+    {
+        if (aim?.Kind != AgentAimKind.Range || aim.Start is not { } start || aim.End is not { } end) return null;
+        var timeline = AgentAimContext.Timeline(project, aim.ClipId);
+        var lower = Math.Clamp(start, 0, timeline?.Duration ?? 0);
+        var upper = Math.Clamp(end, lower, timeline?.Duration ?? 0);
+        var wordIds = new HashSet<string>(StringComparer.Ordinal);
+        if (timeline is not null && aim.Normalized(timeline.Duration, project.Media.Source.Video?.FrameRate ?? 30, timeline.SampleRate) is not null)
+            foreach (var word in ProjectClock.Build(project).Words)
+            {
+                var first = timeline.MapTime(word.Start);
+                var last = timeline.MapEndTime(word.End);
+                if (last > first && first >= lower && last <= upper) wordIds.Add(word.Id);
+            }
+        return new(wordIds, AgentAim.Span(lower, upper), AgentAimContext.Build(aim, project));
+    }
+
+    internal static void Require(AgentAim? aim, Range? range, ClipProject project, JsonElement arguments, string? revision)
     {
         if (aim?.Kind is not (AgentAimKind.Range or AgentAimKind.Words)) return;
         var proposals = arguments.TryGetProperty("timelines", out var series) ? series.EnumerateArray().ToArray() : [arguments];
         var clock = ProjectClock.Build(project);
         var words = clock.Words;
         var selected = aim.WordIds?.ToHashSet(StringComparer.Ordinal);
-        var caption = "these words";
         foreach (var proposal in proposals)
         {
             var target = proposal.TryGetProperty("clipId", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
             var timeline = AgentAimContext.Timeline(project, aim.Kind == AgentAimKind.Range ? aim.ClipId : target);
             var allowed = new HashSet<int>();
-            if (aim.Kind == AgentAimKind.Range && aim.Start is { } start && aim.End is { } end)
-            {
-                var lower = Math.Clamp(start, 0, timeline?.Duration ?? 0);
-                var upper = Math.Clamp(end, lower, timeline?.Duration ?? 0);
-                caption = AgentAim.Span(lower, upper);
-                if (timeline is not null && aim.Normalized(timeline.Duration, project.Media.Source.Video?.FrameRate ?? 30, timeline.SampleRate) is not null)
-                    for (var index = 0; index < words.Count; index++)
-                    {
-                        var word = words[index];
-                        var first = timeline.MapTime(word.Start);
-                        var last = timeline.MapEndTime(word.End);
-                        if (last > first && first >= lower && last <= upper) allowed.Add(index);
-                    }
-            }
+            var caption = range?.Caption ?? "these words";
+            if (range is not null && timeline is not null)
+                for (var index = 0; index < words.Count; index++)
+                {
+                    var word = words[index];
+                    if (range.WordIds.Contains(word.Id) && timeline.MapEndTime(word.End) > timeline.MapTime(word.Start)) allowed.Add(index);
+                }
             if (aim.Kind == AgentAimKind.Words && selected is not null && timeline is not null)
             {
                 for (var index = 0; index < words.Count; index++)

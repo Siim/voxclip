@@ -66,6 +66,19 @@ import VoxClipTestSupport
         #expect(session.project.edits.corrections["w11"] == "orbit")
     }
 
+    @Test func rangeAimDoesNotDriftAfterAnInScopeCut() async throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
+        let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
+        let request = try JSONDecoder().decode(AgentTurn.Request.self, from: JSONEncoder().encode(fixture[ai: "request"]))
+        let connector = ScriptedConnector(replies: [reply("Cutting.", done: false, calls: [fixture[ai: "cut"]]),
+            reply("Correcting.", done: false, calls: [fixture[ai: "outside"]]), reply("Done.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(request)
+        let turn = try #require(session.project.agentThread?.turns.first)
+        #expect(turn.steps.map(\.ok) == [true, false])
+        #expect(session.project.edits.corrections["w3"] == nil)
+    }
+
     @Test func workerStaysActiveAfterPlanning() throws {
         let workers = AgentChatWorkers()
         let series = workers.begin(clipIDs: ["synthetic-clip"])
