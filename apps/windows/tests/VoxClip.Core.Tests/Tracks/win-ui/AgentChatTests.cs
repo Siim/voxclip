@@ -87,6 +87,18 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void ChangesRowsUseTheFirstCutInStoryPlaybackOrder()
+    {
+        var basis = TimelineBasis("story");
+        var clip = Assert.Single(basis.Edits.Clips);
+        basis = basis with { Edits = basis.Edits with { Clips = [clip with { Parts = clip.PlayParts.Reverse().ToArray() }] } };
+        var changed = basis with { Edits = basis.Edits with { CutWordIds = ["w4", "w11"] } };
+        var (_, chat) = OpenReview(basis, changed);
+
+        Assert.Equal("0:01", chat.ReviewRowDetails(Assert.Single(chat.ReviewRows)).Time);
+    }
+
+    [Fact]
     public void ChangesRowsAnnounceStateSeparatelyFromTheMarker()
     {
         var change = new AgentChange("zoom", "Move closer", "Zoom", AgentChangeState.Applied, []);

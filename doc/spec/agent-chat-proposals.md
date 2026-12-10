@@ -22,7 +22,7 @@ A proposal that revises a pending turn increments the replacement row's version.
 
 Opening a speech-change row seeks to its cut, correction or pause on the current timeline and reveals the affected words in the transcript. A cut on the Edited axis seeks to the join, not the clip's start or the current playhead.
 
-A Changes row shows the edited time of its affected speech or timed timeline item, including zoom and overlay effects. A row without a time anchor shows “All”.
+A Changes row shows the edited time of its affected speech or timed timeline item, including zoom and overlay effects. If a row affects speech in multiple story parts, it starts at the earliest affected point in playback order, not source order. A row without a time anchor shows “All”.
 
 VoiceOver and Narrator read the row's time, change label, review state, distinct end marker and check reason. When the marker repeats the state, they read it only once.
 

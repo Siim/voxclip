@@ -43,14 +43,16 @@ internal sealed record AgentProposalChange(AgentTurn Turn, AgentChange Change)
             .Select(patch => patch.Path[corrections.Length..].Replace("~3", "]").Replace("~2", "[").Replace("~1", "/").Replace("~0", "~")));
     }
 
-    internal double? FirstSpeechSource(EditState? state)
+    internal IEnumerable<double> SpeechSources(EditState? state)
     {
-        if (state is null) return null;
+        if (state is null) return [];
         var words = ChangedWords().ToHashSet();
         var pauses = ChangedIds("/edits/cutPauseIds").ToHashSet();
-        return state.Transcript.Words.Where(word => words.Contains(word.Id)).Select(word => (double?)word.Start)
-            .Concat(state.Pauses.Where(pause => pauses.Contains(pause.Id)).Select(pause => (double?)pause.Start)).Min();
+        return state.Transcript.Words.Where(word => words.Contains(word.Id)).Select(word => word.Start)
+            .Concat(state.Pauses.Where(pause => pauses.Contains(pause.Id)).Select(pause => pause.Start));
     }
+
+    internal double? FirstSpeechSource(EditState? state) => SpeechSources(state).Select(source => (double?)source).Min();
 
     internal double CutSeconds(EditState? state)
     {

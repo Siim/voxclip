@@ -42,13 +42,13 @@ internal sealed partial class AgentChatViewModel
     {
         var current = project();
         var state = EditingEngine.FromProject(current);
-        var speech = row.Entry.FirstSpeechSource(state);
+        var speech = row.Entry.SpeechSources(state).ToArray();
         var (scope, ghost) = row.Entry.Focus(current);
         double? time = null;
-        if (speech is not null || ghost?.Item is not null)
+        if (speech.Length > 0 || ghost?.Item is not null)
         {
             var timeline = RenderCallerInputs.Timeline(current, scope);
-            if (speech is { } source) time = timeline.MapTime(source);
+            time = speech.Select(source => (double?)timeline.MapTime(source)).Min();
             if (ghost?.Item is not null)
             {
                 var placed = ProposalGhost.SeekTime(ghost, ghost.Source, timeline, play: false);
