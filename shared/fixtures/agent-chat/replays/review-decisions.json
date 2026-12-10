@@ -342,6 +342,28 @@
       }
     }
   ],
+  "revisionReply": {
+    "say": "Adjusted the opening.",
+    "calls": [
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "clipId": "clip-main",
+          "reason": "Try the adjacent word instead.",
+          "cuts": [
+            {
+              "startWord": 3,
+              "endWord": 3,
+              "kind": "other",
+              "reason": "Try a later join.",
+              "check": "Listen to the new join."
+            }
+          ]
+        }
+      }
+    ],
+    "done": true
+  },
   "undoKeptReplies": [
     {
       "say": "Tightened two places.",

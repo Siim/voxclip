@@ -31,6 +31,30 @@ public sealed class AgentChatReviewTests
     }
 
     [Fact]
+    public async Task RevisedRowCarriesTheNewCheckAndVersion()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["replies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turnId = session.Project.AgentThread!.Turns.Last().Id;
+        var reply = replay["revisionReply"]!;
+        reply["calls"]![0]!["args"]!["revises"] = turnId;
+        var revision = new AgentChatSession(session.Project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(new[] { reply }.AsEnumerable()), "fixture");
+        await revision.SendAsync(new("Try the adjacent word instead.", []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(revision.Project));
+        var turn = saved.AgentThread!.Turns.Single(entry => entry.Id == turnId);
+        Assert.True(saved.AgentThread.Turns.Last().Steps.FirstOrDefault()?.Ok == true);
+        var change = Assert.Single(turn.Changes);
+        Assert.Equal("Listen to the new join.", change.Check);
+        Assert.Equal(2, change.ReviewVersion);
+        Assert.Equal(AgentReviewState.NeedsYou, turn.ReviewState(change));
+    }
+
+    [Fact]
     public async Task ConfirmedTurnUndoPreservesTheKeptCut()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;

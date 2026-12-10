@@ -251,14 +251,19 @@ public enum AgentTurns {
     }
 
     public static func revise(_ project: Project, proposed: Project, turnId: String, revisionId: String,
-                              changeId: String, label: String, undoName: String) throws -> Project {
+                              changeId: String, label: String, undoName: String,
+                              check: String? = nil, review: AgentChange.Review = .applied) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard thread.turns[index].isPending else { throw Refusal.notPending }
         let prepared = try prepareUndo(project, turnId: turnId, changeId: nil)
         guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
         let basis = try Self.project(from: prepared.document, basedOn: project)
-        let revised = try change(from: basis, to: proposed, id: changeId, label: label, undoName: undoName)
+        var revised = try change(from: basis, to: proposed, id: changeId, label: label, undoName: undoName)
+        let version = thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
+        revised?.version = min(version, Int(Int32.max) - 1) + 1
+        revised?.check = check
+        revised?.review = review
         let revisionDelta = try diff(project, proposed)
         let later = thread.turns.dropFirst(index + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
         if let conflict = revisionDelta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {

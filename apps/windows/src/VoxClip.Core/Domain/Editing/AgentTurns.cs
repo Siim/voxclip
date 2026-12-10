@@ -263,7 +263,8 @@ public static class AgentTurns
         return Finish(ProjectFrom(wire), thread with { Turns = turns });
     }
 
-    public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label, string undoName)
+    public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label,
+        string undoName, string? check = null, AgentReviewState review = AgentReviewState.Applied)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
@@ -272,6 +273,8 @@ public static class AgentTurns
         var prepared = PrepareUndo(project, turnId, null);
         if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
         var revised = Change(ProjectFrom(prepared.Document), proposed, changeId, label, undoName);
+        var version = turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
+        if (revised is not null) revised = revised with { Version = Math.Min(version, int.MaxValue - 1) + 1, Check = check, Review = review };
         var later = turns.Skip(index + 1).SelectMany(turn => turn.Changes).Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
         var conflict = Diff(project, proposed).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
         if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);

@@ -265,6 +265,10 @@ write(replays / "review-decisions.json", dict(
     reason=review_reason,
     replies=[review_step],
     questionReplies=[dict(review_step, question=dict(text="Music under the whole clip?", answers=["Yes", "No"]))],
+    revisionReply=step("Adjusted the opening.", call(
+        "propose_timeline", clipId="clip-main", reason="Try the adjacent word instead.", cuts=[
+            dict(startWord=3, endWord=3, kind="other", reason="Try a later join.", check="Listen to the new join."),
+        ])),
     undoKeptReplies=[step("Tightened two places.", call(
         "propose_timeline", clipId="clip-main", reason="Tighten two places.", cuts=[
             dict(startWord=2, endWord=2, kind="other", reason="Check this word.", check=review_reason),

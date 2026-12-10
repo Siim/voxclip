@@ -197,6 +197,7 @@ public sealed partial class AgentChatSession
         fields["changes"] = new JsonArray();
         var priorChanges = turn.Changes.Count;
         var edited = basis;
+        string? revisionCheck = null;
         var intents = proposal.Timelines;
         for (var index = 0; index < intents.Count; index++)
         {
@@ -206,25 +207,28 @@ public sealed partial class AgentChatSession
             var target = proposal.ClipIdAt(index);
             var checks = result.ReviewChecks is { } allChecks && index < allChecks.Count ? allChecks[index] : null;
             var checkpoints = new List<(ClipAutopilotOperation Operation, ClipProject Project)>();
-            Action<ClipAutopilotOperation, ClipProject>? capture = revision is null && checks is { Count: > 0 }
+            Action<ClipAutopilotOperation, ClipProject>? capture = checks is { Count: > 0 }
                 ? (operation, project) => checkpoints.Add((operation, project)) : null;
             var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic, checkpoint: capture);
-            if (revision is null)
+            var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
+            var previous = edited;
+            var effectPrefix = $"{target[..Math.Min(48, target.Length)]}-plan-fx-";
+            foreach (var (operation, snapshot) in checkpoints)
             {
-                var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
-                var previous = edited;
-                var effectPrefix = $"{target[..Math.Min(48, target.Length)]}-plan-fx-";
-                foreach (var (operation, snapshot) in checkpoints)
+                var reviewKey = operation.Id.StartsWith(effectPrefix, StringComparison.Ordinal) ? "effect-" + operation.Id[effectPrefix.Length..] : operation.Id;
+                var changeLabel = operation.Reason.Length == 0 ? label : operation.Reason;
+                var firstPartCheck = reviewKey == "clip" ? checks?.Keys.Order(StringComparer.Ordinal).FirstOrDefault(key => key.StartsWith("part-", StringComparison.Ordinal)) : null;
+                if (revision is not null)
                 {
-                    var reviewKey = operation.Id.StartsWith(effectPrefix, StringComparison.Ordinal) ? "effect-" + operation.Id[effectPrefix.Length..] : operation.Id;
-                    var changeLabel = operation.Reason.Length == 0 ? label : operation.Reason;
-                    turn = reviewKey == "clip" && checks is not null && checks.Keys.Any(key => key.StartsWith("part-", StringComparison.Ordinal))
-                        ? AppendPartReviewChanges(previous, snapshot, target, changeLabel, checks, turn)
-                        : AppendReviewChange(previous, snapshot, changeLabel, checks?.GetValueOrDefault(reviewKey), turn);
-                    previous = snapshot;
+                    if (revisionCheck is null && previous != snapshot)
+                        revisionCheck = checks?.GetValueOrDefault(reviewKey) ?? (firstPartCheck is null ? null : checks?[firstPartCheck]);
                 }
-                turn = AppendReviewChange(previous, review.Project, label, null, turn);
+                else turn = firstPartCheck is not null && checks is not null
+                    ? AppendPartReviewChanges(previous, snapshot, target, changeLabel, checks, turn)
+                    : AppendReviewChange(previous, snapshot, changeLabel, checks?.GetValueOrDefault(reviewKey), turn);
+                previous = snapshot;
             }
+            if (revision is null) turn = AppendReviewChange(previous, review.Project, label, null, turn);
             targets.Add(target);
             using var rewrites = review.Pending.Select(operation => operation.Action).OfType<ClipAutopilotAction.Rewrite>().GetEnumerator();
             foreach (var action in fields["pricedActions"] as JsonArray ?? [])
@@ -257,7 +261,8 @@ public sealed partial class AgentChatSession
         }
         if (edited == basis) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
-            AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit");
+            AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit", revisionCheck,
+            revisionCheck is not null && Mode != AgentMode.Claude ? AgentReviewState.NeedsYou : AgentReviewState.Applied);
         if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)

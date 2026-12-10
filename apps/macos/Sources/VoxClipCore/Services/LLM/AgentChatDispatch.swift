@@ -157,6 +157,7 @@ extension AgentChatSession {
         let refused = Set(result.fields["refusals"]?.aiArray.compactMap { $0[ai: "timelineIndex"].aiInt } ?? [])
         var edited = live
         var clipIDs: [String] = []
+        var revisionCheck: String?
         let firstChange = turn.changes.count
         let labels = result.fields["labels"]?.aiArray ?? []
         for (index, timeline) in proposal.timelines.enumerated() where !refused.contains(index) {
@@ -165,25 +166,28 @@ extension AgentChatSession {
             let target = try pinned.clipID(at: index)
             let checks = result.reviewChecks.indices.contains(index) ? result.reviewChecks[index] : [:]
             var checkpoints: [(ClipAutopilotOperation, Project)] = []
-            let capture: ((ClipAutopilotOperation, Project) -> Void)? = revision != nil || checks.isEmpty ? nil : {
+            let capture: ((ClipAutopilotOperation, Project) -> Void)? = checks.isEmpty ? nil : {
                 checkpoints.append(($0, $1))
             }
             let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript,
                                            preparedMusic: result.preparedMusic, checkpoint: capture)
-            if revision == nil {
-                let label = labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason
-                var previous = edited
-                let effectPrefix = "\(target.prefix(48))-plan-fx-"
-                for (operation, project) in checkpoints {
-                    let key = operation.id.hasPrefix(effectPrefix) ? "effect-" + operation.id.dropFirst(effectPrefix.count) : operation.id
-                    let changeLabel = operation.reason.isEmpty ? label : operation.reason
-                    if key == "clip", checks.keys.contains(where: { $0.hasPrefix("part-") }) {
-                        try appendPartReviewChanges(from: previous, to: project, clipID: target, label: changeLabel, checks: checks, turn: &turn)
-                    } else {
-                        try appendReviewChange(from: previous, to: project, label: changeLabel, check: checks[key], turn: &turn)
-                    }
-                    previous = project
+            let label = labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason
+            var previous = edited
+            let effectPrefix = "\(target.prefix(48))-plan-fx-"
+            for (operation, project) in checkpoints {
+                let key = operation.id.hasPrefix(effectPrefix) ? "effect-" + operation.id.dropFirst(effectPrefix.count) : operation.id
+                let changeLabel = operation.reason.isEmpty ? label : operation.reason
+                let firstPartCheck = key == "clip" ? checks.keys.sorted().first(where: { $0.hasPrefix("part-") }) : nil
+                if revision != nil {
+                    if revisionCheck == nil, previous != project { revisionCheck = checks[key] ?? firstPartCheck.flatMap { checks[$0] } }
+                } else if firstPartCheck != nil {
+                    try appendPartReviewChanges(from: previous, to: project, clipID: target, label: changeLabel, checks: checks, turn: &turn)
+                } else {
+                    try appendReviewChange(from: previous, to: project, label: changeLabel, check: checks[key], turn: &turn)
                 }
+                previous = project
+            }
+            if revision == nil {
                 try appendReviewChange(from: previous, to: review.project, label: label, check: nil, turn: &turn)
             }
             clipIDs.append(target)
@@ -214,7 +218,8 @@ extension AgentChatSession {
         guard edited != live else { return (live, clipIDs, []) }
         let revised = try AgentTurns.revise(live, proposed: edited, turnId: revision, revisionId: turn.id,
                                             changeId: "\(revision)-\(turn.id)", label: labels.first?.aiString ?? proposal.timeline.reason,
-                                            undoName: "Revise agent edit")
+                                            undoName: "Revise agent edit", check: revisionCheck,
+                                            review: revisionCheck != nil && mode != .claude ? .needsYou : .applied)
         let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
         return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision) : revised, clipIDs, changes)
     }
