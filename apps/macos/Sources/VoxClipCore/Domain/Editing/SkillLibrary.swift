@@ -79,13 +79,18 @@ public struct SkillLibrary: Sendable {
         var sources: [String: Source] = [:]
         var files: [String: (folder: String, markdown: String)] = [:]
         var shippedNames: Set<String> = []
+        var shippedBindings: [String: String] = [:]
         var creatorNames: Set<String> = []
         for (local, library) in [(false, shipped), (true, creator)] {
             for (folder, markdown) in library.sorted(by: { $0.key < $1.key }) {
                 let source = Self.parse(folder: folder, markdown: markdown)
                 sources[source.name] = source
                 files[source.name] = (folder, markdown)
-                if local { creatorNames.insert(source.name) } else { shippedNames.insert(source.name) }
+                if local { creatorNames.insert(source.name) }
+                else {
+                    shippedNames.insert(source.name)
+                    shippedBindings[source.name] = source.runs
+                }
             }
         }
         let sourceFiles = files
@@ -123,7 +128,7 @@ public struct SkillLibrary: Sendable {
             }
             let file = sourceFiles[source.name]
             return Entry(name: source.name, description: source.description, category: source.category,
-                         runs: source.runs, resolved: skill, reason: reason, markdown: file?.markdown ?? "",
+                         runs: source.runs ?? shippedBindings[source.name], resolved: skill, reason: reason, markdown: file?.markdown ?? "",
                          bases: source.bases, hasShipped: bundledNames.contains(source.name),
                          isOverride: localNames.contains(source.name), preference: preferences[source.name] ?? Preference(),
                          folder: file?.folder ?? source.name)
@@ -155,9 +160,10 @@ public struct SkillLibrary: Sendable {
 
     public func boundSkill(named name: String) -> BoundSkill? {
         guard let entry = entries.first(where: { $0.name == name }) else { return nil }
-        if entry.preference.enabled { return entry.resolved.map { BoundSkill(skill: $0, notice: nil) } }
+        if entry.preference.enabled, let skill = entry.resolved { return BoundSkill(skill: skill, notice: nil) }
         let fallback = Self(shipped: shipped, creator: [:]).enabledSkill(named: name)
-        return fallback.map { BoundSkill(skill: $0, notice: "Using the shipped \(name); yours is off") }
+        let reason = entry.preference.enabled ? "invalid" : "off"
+        return fallback.map { BoundSkill(skill: $0, notice: "Using the shipped \(name); yours is \(reason)") }
     }
 
     public static func draftName(_ markdown: String) -> String? {

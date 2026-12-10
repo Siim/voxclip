@@ -10,5 +10,8 @@
   "saves": 23,
   "retained": 20,
   "fallback": "Using the shipped sample-recipe; yours is off",
+  "invalidFallback": "Using the shipped sample-recipe; yours is invalid",
+  "unboundOverride": "---\nname: sample-recipe\ndescription: An invented override\ncategory: Clips\n---\nUse the alternate beat.\n",
+  "invalidOverride": "---\nname: sample-recipe\ndescription: An invented override\ncategory: Clips\nextends: missing-base\n---\nUse the alternate beat.\n",
   "invalid": "---\nname: a-draft\ndescription: Invented\ncategory: Unknown\n---\nA beat.\n"
 }

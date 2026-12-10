@@ -10,6 +10,25 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 public sealed class SkillLibraryTests
 {
     [Fact]
+    public void InheritsTheShippedBindingAndFallsBackForAnUnavailableOverride()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;
+        string Text(string key) => vector[key]!.GetValue<string>();
+        var shipped = new Dictionary<string, string> { ["sample-recipe"] = Text("shipped") };
+        var creator = new Dictionary<string, string> { ["sample-recipe"] = Text("unboundOverride") };
+        var enabled = new SkillLibrary(shipped, creator).BoundSkill("sample-action");
+        Assert.Equal("Use the alternate beat.", enabled?.Skill.Text);
+        var preferences = new Dictionary<string, SkillLibrary.Preference> { ["sample-recipe"] = new(false, false) };
+        var disabled = new SkillLibrary(shipped, creator, preferences).BoundSkill("sample-action");
+        Assert.Equal(Text("fallback"), disabled?.Notice);
+        Assert.Equal("Shipped beats.", disabled?.Skill.Text);
+        creator["sample-recipe"] = Text("invalidOverride");
+        var invalid = new SkillLibrary(shipped, creator).BoundSkill("sample-action");
+        Assert.Equal(Text("invalidFallback"), invalid?.Notice);
+        Assert.Equal("Shipped beats.", invalid?.Skill.Text);
+    }
+
+    [Fact]
     public void RefusesWritesThroughAnAliasAboveTheDataDirectory()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;

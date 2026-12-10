@@ -78,6 +78,27 @@ import VoxClipTestSupport
         #expect(try FileManager.default.contentsOfDirectory(atPath: real.appending(path: vector.aliasedData).path).isEmpty)
     }
 
+    @Test func inheritsTheShippedBindingAndFallsBackForAnUnavailableOverride() throws {
+        struct Vector: Decodable {
+            let shipped: String
+            let unboundOverride: String
+            let invalidOverride: String
+            let fallback: String
+            let invalidFallback: String
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")
+        let shipped = ["sample-recipe": vector.shipped]
+        let override = ["sample-recipe": vector.unboundOverride]
+        let enabled = SkillLibrary(shipped: shipped, creator: override).boundSkill("sample-action")
+        #expect(enabled?.skill.text == "Use the alternate beat.")
+        let disabled = SkillLibrary(shipped: shipped, creator: override, preferences: ["sample-recipe": .init(enabled: false)])
+        #expect(disabled.boundSkill("sample-action")?.notice == vector.fallback)
+        #expect(disabled.boundSkill("sample-action")?.skill.text == "Shipped beats.")
+        let invalid = SkillLibrary(shipped: shipped, creator: ["sample-recipe": vector.invalidOverride])
+        #expect(invalid.boundSkill("sample-action")?.notice == vector.invalidFallback)
+        #expect(invalid.boundSkill("sample-action")?.skill.text == "Shipped beats.")
+    }
+
     @Test func resolvesTheEffectiveLibrary() throws {
         struct Vector: Decodable {
             let shipped: [String: String]

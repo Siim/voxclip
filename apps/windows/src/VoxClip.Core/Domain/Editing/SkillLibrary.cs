@@ -59,6 +59,7 @@ public sealed partial class SkillLibrary
         var sources = new Dictionary<string, Source>(StringComparer.Ordinal);
         var files = new Dictionary<string, (string Folder, string Markdown)>(StringComparer.Ordinal);
         var shippedNames = new HashSet<string>(StringComparer.Ordinal);
+        var shippedBindings = new Dictionary<string, string?>(StringComparer.Ordinal);
         var creatorNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (library, names) in new[] { (shipped, shippedNames), (creator, creatorNames) })
         {
@@ -68,6 +69,7 @@ public sealed partial class SkillLibrary
                 sources[source.Name] = source;
                 files[source.Name] = (folder, markdown);
                 names.Add(source.Name);
+                if (ReferenceEquals(names, shippedNames)) shippedBindings[source.Name] = source.Runs;
             }
         }
 
@@ -101,7 +103,7 @@ public sealed partial class SkillLibrary
         {
             var result = Resolve(source.Name, []);
             var file = files[source.Name];
-            return new Entry(source.Name, source.Description, source.Category, source.Runs,
+            return new Entry(source.Name, source.Description, source.Category, source.Runs ?? shippedBindings.GetValueOrDefault(source.Name),
                 result.Text is { } text ? new(source.Name, text) : null, result.Reason, file.Markdown, source.Bases,
                 shippedNames.Contains(source.Name), creatorNames.Contains(source.Name),
                 preferences?.GetValueOrDefault(source.Name) ?? new()) { Folder = file.Folder };
@@ -123,9 +125,10 @@ public sealed partial class SkillLibrary
     public BoundRecipe? BoundSkillNamed(string name)
     {
         if (Entries.FirstOrDefault(entry => entry.Name == name) is not { } entry) return null;
-        if (entry.Preference.Enabled) return entry.Resolved is { } selected ? new(selected, null) : null;
+        if (entry.Preference.Enabled && entry.Resolved is { } selected) return new(selected, null);
+        var reason = entry.Preference.Enabled ? "invalid" : "off";
         return new SkillLibrary(shipped, new Dictionary<string, string>()).EnabledSkill(name) is { } fallback
-            ? new(fallback, $"Using the shipped {name}; yours is off") : null;
+            ? new(fallback, $"Using the shipped {name}; yours is {reason}") : null;
     }
 
     public static string? DraftName(string markdown) => Parse("", markdown) is { Valid: true } source ? source.Name : null;
