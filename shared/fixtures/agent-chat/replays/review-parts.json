@@ -284,6 +284,33 @@
     "extensions": {}
   },
   "request": "Choose the story parts.",
+  "storyReply": {
+    "say": "Set up the story.",
+    "calls": [
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "clipId": "clip-main",
+          "reason": "Set up the story.",
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 1
+            },
+            {
+              "startWord": 4,
+              "endWord": 5
+            },
+            {
+              "startWord": 12,
+              "endWord": 13
+            }
+          ]
+        }
+      }
+    ],
+    "done": true
+  },
   "cases": [
     {
       "checks": [
@@ -357,6 +384,88 @@
                   },
                   {
                     "startWord": 12,
+                    "endWord": 13
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
+    },
+    {
+      "setupStory": true,
+      "checks": [
+        "Does the shorter detail work?"
+      ],
+      "restoredStarts": [
+        "w1",
+        "w5",
+        "w13"
+      ],
+      "replies": [
+        {
+          "say": "Shorten the detail.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "reason": "Shorten the detail.",
+                "parts": [
+                  {
+                    "startWord": 0,
+                    "endWord": 1
+                  },
+                  {
+                    "startWord": 5,
+                    "endWord": 5,
+                    "check": "Does the shorter detail work?"
+                  },
+                  {
+                    "startWord": 12,
+                    "endWord": 13
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
+    },
+    {
+      "setupStory": true,
+      "checks": [
+        null
+      ],
+      "restoredStarts": [
+        "w1",
+        "w5",
+        "w14"
+      ],
+      "replies": [
+        {
+          "say": "Shorten the ending.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "reason": "Shorten the ending.",
+                "parts": [
+                  {
+                    "startWord": 0,
+                    "endWord": 1
+                  },
+                  {
+                    "startWord": 4,
+                    "endWord": 5,
+                    "check": "Does this detail belong?"
+                  },
+                  {
+                    "startWord": 13,
                     "endWord": 13
                   }
                 ]

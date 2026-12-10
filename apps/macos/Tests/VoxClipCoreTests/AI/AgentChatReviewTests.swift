@@ -20,28 +20,37 @@ import VoxClipTestSupport
         struct Case: Decodable {
             let checks: [String?]
             let replies: [JSONValue]
+            let setupStory: Bool?
+            let restoredStarts: [String]?
         }
 
         let project: JSONValue
         let request: String
+        let storyReply: JSONValue
         let cases: [Case]
     }
 
-    @Test(arguments: [0, 1]) func checkedPartsKeepTheirOwnRows(index: Int) async throws {
+    @Test(arguments: [0, 1, 2, 3]) func checkedPartsKeepTheirOwnRows(index: Int) async throws {
         let replay = try FixtureLoader.decode(PartsReplay.self, at: "fixtures/agent-chat/replays/review-parts.json")
         let entry = replay.cases[index]
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let replies = entry.setupStory == true ? [replay.storyReply] + entry.replies : entry.replies
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
-            connector: ScriptedConnector(replies: entry.replies), model: "fixture")
+            connector: ScriptedConnector(replies: replies), model: "fixture")
+        if entry.setupStory == true { await session.send(.init(text: "Set up the story.")) }
         await session.send(.init(text: replay.request))
 
         let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         let turn = try #require(saved.agentThread?.turns.last)
         try #require(turn.steps.first?.ok == true, "\(turn.steps.map(\.digest))")
         #expect(turn.changes.map(\.check) == entry.checks)
-        let flagged = try #require(turn.changes.first { $0.check != nil })
-        let undone = try AgentTurns.undo(saved, plan: AgentTurns.planUndo(saved, turnId: turn.id, changeId: flagged.id))
-        #expect(undone.edits.clips.first?.playParts.map(\.startWordId) == ["w1", "w9", "w13"])
+        let postUndo: Project
+        if let flagged = turn.changes.first(where: { $0.check != nil }) {
+            postUndo = try AgentTurns.undo(saved, plan: AgentTurns.planUndo(saved, turnId: turn.id, changeId: flagged.id))
+        } else {
+            postUndo = saved
+        }
+        #expect(postUndo.edits.clips.first?.playParts.map(\.startWordId) == (entry.restoredStarts ?? ["w1", "w9", "w13"]))
     }
 
     @Test func aFlagDoesNotClaimTheSafeEditBesideIt() async throws {

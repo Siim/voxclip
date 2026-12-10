@@ -12,22 +12,28 @@ public sealed class AgentChatReviewTests
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
     public async Task CheckedPartsKeepTheirOwnRows(int index)
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-parts.json"))!;
         var entry = replay["cases"]![index]!;
         var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
-        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
-            new ScriptedConnector(entry["replies"]!.AsArray().AsEnumerable()), "fixture");
+        var setupStory = entry["setupStory"]?.GetValue<bool>() == true;
+        var replies = entry["replies"]!.AsArray().AsEnumerable();
+        if (setupStory) replies = replies.Prepend(replay["storyReply"]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        if (setupStory) await session.SendAsync(new("Set up the story.", []), TestContext.Current.CancellationToken);
         await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
 
         var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
         var turn = saved.AgentThread!.Turns.Last();
         Assert.True(turn.Steps.FirstOrDefault()?.Ok == true, string.Join("; ", turn.Steps.Select(step => step.Digest)));
         Assert.Equal(entry["checks"]!.AsArray().Select(check => check?.GetValue<string>()), turn.Changes.Select(change => change.Check));
-        var flagged = turn.Changes.First(change => change.Check is not null);
-        var undone = AgentTurns.Undo(saved, AgentTurns.PlanUndo(saved, turn.Id, flagged.Id));
-        Assert.Equal(["w1", "w9", "w13"], undone.Edits.Clips[0].PlayParts.Select(part => part.StartWordId));
+        var flagged = turn.Changes.FirstOrDefault(change => change.Check is not null);
+        var postUndo = flagged is null ? saved : AgentTurns.Undo(saved, AgentTurns.PlanUndo(saved, turn.Id, flagged.Id));
+        var restoredStarts = entry["restoredStarts"]?.AsArray().Select(part => part!.GetValue<string>()) ?? ["w1", "w9", "w13"];
+        Assert.Equal(restoredStarts, postUndo.Edits.Clips[0].PlayParts.Select(part => part.StartWordId));
     }
 
     [Fact]

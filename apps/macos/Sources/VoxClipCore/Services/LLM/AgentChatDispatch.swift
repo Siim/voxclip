@@ -122,33 +122,58 @@ extension AgentChatSession {
         guard let clipIndex = after.edits.clips.firstIndex(where: { $0.id == clipID }) else { return }
         let clip = after.edits.clips[clipIndex]
         let parts = clip.playParts
-        var included = Set(parts.indices.filter { checks["part-\($0)"] == nil })
-        let pending = parts.indices.filter { !included.contains($0) }
+        let pending = parts.indices.filter { checks["part-\($0)"] != nil }
+        let priorParts = before.edits.clips.first { $0.id == clipID }?.parts ?? []
+        let proposedIDs = Set(parts.map(\.id))
+        let unmatched = priorParts.filter { !proposedIDs.contains($0.id) }
         let words = ProjectClock.build(after).words
         let order = Dictionary(uniqueKeysWithValues: words.enumerated().map { ($0.element.id, $0.offset) })
-        var previous = before
+        var staged = parts.map(Optional.some)
+        var checkpoints: [(Project, String?)] = []
 
-        func append(_ check: String?) throws {
+        func appendCombined() throws {
+            let check = checks["clip"] ?? pending.first.flatMap { checks["part-\($0)"] }
+            try appendReviewChange(from: before, to: after, label: label, check: check, turn: &turn)
+        }
+
+        for index in pending {
+            let part = parts[index]
+            let overlapping = unmatched.filter {
+                order[$0.startWordId, default: 0] <= order[part.endWordId, default: 0] &&
+                order[part.startWordId, default: 0] <= order[$0.endWordId, default: 0]
+            }
+            guard overlapping.count <= 1 else { try appendCombined(); return }
+            staged[index] = priorParts.first { $0.id == part.id } ?? overlapping.first ??
+                (priorParts.count == parts.count && unmatched.count == 1 ? unmatched.first : nil)
+        }
+
+        func capture(_ check: String?) -> Bool {
+            let subset = staged.compactMap { $0 }
+            guard let first = subset.first else { return true }
             var snapshot = after
-            if included.count < parts.count {
-                let subset = parts.indices.filter { included.contains($0) }.map { parts[$0] }
-                guard let first = subset.first else { return }
+            if subset != parts {
                 var range = clip
                 range.startWordId = subset.min { order[$0.startWordId, default: 0] < order[$1.startWordId, default: 0] }?.startWordId ?? first.startWordId
                 range.endWordId = subset.max { order[$0.endWordId, default: 0] < order[$1.endWordId, default: 0] }?.endWordId ?? first.endWordId
                 range.parts = subset.count > 1 ? subset : nil
                 range.kind = subset.count > 1 ? clip.kind : nil
                 if first.startWordId != parts.first?.startWordId { range.leadInSeconds = nil }
+                guard StoryClips.valid(range, words: words) else { return false }
                 snapshot.edits.clips[clipIndex] = range
             }
-            try appendReviewChange(from: previous, to: snapshot, label: label, check: check, turn: &turn)
-            previous = snapshot
+            checkpoints.append((snapshot, check))
+            return true
         }
 
-        if !included.isEmpty { try append(checks["clip"]) }
+        guard capture(checks["clip"]) else { try appendCombined(); return }
         for index in pending {
-            included.insert(index)
-            try append(checks["part-\(index)"])
+            staged[index] = parts[index]
+            guard capture(checks["part-\(index)"]) else { try appendCombined(); return }
+        }
+        var previous = before
+        for (snapshot, check) in checkpoints {
+            try appendReviewChange(from: previous, to: snapshot, label: label, check: check, turn: &turn)
+            previous = snapshot
         }
     }
 

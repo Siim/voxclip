@@ -153,36 +153,62 @@ public sealed partial class AgentChatSession
     {
         var clip = after.Edits.Clips.First(candidate => candidate.Id == clipId);
         var parts = clip.PlayParts;
-        var included = Enumerable.Range(0, parts.Count).Where(index => !checks.ContainsKey(PartKey(index))).ToHashSet();
-        var pending = Enumerable.Range(0, parts.Count).Where(index => !included.Contains(index)).ToArray();
-        var words = ProjectClock.Build(after).Words.Select((word, index) => (word.Id, index)).ToDictionary(word => word.Id, word => word.index);
-        if (included.Count > 0) turn = Append(included, checks.GetValueOrDefault("clip"), turn);
+        var pending = Enumerable.Range(0, parts.Count).Where(index => checks.ContainsKey(PartKey(index))).ToArray();
+        var priorParts = before.Edits.Clips.FirstOrDefault(candidate => candidate.Id == clipId)?.Parts ?? [];
+        var proposedIds = parts.Select(part => part.Id).ToHashSet();
+        var unmatched = priorParts.Where(part => !proposedIds.Contains(part.Id)).ToArray();
+        var words = ProjectClock.Build(after).Words;
+        var order = words.Select((word, index) => (word.Id, index)).ToDictionary(word => word.Id, word => word.index);
+        var staged = parts.Cast<ClipPart?>().ToArray();
+        var checkpoints = new List<(ClipProject Snapshot, string? Check)>();
+
         foreach (var index in pending)
         {
-            included.Add(index);
-            turn = Append(included, checks[PartKey(index)], turn);
+            var part = parts[index];
+            var overlapping = unmatched.Where(prior => order[prior.StartWordId] <= order[part.EndWordId] &&
+                order[part.StartWordId] <= order[prior.EndWordId]).ToArray();
+            if (overlapping.Length > 1) return AppendCombined();
+            staged[index] = priorParts.FirstOrDefault(prior => prior.Id == part.Id) ?? overlapping.FirstOrDefault() ??
+                (priorParts.Count == parts.Count && unmatched.Length == 1 ? unmatched[0] : null);
+        }
+
+        if (!Capture(checks.GetValueOrDefault("clip"))) return AppendCombined();
+        foreach (var index in pending)
+        {
+            staged[index] = parts[index];
+            if (!Capture(checks[PartKey(index)])) return AppendCombined();
+        }
+        var previous = before;
+        foreach (var (snapshot, check) in checkpoints)
+        {
+            turn = AppendReviewChange(previous, snapshot, label, check, turn);
+            previous = snapshot;
         }
         return turn;
 
-        AgentTurn Append(HashSet<int> indices, string? reason, AgentTurn current)
+        AgentTurn AppendCombined() => AppendReviewChange(before, after, label,
+            checks.GetValueOrDefault("clip") ?? checks[PartKey(pending[0])], turn);
+
+        bool Capture(string? reason)
         {
+            var subset = staged.OfType<ClipPart>().ToArray();
+            if (subset.Length == 0) return true;
             var snapshot = after;
-            if (indices.Count < parts.Count)
+            if (!subset.SequenceEqual(parts))
             {
-                var subset = parts.Where((_, index) => indices.Contains(index)).ToArray();
                 var range = clip with
                 {
-                    StartWordId = subset.MinBy(part => words[part.StartWordId])!.StartWordId,
-                    EndWordId = subset.MaxBy(part => words[part.EndWordId])!.EndWordId,
+                    StartWordId = subset.MinBy(part => order[part.StartWordId])!.StartWordId,
+                    EndWordId = subset.MaxBy(part => order[part.EndWordId])!.EndWordId,
                     Parts = subset.Length > 1 ? subset : null,
                     Kind = subset.Length > 1 ? clip.Kind : null,
                     LeadInSeconds = subset[0].StartWordId == parts[0].StartWordId ? clip.LeadInSeconds : null,
                 };
+                if (!StoryClips.Valid(range, words)) return false;
                 snapshot = after with { Edits = after.Edits with { Clips = after.Edits.Clips.Select(candidate => candidate.Id == clipId ? range : candidate).ToArray() } };
             }
-            var updated = AppendReviewChange(before, snapshot, label, reason, current);
-            before = snapshot;
-            return updated;
+            checkpoints.Add((snapshot, reason));
+            return true;
         }
 
         static string PartKey(int index) => $"part-{index.ToString(CultureInfo.InvariantCulture)}";

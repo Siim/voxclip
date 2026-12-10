@@ -294,9 +294,23 @@ def review_parts(*checks):
         "propose_timeline", clipId="clip-main", reason="Choose the story parts.", parts=parts))])
 
 
-write(replays / "review-parts.json", dict(project=clean, request="Choose the story parts.", cases=[
+def story_parts(*ranges):
+    return [dict(startWord=start, endWord=end, **({"check": check[0]} if check else {}))
+            for start, end, *check in ranges]
+
+
+def story_edit(reason, parts):
+    return step(reason, call("propose_timeline", clipId="clip-main", reason=reason, parts=parts))
+
+
+write(replays / "review-parts.json", dict(project=clean, request="Choose the story parts.",
+    storyReply=story_edit("Set up the story.", story_parts((0, 1), (4, 5), (12, 13))), cases=[
     review_parts("Does this detail belong?"),
     review_parts("Does this detail belong?", "Check this aside."),
+    dict(setupStory=True, checks=["Does the shorter detail work?"], restoredStarts=["w1", "w5", "w13"],
+         replies=[story_edit("Shorten the detail.", story_parts((0, 1), (5, 5, "Does the shorter detail work?"), (12, 13)))]),
+    dict(setupStory=True, checks=[None], restoredStarts=["w1", "w5", "w14"],
+         replies=[story_edit("Shorten the ending.", story_parts((0, 1), (4, 5, "Does this detail belong?"), (13, 13)))]),
 ]))
 
 
