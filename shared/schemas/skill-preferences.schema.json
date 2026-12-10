@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://voxclip.app/schemas/skill-preferences.schema.json",
   "title": "VoxClip skill preferences",
   "type": "object",
   "patternProperties": {
