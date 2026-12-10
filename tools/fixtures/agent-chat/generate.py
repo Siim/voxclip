@@ -273,6 +273,12 @@ write(replays / "review-decisions.json", dict(
         "propose_timeline", clipId="clip-main", reason="Try the adjacent word instead.", cuts=[
             dict(startWord=3, endWord=3, kind="other", reason="Try a later join.", check="Listen to the new join."),
         ])),
+    revisionRangeReply=step("Named the new ending.", call(
+        "propose_timeline", clipId="clip-main", reason="Name the new ending.", title="The paper desk",
+        parts=[dict(startWord=0, endWord=11, check="Does the current ending work?")])),
+    revisionCreatedRangeSetup=step("Made a shorter stretch.", call(
+        "propose_timeline", newClip=dict(kind="stretch", title="Short stretch"), reason="Make a shorter clip.",
+        parts=[dict(startWord=0, endWord=11, check=review_reason)])),
     keepClipReplies=[step("Made a short stretch and cut an aside.", call(
         "propose_timeline", newClip=dict(kind="stretch", title="Short stretch"), reason="Make a shorter clip.",
         parts=[dict(startWord=0, endWord=9)], cuts=[

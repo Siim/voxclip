@@ -183,6 +183,7 @@ extension AgentChatSession {
         var edited = live
         var clipIDs: [String] = []
         var revisionCheck: String?
+        var revisionRanges: [(clipID: String, checks: [String: String])] = []
         let firstChange = turn.changes.count
         let labels = result.fields["labels"]?.aiArray ?? []
         for (index, timeline) in proposal.timelines.enumerated() where !refused.contains(index) {
@@ -190,6 +191,7 @@ extension AgentChatSession {
             let transcript = timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: DataLocations().cache) }
             let target = try pinned.clipID(at: index)
             let checks = result.reviewChecks.indices.contains(index) ? result.reviewChecks[index] : [:]
+            if revision != nil, !checks.isEmpty { revisionRanges.append((target, checks)) }
             var checkpoints: [(ClipAutopilotOperation, Project)] = []
             let capture: ((ClipAutopilotOperation, Project) -> Void)? = checks.isEmpty ? nil : {
                 checkpoints.append(($0, $1))
@@ -204,7 +206,7 @@ extension AgentChatSession {
                 let changeLabel = operation.reason.isEmpty ? label : operation.reason
                 let firstPartCheck = key == "clip" ? checks.keys.sorted().first(where: { $0.hasPrefix("part-") }) : nil
                 if revision != nil {
-                    if revisionCheck == nil, previous != project { revisionCheck = checks[key] ?? firstPartCheck.flatMap { checks[$0] } }
+                    if key != "clip", revisionCheck == nil, previous != project { revisionCheck = checks[key] }
                 } else if firstPartCheck != nil {
                     try appendPartReviewChanges(from: previous, to: project, clipID: target, label: changeLabel, checks: checks, turn: &turn)
                 } else {
@@ -243,8 +245,18 @@ extension AgentChatSession {
         guard edited != live else { return (live, clipIDs, []) }
         let revised = try AgentTurns.revise(live, proposed: edited, turnId: revision, revisionId: turn.id,
                                             changeId: "\(revision)-\(turn.id)", label: labels.first?.aiString ?? proposal.timeline.reason,
-                                            undoName: "Revise agent edit", check: revisionCheck,
-                                            review: revisionCheck != nil && mode != .claude ? .needsYou : .applied)
+                                            undoName: "Revise agent edit", checkFromBasis: { basis in
+            for (clipID, checks) in revisionRanges {
+                guard let clip = edited.edits.clips.first(where: { $0.id == clipID }) else { continue }
+                let prior = basis.edits.clips.first { $0.id == clipID }
+                if prior == nil, let check = checks["clip"] { return check }
+                let priorParts = prior?.playParts ?? []
+                for (index, part) in clip.playParts.enumerated() where !priorParts.contains(part) {
+                    if let check = checks["part-\(index)"] { return check }
+                }
+            }
+            return revisionCheck
+        }, reviewIfChecked: mode == .claude ? .applied : .needsYou)
         let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
         return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision) : revised, clipIDs, changes)
     }

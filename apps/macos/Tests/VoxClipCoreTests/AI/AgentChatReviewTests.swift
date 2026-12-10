@@ -11,6 +11,8 @@ import VoxClipTestSupport
         let replies: [JSONValue]
         let questionReplies: [JSONValue]
         let revisionReply: JSONValue
+        let revisionRangeReply: JSONValue
+        let revisionCreatedRangeSetup: JSONValue
         let keepClipReplies: [JSONValue]
         let undoKeptReplies: [JSONValue]
         let undoKeptRangeReplies: [JSONValue]
@@ -112,28 +114,42 @@ import VoxClipTestSupport
         #expect(!undone.edits.cutWordIds.contains("w3"))
     }
 
-    @Test func revisedRowCarriesTheNewCheckAndVersion() async throws {
+    @Test(arguments: ["cut", "range", "new clip"]) func revisedRowCarriesTheNewCheckAndVersion(scenario: String) async throws {
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
-        let connector = ScriptedConnector(replies: replay.replies)
+        let setup = switch scenario {
+        case "new clip": [replay.revisionCreatedRangeSetup]
+        case "range": Array(replay.undoLaterKeptRangeReplies.prefix(1))
+        default: replay.replies
+        }
+        let retainRange = scenario != "cut"
+        let connector = ScriptedConnector(replies: setup)
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
         await session.send(.init(text: replay.request))
         let turnID = try #require(session.project.agentThread?.turns.last?.id)
-        var reply = try #require(replay.revisionReply.aiObject)
+        var reply = try #require((retainRange ? replay.revisionRangeReply : replay.revisionReply).aiObject)
         var call = try #require(reply["calls"]?.aiArray.first?.aiObject)
         var args = try #require(call["args"]?.aiObject)
         args["revises"] = .string(turnID)
+        let clipID = try #require(session.project.edits.clips.last?.id)
+        args["clipId"] = .string(clipID)
         call["args"] = .object(args)
         reply["calls"] = .array([.object(call)])
         await connector.append(.object(reply))
-        await session.send(.init(text: "Try the adjacent word instead."))
+        await session.send(.init(text: retainRange ? "Name this version." : "Try the adjacent word instead."))
 
         let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         let turn = try #require(saved.agentThread?.turns.first { $0.id == turnID })
         try #require(saved.agentThread?.turns.last?.steps.first?.ok == true)
-        #expect(turn.changes.map(\.check) == ["Listen to the new join."])
+        let reason = retainRange ? "Does the current ending work?" : "Listen to the new join."
+        #expect(turn.changes.map(\.check) == [reason])
         #expect(turn.changes.map(\.reviewVersion) == [2])
         #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou])
+        if retainRange {
+            let clip = saved.edits.clips.first { $0.id == clipID }
+            #expect(clip?.title == "The paper desk")
+            #expect(clip?.endWordId == "w12")
+        }
     }
 
     @Test func keepingClipFromChangesClearsItsPendingBadge() async throws {

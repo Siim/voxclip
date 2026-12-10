@@ -36,28 +36,45 @@ public sealed class AgentChatReviewTests
         Assert.Equal(restoredStarts, postUndo.Edits.Clips[0].PlayParts.Select(part => part.StartWordId));
     }
 
-    [Fact]
-    public async Task RevisedRowCarriesTheNewCheckAndVersion()
+    [Theory]
+    [InlineData("cut")]
+    [InlineData("range")]
+    [InlineData("new clip")]
+    public async Task RevisedRowCarriesTheNewCheckAndVersion(string scenario)
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
         var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
-        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
-            new ScriptedConnector(replay["replies"]!.AsArray().AsEnumerable()), "fixture");
+        IEnumerable<JsonNode?> replies = scenario switch
+        {
+            "new clip" => [replay["revisionCreatedRangeSetup"]],
+            "range" => replay["undoLaterKeptRangeReplies"]!.AsArray().Take(1),
+            _ => replay["replies"]!.AsArray(),
+        };
+        var retainRange = scenario != "cut";
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
         await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
         var turnId = session.Project.AgentThread!.Turns.Last().Id;
-        var reply = replay["revisionReply"]!;
+        var reply = replay[retainRange ? "revisionRangeReply" : "revisionReply"]!;
         reply["calls"]![0]!["args"]!["revises"] = turnId;
+        var clipId = session.Project.Edits.Clips.Last().Id;
+        reply["calls"]![0]!["args"]!["clipId"] = clipId;
         var revision = new AgentChatSession(session.Project, FixtureLoader.SharedRoot,
             new ScriptedConnector(new[] { reply }.AsEnumerable()), "fixture");
-        await revision.SendAsync(new("Try the adjacent word instead.", []), TestContext.Current.CancellationToken);
+        await revision.SendAsync(new(retainRange ? "Name this version." : "Try the adjacent word instead.", []), TestContext.Current.CancellationToken);
 
         var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(revision.Project));
         var turn = saved.AgentThread!.Turns.Single(entry => entry.Id == turnId);
         Assert.True(saved.AgentThread.Turns.Last().Steps.FirstOrDefault()?.Ok == true);
         var change = Assert.Single(turn.Changes);
-        Assert.Equal("Listen to the new join.", change.Check);
+        Assert.Equal(retainRange ? "Does the current ending work?" : "Listen to the new join.", change.Check);
         Assert.Equal(2, change.ReviewVersion);
         Assert.Equal(AgentReviewState.NeedsYou, turn.ReviewState(change));
+        if (retainRange)
+        {
+            var clip = Assert.Single(saved.Edits.Clips, clip => clip.Id == clipId);
+            Assert.Equal("The paper desk", clip.Title);
+            Assert.Equal("w12", clip.EndWordId);
+        }
     }
 
     [Fact]

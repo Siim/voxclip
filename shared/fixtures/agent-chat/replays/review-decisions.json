@@ -364,6 +364,50 @@
     ],
     "done": true
   },
+  "revisionRangeReply": {
+    "say": "Named the new ending.",
+    "calls": [
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "clipId": "clip-main",
+          "reason": "Name the new ending.",
+          "title": "The paper desk",
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 11,
+              "check": "Does the current ending work?"
+            }
+          ]
+        }
+      }
+    ],
+    "done": true
+  },
+  "revisionCreatedRangeSetup": {
+    "say": "Made a shorter stretch.",
+    "calls": [
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "newClip": {
+            "kind": "stretch",
+            "title": "Short stretch"
+          },
+          "reason": "Make a shorter clip.",
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 11,
+              "check": "Listen to whether the opening still makes sense."
+            }
+          ]
+        }
+      }
+    ],
+    "done": true
+  },
   "keepClipReplies": [
     {
       "say": "Made a short stretch and cut an aside.",

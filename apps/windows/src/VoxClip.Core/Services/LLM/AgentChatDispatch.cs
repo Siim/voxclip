@@ -210,9 +210,9 @@ public sealed partial class AgentChatSession
             checkpoints.Add((snapshot, reason));
             return true;
         }
-
-        static string PartKey(int index) => $"part-{index.ToString(CultureInfo.InvariantCulture)}";
     }
+
+    private static string PartKey(int index) => $"part-{index.ToString(CultureInfo.InvariantCulture)}";
 
     private (ClipProject Project, AgentTurn Turn) Apply(HarnessProposal proposal, HarnessResult result, JsonObject fields, ClipProject basis,
         ClipProject live, AgentTurn turn, string? revision, Run run)
@@ -224,6 +224,7 @@ public sealed partial class AgentChatSession
         var priorChanges = turn.Changes.Count;
         var edited = basis;
         string? revisionCheck = null;
+        var revisionRanges = new List<(string ClipId, IReadOnlyDictionary<string, string> Checks)>();
         var intents = proposal.Timelines;
         for (var index = 0; index < intents.Count; index++)
         {
@@ -232,6 +233,7 @@ public sealed partial class AgentChatSession
             var transcript = proposal.RecordingKeyAt(index) is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
             var target = proposal.ClipIdAt(index);
             var checks = result.ReviewChecks is { } allChecks && index < allChecks.Count ? allChecks[index] : null;
+            if (revision is not null && checks is { Count: > 0 }) revisionRanges.Add((target, checks));
             var checkpoints = new List<(ClipAutopilotOperation Operation, ClipProject Project)>();
             Action<ClipAutopilotOperation, ClipProject>? capture = checks is { Count: > 0 }
                 ? (operation, project) => checkpoints.Add((operation, project)) : null;
@@ -246,8 +248,8 @@ public sealed partial class AgentChatSession
                 var firstPartCheck = reviewKey == "clip" ? checks?.Keys.Order(StringComparer.Ordinal).FirstOrDefault(key => key.StartsWith("part-", StringComparison.Ordinal)) : null;
                 if (revision is not null)
                 {
-                    if (revisionCheck is null && previous != snapshot)
-                        revisionCheck = checks?.GetValueOrDefault(reviewKey) ?? (firstPartCheck is null ? null : checks?[firstPartCheck]);
+                    if (reviewKey != "clip" && revisionCheck is null && previous != snapshot)
+                        revisionCheck = checks?.GetValueOrDefault(reviewKey);
                 }
                 else turn = firstPartCheck is not null && checks is not null
                     ? AppendPartReviewChanges(previous, snapshot, target, changeLabel, checks, turn)
@@ -287,8 +289,8 @@ public sealed partial class AgentChatSession
         }
         if (edited == basis) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
-            AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit", revisionCheck,
-            revisionCheck is not null && Mode != AgentMode.Claude ? AgentReviewState.NeedsYou : AgentReviewState.Applied);
+            AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit", ReviewCheck,
+            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou);
         if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)
@@ -301,6 +303,21 @@ public sealed partial class AgentChatSession
         if (Mode == AgentMode.Claude) return (AgentTurns.Keep(revised, revision), turn);
         run.Claims.AddRange(AgentChatMatch.Kinds(changes));
         return (revised, turn);
+
+        string? ReviewCheck(ClipProject checkpoint)
+        {
+            foreach (var (clipId, checks) in revisionRanges)
+            {
+                if (edited.Edits.Clips.FirstOrDefault(candidate => candidate.Id == clipId) is not { } clip) continue;
+                var prior = checkpoint.Edits.Clips.FirstOrDefault(candidate => candidate.Id == clipId);
+                if (prior is null && checks.TryGetValue("clip", out var clipCheck)) return clipCheck;
+                var parts = clip.PlayParts;
+                for (var index = 0; index < parts.Count; index++)
+                    if (checks.TryGetValue(PartKey(index), out var partCheck) && prior?.PlayParts.Contains(parts[index]) != true)
+                        return partCheck;
+            }
+            return revisionCheck;
+        }
     }
 
     private static JsonArray ChangeList(IEnumerable<AgentChange> changes) => new([.. changes.Select(change => new JsonObject
