@@ -223,7 +223,52 @@ struct CLIConnectorTests {
         #expect(await process.generationCount == 2)
     }
 
+    @Test(arguments: [ConnectorID.claudeCode, .codex])
+    @MainActor func parallelClipsRunTwoLiveMCPHarnessSessionsConcurrently(_ id: ConnectorID) async throws {
+        let catalog = try cliTestCatalog()
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/parallel-clips.json"))
+        let live = fixture[ai: "liveHarness"]
+        let clip1 = try #require(fixture[ai: "clip1"].aiString)
+        let clip2 = try #require(fixture[ai: "clip2"].aiString)
+        let project = try ProjectJSON.decode(FixtureLoader.data(try #require(fixture[ai: "project"].aiString)))
+        let barrierDir = FileManager.default.temporaryDirectory.appending(path: "voxclip-mcp-barrier-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: barrierDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: barrierDir) }
+
+        let process = try await harnessRunner(id, catalog: catalog, extraEnvironment: ["VOXCLIP_PARALLEL_BARRIER_DIR": barrierDir.path])
+        let connector = cliTestConnector(id, runner: process, catalog: catalog)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+
+        let msg1 = try #require(live[ai: "clip1Message"].aiString)
+        let msg2 = try #require(live[ai: "clip2Message"].aiString)
+        let first = Task { await session.send(.init(text: msg1, aim: .clip(clip1))) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !session.isRunning, case .idle = session.status, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await session.send(.init(text: msg2, aim: .clip(clip2)))
+        await first.value
+        if case .approvalRequired(let approval) = session.status {
+            await session.respond(to: approval, allow: true)
+        }
+        await session.waitUntilIdle()
+
+        #expect(await process.generationCount == 2)
+        let ready1 = barrierDir.appending(path: "clip1.ready")
+        let ready2 = barrierDir.appending(path: "clip2.ready")
+        #expect(FileManager.default.fileExists(atPath: ready1.path))
+        #expect(FileManager.default.fileExists(atPath: ready2.path))
+        #expect(try String(contentsOf: ready1, encoding: .utf8) != String(contentsOf: ready2, encoding: .utf8))
+
+        let turns = try #require(session.project.agentThread?.turns)
+        #expect(turns.count == 2)
+        #expect(turns.allSatisfy { $0.state == .pending })
+        #expect(session.project.clipControls.first { $0.clipId == clip1 }?.speed == 1.2)
+        #expect(session.project.clipControls.first { $0.clipId == clip2 } != nil)
+    }
+
     private func harnessRunner(_ id: ConnectorID, catalog: LLMCatalog, timeoutExitCode: Int? = nil,
+                               extraEnvironment: [String: String] = [:],
                                beforeRun: @escaping @Sendable () async -> Void = {}) async throws -> CLIFakeRunner {
         let name = id == .codex ? "fake-codex.py" : "fake-claude.py"
         let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/\(name)")
@@ -231,6 +276,11 @@ struct CLIConnectorTests {
             await beforeRun()
             var scripted = request
             scripted.executable = executable
+            if !extraEnvironment.isEmpty {
+                var env = scripted.environment
+                for (key, value) in extraEnvironment { env[key] = value }
+                scripted.environment = env
+            }
             let result = try await FoundationProcessRunner().run(scripted)
             if timeoutExitCode == Int(result.exitCode) { throw CLIProcessTimeout(stdout: result.stdout, stderr: result.stderr) }
             return result

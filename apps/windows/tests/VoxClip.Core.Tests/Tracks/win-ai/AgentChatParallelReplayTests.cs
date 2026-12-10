@@ -1,0 +1,531 @@
+#pragma warning disable CS1591
+using System.Globalization;
+using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinAi;
+
+[Trait("Track", "win-ai")]
+public sealed class AgentChatParallelReplayTests
+{
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+    private static string CurrentMessage(string instruction)
+    {
+        const string marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n";
+        var start = instruction.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0) return instruction;
+        start += marker.Length;
+        var end = instruction.IndexOf('\n', start);
+        return end < 0 ? instruction[start..] : instruction[start..end];
+    }
+
+    private static decimal Usd(string value) => decimal.Parse(value, CultureInfo.InvariantCulture);
+
+    private static JsonObject Reply(string say, bool done = true, JsonNode?[]? calls = null, JsonNode? question = null)
+    {
+        var result = new JsonObject
+        {
+            ["say"] = say,
+            ["calls"] = new JsonArray((calls ?? []).Select(c => c?.DeepClone()).ToArray()),
+            ["done"] = done,
+        };
+        if (question is not null) result["question"] = question.DeepClone();
+        return result;
+    }
+
+    private sealed class BarrierState
+    {
+        private readonly object gate = new();
+        private readonly Dictionary<string, int> activePerClip = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> maxPerClip = new(StringComparer.Ordinal);
+        private int active;
+        private int maxActive;
+
+        public int Enter(string key)
+        {
+            lock (gate)
+            {
+                active++;
+                if (active > maxActive) maxActive = active;
+                var next = activePerClip.GetValueOrDefault(key) + 1;
+                activePerClip[key] = next;
+                if (next > maxPerClip.GetValueOrDefault(key)) maxPerClip[key] = next;
+                return active;
+            }
+        }
+
+        public void Leave(string key)
+        {
+            lock (gate)
+            {
+                active = Math.Max(0, active - 1);
+                activePerClip[key] = Math.Max(0, activePerClip.GetValueOrDefault(key) - 1);
+            }
+        }
+
+        public int MaxActive { get { lock (gate) return maxActive; } }
+        public int MaxForClip(string key) { lock (gate) return maxPerClip.GetValueOrDefault(key); }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (!predicate() && DateTimeOffset.UtcNow < deadline)
+            await Task.Delay(10, ct);
+    }
+
+    [Fact]
+    public async Task TwoClipsRunConcurrentlyWithIndependentRowsAndUndo()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var req1 = two["clip1Request"]!.GetValue<string>();
+        var req2 = two["clip2Request"]!.GetValue<string>();
+        var reply1 = Reply(two["clip1Say"]!.GetValue<string>(), true, [two["clip1Proposal"]!]);
+        var reply2 = Reply(two["clip2Say"]!.GetValue<string>(), true, [two["clip2Proposal"]!]);
+
+        var barrier = new BarrierState();
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var isClip1 = CurrentMessage(request.Instruction).Contains(req1, StringComparison.Ordinal);
+            var key = isClip1 ? clip1 : clip2;
+            if (barrier.Enter(key) == 2) bothIn.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            barrier.Leave(key);
+            return new RawCompletion(null, (isClip1 ? reply1 : reply2).DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var running = session.SendAsync(new(req1, [], AgentAim.Clip(clip1)), Cancellation);
+        await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
+        await session.SendAsync(new(req2, [], AgentAim.Clip(clip2)), Cancellation);
+        await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(2, session.RunningTurns.Count);
+        release.SetResult();
+        await running;
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        Assert.Equal(2, barrier.MaxActive);
+        Assert.Equal(1, barrier.MaxForClip(clip1));
+        Assert.Equal(1, barrier.MaxForClip(clip2));
+
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal(2, turns.Count);
+        var t1 = turns.Single(turn => turn.Request.Text == req1);
+        var t2 = turns.Single(turn => turn.Request.Text == req2);
+        Assert.Equal(AgentTurnState.Pending, t1.State);
+        Assert.Equal(AgentTurnState.Pending, t2.State);
+        Assert.Single(t1.Changes);
+        Assert.Single(t2.Changes);
+        Assert.NotNull(t1.Check);
+        Assert.NotNull(t2.Check);
+
+        var plan1 = AgentTurns.PlanUndo(session.Project, t1.Id);
+        Assert.False(plan1.RequiresConfirmation);
+        var afterUndo1 = AgentTurns.Undo(session.Project, plan1);
+        Assert.DoesNotContain(afterUndo1.ClipControls, c => c.ClipId == clip1);
+        Assert.Contains(afterUndo1.ClipControls, c => c.ClipId == clip2);
+
+        var plan2 = AgentTurns.PlanUndo(afterUndo1, t2.Id);
+        Assert.False(plan2.RequiresConfirmation);
+        var afterUndo2 = AgentTurns.Undo(afterUndo1, plan2);
+        Assert.DoesNotContain(afterUndo2.ClipControls, c => c.ClipId == clip2);
+    }
+
+    [Fact]
+    public async Task CrossClipProposalIsRefusedWhileOtherClipRuns()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var cross = fixture["crossClipRefusal"]!;
+        var req1 = cross["clip1Request"]!.GetValue<string>();
+        var req2 = cross["clip2Request"]!.GetValue<string>();
+        var expectedRefusal = cross["expectedRefusal"]!.GetValue<string>();
+        var badReply = Reply("Trying Clip 2.", false, [cross["badProposal"]!]);
+        var fixedReply = Reply("Fixed Clip 1.", true, [cross["fixedProposal"]!]);
+        var clip2Reply = Reply("Done Clip 2.", true, [cross["clip2Proposal"]!]);
+
+        var barrier = new BarrierState();
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip1Retried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip1Attempts = 0;
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            if (CurrentMessage(request.Instruction).Contains(req1, StringComparison.Ordinal))
+            {
+                var attempt = Interlocked.Increment(ref clip1Attempts);
+                if (attempt == 1)
+                {
+                    if (barrier.Enter(clip1) == 2) bothIn.TrySetResult();
+                    await bothIn.Task.WaitAsync(ct);
+                    return new RawCompletion(null, badReply.DeepClone(), model, new StopKind.Complete(), null, null);
+                }
+                Assert.Contains(expectedRefusal, request.Instruction, StringComparison.Ordinal);
+                clip1Retried.TrySetResult();
+                barrier.Leave(clip1);
+                return new RawCompletion(null, fixedReply.DeepClone(), model, new StopKind.Complete(), null, null);
+            }
+            if (barrier.Enter(clip2) == 2) bothIn.TrySetResult();
+            await releaseClip2.Task.WaitAsync(ct);
+            barrier.Leave(clip2);
+            return new RawCompletion(null, clip2Reply.DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var running = session.SendAsync(new(req1, [], AgentAim.Clip(clip1)), Cancellation);
+        await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
+        await session.SendAsync(new(req2, [], AgentAim.Clip(clip2)), Cancellation);
+        await clip1Retried.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        releaseClip2.SetResult();
+        await running;
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        var turns = session.Project.AgentThread!.Turns;
+        var t1 = turns.Single(turn => turn.Request.Text == req1);
+        var t2 = turns.Single(turn => turn.Request.Text == req2);
+        Assert.False(t1.Steps[0].Ok);
+        Assert.Contains(expectedRefusal, t1.Steps[0].Digest, StringComparison.Ordinal);
+        Assert.True(t1.Steps[^1].Ok);
+        Assert.All(t2.Steps, step => Assert.True(step.Ok));
+        Assert.Equal(1.2, session.Project.ClipControls.Single(c => c.ClipId == clip1).Speed);
+        Assert.Contains(session.Project.ClipControls, c => c.ClipId == clip2);
+    }
+
+    [Fact]
+    public async Task SpendHoldWaitsAtTheCapAndStartsWhenAnotherFinishes()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var spend = fixture["spendHoldAtCap"]!;
+        var cap = Usd(spend["capUSD"]!.GetValue<string>());
+        var reqs = spend["requests"]!.AsArray().Select(n => n!.AsObject()).ToArray();
+        var pool = new AgentSpendPool(cap);
+
+        var barrier = new BarrierState();
+        var twoStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRest = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            foreach (var item in reqs)
+            {
+                var text = item["text"]!.GetValue<string>();
+                if (!CurrentMessage(request.Instruction).Contains(text, StringComparison.Ordinal)) continue;
+                var cid = item["clipId"]!.GetValue<string>();
+                if (barrier.Enter(cid) == 2) twoStarted.TrySetResult();
+                if (cid == clip1) await releaseFirst.Task.WaitAsync(ct);
+                else if (cid == clip2) await releaseRest.Task.WaitAsync(ct);
+                barrier.Leave(cid);
+                return new RawCompletion(null, Reply(item["say"]!.GetValue<string>()), model, new StopKind.Complete(), null, null);
+            }
+            return new RawCompletion(null, Reply("Done"), model, new StopKind.Complete(), null, null);
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", spendBudget: pool);
+        var running = session.SendAsync(new(reqs[0]["text"]!.GetValue<string>(), [], AgentAim.Clip(reqs[0]["clipId"]!.GetValue<string>())),
+            Cancellation, spendQuoteUsd: Usd(reqs[0]["quoteUSD"]!.GetValue<string>()));
+        await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
+        await session.SendAsync(new(reqs[1]["text"]!.GetValue<string>(), [], AgentAim.Clip(reqs[1]["clipId"]!.GetValue<string>())),
+            Cancellation, spendQuoteUsd: Usd(reqs[1]["quoteUSD"]!.GetValue<string>()));
+        await twoStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.SendAsync(new(reqs[2]["text"]!.GetValue<string>(), [], AgentAim.Clip(reqs[2]["clipId"]!.GetValue<string>())),
+            Cancellation, spendQuoteUsd: Usd(reqs[2]["quoteUSD"]!.GetValue<string>()));
+
+        Assert.Equal(2, session.RunningTurns.Count);
+        Assert.Equal(0m, pool.Remaining);
+        var waiting = Assert.Single(session.QueuedRequests);
+        Assert.Equal(reqs[2]["text"]!.GetValue<string>(), waiting.Request.Text);
+        var waitCap = Assert.IsType<AgentChatScheduler.QueuePlacement.WaitingForCap>(waiting.Placement);
+        Assert.Equal(Usd(spend["expectedShortfallUSD"]!.GetValue<string>()), waitCap.ShortfallUsd);
+
+        releaseFirst.SetResult();
+        await WaitUntilAsync(() => session.QueuedRequests.Count == 0, Cancellation);
+        releaseRest.SetResult();
+        await running;
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        Assert.Empty(session.QueuedRequests);
+        Assert.Equal(cap, pool.Remaining);
+        Assert.Equal(3, session.Project.AgentThread!.Turns.Count);
+    }
+
+    [Fact]
+    public async Task QuestionPausesOnlyOneClipAndQueuedSkillSurvivesFollowUpQuestion()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-queued-question.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var firstMessage = fixture["firstMessage"]!.GetValue<string>();
+        var followUpMessage = fixture["followUpMessage"]!.GetValue<string>();
+        var otherClipMessage = fixture["otherClipMessage"]!.GetValue<string>();
+        var skillMessage = fixture["skillMessage"]!.GetValue<string>();
+
+        var data = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var library = SkillLibrary.Load(FixtureLoader.SharedRoot, data);
+        var skill = Assert.IsType<ResolvedSkill>(Assert.Single(library.Entries, entry => entry.Name == fixture["skillName"]!.GetValue<string>()).Resolved);
+
+        var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstSeen = 0;
+        var followUpSeen = 0;
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            if (current.Contains(firstMessage, StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref firstSeen) == 1)
+                {
+                    enteredFirst.TrySetResult();
+                    await releaseFirst.Task.WaitAsync(ct);
+                    return new RawCompletion(null, fixture["firstQuestion"]!.DeepClone(), model, new StopKind.Complete(), null, null);
+                }
+                return new RawCompletion(null, Reply(fixture["firstFinish"]!.GetValue<string>()), model, new StopKind.Complete(), null, null);
+            }
+            if (current.Contains(otherClipMessage, StringComparison.Ordinal))
+                return new RawCompletion(null, Reply(fixture["otherClipFinish"]!.GetValue<string>()), model, new StopKind.Complete(), null, null);
+            if (current.Contains(followUpMessage, StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref followUpSeen) == 1)
+                    return new RawCompletion(null, fixture["followUpQuestion"]!.DeepClone(), model, new StopKind.Complete(), null, null);
+                return new RawCompletion(null, Reply(fixture["followUpFinish"]!.GetValue<string>()), model, new StopKind.Complete(), null, null);
+            }
+            return new RawCompletion(null, Reply(fixture["skillFinish"]!.GetValue<string>()), model, new StopKind.Complete(), null, null);
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var running = session.SendAsync(new(firstMessage, [], AgentAim.Clip(clip1)), Cancellation);
+        await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.SendAsync(new(followUpMessage, [], AgentAim.Clip(clip1)), Cancellation);
+        releaseFirst.SetResult();
+        await running;
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        Assert.Single(session.OpenQuestions);
+        Assert.Equal([followUpMessage], session.QueuedRequests.Select(q => q.Request.Text).ToArray());
+
+        await session.SendAsync(new(skillMessage, [], AgentAim.Clip(clip1), Skill: skill), Cancellation);
+        Assert.Single(session.OpenQuestions);
+        Assert.Equal([followUpMessage, skillMessage], session.QueuedRequests.Select(q => q.Request.Text).ToArray());
+
+        await session.SendAsync(new(otherClipMessage, [], AgentAim.Clip(clip2)), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Contains(session.Project.AgentThread!.Turns, t => t.Request.Text == otherClipMessage && t.State == AgentTurnState.Kept);
+        Assert.Single(session.OpenQuestions);
+
+        var q1 = session.OpenQuestions[0];
+        await session.AnswerAsync(q1.TurnId, new(fixture["firstAnswer"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Single(session.OpenQuestions);
+        Assert.Equal("How tight?", session.OpenQuestions[0].Question.Text);
+        Assert.Equal([skillMessage], session.QueuedRequests.Select(q => q.Request.Text).ToArray());
+
+        var q2 = session.OpenQuestions[0];
+        await session.AnswerAsync(q2.TurnId, new(fixture["followUpAnswer"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        var skillTurn = session.Project.AgentThread!.Turns[^1];
+        Assert.Equal(skillMessage, skillTurn.Request.Text);
+        Assert.Equal(skill, skillTurn.Request.Skill);
+        var instruction = connector.Requests[^1].Instruction;
+        Assert.Contains($"The creator's skill for this request: {skill.Name}\n{skill.Text}", instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("The user added while you worked:", instruction, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StoppingOneClipContinuesOtherAndStartsQueuedSameClip()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var barrier = new BarrierState();
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip1a = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            if (current.Contains("First on Clip 1", StringComparison.Ordinal))
+            {
+                if (barrier.Enter(clip1) == 2) bothIn.TrySetResult();
+                try { await releaseClip1a.Task.WaitAsync(ct); }
+                finally { barrier.Leave(clip1); }
+                return new RawCompletion(null, Reply("Never saved"), model, new StopKind.Complete(), null, null);
+            }
+            if (current.Contains("Second on Clip 1", StringComparison.Ordinal))
+            {
+                barrier.Enter(clip1);
+                barrier.Leave(clip1);
+                return new RawCompletion(null, Reply("Second done"), model, new StopKind.Complete(), null, null);
+            }
+            if (barrier.Enter(clip2) == 2) bothIn.TrySetResult();
+            await releaseClip2.Task.WaitAsync(ct);
+            barrier.Leave(clip2);
+            return new RawCompletion(null, Reply("Clip 2 done"), model, new StopKind.Complete(), null, null);
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var running = session.SendAsync(new("First on Clip 1", [], AgentAim.Clip(clip1)), Cancellation);
+        await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
+        await session.SendAsync(new("Work on Clip 2", [], AgentAim.Clip(clip2)), Cancellation);
+        await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.SendAsync(new("Second on Clip 1", [], AgentAim.Clip(clip1)), Cancellation);
+        Assert.Equal(["Second on Clip 1"], session.QueuedRequests.Select(q => q.Request.Text).ToArray());
+
+        var clip1Turn = session.RunningTurns.Single(turn => turn.Scope == new AgentChatScope.Clip(clip1));
+        session.Stop(clip1Turn.Id);
+        releaseClip1a.TrySetResult();
+
+        await WaitUntilAsync(() => session.QueuedRequests.Count == 0, Cancellation);
+        Assert.Contains(session.RunningTurns, turn => turn.Scope == new AgentChatScope.Clip(clip2));
+        releaseClip2.SetResult();
+        await running;
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        Assert.Equal(1, barrier.MaxForClip(clip1));
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal(AgentTurnState.Stopped, turns.Single(t => t.Request.Text == "First on Clip 1").State);
+        Assert.Equal(AgentTurnState.Kept, turns.Single(t => t.Request.Text == "Second on Clip 1").State);
+        Assert.Equal(AgentTurnState.Kept, turns.Single(t => t.Request.Text == "Work on Clip 2").State);
+    }
+
+    [Fact]
+    public async Task ClaudeModeRunsInParallelAndNeverAsks()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var req1 = two["clip1Request"]!.GetValue<string>();
+        var req2 = two["clip2Request"]!.GetValue<string>();
+        var question = new JsonObject { ["text"] = "Should I trim?", ["answers"] = new JsonArray("Yes", "No") };
+        var barrier = new BarrierState();
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var isClip1 = CurrentMessage(request.Instruction).Contains(req1, StringComparison.Ordinal);
+            if (barrier.Enter(isClip1 ? clip1 : clip2) == 2) bothIn.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            barrier.Leave(isClip1 ? clip1 : clip2);
+            var payload = Reply(
+                isClip1 ? two["clip1Say"]!.GetValue<string>() : two["clip2Say"]!.GetValue<string>(),
+                true,
+                [isClip1 ? two["clip1Proposal"]! : two["clip2Proposal"]!],
+                question);
+            return new RawCompletion(null, payload, model, new StopKind.Complete(), null, null);
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", defaultMode: AgentMode.Claude);
+        var running = session.SendAsync(new(req1, [], AgentAim.Clip(clip1)), Cancellation);
+        await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
+        await session.SendAsync(new(req2, [], AgentAim.Clip(clip2)), Cancellation);
+        await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        release.SetResult();
+        await running;
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        Assert.Empty(session.OpenQuestions);
+        Assert.Equal(2, barrier.MaxActive);
+        Assert.All(session.Project.AgentThread!.Turns, t => Assert.Equal(AgentTurnState.Kept, t.State));
+    }
+
+    [Fact]
+    public async Task ConcurrentWordCutsUndoIndependentlyAndQueuedOverlapConfirms()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var overlap = fixture["overlapUndo"]!;
+        var reply1 = Reply("Cut Clip 1 filler.", true, [overlap["clip1Proposal"]!]);
+        var reply2 = Reply("Cut Clip 2 filler.", true, [overlap["clip2Proposal"]!]);
+        var speed1Reply = Reply("Speed up Clip 1.", true, [fixture["twoClips"]!["clip1Proposal"]!]);
+        var speed2Reply = Reply("Speed up Clip 1 more.", true, [new JsonObject
+        {
+            ["tool"] = "propose_timeline",
+            ["args"] = new JsonObject
+            {
+                ["clipId"] = clip1,
+                ["reason"] = "Speed up Clip 1 more.",
+                ["speed"] = new JsonObject { ["rate"] = 1.4 }
+            }
+        }]);
+        var barrier = new BarrierState();
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            if (current.Contains("Cut Clip 1", StringComparison.Ordinal))
+            {
+                if (barrier.Enter(clip1) == 2) bothIn.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                barrier.Leave(clip1);
+                return new RawCompletion(null, reply1.DeepClone(), model, new StopKind.Complete(), null, null);
+            }
+            if (current.Contains("Cut Clip 2", StringComparison.Ordinal))
+            {
+                if (barrier.Enter(clip2) == 2) bothIn.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                barrier.Leave(clip2);
+                return new RawCompletion(null, reply2.DeepClone(), model, new StopKind.Complete(), null, null);
+            }
+            if (current.Contains("Speed 1", StringComparison.Ordinal))
+                return new RawCompletion(null, speed1Reply.DeepClone(), model, new StopKind.Complete(), null, null);
+            return new RawCompletion(null, speed2Reply.DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var running = session.SendAsync(new("Cut Clip 1", [], AgentAim.Clip(clip1)), Cancellation);
+        await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
+        await session.SendAsync(new("Cut Clip 2", [], AgentAim.Clip(clip2)), Cancellation);
+        await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        release.SetResult();
+        await running;
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal(2, turns.Count);
+        Assert.Contains("fq-11", session.Project.Edits.CutWordIds);
+        Assert.Contains("fq-27", session.Project.Edits.CutWordIds);
+        var cut1 = turns.Single(turn => turn.Request.Text == "Cut Clip 1");
+        var cutPlan = AgentTurns.PlanUndo(session.Project, cut1.Id);
+        Assert.False(cutPlan.RequiresConfirmation);
+        var afterCutUndo = AgentTurns.Undo(session.Project, cutPlan);
+        Assert.DoesNotContain("fq-11", afterCutUndo.Edits.CutWordIds);
+        Assert.Contains("fq-27", afterCutUndo.Edits.CutWordIds);
+
+        await session.SendAsync(new("Speed 1", [], AgentAim.Clip(clip1)), Cancellation);
+        await session.SendAsync(new("Speed 2", [], AgentAim.Clip(clip1)), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+        var speed1 = session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Speed 1");
+        var speed2 = session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Speed 2");
+        var overlapPlan = AgentTurns.PlanUndo(session.Project, speed1.Id);
+        Assert.True(overlapPlan.RequiresConfirmation);
+        Assert.Equal([speed2.Id], overlapPlan.Dependants.Select(dep => dep.TurnId));
+    }
+}

@@ -120,10 +120,13 @@ public static class AgentTurns
                 JsonElement.DeepEquals(pair.First.Before, pair.Second.Before) && JsonElement.DeepEquals(pair.First.After, pair.Second.After));
     }
 
-    public static AgentChange? Change(Project before, Project after, string id, string label, string undoName)
+    public static AgentChange? Change(Project before, Project after, string id, string label, string undoName, string? turnId = null)
     {
         var patch = Diff(before, after);
-        if (before.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && LatestHandOrder(turn) is { } order)
+        var turn = turnId is not null
+            ? before.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId)
+            : before.AgentThread?.Turns.LastOrDefault();
+        if (turn is { State: AgentTurnState.Running } && LatestHandOrder(turn) is { } order)
             id += HandOrderMarker + UtcTimestamp.Format(order);
         return patch.Count == 0 ? null : new(id, label, undoName, AgentChangeState.Applied, patch);
     }
@@ -138,7 +141,7 @@ public static class AgentTurns
         if (index < 0) turns.Add(turn);
         else
         {
-            if (index != turns.Count - 1 || turns[index].State != AgentTurnState.Running) throw new AgentTurnException(AgentTurnError.NotPending);
+            if (turns[index].State != AgentTurnState.Running) throw new AgentTurnException(AgentTurnError.NotPending);
             turns[index] = turn;
         }
         return Finish(project, thread with { Turns = turns });

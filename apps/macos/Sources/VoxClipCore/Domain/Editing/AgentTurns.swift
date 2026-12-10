@@ -25,10 +25,12 @@ public enum AgentTurns {
         fileprivate let checkpoint: [AgentPatch]
     }
 
-    public static func change(from before: Project, to after: Project, id: String, label: String, undoName: String) throws -> AgentChange? {
+    public static func change(from before: Project, to after: Project, id: String, label: String, undoName: String,
+                              turnId: String? = nil) throws -> AgentChange? {
         let patch = try diff(before, after)
         guard !patch.isEmpty else { return nil }
-        let order = before.agentThread?.turns.last.flatMap { $0.state == .running ? latestHandOrder($0) : nil }
+        let targetTurn = turnId.flatMap { target in before.agentThread?.turns.first { $0.id == target } } ?? before.agentThread?.turns.last
+        let order = targetTurn.flatMap { $0.state == .running ? latestHandOrder($0) : nil }
         let orderedID = order.flatMap { UTCTimestamp.string(milliseconds: $0) }.map { id + handOrderMarker + $0 } ?? id
         return AgentChange(id: orderedID, label: label, undoName: undoName, patch: patch)
     }
@@ -40,7 +42,7 @@ public enum AgentTurns {
         turn.summary = String(String.UnicodeScalarView(turn.summary.unicodeScalars.prefix(600)))
         turn.steps = Array(turn.steps.suffix(24))
         if let index = thread.turns.firstIndex(where: { $0.id == turn.id }) {
-            guard index == thread.turns.count - 1, thread.turns[index].state == .running else { throw Refusal.notPending }
+            guard thread.turns[index].state == .running else { throw Refusal.notPending }
             thread.turns[index] = turn
         } else {
             thread.turns.append(turn)

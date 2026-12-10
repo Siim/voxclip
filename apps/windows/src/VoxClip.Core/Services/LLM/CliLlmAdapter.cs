@@ -11,8 +11,10 @@ namespace VoxClip.Core.Services.LLM;
 
 internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcessRunner processes, IRedactor redactor, Action<string>? onDiagnostic, string? pathOverride)
 {
-    // One process at a time per connector, as on the Mac: Claude mode's plans run three at once on three connectors (lanes).
+    // Non-harness sends stay one at a time per connector; live agent-chat harness sessions run up to DefaultMaxConcurrent in parallel (#112).
     private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly SemaphoreSlim harnessGate = new(AgentChatScheduler.DefaultMaxConcurrent, AgentChatScheduler.DefaultMaxConcurrent);
+    private readonly SemaphoreSlim detectGate = new(1, 1);
     private static readonly SemaphoreSlim PathGate = new(1, 1);
     private static string? loginPath;
     private readonly JsonObject provider = catalog.Provider(id);
@@ -194,7 +196,8 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
 
     internal async Task<RawCompletion> SendAsync(LlmRequest request, string model, CancellationToken ct)
     {
-        try { await gate.WaitAsync(ct).ConfigureAwait(false); }
+        var sendGate = request.HarnessConnection is not null ? harnessGate : gate;
+        try { await sendGate.WaitAsync(ct).ConfigureAwait(false); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw Failure(LlmErrorKind.Cancelled, model, request.Feature); }
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var attempted = false;
@@ -202,16 +205,22 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
         RawCompletion? completion = null;
         try
         {
-            var status = await StatusAsync(ct).ConfigureAwait(false);
-            if (status is not ConnectorStatus.Ready) throw Failure(status switch { ConnectorStatus.CliSignedOut => LlmErrorKind.CliSignedOut, ConnectorStatus.CliTooOld => LlmErrorKind.CliTooOld, ConnectorStatus.CliMissing => LlmErrorKind.CliMissing, _ => LlmErrorKind.Unavailable }, model, request.Feature,
-                status is ConnectorStatus.CliTooOld old ? old.Version : status is ConnectorStatus.Unavailable unavailable ? unavailable.Reason : status is ConnectorStatus.CliMissing ? settings["installHint"]?.GetValue<string>() : null);
-            if (request.Feature == LlmFeature.AgentChat)
+            Detection detection;
+            await detectGate.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                var usesKey = AgentChatApproval.UsesKey(AuthMethod, id);
-                if (usesKey is null || (usesKey.Value && !request.AgentChatKeyApproved))
-                    throw Failure(LlmErrorKind.Unavailable, model, request.Feature, "Confirm how this connector is billed before sending an agent chat request.");
+                var status = await StatusAsync(ct).ConfigureAwait(false);
+                if (status is not ConnectorStatus.Ready) throw Failure(status switch { ConnectorStatus.CliSignedOut => LlmErrorKind.CliSignedOut, ConnectorStatus.CliTooOld => LlmErrorKind.CliTooOld, ConnectorStatus.CliMissing => LlmErrorKind.CliMissing, _ => LlmErrorKind.Unavailable }, model, request.Feature,
+                    status is ConnectorStatus.CliTooOld old ? old.Version : status is ConnectorStatus.Unavailable unavailable ? unavailable.Reason : status is ConnectorStatus.CliMissing ? settings["installHint"]?.GetValue<string>() : null);
+                if (request.Feature == LlmFeature.AgentChat)
+                {
+                    var usesKey = AgentChatApproval.UsesKey(AuthMethod, id);
+                    if (usesKey is null || (usesKey.Value && !request.AgentChatKeyApproved))
+                        throw Failure(LlmErrorKind.Unavailable, model, request.Feature, "Confirm how this connector is billed before sending an agent chat request.");
+                }
+                detection = detected!;
             }
-            var detection = detected!;
+            finally { detectGate.Release(); }
             if (id == ConnectorId.ClaudeCode && request.HarnessConnection is not null)
             {
                 string[] required = ["--mcp-config", "--allowedTools", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--verbose"];
@@ -328,7 +337,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
         finally
         {
             if (attempted) WriteDiagnostic($"llm connector={LlmCatalog.WireId(id)} model={completion?.Model ?? model} feature={LlmCatalog.FeatureId(request.Feature)} tag=\"{request.Tag}\" attempt=1 status={outcome} ms={(long)stopwatch.Elapsed.TotalMilliseconds} in={completion?.Usage?.Input} out={completion?.Usage?.Output} cacheRead={completion?.Usage?.CacheRead} cacheWrite={completion?.Usage?.CacheWrite} requestId={completion?.RequestId}");
-            gate.Release();
+            sendGate.Release();
         }
     }
 

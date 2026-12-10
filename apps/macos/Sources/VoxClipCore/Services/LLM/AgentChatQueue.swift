@@ -247,6 +247,25 @@ public struct AgentChatScheduler {
         return schedule()
     }
 
+    public mutating func enqueueWithoutScheduling(_ entry: Entry) {
+        queued.append(entry)
+    }
+
+    public mutating func enqueueFrontWithoutScheduling(_ entry: Entry) {
+        queued.insert(entry, at: 0)
+    }
+
+    public mutating func requeueFront(id: String) {
+        guard let index = running.firstIndex(where: { $0.id == id }) else { return }
+        let entry = running.remove(at: index)
+        if let hold = holds.removeValue(forKey: id) { hold.release() }
+        queued.insert(entry, at: 0)
+    }
+
+    public mutating func clearQueued() {
+        queued.removeAll()
+    }
+
     @discardableResult
     public mutating func removeQueued(id: String) -> (removed: Bool, started: [Entry]) {
         guard let index = queued.firstIndex(where: { $0.id == id && !$0.isResume }) else {
@@ -290,6 +309,13 @@ public struct AgentChatScheduler {
             hold.release()
         }
         return schedule()
+    }
+
+    public mutating func stopWithoutScheduling(id: String) {
+        removeActive(id: id)
+        if let hold = holds.removeValue(forKey: id) {
+            hold.release()
+        }
     }
 
     @discardableResult

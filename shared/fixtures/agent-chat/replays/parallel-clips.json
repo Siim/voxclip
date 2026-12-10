@@ -1,0 +1,115 @@
+{
+  "project": "fixtures/projects/five-questions.voxclip",
+  "clip1": "fq-clip-1",
+  "clip2": "fq-clip-2",
+  "clip3": "fq-clip-3",
+  "clip4": "fq-clip-4",
+  "twoClips": {
+    "clip1Request": "Speed up Clip 1.",
+    "clip2Request": "Warm up Clip 2.",
+    "clip1Proposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-1",
+        "reason": "Speed up Clip 1.",
+        "speed": {"rate": 1.2}
+      }
+    },
+    "clip2Proposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-2",
+        "reason": "Warm up Clip 2.",
+        "look": {"id": "softSkin", "amount": 60}
+      }
+    },
+    "clip1Say": "Sped up Clip 1.",
+    "clip2Say": "Warmed up Clip 2."
+  },
+  "crossClipRefusal": {
+    "clip1Request": "Adjust Clip 1.",
+    "clip2Request": "Adjust Clip 2.",
+    "badProposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-2",
+        "reason": "Touch Clip 2.",
+        "speed": {"rate": 1.25}
+      }
+    },
+    "expectedRefusal": "Another request is working on Clip 2. Ask again after it finishes.",
+    "fixedProposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-1",
+        "reason": "Speed up Clip 1 instead.",
+        "speed": {"rate": 1.2}
+      }
+    },
+    "clip2Proposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-2",
+        "reason": "Warm up Clip 2.",
+        "look": {"id": "softSkin", "amount": 60}
+      }
+    }
+  },
+  "spendHoldAtCap": {
+    "capUSD": "2.00",
+    "requests": [
+      {"clipId": "fq-clip-1", "text": "Plan Clip 1.", "quoteUSD": "1.20", "say": "Clip 1 ready."},
+      {"clipId": "fq-clip-2", "text": "Plan Clip 2.", "quoteUSD": "0.80", "say": "Clip 2 ready."},
+      {"clipId": "fq-clip-3", "text": "Plan Clip 3.", "quoteUSD": "0.50", "say": "Clip 3 ready."}
+    ],
+    "expectedShortfallUSD": "0.50"
+  },
+  "overlapUndo": {
+    "clip1Proposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-1",
+        "reason": "Cut filler on Clip 1.",
+        "cuts": [{"startWord": 10, "endWord": 10, "kind": "filler", "reason": "Cut filler."}]
+      }
+    },
+    "clip2Proposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-2",
+        "reason": "Cut filler on Clip 2.",
+        "cuts": [{"startWord": 26, "endWord": 26, "kind": "filler", "reason": "Cut filler."}]
+      }
+    }
+  },
+  "liveHarness": {
+    "clip1Message": "Parallel MCP edit Clip 1.",
+    "clip2Message": "Parallel MCP edit Clip 2.",
+    "clip1Calls": [
+      {"tool": "read_clips", "args": {}, "ok": true},
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "clipId": "fq-clip-1",
+          "reason": "Speed up Clip 1 via MCP.",
+          "speed": {"rate": 1.2}
+        },
+        "ok": true
+      }
+    ],
+    "clip2Calls": [
+      {"tool": "read_clips", "args": {}, "ok": true},
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "clipId": "fq-clip-2",
+          "reason": "Warm up Clip 2 via MCP.",
+          "look": {"id": "softSkin", "amount": 60}
+        },
+        "ok": true
+      }
+    ],
+    "clip1Result": {"say": "Sped up Clip 1 via MCP.", "done": true, "question": null, "next": []},
+    "clip2Result": {"say": "Warmed up Clip 2 via MCP.", "done": true, "question": null, "next": []}
+  }
+}

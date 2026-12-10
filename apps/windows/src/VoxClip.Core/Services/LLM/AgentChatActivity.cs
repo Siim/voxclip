@@ -1,4 +1,5 @@
 #pragma warning disable CS1591
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.Project;
 
 namespace VoxClip.Core.Services.LLM;
@@ -9,6 +10,9 @@ public sealed record AgentChatActivity(
     IReadOnlyList<AgentChatActivity.Worker> Workers)
 {
     public string ThoughtSummary { get; init; } = string.Empty;
+    public IReadOnlyList<RunningTurn> RunningTurns { get; init; } = [];
+    public IReadOnlyList<QueuedTurn> QueuedTurns { get; init; } = [];
+    public IReadOnlyList<PausedQuestion> PausedQuestions { get; init; } = [];
 
     public sealed record Step(int Ordinal, HarnessTool? Kind, string LabelKey, string? TargetClipId, DateTimeOffset StartedAt);
     public sealed record FinishedStep(Step Step, DateTimeOffset EndedAt);
@@ -16,6 +20,17 @@ public sealed record AgentChatActivity(
     public enum WorkerState { Planning, WaitingForRateLimit, Checking, Applying, Done, Failed }
     public sealed record Worker(string Id, int ClipNumber, WorkerState State, DateTimeOffset StartedAt,
         DateTimeOffset? EndedAt = null, DateTimeOffset? RetryAt = null);
+
+    public sealed record RunningTurn(
+        string Id, string RequestId, AgentChatScope Scope, string RequestText, string Progress, int Step,
+        DateTimeOffset StartedAt, Step? ActiveStep, IReadOnlyList<FinishedStep> FinishedSteps,
+        string ThoughtSummary, bool Stopping, decimal HeldUsd);
+
+    public sealed record QueuedTurn(
+        string Id, AgentRequest Request, AgentChatScope Scope, AgentChatScheduler.QueuePlacement Placement, decimal SpendQuoteUsd);
+
+    public sealed record PausedQuestion(
+        string TurnId, string RequestId, AgentChatScope Scope, AgentChatSession.Question Question);
 }
 
 public sealed class AgentChatWorkers

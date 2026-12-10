@@ -4,7 +4,10 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Autopilot;
+using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
@@ -17,14 +20,297 @@ public sealed partial class AgentChatSession
     private static readonly JsonElement EmptyArguments = JsonElement.Parse("{}");
     private static readonly AgentChatJsonContext Wire = AgentChatJsonContext.Default;
 
-    private static bool ProposalInputsMatch(ClipProject snapshot, ClipProject current) =>
-        snapshot.Id == current.Id && SameValue(snapshot.Transcript, current.Transcript) &&
-        SameValue(Unordered(snapshot.Edits with { ActiveClipId = current.Edits.ActiveClipId }), Unordered(current.Edits)) &&
-        SameValue(snapshot.Media, current.Media) && SameValue(snapshot.Captions, current.Captions) &&
-        SameValue(snapshot.ClipStyle, current.ClipStyle) && SameValue(snapshot.StyleKit, current.StyleKit) && SameValue(snapshot.ClipControls, current.ClipControls) &&
-        SameValue(snapshot.MotionCues, current.MotionCues) && SameValue(snapshot.ClipEffects, current.ClipEffects) &&
-        SameValue(snapshot.Music, current.Music) && SameValue(snapshot.Share.Captions, current.Share.Captions) &&
-        SameValue(snapshot.VoiceLab, current.VoiceLab);
+    /// <summary>Returns true when every project input affecting <paramref name="clipId"/> (or the whole project when null) is unchanged.</summary>
+    public static bool ClipInputsMatch(ClipProject snapshot, ClipProject current, string? clipId)
+    {
+        if (snapshot.SchemaVersion < 4 && current.SchemaVersion >= 4) snapshot = ContextDemoProject.UpgradeToV4(snapshot);
+        if (current.SchemaVersion < 4 && snapshot.SchemaVersion >= 4) current = ContextDemoProject.UpgradeToV4(current);
+        if (clipId is null) return ProposalInputsMatch(snapshot, current);
+        if (snapshot.Id != current.Id || !SameValue(snapshot.Transcript, current.Transcript) ||
+            !SameValue(snapshot.Media, current.Media) || !SameValue(snapshot.Captions, current.Captions) ||
+            !SameValue(snapshot.StyleKit, current.StyleKit) || !SameValue(snapshot.Share.Captions, current.Share.Captions) ||
+            !SameValue(snapshot.VoiceLab, current.VoiceLab) ||
+            snapshot.Edits.PauseThresholdSeconds != current.Edits.PauseThresholdSeconds)
+            return false;
+
+        ClipStyle? ScopedClipStyle(ClipStyle? style) => style is null ? null : style with
+        {
+            CaptionPicks = style.CaptionPicks.Where(pair => pair.Key == clipId).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
+        };
+        if (!SameValue(ScopedClipStyle(snapshot.ClipStyle), ScopedClipStyle(current.ClipStyle))) return false;
+        if (!SameList(snapshot.ClipControls.Where(c => c.ClipId == clipId).ToArray(), current.ClipControls.Where(c => c.ClipId == clipId).ToArray())) return false;
+        if (!SameList(snapshot.MotionCues.Where(m => m.ClipID == clipId).ToArray(), current.MotionCues.Where(m => m.ClipID == clipId).ToArray())) return false;
+        var snapEffects = snapshot.ClipEffects.Where(e => EffectClipId(e) == clipId || EffectClipId(e) is null || EffectIsCensor(e)).ToArray();
+        var currEffects = current.ClipEffects.Where(e => EffectClipId(e) == clipId || EffectClipId(e) is null || EffectIsCensor(e)).ToArray();
+        if (snapEffects.Length != currEffects.Length || !snapEffects.Zip(currEffects).All(pair => JsonElement.DeepEquals(pair.First, pair.Second))) return false;
+        if (!SameList(snapshot.Music.Where(m => m.ClipId == clipId || m.ClipId is null).ToArray(), current.Music.Where(m => m.ClipId == clipId || m.ClipId is null).ToArray())) return false;
+
+        var snapshotClip = snapshot.Edits.Clips.FirstOrDefault(c => c.Id == clipId);
+        var currentClip = current.Edits.Clips.FirstOrDefault(c => c.Id == clipId);
+        if (!SameValue(snapshotClip, currentClip)) return false;
+        if (snapshotClip is null) return true;
+
+        var words = ProjectClock.Build(snapshot).Words;
+        var clipWordIds = ClipWordIds(snapshotClip, words);
+        var snapCutWords = snapshot.Edits.CutWordIds.Where(clipWordIds.Contains).ToHashSet(StringComparer.Ordinal);
+        var currCutWords = current.Edits.CutWordIds.Where(clipWordIds.Contains).ToHashSet(StringComparer.Ordinal);
+        if (!snapCutWords.SetEquals(currCutWords)) return false;
+
+        var snapCorrections = snapshot.Edits.Corrections.Where(pair => clipWordIds.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        var currCorrections = current.Edits.Corrections.Where(pair => clipWordIds.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        if (snapCorrections.Count != currCorrections.Count || snapCorrections.Any(pair => !currCorrections.TryGetValue(pair.Key, out var value) || value != pair.Value)) return false;
+
+        var snapEdges = (snapshot.Edits.CutEdges ?? new Dictionary<string, double>()).Where(pair => clipWordIds.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        var currEdges = (current.Edits.CutEdges ?? new Dictionary<string, double>()).Where(pair => clipWordIds.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        if (snapEdges.Count != currEdges.Count || snapEdges.Any(pair => !currEdges.TryGetValue(pair.Key, out var value) || value != pair.Value)) return false;
+
+        var clipPauseIds = ClipPauseIds(snapshotClip, snapshot, words);
+        var snapCutPauses = snapshot.Edits.CutPauseIds.Where(clipPauseIds.Contains).ToHashSet(StringComparer.Ordinal);
+        var currCutPauses = current.Edits.CutPauseIds.Where(clipPauseIds.Contains).ToHashSet(StringComparer.Ordinal);
+        return snapCutPauses.SetEquals(currCutPauses);
+    }
+
+    private static bool ProposalInputsMatch(ClipProject snapshot, ClipProject current)
+    {
+        if (snapshot.SchemaVersion < 4 && current.SchemaVersion >= 4) snapshot = ContextDemoProject.UpgradeToV4(snapshot);
+        if (current.SchemaVersion < 4 && snapshot.SchemaVersion >= 4) current = ContextDemoProject.UpgradeToV4(current);
+        return snapshot.Id == current.Id && SameValue(snapshot.Transcript, current.Transcript) &&
+            SameValue(Unordered(snapshot.Edits with { ActiveClipId = current.Edits.ActiveClipId }), Unordered(current.Edits)) &&
+            SameValue(snapshot.Media, current.Media) && SameValue(snapshot.Captions, current.Captions) &&
+            SameValue(snapshot.ClipStyle, current.ClipStyle) && SameValue(snapshot.StyleKit, current.StyleKit) && SameValue(snapshot.ClipControls, current.ClipControls) &&
+            SameValue(snapshot.MotionCues, current.MotionCues) && SameValue(snapshot.ClipEffects, current.ClipEffects) &&
+            SameValue(snapshot.Music, current.Music) && SameValue(snapshot.Share.Captions, current.Share.Captions) &&
+            SameValue(snapshot.VoiceLab, current.VoiceLab);
+    }
+
+    private static string? EffectClipId(JsonElement effect) =>
+        effect.ValueKind == JsonValueKind.Object && effect.TryGetProperty("clipId", out var prop) && prop.ValueKind == JsonValueKind.String ? prop.GetString() : null;
+
+    private static bool EffectIsCensor(JsonElement effect) =>
+        effect.ValueKind == JsonValueKind.Object && effect.TryGetProperty("kind", out var prop) && prop.ValueKind == JsonValueKind.String &&
+        prop.GetString() is { } kind && ClipEffects.IsCensor(kind);
+
+    private static string? EffectId(JsonElement effect) =>
+        effect.ValueKind == JsonValueKind.Object && effect.TryGetProperty("id", out var prop) && prop.ValueKind == JsonValueKind.String ? prop.GetString() : null;
+
+    private static HashSet<string> ClipWordIds(ClipRange clip, IReadOnlyList<TimedWord> words)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        if (clip.PlayPartIndices(words) is not { } ranges) return result;
+        foreach (var (start, end) in ranges)
+            for (var index = start; index <= end && index < words.Count; index++)
+                result.Add(words[index].Id);
+        return result;
+    }
+
+    private static HashSet<string> ClipPauseIds(ClipRange clip, ClipProject project, IReadOnlyList<TimedWord> words)
+    {
+        var wordIds = ClipWordIds(clip, words);
+        var pauses = ProjectClock.Build(project).Pauses(project.Edits.PauseThresholdSeconds);
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var pause in pauses)
+            if (pause.AfterIndex >= 0 && pause.AfterIndex + 1 < words.Count &&
+                (wordIds.Contains(words[pause.AfterIndex].Id) || wordIds.Contains(words[pause.AfterIndex + 1].Id)))
+                result.Add(pause.Id);
+        return result;
+    }
+
+    private static bool SameList<T>(IReadOnlyList<T> left, IReadOnlyList<T> right) =>
+        left.Count == right.Count && left.Zip(right).All(pair => SameValue(pair.First, pair.Second));
+
+    private static string? SingleTargetClipId(JsonElement arguments)
+    {
+        var proposals = arguments.ValueKind == JsonValueKind.Object &&
+                        arguments.TryGetProperty("timelines", out var list) && list.ValueKind == JsonValueKind.Array && list.GetArrayLength() > 0
+            ? list.EnumerateArray().ToArray()
+            : [arguments];
+        var targets = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var proposal in proposals)
+        {
+            if (proposal.ValueKind != JsonValueKind.Object) return null;
+            if (proposal.TryGetProperty("newClip", out var newClip) && newClip.ValueKind == JsonValueKind.Object) return null;
+            if (!proposal.TryGetProperty("clipId", out var clipId) || clipId.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(clipId.GetString())) return null;
+            targets.Add(clipId.GetString()!);
+        }
+        return targets.Count == 1 ? targets.First() : null;
+    }
+
+    private static string ClipLabel(string? clipId, ClipProject project)
+    {
+        if (clipId is not null)
+        {
+            for (var index = 0; index < project.Edits.Clips.Count; index++)
+                if (project.Edits.Clips[index].Id == clipId) return $"Clip {index + 1}";
+        }
+        return "another clip";
+    }
+
+    private string IsolationRefusal(string? targetClipId, string excludingRequestId, ClipProject project)
+    {
+        lock (gate)
+        {
+            if (targetClipId is not null && scheduler.ActiveOwner(targetClipId, excludingRequestId) is not null)
+                return $"Another request is working on {ClipLabel(targetClipId, project)}. Ask again after it finishes.";
+            if (scheduler.ActiveClips(excludingRequestId).FirstOrDefault() is { } otherClip)
+                return $"Another request is working on {ClipLabel(otherClip, project)}. Ask again after it finishes.";
+        }
+        return "Another request is working on another clip. Ask again after it finishes.";
+    }
+
+    private bool HasOtherActive(string requestId)
+    {
+        lock (gate) return requestId.Length > 0 && scheduler.HasOtherActive(requestId);
+    }
+
+    private IReadOnlyList<string> ActiveOtherClips(string requestId)
+    {
+        lock (gate) return scheduler.ActiveClips(requestId);
+    }
+
+    private void RequireClipIsolation(Run run, JsonElement arguments, string? revision, ClipProject project)
+    {
+        if (!HasOtherActive(run.RequestId)) return;
+        if (run.Scope is not AgentChatScope.Clip(var ownedClipId))
+            throw new HarnessException(IsolationRefusal(null, run.RequestId, project));
+        var proposals = arguments.ValueKind == JsonValueKind.Object &&
+                        arguments.TryGetProperty("timelines", out var list) && list.ValueKind == JsonValueKind.Array && list.GetArrayLength() > 0
+            ? list.EnumerateArray().ToArray()
+            : [arguments];
+        foreach (var proposal in proposals)
+        {
+            if (proposal.ValueKind == JsonValueKind.Object && proposal.TryGetProperty("newClip", out var newClip) && newClip.ValueKind == JsonValueKind.Object)
+                throw new HarnessException(IsolationRefusal(null, run.RequestId, project));
+            var target = proposal.ValueKind == JsonValueKind.Object && proposal.TryGetProperty("clipId", out var clipProp) && clipProp.ValueKind == JsonValueKind.String
+                ? clipProp.GetString() : null;
+            if (target != ownedClipId)
+                throw new HarnessException(IsolationRefusal(target, run.RequestId, project));
+        }
+        if (revision is not null && project.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision) is { } revisedTurn)
+        {
+            var revisedScope = AgentChatScope.Resolve(revisedTurn.Request, project);
+            if (revisedScope != new AgentChatScope.Clip(ownedClipId))
+                throw new HarnessException(IsolationRefusal(revisedScope.TargetClipId, run.RequestId, project));
+        }
+    }
+
+    private void RequireClipIsolation(Run run, IEnumerable<AgentChange> changes, ClipProject live, ClipProject candidate)
+    {
+        if (!HasOtherActive(run.RequestId)) return;
+        if (run.Scope is not AgentChatScope.Clip(var ownedClipId))
+            throw new HarnessException(IsolationRefusal(null, run.RequestId, live));
+        var otherClips = ActiveOtherClips(run.RequestId);
+        var words = ProjectClock.Build(live).Words;
+        var protectedWords = new List<(string ClipId, HashSet<string> Words, HashSet<string> Pauses)>();
+        foreach (var otherId in otherClips)
+        {
+            if (live.Edits.Clips.FirstOrDefault(c => c.Id == otherId) is { } clip)
+                protectedWords.Add((otherId, ClipWordIds(clip, words), ClipPauseIds(clip, live, words)));
+        }
+        foreach (var change in changes)
+        {
+            foreach (var patch in change.Patch)
+            {
+                if (AgentPatchPath.Tokens(patch.Path) is not { Length: > 0 } tokens) continue;
+                var first = tokens[0];
+                if (first.Member) continue;
+                switch (first.Name)
+                {
+                    case "styleKit" or "captions" or "export" or "share":
+                        throw new HarnessException(IsolationRefusal(null, run.RequestId, live));
+                    case "clipStyle":
+                        if (tokens.Length >= 3 && !tokens[1].Member && tokens[1].Name == "captionPicks" && !tokens[2].Member)
+                        {
+                            if (tokens[2].Name != ownedClipId)
+                                throw new HarnessException(IsolationRefusal(tokens[2].Name, run.RequestId, live));
+                        }
+                        else if (live.ClipStyle is null && candidate.ClipStyle is { } afterStyle &&
+                                 afterStyle.CaptionPicks.Keys.All(key => key == ownedClipId))
+                            break;
+                        else
+                            throw new HarnessException(IsolationRefusal(null, run.RequestId, live));
+                        break;
+                    case "edits":
+                        if (tokens.Length >= 3 && !tokens[1].Member && tokens[1].Name == "clips" && tokens[2].Member && tokens[2].Name != ownedClipId)
+                            throw new HarnessException(IsolationRefusal(tokens[2].Name, run.RequestId, live));
+                        if (tokens.Length == 2 && !tokens[1].Member && tokens[1].Name == "cutWordIds")
+                        {
+                            var before = JsonStringSet(patch.Before);
+                            var after = JsonStringSet(patch.After);
+                            before.SymmetricExceptWith(after);
+                            foreach (var item in protectedWords)
+                                if (before.Overlaps(item.Words))
+                                    throw new HarnessException(IsolationRefusal(item.ClipId, run.RequestId, live));
+                        }
+                        if (tokens.Length == 2 && !tokens[1].Member && tokens[1].Name == "cutPauseIds")
+                        {
+                            var before = JsonStringSet(patch.Before);
+                            var after = JsonStringSet(patch.After);
+                            before.SymmetricExceptWith(after);
+                            foreach (var item in protectedWords)
+                                if (before.Overlaps(item.Pauses))
+                                    throw new HarnessException(IsolationRefusal(item.ClipId, run.RequestId, live));
+                        }
+                        if (tokens.Length == 3 && !tokens[1].Member && tokens[1].Name is "corrections" or "cutEdges" && !tokens[2].Member)
+                        {
+                            var wordId = tokens[2].Name;
+                            foreach (var item in protectedWords)
+                                if (item.Words.Contains(wordId))
+                                    throw new HarnessException(IsolationRefusal(item.ClipId, run.RequestId, live));
+                        }
+                        break;
+                    case "clipControls":
+                        if (tokens.Length >= 2 && tokens[1].Member && tokens[1].Name != ownedClipId)
+                            throw new HarnessException(IsolationRefusal(tokens[1].Name, run.RequestId, live));
+                        break;
+                    case "clipEffects":
+                        if (tokens.Length >= 2 && tokens[1].Member)
+                        {
+                            var id = tokens[1].Name;
+                            var clip = candidate.ClipEffects.Where(e => EffectId(e) == id).Select(EffectClipId).FirstOrDefault()
+                                ?? live.ClipEffects.Where(e => EffectId(e) == id).Select(EffectClipId).FirstOrDefault()
+                                ?? EffectClipId(patch.After) ?? EffectClipId(patch.Before);
+                            if (clip != ownedClipId)
+                                throw new HarnessException(IsolationRefusal(clip, run.RequestId, live));
+                        }
+                        break;
+                    case "motionCues":
+                        if (tokens.Length >= 2 && tokens[1].Member)
+                        {
+                            var id = tokens[1].Name;
+                            var clip = candidate.MotionCues.FirstOrDefault(m => m.Id == id)?.ClipID
+                                ?? live.MotionCues.FirstOrDefault(m => m.Id == id)?.ClipID
+                                ?? JsonStringProp(patch.After, "clipID") ?? JsonStringProp(patch.Before, "clipID");
+                            if (clip != ownedClipId)
+                                throw new HarnessException(IsolationRefusal(clip, run.RequestId, live));
+                        }
+                        break;
+                    case "music":
+                        if (tokens.Length >= 2 && tokens[1].Member)
+                        {
+                            var id = tokens[1].Name;
+                            var clip = candidate.Music.FirstOrDefault(m => m.Id == id)?.ClipId
+                                ?? live.Music.FirstOrDefault(m => m.Id == id)?.ClipId
+                                ?? JsonStringProp(patch.After, "clipId") ?? JsonStringProp(patch.Before, "clipId");
+                            if (clip != ownedClipId)
+                                throw new HarnessException(IsolationRefusal(clip, run.RequestId, live));
+                        }
+                        break;
+                }
+            }
+        }
+    }
+
+    private static HashSet<string> JsonStringSet(JsonElement element)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        if (element.ValueKind != JsonValueKind.Array) return result;
+        foreach (var item in element.EnumerateArray())
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } text) result.Add(text);
+        return result;
+    }
+
+    private static string? JsonStringProp(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String ? prop.GetString() : null;
 
     /// <summary>The editor rebuilds cuts from sets, so their order carries no meaning.</summary>
     private static ProjectEdits Unordered(ProjectEdits edits) => edits with
@@ -38,6 +324,28 @@ public sealed partial class AgentChatSession
             JsonSerializer.SerializeToElement(snapshot, typeof(T), ProjectJsonContext.Default),
             JsonSerializer.SerializeToElement(current, typeof(T), ProjectJsonContext.Default));
 
+    private static ClipProject RevisionBasis(ClipProject source, string revision, JsonElement timelineArguments)
+    {
+        if (source.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.IsPending != true)
+            throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
+        var basis = AgentTurns.Undo(source, AgentTurns.PlanUndo(source, revision));
+        var existing = basis.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
+        var targets = HarnessTimeline.ReadSeries(timelineArguments).Select(intent => intent.Proposal.Target.ClipId).ToHashSet(StringComparer.Ordinal);
+        var removed = source.Edits.Clips.Where(clip => !existing.Contains(clip.Id)).ToArray();
+        var discarded = removed.Where(clip => !targets.Contains(clip.Id)).ToArray();
+        if (discarded.Length > 0)
+        {
+            var windows = StoryClips.LipsyncWindows(source).ToArray();
+            var words = windows.Length == 0 ? [] : ProjectClock.Build(source).Words;
+            if (discarded.Any(clip => source.VoiceLab.WholeClipRevoices?.Any(record => record.ClipId == clip.Id) == true ||
+                windows.Length > 0 && StoryClips.Times(clip, words).Any(span => windows.Any(window => StoryClips.Overlaps(span, window)))))
+                throw new HarnessException("Revising this turn would remove a clip with paid voice work. Propose a new clip instead.");
+        }
+        var restored = removed.Where(clip => targets.Contains(clip.Id)).ToArray();
+        if (restored.Length > 0) basis = basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, .. restored] } };
+        return basis;
+    }
+
     private async Task<ClipProject?> PerformAsync(AgentChatReply.Call call, Run run, ClipProject expectedProposalInputs,
         CancellationToken ct, bool advanceOnRead = false)
     {
@@ -49,114 +357,146 @@ public sealed partial class AgentChatSession
         JsonObject output;
         var appliedProposal = false;
         var ok = false;
+        string? scopedClipForStale = null;
+        ClipProject? committed = null;
         try
         {
             if (!HarnessToolDefinition.AgentTools.TryGetValue(call.Tool, out var tool)) throw new HarnessException($"Unknown tool: {call.Tool}");
-            if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(expectedProposalInputs, snapshot))
-                throw new HarnessException("stale: the words changed");
             if (tool == HarnessTool.ProposeTimeline && Mode == AgentMode.AskFirst) throw new HarnessException("Waiting for Go.");
             var arguments = JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject);
             var timeline = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments) : default;
+            if (tool == HarnessTool.ProposeTimeline && run.Scope is AgentChatScope.Clip(var ownedClip) && SingleTargetClipId(timeline.Arguments) == ownedClip)
+                scopedClipForStale = ownedClip;
+            if (tool == HarnessTool.ProposeTimeline && !ClipInputsMatch(expectedProposalInputs, snapshot, scopedClipForStale))
+                throw new HarnessException("stale: the words changed");
             if (tool == HarnessTool.ProposeTimeline)
-                AgentAimBounds.Require(turn.Request.Aim, run.Range, snapshot, timeline.Arguments, timeline.Revises, turn.Request.StyleKit is not null);
-            var revision = timeline.Revises;
-            var basis = snapshot;
-            if (revision is not null)
             {
-                if (snapshot.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.IsPending != true)
-                    throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
-                basis = AgentTurns.Undo(snapshot, AgentTurns.PlanUndo(snapshot, revision));
-                var existing = basis.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
-                var targets = HarnessTimeline.ReadSeries(timeline.Arguments).Select(intent => intent.Proposal.Target.ClipId).ToHashSet(StringComparer.Ordinal);
-                var removed = snapshot.Edits.Clips.Where(clip => !existing.Contains(clip.Id)).ToArray();
-                var discarded = removed.Where(clip => !targets.Contains(clip.Id)).ToArray();
-                if (discarded.Length > 0)
-                {
-                    var windows = StoryClips.LipsyncWindows(snapshot).ToArray();
-                    var words = windows.Length == 0 ? [] : ProjectClock.Build(snapshot).Words;
-                    if (discarded.Any(clip => snapshot.VoiceLab.WholeClipRevoices?.Any(record => record.ClipId == clip.Id) == true ||
-                        windows.Length > 0 && StoryClips.Times(clip, words).Any(span => windows.Any(window => StoryClips.Overlaps(span, window)))))
-                        throw new HarnessException("Revising this turn would remove a clip with paid voice work. Propose a new clip instead.");
-                }
-                var restored = removed.Where(clip => targets.Contains(clip.Id)).ToArray();
-                if (restored.Length > 0) basis = basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, .. restored] } };
+                RequireClipIsolation(run, timeline.Arguments, timeline.Revises, snapshot);
+                AgentAimBounds.Require(turn.Request.Aim, run.Range, snapshot, timeline.Arguments, timeline.Revises, turn.Request.StyleKit is not null);
             }
-            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct, styleKit: turn.Request.StyleKit);
-            if (stopping || ct.IsCancellationRequested) return null;
+            var revision = timeline.Revises;
+            var basis = revision is not null ? RevisionBasis(snapshot, revision, timeline.Arguments) : snapshot;
+            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveCapLeft, ct: ct, styleKit: turn.Request.StyleKit);
+            if (IsStopped(run) || ct.IsCancellationRequested) return null;
             if (tool == HarnessTool.ProposeTimeline)
             {
                 Retarget(run, publish: false);
                 turn = run.Turn;
             }
-            var live = Project;
-            if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, live))
-                throw new HarnessException("stale: the words changed");
-            if (tool == HarnessTool.ProposeTimeline)
-                AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision, turn.Request.StyleKit is not null);
-            candidate = live;
-            output = result.Fields;
-            var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
-            if (revision is not null && refusal is not null) throw new HarnessException(refusal);
-            var firstOffer = turn.Offers.Count;
-            if (result.Proposal is { } wire)
-                (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run);
-            if (tool == HarnessTool.Offer)
+            lock (commitGate)
             {
-                var offer = AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", output, candidate);
-                turn = turn with { Offers = [.. turn.Offers, offer] };
-                output = QuoteResult(offer);
+                var live = Project;
+                if (tool == HarnessTool.ProposeTimeline && !ClipInputsMatch(snapshot, live, scopedClipForStale))
+                    throw new HarnessException("stale: the words changed");
+                if (tool == HarnessTool.ProposeTimeline)
+                {
+                    RequireClipIsolation(run, timeline.Arguments, revision, live);
+                    AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision, turn.Request.StyleKit is not null);
+                }
+                candidate = live;
+                output = result.Fields;
+                var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
+                if (revision is not null && refusal is not null) throw new HarnessException(refusal);
+                var firstOffer = turn.Offers.Count;
+                if (result.Proposal is { } wire)
+                {
+                    var liveBasis = revision is not null ? RevisionBasis(live, revision, timeline.Arguments) : live;
+                    var priorChangesCount = turn.Changes.Count;
+                    (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, liveBasis, candidate, turn, revision, run);
+                    var appliedChanges = revision is null
+                        ? turn.Changes.Skip(priorChangesCount)
+                        : (candidate.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? []);
+                    RequireClipIsolation(run, appliedChanges, live, candidate);
+                }
+                if (tool == HarnessTool.Offer)
+                {
+                    var offer = AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", output, candidate);
+                    turn = turn with { Offers = [.. turn.Offers, offer] };
+                    output = QuoteResult(offer);
+                }
+                if (tool == HarnessTool.Check)
+                {
+                    turn = turn with { Check = ReadCheck(output["checks"]) };
+                    run.Checked = (live with { AgentThread = null }, arguments.GetProperty("clipId").GetString()!,
+                        HarnessChatTools.Strings(arguments, "targets", 8, 32));
+                }
+                if (tool == HarnessTool.PointTo)
+                {
+                    var link = new AgentLink(output["panel"]!.GetValue<string>(), output["label"]!.GetValue<string>(), AgentChatPrompt.String(output["target"]));
+                    turn = turn with { Links = [.. turn.Links ?? [], link] };
+                }
+                if (tool == HarnessTool.ReadFrames)
+                    run.Images = (result.Frames ?? []).Take(4).Select(frame => new LlmImage($"Source frame at {frame.Actual} seconds",
+                        "image/jpeg", Convert.FromBase64String(frame.Jpeg), 0, 0)).ToArray();
+                if (tool == HarnessTool.ProposeTimeline)
+                {
+                    output.Remove("pricedActions");
+                    if (turn.Offers.Count > firstOffer)
+                        output["offers"] = new JsonArray(turn.Offers.Skip(firstOffer).Select(QuoteResult).ToArray());
+                }
+                if (refusal is not null || run.RefusedTool == call.Tool)
+                {
+                    run.Refusal = refusal;
+                    run.RefusedTool = refusal is null ? null : call.Tool;
+                }
+                ok = refusal is null;
+                appliedProposal = result.Proposal is not null && candidate != live;
+                var okDigest = string.Concat(AgentChatPrompt.Text(output).EnumerateRunes().Take(240).Select(rune => rune.ToString()));
+                turn = turn with { Steps = [.. turn.Steps, new(call.Tool, ok, okDigest, (int)Math.Min(int.MaxValue, stopwatch.ElapsedMilliseconds))] };
+                run.Results.Add((JsonNode)new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = ok });
+                if (appliedProposal)
+                {
+                    lock (gate)
+                    {
+                        var thread = candidate.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
+                        if (thread.Turns.FirstOrDefault(existing => existing.Id == turn.Id) is { } current)
+                        {
+                            var offers = current.Offers.ToDictionary(offer => offer.Id);
+                            turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
+                        }
+                        committed = AgentTurns.Record(turn, candidate with { AgentThread = thread }, thread.Id);
+                        project = committed;
+                        projectRevision++;
+                    }
+                }
             }
-            if (tool == HarnessTool.Check)
-            {
-                turn = turn with { Check = ReadCheck(output["checks"]) };
-                run.Checked = (basis with { AgentThread = null }, arguments.GetProperty("clipId").GetString()!,
-                    HarnessChatTools.Strings(arguments, "targets", 8, 32));
-            }
-            if (tool == HarnessTool.PointTo)
-            {
-                var link = new AgentLink(output["panel"]!.GetValue<string>(), output["label"]!.GetValue<string>(), AgentChatPrompt.String(output["target"]));
-                turn = turn with { Links = [.. turn.Links ?? [], link] };
-            }
-            if (tool == HarnessTool.ReadFrames)
-                run.Images = (result.Frames ?? []).Take(4).Select(frame => new LlmImage($"Source frame at {frame.Actual} seconds",
-                    "image/jpeg", Convert.FromBase64String(frame.Jpeg), 0, 0)).ToArray();
-            if (tool == HarnessTool.ProposeTimeline)
-            {
-                output.Remove("pricedActions");
-                if (turn.Offers.Count > firstOffer)
-                    output["offers"] = new JsonArray(turn.Offers.Skip(firstOffer).Select(QuoteResult).ToArray());
-            }
-            if (refusal is not null || run.RefusedTool == call.Tool)
-            {
-                run.Refusal = refusal;
-                run.RefusedTool = refusal is null ? null : call.Tool;
-            }
-            ok = refusal is null;
-            appliedProposal = result.Proposal is not null && candidate != live;
         }
         catch (Exception error)
         {
-            if (stopping || ct.IsCancellationRequested) return null;
-            candidate = Project;
+            if (IsStopped(run) || ct.IsCancellationRequested) return null;
             turn = run.Turn;
             var refusal = error is HarnessException ? error.Message : "The change was refused.";
             run.Refusal = refusal;
             run.RefusedTool = call.Tool;
             output = new() { ["refusal"] = refusal };
+            var errDigest = string.Concat(AgentChatPrompt.Text(output).EnumerateRunes().Take(240).Select(rune => rune.ToString()));
+            turn = turn with { Steps = [.. turn.Steps, new(call.Tool, false, errDigest, (int)Math.Min(int.MaxValue, stopwatch.ElapsedMilliseconds))] };
+            run.Results.Add((JsonNode)new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = false });
         }
-        var digest = string.Concat(AgentChatPrompt.Text(output).EnumerateRunes().Take(240).Select(rune => rune.ToString()));
-        turn = turn with { Steps = [.. turn.Steps, new(call.Tool, ok, digest, (int)Math.Min(int.MaxValue, stopwatch.ElapsedMilliseconds))] };
-        run.Results.Add((JsonNode)new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = ok });
-        var saved = Save(turn, candidate, appliedProposal);
+
+        ClipProject? saved;
+        if (committed is not null)
+        {
+            saved = SaveProposal is { } saveProposal ? saveProposal(committed) : committed;
+            lock (gate)
+            {
+                if (ReferenceEquals(project, committed) && saved is not null) project = saved;
+            }
+            OnChange?.Invoke();
+        }
+        else
+        {
+            saved = Save(turn, candidate: null, appliedProposal: false);
+        }
         run.Turn = turn;
         if (advanceOnRead && ok && call.Tool.StartsWith("read_", StringComparison.Ordinal))
-            return ProposalInputsMatch(snapshot, candidate) ? saved : snapshot;
+            return ClipInputsMatch(snapshot, candidate, run.Scope.TargetClipId) ? saved : snapshot;
         return appliedProposal ? saved : null;
     }
 
     private AgentTurn AppendReviewChange(ClipProject before, ClipProject after, string label, string? check, AgentTurn turn)
     {
-        var change = AgentTurns.Change(before, after, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit");
+        var change = AgentTurns.Change(before, after, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit", turn.Id);
         if (change is null) return turn;
         var review = check is not null && Mode != AgentMode.Claude ? AgentReviewState.NeedsYou : AgentReviewState.Applied;
         return turn with { Changes = [.. turn.Changes, change with { Check = check, Review = review, Version = 1 }] };
@@ -374,13 +714,13 @@ public sealed partial class AgentChatSession
     private static AgentCheck? ReadCheck(JsonNode? value) => value is JsonObject fields && fields["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var flag)
         ? new(flag, (fields["lines"] as JsonArray ?? []).Select(line => AgentChatPrompt.String(line is JsonObject entry ? entry["text"] : line)).OfType<string>().ToArray()) : null;
 
-    private async Task<JsonObject> DigestAsync(CancellationToken ct)
+    private async Task<JsonObject> DigestAsync(Run run, CancellationToken ct)
     {
         var snapshot = Project;
-        var clip = OpenClipId;
+        var clip = run.Scope.TargetClipId ?? OpenClipId;
         var listing = await ReadAsync(HarnessTool.ReadClips, EmptyArguments);
         var digest = new JsonObject { ["mode"] = JsonSerializer.SerializeToNode(Mode, Wire.AgentMode), ["openClip"] = clip, ["playhead"] = LiveContext.Playhead,
-            ["capLeft"] = LiveContext.CapLeft?.ToString(CultureInfo.InvariantCulture) };
+            ["capLeft"] = LiveCapLeft?.ToString(CultureInfo.InvariantCulture) };
         void Add(string name, JsonNode? value)
         {
             var proposed = digest.DeepClone().AsObject();

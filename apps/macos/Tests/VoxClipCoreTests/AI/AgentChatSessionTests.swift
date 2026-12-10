@@ -274,6 +274,11 @@ import VoxClipTestSupport
         await session.send(.init(text: replay.firstMessage))
         guard case .question = session.status else { Issue.record("Expected a question"); return }
         await session.send(.init(text: replay.skillMessage, skill: skill))
+        #expect(session.openQuestions.count == 1)
+        #expect(session.queuedRequests.map(\.request.text) == [replay.skillMessage])
+        let question = try #require(session.openQuestions.first)
+        session.stop(turnID: question.turnID)
+        await session.waitUntilIdle()
 
         let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         let turns = try #require(saved.agentThread?.turns)

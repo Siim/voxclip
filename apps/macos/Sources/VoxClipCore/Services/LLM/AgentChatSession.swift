@@ -23,30 +23,100 @@ import Foundation
     }
 
     public private(set) var project: Project
+    public private(set) var projectRevision: UInt64 = 0
     public private(set) var status: Status = .idle
+    public var isRunning: Bool { !activeRuns.isEmpty || preflightingCount > 0 }
+    public var liveCapLeft: Decimal? { spendBudget?.remaining ?? context.capLeft }
+
+    public var runningTurns: [AgentChatActivity.RunningTurn] {
+        scheduler.running.compactMap { entry in
+            guard let live = activeRuns[entry.id] else { return nil }
+            return AgentChatActivity.RunningTurn(
+                id: live.run.turn.id,
+                requestID: live.run.requestID,
+                scope: live.run.scope,
+                requestText: live.run.turn.request.text,
+                progress: live.progress,
+                step: live.step,
+                startedAt: live.startedAt,
+                activeStep: live.activeStep,
+                finishedSteps: live.finishedSteps,
+                thoughtSummary: live.thoughtSummary,
+                stopping: live.stopping,
+                heldUSD: scheduler.heldUSD(for: entry.id)
+            )
+        }
+    }
+
+    public var queuedRequests: [AgentChatActivity.QueuedTurn] {
+        scheduler.queuedItems().compactMap { item in
+            if let pending = pendingRequests[item.entry.id] {
+                return AgentChatActivity.QueuedTurn(
+                    id: item.entry.id,
+                    request: pending.request,
+                    scope: item.entry.scope,
+                    placement: item.placement,
+                    spendQuoteUSD: pending.spendQuoteUSD
+                )
+            }
+            if let resuming = resumingRuns[item.entry.id] {
+                return AgentChatActivity.QueuedTurn(
+                    id: item.entry.id,
+                    request: resuming.run.turn.request,
+                    scope: item.entry.scope,
+                    placement: item.placement,
+                    spendQuoteUSD: resuming.spendQuoteUSD
+                )
+            }
+            return nil
+        }
+    }
+
+    public var openQuestions: [AgentChatActivity.PausedQuestion] {
+        scheduler.paused.compactMap { entry in
+            guard let paused = pausedRuns[entry.id], let question = paused.pendingQuestion else { return nil }
+            return AgentChatActivity.PausedQuestion(
+                turnID: paused.run.turn.id,
+                requestID: paused.run.requestID,
+                scope: paused.run.scope,
+                question: question
+            )
+        }
+    }
+
     public var activity: AgentChatActivity { activity(withWorkers: agentWorkers.snapshot) }
     public func activity(withWorkers workers: [AgentChatActivity.Worker]) -> AgentChatActivity {
         var visible = workers
-        if activeHarness != nil, let step = activeStep, let target = step.targetClipID,
-           let index = project.edits.clips.firstIndex(where: { $0.id == target }),
-           !visible.contains(where: { $0.clipNumber == index + 1 }) {
+        for entry in scheduler.running {
+            guard let live = activeRuns[entry.id], live.activeHarness != nil,
+                  let step = live.activeStep, let target = step.targetClipID,
+                  let index = project.edits.clips.firstIndex(where: { $0.id == target }),
+                  !visible.contains(where: { $0.clipNumber == index + 1 }) else { continue }
             let state: AgentChatActivity.Worker.State = step.kind == .proposeTimeline ? .applying : .checking
-            visible.append(.init(id: "harness-\(step.ordinal)", clipNumber: index + 1, state: state,
+            visible.append(.init(id: "harness-\(live.run.turn.id)-\(step.ordinal)", clipNumber: index + 1, state: state,
                                  startedAt: step.startedAt, endedAt: nil))
         }
-        return .init(state: status, turnID: activityTurnID, startedAt: activityStartedAt, endedAt: activityEndedAt,
-                     activeStep: activeStep, finishedSteps: finishedSteps, workers: visible, thoughtSummary: thoughtSummary)
+        let running = runningTurns
+        let queued = queuedRequests
+        let questions = openQuestions
+        if let primary = primaryLiveRun {
+            return .init(state: status, turnID: primary.run.turn.id, startedAt: primary.startedAt, endedAt: nil,
+                         activeStep: primary.activeStep, finishedSteps: primary.finishedSteps, workers: visible,
+                         thoughtSummary: primary.thoughtSummary, runningTurns: running, queuedTurns: queued, pausedQuestions: questions)
+        }
+        return .init(state: status, turnID: lastActivityTurnID, startedAt: lastActivityStartedAt, endedAt: lastActivityEndedAt,
+                     activeStep: nil, finishedSteps: lastFinishedSteps, workers: visible, thoughtSummary: "",
+                     runningTurns: running, queuedTurns: queued, pausedQuestions: questions)
     }
+
     private let agentWorkers: AgentChatWorkers
-    private var activityTurnID: String?
-    private var activityStartedAt: Date?
-    private var activityEndedAt: Date?
-    private var activeStep: AgentChatActivity.Step?
-    private var finishedSteps: [AgentChatActivity.FinishedStep] = []
-    private var thoughtSummary = ""
-    private var thoughtAttempt: UUID?
-    private var activeHarness: HarnessHTTP?
-    private var harnessTask: Task<RawCompletion, Error>?
+    private let spendBudget: (any AgentSpendBudget)?
+    private let spendQuote: ((AgentTurn.Request) -> Decimal)?
+    private var lastActivityTurnID: String?
+    private var lastActivityStartedAt: Date?
+    private var lastActivityEndedAt: Date?
+    private var lastFinishedSteps: [AgentChatActivity.FinishedStep] = []
+
     struct RequestMetrics {
         let loop: String
         let elapsedMS: Int
@@ -84,11 +154,22 @@ import Foundation
     private let delay: @Sendable (Duration) async throws -> Void
     private let now: @Sendable () -> Date
     private let prompt: AgentChatPrompt
-    var active = false
-    var stopping = false
-    private var queue: [AgentTurn.Request] = []
-    private var steering: [AgentTurn.Request] = []
-    private var suspended: Run?
+
+    var scheduler: AgentChatScheduler
+    private var nextRequestOrdinal = 0
+    private var nextTurnOrdinal = 0
+    private var pendingRequests: [String: (request: AgentTurn.Request, spendQuoteUSD: Decimal)] = [:]
+    private var activeRuns: [String: LiveRun] = [:]
+    private var pausedRuns: [String: LiveRun] = [:]
+    private var resumingRuns: [String: LiveRun] = [:]
+    private var resumableRun: LiveRun?
+    private var preflightingIDs: Set<String> = []
+    private var preflightStoppingIDs: Set<String> = []
+    private var preflightTasks: [String: Task<Void, Never>] = [:]
+    private var preflightingCount: Int { preflightingIDs.count }
+    private var pendingApproval: AgentChatApproval?
+    private var lastTerminalStatus: Status = .idle
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
     struct CheckInput: Equatable {
         private let project: Project
@@ -105,18 +186,47 @@ import Foundation
     }
 
     struct Run {
+        var requestID: String = ""
+        var scope: AgentChatScope = .wholeProject
         var turn: AgentTurn
-        var range: AgentAimBounds.Range?
-        var checkedInput: CheckInput?
+        var range: AgentAimBounds.Range? = nil
+        var checkedInput: CheckInput? = nil
         var results: [JSONValue] = []
         var images: [LLMImage] = []
         var steering: [JSONValue] = []
-        var feedback: String?
-        var refusal: String?
-        var refusedTool: String?
+        var pendingSteering: [AgentTurn.Request] = []
+        var feedback: String? = nil
+        var refusal: String? = nil
+        var refusedTool: String? = nil
         var didMatchRetry = false
         var claims: [String] = []
         var asked = false
+    }
+
+    private final class LiveRun {
+        var run: Run
+        var pendingSteering: [AgentTurn.Request] = []
+        var stopping = false
+        var progress = ""
+        var step = 1
+        var startedAt: Date
+        var endedAt: Date?
+        var activeStep: AgentChatActivity.Step?
+        var finishedSteps: [AgentChatActivity.FinishedStep] = []
+        var thoughtSummary = ""
+        var thoughtAttempt: UUID?
+        var activeHarness: HarnessHTTP?
+        var harnessTask: Task<RawCompletion, Error>?
+        var task: Task<Void, Never>?
+        var pendingQuestion: Question?
+        var spendQuoteUSD: Decimal
+        var chargedUSD: Decimal = 0
+
+        init(run: Run, startedAt: Date, spendQuoteUSD: Decimal) {
+            self.run = run
+            self.startedAt = startedAt
+            self.spendQuoteUSD = spendQuoteUSD
+        }
     }
 
     public init(project: Project, shared: SharedResources, connector: any LLMConnector, model: String,
@@ -128,9 +238,14 @@ import Foundation
                 check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                 now: @Sendable @escaping () -> Date = { Date() },
                 delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-                agentWorkers: AgentChatWorkers = .init()) throws {
+                agentWorkers: AgentChatWorkers = .init(),
+                spendBudget: (any AgentSpendBudget)? = nil,
+                spendQuote: ((AgentTurn.Request) -> Decimal)? = nil) throws {
         self.project = project; self.shared = shared; self.connector = connector; self.model = model
         self.agentWorkers = agentWorkers
+        self.spendBudget = spendBudget
+        self.spendQuote = spendQuote
+        self.scheduler = AgentChatScheduler(maxConcurrent: AgentChatScheduler.defaultMaxConcurrent, spendBudget: spendBudget)
         self.estimatedUSD = estimatedUSD
         self.effort = effort; self.stepBudget = max(1, stepBudget); self.defaultMode = defaultMode; self.context = context
         self.projectURL = projectURL; self.decodeFrames = decodeFrames
@@ -140,100 +255,317 @@ import Foundation
 
     public func updateProject(_ live: Project) {
         guard live.id == project.id else { return }
-        project = live
+        if live != project {
+            project = live
+            projectRevision &+= 1
+        }
     }
 
-    public func send(_ request: AgentTurn.Request) async {
-        if active { queue.append(request); return }
-        if case .approvalRequired = status { queue.append(request); return }
-        if case .question = status {
-            if request.skill == nil, request.styleKit == nil, suspended != nil { await resume(with: request); return }
-            if request.skill != nil || request.styleKit != nil {
-                if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
-                    last.state = .stopped
-                    do { try save(last) }
-                    catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")); return }
-                }
-                suspended = nil
-                setStatus(.idle)
-            }
+    public func send(_ request: AgentTurn.Request, spendQuote: Decimal? = nil) async {
+        let shouldWait = !isRunning
+        var stamped = request
+        stamped.aim = stamped.aim ?? .clip(openClipID)
+        let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
+
+        if stamped.skill == nil, stamped.styleKit == nil, pendingApproval == nil,
+           let paused = matchingPausedQuestion(for: scope) {
+            await answer(turnID: paused.run.turn.id, answer: stamped)
+            return
         }
-        queue.append(request)
-        await drain()
+
+        let quote = max(0, spendQuote ?? self.spendQuote?(stamped) ?? 0)
+        let requestID = allocateRequestID()
+        pendingRequests[requestID] = (stamped, quote)
+        let entry = AgentChatScheduler.Entry(id: requestID, scope: scope, holdUSD: quote)
+        if pendingApproval != nil {
+            scheduler.enqueueWithoutScheduling(entry)
+            refreshStatusAndNotify()
+            return
+        }
+        let started = scheduler.enqueue(entry)
+        launch(started)
+        refreshStatusAndNotify()
+        if shouldWait { await waitUntilIdle(cancelStopsActive: true) }
     }
 
     public func steer(_ request: AgentTurn.Request) async {
-        if active && !stopping { steering.append(request) }
-        else { await send(request) }
+        var stamped = request
+        if stamped.aim == nil, let open = openClipID { stamped.aim = .clip(open) }
+        let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
+        if let target = steeringTarget(for: scope) {
+            target.pendingSteering.append(request)
+            return
+        }
+        await send(request)
+    }
+
+    @discardableResult
+    public func removeQueued(id: String) -> Bool {
+        let result = scheduler.removeQueued(id: id)
+        guard result.removed else { return false }
+        pendingRequests.removeValue(forKey: id)
+        launch(result.started)
+        refreshStatusAndNotify()
+        return true
     }
 
     public func stop() {
-        guard active else { return }
-        stopping = true
-        activeHarness?.stop()
-        harnessTask?.cancel()
+        guard isRunning else { return }
+        for id in preflightingIDs { preflightStoppingIDs.insert(id) }
+        for live in activeRuns.values {
+            live.stopping = true
+            live.activeHarness?.stop()
+            live.harnessTask?.cancel()
+            live.task?.cancel()
+        }
+        refreshStatusAndNotify()
     }
 
-    public func respond(to approval: AgentChatApproval, allow: Bool) async {
-        guard !active, status == .approvalRequired(approval), approval.threadID == threadID else { return }
-        setStatus(.idle)
-        guard allow else { queue.removeAll(); steering.removeAll(); suspended = nil; return }
-        keyApprovedThreads.insert(approval.threadID)
-        if suspended != nil { await resume() } else { await drain() }
-    }
-
-    public func resume(with answer: AgentTurn.Request? = nil) async {
-        guard !active, var run = suspended, var thread = project.agentThread,
-              let last = thread.turns.last, last.id == run.turn.id else { return }
-        if case .question = status, answer == nil { return }
-        run.turn = last
-        if let answer { steering.append(answer) }
-        active = true; stopping = false
-        if let blocker = await preflight() { setStatus(blocker); active = false; return }
-        suspended = nil
-        run.turn.state = .running
-        thread.turns[thread.turns.count - 1].state = .running
-        project.agentThread = thread
-        await execute(run)
-        active = false
-        await drain()
-    }
-
-    private func drain() async {
-        guard !active else { return }
-        active = true
-        defer { active = false }
-        while !queue.isEmpty {
-            if case .question = status { break }
-            if case .approvalRequired = status { break }
-            suspended = nil; stopping = false
-            let blocker = await preflight()
-            if stopping || Task.isCancelled {
-                queue.removeFirst()
-                steering.removeAll()
-                setPreflightStatus(.stopped)
-                break
+    public func stop(turnID: String) {
+        if let live = activeRuns.values.first(where: { $0.run.turn.id == turnID }) {
+            live.stopping = true
+            live.activeHarness?.stop()
+            live.harnessTask?.cancel()
+            live.task?.cancel()
+            refreshStatusAndNotify()
+            return
+        }
+        if let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID }) {
+            pausedRuns.removeValue(forKey: paused.run.requestID)
+            paused.pendingQuestion = nil
+            if var current = project.agentThread?.turns.first(where: { $0.id == turnID }), current.state == .running {
+                current.state = .stopped
+                _ = try? save(current)
             }
-            if let blocker {
-                if case .approvalRequired = blocker {} else { queue.removeFirst() }
-                setPreflightStatus(blocker)
-                break
-            }
-            var request = queue.removeFirst()
-            request.aim = request.aim ?? .clip(openClipID)
-            let turns = project.agentThread?.turns ?? []
-            let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
-            let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
-            await execute(Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project)))
+            let started = scheduler.stop(id: paused.run.requestID)
+            lastTerminalStatus = .stopped
+            launch(started)
+            refreshStatusAndNotify()
         }
     }
 
-    private func execute(_ initial: Run) async {
+    public func answer(turnID: String, answer: AgentTurn.Request) async {
+        guard let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID }),
+              let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return }
+        let shouldWait = !isRunning
+        pausedRuns.removeValue(forKey: paused.run.requestID)
+        paused.run.turn = current
+        paused.pendingQuestion = nil
+        paused.pendingSteering.append(answer)
+        resumingRuns[paused.run.requestID] = paused
+        let started = scheduler.resume(id: paused.run.requestID)
+        launch(started)
+        refreshStatusAndNotify()
+        if shouldWait { await waitUntilIdle(cancelStopsActive: true) }
+    }
+
+    public func respond(to approval: AgentChatApproval, allow: Bool) async {
+        guard !isRunning, pendingApproval == approval, approval.threadID == threadID else { return }
+        pendingApproval = nil
+        lastTerminalStatus = .idle
+        if !allow {
+            scheduler.clearQueued()
+            pendingRequests.removeAll()
+            resumingRuns.removeAll()
+            resumableRun = nil
+            refreshStatusAndNotify()
+            return
+        }
+        keyApprovedThreads.insert(approval.threadID)
+        if let resumable = resumableRun {
+            resumableRun = nil
+            await resume(live: resumable)
+        } else {
+            let started = scheduler.schedule()
+            launch(started)
+            refreshStatusAndNotify()
+            await waitUntilIdle(cancelStopsActive: true)
+        }
+    }
+
+    public func resume(with answer: AgentTurn.Request? = nil) async {
+        if let paused = openQuestions.first {
+            guard let answer else { return }
+            await self.answer(turnID: paused.turnID, answer: answer)
+            return
+        }
+        guard !isRunning, let live = resumableRun,
+              let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else { return }
+        if case .question = status, answer == nil { return }
+        resumableRun = nil
+        live.run.turn = current
+        if let answer { live.pendingSteering.append(answer) }
+        await resume(live: live)
+    }
+
+    public func recheckQueue() {
+        guard pendingApproval == nil else { return }
+        let started = scheduler.schedule()
+        if !started.isEmpty {
+            launch(started)
+        }
+        refreshStatusAndNotify()
+    }
+
+    public func waitUntilIdle() async {
+        await waitUntilIdle(cancelStopsActive: false)
+    }
+
+    private func waitUntilIdle(cancelStopsActive: Bool) async {
+        guard isRunning else { return }
+        if cancelStopsActive {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if !isRunning { continuation.resume() }
+                    else { idleWaiters.append(continuation) }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.stop() }
+            }
+        } else {
+            await withCheckedContinuation { continuation in
+                if !isRunning { continuation.resume() }
+                else { idleWaiters.append(continuation) }
+            }
+        }
+    }
+
+    private func resume(live: LiveRun) async {
+        let entry = AgentChatScheduler.Entry(id: live.run.requestID, scope: live.run.scope, holdUSD: live.spendQuoteUSD, isResume: true)
+        resumingRuns[entry.id] = live
+        let started = scheduler.enqueueFront(entry)
+        launch(started)
+        refreshStatusAndNotify()
+        await waitUntilIdle(cancelStopsActive: true)
+    }
+
+    private func matchingPausedQuestion(for scope: AgentChatScope) -> LiveRun? {
+        for entry in scheduler.paused {
+            if let paused = pausedRuns[entry.id], paused.run.scope == scope { return paused }
+        }
+        return nil
+    }
+
+    private func steeringTarget(for scope: AgentChatScope) -> LiveRun? {
+        for entry in scheduler.running {
+            if let live = activeRuns[entry.id], !live.stopping, live.run.scope == scope { return live }
+        }
+        for entry in scheduler.running.reversed() {
+            if let live = activeRuns[entry.id], !live.stopping { return live }
+        }
+        return nil
+    }
+
+    private var primaryLiveRun: LiveRun? {
+        for entry in scheduler.running {
+            if let live = activeRuns[entry.id] { return live }
+        }
+        return nil
+    }
+
+    func isStopped(_ run: Run) -> Bool {
+        if let live = activeRuns[run.requestID] { return live.stopping }
+        return false
+    }
+
+    private func allocateRequestID() -> String {
+        nextRequestOrdinal += 1
+        return "q\(nextRequestOrdinal)"
+    }
+
+    private func allocateTurnID() -> String {
+        let existingMax = (project.agentThread?.turns ?? []).compactMap { Int($0.id.dropFirst()) }.max() ?? 0
+        nextTurnOrdinal = max(nextTurnOrdinal, existingMax) + 1
+        return "t\(nextTurnOrdinal)"
+    }
+
+    private func launch(_ entries: [AgentChatScheduler.Entry]) {
+        for entry in entries {
+            preflightingIDs.insert(entry.id)
+            let task: Task<Void, Never> = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.runEntry(entry)
+            }
+            preflightTasks[entry.id] = task
+            if let existing = resumingRuns[entry.id] { existing.task = task }
+        }
+    }
+
+    private func runEntry(_ entry: AgentChatScheduler.Entry) async {
+        let blocker = await preflight()
+        let wasStopping = preflightStoppingIDs.remove(entry.id) != nil
+        preflightingIDs.remove(entry.id)
+        let runningTask = preflightTasks.removeValue(forKey: entry.id)
+
+        if wasStopping || Task.isCancelled {
+            scheduler.stopWithoutScheduling(id: entry.id)
+            pendingRequests.removeValue(forKey: entry.id)
+            resumingRuns.removeValue(forKey: entry.id)
+            setPreflightStatus(.stopped)
+            finishIdleIfNeeded()
+            return
+        }
+
+        if let blocker {
+            if case .approvalRequired(let approval) = blocker {
+                if let resuming = resumingRuns.removeValue(forKey: entry.id) {
+                    resumableRun = resuming
+                    scheduler.stopWithoutScheduling(id: entry.id)
+                } else {
+                    scheduler.requeueFront(id: entry.id)
+                }
+                pendingApproval = approval
+            } else {
+                scheduler.stopWithoutScheduling(id: entry.id)
+                pendingRequests.removeValue(forKey: entry.id)
+                resumingRuns.removeValue(forKey: entry.id)
+            }
+            setPreflightStatus(blocker)
+            finishIdleIfNeeded()
+            return
+        }
+
+        let live: LiveRun
+        if let resuming = resumingRuns.removeValue(forKey: entry.id) {
+            resuming.stopping = false
+            if var thread = project.agentThread,
+               let index = thread.turns.firstIndex(where: { $0.id == resuming.run.turn.id }) {
+                resuming.run.turn = thread.turns[index]
+                resuming.run.turn.state = .running
+                thread.turns[index].state = .running
+                project.agentThread = thread
+                projectRevision &+= 1
+            }
+            live = resuming
+        } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
+            let turn = AgentTurn(id: allocateTurnID(), createdAt: now(), request: pending.request,
+                                 connector: connector.id.rawValue, model: model)
+            let run = Run(requestID: entry.id, scope: entry.scope, turn: turn,
+                          range: AgentAimBounds.resolveRange(pending.request.aim, project: project))
+            live = LiveRun(run: run, startedAt: now(), spendQuoteUSD: pending.spendQuoteUSD)
+            live.task = runningTask
+        } else {
+            _ = scheduler.stop(id: entry.id)
+            finishIdleIfNeeded()
+            return
+        }
+
+        activeRuns[entry.id] = live
+        await execute(live)
+    }
+
+    private func execute(_ live: LiveRun) async {
         let harness = (connector.id == .claudeCode || connector.id == .codex) && connector is CLIConnector
         let harnessName = connector.id == .codex ? "Codex" : "Claude Code"
         let started = ContinuousClock.now
         var usage: [LLMUsage?] = []
         lastRequestMetrics = nil
+        var outcome: Status = .stopped
+        var pausedOnQuestion: Question? = nil
+        var resumable = false
+        var toolDiscoveryFailed = false
+        var saveFailed = false
+
         defer {
             func total(_ key: KeyPath<LLMUsage, Int?>, missingAsZero: Bool = false) -> Int? {
                 // A plain loop: hosted Xcode 26 rejects a closure capturing the key path as a data race.
@@ -250,180 +582,266 @@ import Foundation
                                        cacheReadTokens: total(\.cacheRead, missingAsZero: true),
                                        cacheWriteTokens: total(\.cacheWrite, missingAsZero: true),
                                        inputIncludesCache: connector.id == .codex)
-            if !steering.isEmpty { queue.insert(contentsOf: steering, at: 0) }
-            steering.removeAll()
+
+            activeRuns.removeValue(forKey: live.run.requestID)
+            live.endedAt = now()
+            live.activeStep = nil
+            live.thoughtSummary = ""
+            if activeRuns.isEmpty {
+                if toolDiscoveryFailed {
+                    lastActivityTurnID = nil; lastActivityStartedAt = nil; lastActivityEndedAt = nil; lastFinishedSteps = []
+                } else {
+                    lastActivityTurnID = live.run.turn.id
+                    lastActivityStartedAt = live.startedAt
+                    lastActivityEndedAt = live.endedAt
+                    lastFinishedSteps = live.finishedSteps
+                }
+            }
+
+            if let question = pausedOnQuestion {
+                live.pendingQuestion = question
+                pausedRuns[live.run.requestID] = live
+                lastTerminalStatus = .question(question)
+                let nextEntries = scheduler.pause(id: live.run.requestID)
+                refreshStatusAndNotify()
+                launch(nextEntries)
+                if !nextEntries.isEmpty { refreshStatusAndNotify() }
+            } else {
+                if resumable && !saveFailed { resumableRun = live }
+                let undelivered = live.pendingSteering
+                live.pendingSteering.removeAll()
+                if !undelivered.isEmpty && outcome != .stopped {
+                    for req in undelivered.reversed() {
+                        var stamped = req
+                        stamped.aim = stamped.aim ?? live.run.turn.request.aim ?? .clip(openClipID)
+                        let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
+                        let quote = max(0, self.spendQuote?(stamped) ?? 0)
+                        let reqID = allocateRequestID()
+                        pendingRequests[reqID] = (stamped, quote)
+                        scheduler.enqueueFrontWithoutScheduling(.init(id: reqID, scope: scope, holdUSD: quote))
+                    }
+                }
+                lastTerminalStatus = outcome
+                let nextEntries = (outcome == .stopped || toolDiscoveryFailed)
+                    ? scheduler.stop(id: live.run.requestID)
+                    : scheduler.finish(id: live.run.requestID, chargedUSD: live.chargedUSD)
+                // Notify terminal state before starting the next turn so sequential announcements fire cleanly.
+                refreshStatusAndNotify()
+                if !nextEntries.isEmpty && pendingApproval == nil {
+                    launch(nextEntries)
+                    refreshStatusAndNotify()
+                }
+            }
+            finishIdleIfNeeded()
         }
-        var run = initial
+
         next = []
-        if activityTurnID != run.turn.id {
-            activityTurnID = run.turn.id
-            activityStartedAt = now()
-            activityEndedAt = nil
-            finishedSteps.removeAll()
-        }
         do {
-            if !harness { try save(run.turn) }
+            if !harness { try save(live.run.turn) }
             var index = 0
             var badReply = false
-            while index < stepBudget || run.feedback != nil && run.didMatchRetry {
-                if stopping || Task.isCancelled { break }
+            while index < stepBudget || live.run.feedback != nil && live.run.didMatchRetry {
+                if live.stopping || Task.isCancelled { break }
                 if index > 0, let blocker = await preflight() {
-                    try finish(&run, status: blocker, resumable: true)
+                    if case .approvalRequired(let approval) = blocker { pendingApproval = approval }
+                    outcome = blocker
+                    resumable = true
+                    try finish(live, status: blocker)
                     return
                 }
-                try retarget(&run)
-                run.steering += steering.map(AgentChatPrompt.json)
-                steering.removeAll()
-                let activeStep = index + 1
-                setStatus(.running(run.turn.summary, step: activeStep))
+                do {
+                    var runCopy = live.run
+                    defer { live.run = runCopy }
+                    try retarget(&runCopy)
+                }
+                live.run.steering += live.pendingSteering.map(AgentChatPrompt.json)
+                live.pendingSteering.removeAll()
+                let activeStepNum = index + 1
+                live.progress = live.run.turn.summary
+                live.step = activeStepNum
+                refreshStatusAndNotify()
                 var expectedProposalInputs = project
-                guard !stopping, !Task.isCancelled else { break }
+                guard !live.stopping, !Task.isCancelled else { break }
                 let reply: AgentChatReply
                 do {
                     let raw: RawCompletion
-                    if harness { raw = try await completeHarness(&run) }
+                    if harness { raw = try await completeHarness(live) }
                     else {
-                        let request = await makeRequest(run)
-                        guard !stopping, !Task.isCancelled else { break }
-                        raw = try await complete(request)
+                        let request = await makeRequest(live.run)
+                        guard !live.stopping, !Task.isCancelled else { break }
+                        raw = try await complete(request, in: live)
                     }
                     usage.append(raw.usage)
-                    guard !stopping, !Task.isCancelled else { break }
+                    guard !live.stopping, !Task.isCancelled else { break }
                     reply = try AgentChatReply(raw, harness: harness)
                     badReply = false
                 } catch LLMError.invalidOutput(let reason) {
-                    guard !stopping, !Task.isCancelled else { break }
+                    guard !live.stopping, !Task.isCancelled else { break }
                     if harness || badReply { throw LLMError.invalidOutput(reason: reason) }
                     badReply = true
-                    run.feedback = "Your reply did not match agent_step: \(reason) Reply again using the required schema."
+                    live.run.feedback = "Your reply did not match agent_step: \(reason) Reply again using the required schema."
                     continue
                 }
                 index += 1
-                run.feedback = nil
-                run.turn.summary = reply.say
-                if !reply.done { setStatus(.running(reply.say, step: activeStep)) }
+                live.run.feedback = nil
+                live.run.turn.summary = reply.say
+                if !reply.done {
+                    live.progress = reply.say
+                    live.step = activeStepNum
+                    refreshStatusAndNotify()
+                }
                 for call in reply.calls {
-                    if stopping || Task.isCancelled { break }
-                    beginActivityStep(call)
-                    defer { finishActivityStep() }
-                    if let applied = try await perform(call, run: &run, expectedProposalInputs: expectedProposalInputs) {
+                    if live.stopping || Task.isCancelled { break }
+                    beginActivityStep(call, in: live)
+                    defer { finishActivityStep(in: live) }
+                    var runCopy = live.run
+                    let applied: Project?
+                    do {
+                        applied = try await perform(call, run: &runCopy, expectedProposalInputs: expectedProposalInputs)
+                        live.run = runCopy
+                    } catch {
+                        live.run = runCopy
+                        throw error
+                    }
+                    if let applied {
                         expectedProposalInputs = applied
                     }
                 }
-                if stopping || Task.isCancelled { break }
-                try retarget(&run)
-                if let question = reply.question, !run.asked, mode != .claude {
-                    run.asked = true
-                    try finish(&run, status: .question(question), resumable: true)
+                if live.stopping || Task.isCancelled { break }
+                do {
+                    var runCopy = live.run
+                    defer { live.run = runCopy }
+                    try retarget(&runCopy)
+                }
+                if let question = reply.question, !live.run.asked, mode != .claude {
+                    live.run.asked = true
+                    pausedOnQuestion = question
+                    outcome = .question(question)
+                    try finish(live, status: outcome)
                     return
                 }
                 guard reply.done else {
                     if harness { throw LLMError.invalidOutput(reason: "The \(harnessName) session did not finish its turn.") }
                     continue
                 }
-                if !harness, !steering.isEmpty, index < stepBudget { continue }
-                let mismatch = AgentChatMatch.missing(in: reply.say, changes: run.turn.changes, revised: run.claims)
-                if let mismatch, !harness, !run.didMatchRetry {
-                    run.didMatchRetry = true
-                    run.feedback = "Your summary mentions \(mismatch), but no \(mismatch) change was made. Fix it or correct the summary."
+                if !harness, !live.pendingSteering.isEmpty, index < stepBudget { continue }
+                let mismatch = AgentChatMatch.missing(in: reply.say, changes: live.run.turn.changes, revised: live.run.claims)
+                if let mismatch, !harness, !live.run.didMatchRetry {
+                    live.run.didMatchRetry = true
+                    live.run.feedback = "Your summary mentions \(mismatch), but no \(mismatch) change was made. Fix it or correct the summary."
                     continue
                 }
                 next = reply.next
-                // The explicitly checked clip, unless a later step removed it: then check a clip that still exists.
+                // Prefer the explicitly checked clip, then this turn's own clip scope, then the open clip.
                 let liveIDs = Set(project.edits.clips.map(\.id))
-                let checkedClip = (run.checkedInput?.clipID).flatMap { liveIDs.contains($0) ? $0 : nil }
+                let checkedClip = (live.run.checkedInput?.clipID).flatMap { liveIDs.contains($0) ? $0 : nil }
+                let scopedClip = live.run.scope.clipID.flatMap { liveIDs.contains($0) ? $0 : nil }
                 let openClip = [openClipID, project.edits.activeClipId].compactMap { $0 }.first { liveIDs.contains($0) }
-                if let clip = checkedClip ?? openClip ?? project.edits.clips.first?.id {
-                    let explicitTargets = run.checkedInput?.targets ?? []
-                    let names = explicitTargets + TimelineCheck.namedPlatforms(in: run.turn.request.text)
+                if let clip = checkedClip ?? scopedClip ?? openClip ?? project.edits.clips.first?.id {
+                    let explicitTargets = live.run.checkedInput?.targets ?? []
+                    let names = explicitTargets + TimelineCheck.namedPlatforms(in: live.run.turn.request.text)
                         .filter { !explicitTargets.contains($0) }
-                    let input = CheckInput(project: project, clipID: clip, targets: names, turnID: run.turn.id)
-                    if run.turn.check == nil || run.checkedInput != input {
+                    let input = CheckInput(project: project, clipID: clip, targets: names, turnID: live.run.turn.id)
+                    if live.run.turn.check == nil || live.run.checkedInput != input {
                         let result = try? await check?(project, clip, names)
-                        if stopping || Task.isCancelled { break }
-                        run.turn.check = Self.readCheck(result
+                        if live.stopping || Task.isCancelled { break }
+                        live.run.turn.check = Self.readCheck(result
                             ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL))
                     }
                 } else {
-                    run.turn.check = nil
+                    live.run.turn.check = nil
                 }
-                if let mismatch { appendCheck("Claude said it added \(mismatch), but nothing changed there.", to: &run.turn) }
-                if let refusal = run.refusal { appendCheck("Couldn't make this change: \(refusal)", to: &run.turn) }
-                try finish(&run, status: .finished)
+                if let mismatch { appendCheck("Claude said it added \(mismatch), but nothing changed there.", to: &live.run.turn) }
+                if let refusal = live.run.refusal { appendCheck("Couldn't make this change: \(refusal)", to: &live.run.turn) }
+                outcome = .finished
+                try finish(live, status: .finished)
                 return
             }
-            if stopping || Task.isCancelled {
-                try finish(&run, status: .stopped, resumable: false)
+            if live.stopping || Task.isCancelled {
+                outcome = .stopped
+                try finish(live, status: .stopped)
             } else {
-                try finish(&run, status: .budget(stepBudget), resumable: true)
+                outcome = .budget(stepBudget)
+                resumable = true
+                try finish(live, status: outcome)
             }
-        } catch HarnessFailure.toolDiscovery where !stopping && !Task.isCancelled {
-            setStatus(.failed("\(harnessName) couldn't connect to VoxClip's tools. Try again."))
+        } catch HarnessFailure.toolDiscovery where !live.stopping && !Task.isCancelled {
+            toolDiscoveryFailed = true
+            outcome = .failed("\(harnessName) couldn't connect to VoxClip's tools. Try again.")
         } catch {
-            let outcome: Status = stopping || Task.isCancelled ? .stopped : failure(error, turn: run.turn)
-            do { try finish(&run, status: outcome, resumable: outcome != .stopped) }
-            catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")) }
+            outcome = live.stopping || Task.isCancelled ? .stopped : failure(error, turn: live.run.turn)
+            resumable = outcome != .stopped
+            do { try finish(live, status: outcome) }
+            catch {
+                saveFailed = true
+                outcome = .failed("Couldn't save the chat turn. The project and paid output are intact.")
+            }
         }
     }
 
     private enum HarnessFailure: Error { case toolDiscovery }
 
-    private final class HarnessRun {
-        var run: Run
+    private final class HarnessState {
         var snapshot: Project
         var closed = false
-
-        init(_ run: Run, project: Project) { self.run = run; snapshot = project }
+        init(project: Project) { snapshot = project }
     }
 
-    private func completeHarness(_ run: inout Run) async throws -> RawCompletion {
-        let state = HarnessRun(run, project: project)
+    private func completeHarness(_ live: LiveRun) async throws -> RawCompletion {
+        let state = HarnessState(project: project)
         let projectID = project.id
         let tools = try HarnessTool.mcpDefinitions(shared: shared)
         let rpc = HarnessRPC(tools: tools, allowed: HarnessTool.allCases,
                              instructions: "Read the open VoxClip project. Only the creator can spend, export, or post.",
                              requireToolDiscovery: true) {
-            @MainActor [weak self] tool, args in
-            guard let self, !state.closed, !self.stopping, self.project.id == projectID else {
+            @MainActor [weak self, weak live] tool, args in
+            guard let self, let live, !state.closed, !live.stopping, self.project.id == projectID else {
                 throw HarnessError.invalid("This chat request is no longer open.")
             }
             let call = AgentChatReply.Call(tool: tool.rawValue, args: args)
-            self.beginActivityStep(call)
-            self.setStatus(.running(state.run.turn.summary, step: self.finishedSteps.count + 1))
-            defer { self.finishActivityStep() }
-            var current = state.run
-            let resultCount = current.results.count
-            if let baseline = try await self.perform(call, run: &current, expectedProposalInputs: state.snapshot,
-                                                     advanceOnRead: true) { state.snapshot = baseline }
-            guard !state.closed, current.results.count > resultCount, let result = current.results.last else { throw LLMError.cancelled }
-            state.run = current
+            self.beginActivityStep(call, in: live)
+            live.progress = live.run.turn.summary
+            live.step = live.finishedSteps.count + 1
+            self.refreshStatusAndNotify()
+            defer { self.finishActivityStep(in: live) }
+            let resultCount = live.run.results.count
+            var runCopy = live.run
+            let baseline: Project?
+            do {
+                baseline = try await self.perform(call, run: &runCopy, expectedProposalInputs: state.snapshot, advanceOnRead: true)
+                live.run = runCopy
+            } catch {
+                live.run = runCopy
+                throw error
+            }
+            if let baseline { state.snapshot = baseline }
+            guard !state.closed, live.run.results.count > resultCount, let result = live.run.results.last else { throw LLMError.cancelled }
             let output = result[ai: "result"]
             guard result[ai: "ok"].aiBool == true else {
                 throw HarnessError.invalid(output[ai: "refusal"].aiString ?? AgentChatPrompt.text(output))
             }
-            let images = tool == .readFrames ? current.images.map { HarnessResult.Frame(requested: 0, actual: 0, jpeg: $0.data.base64EncodedString()) } : []
+            let images = tool == .readFrames ? live.run.images.map { HarnessResult.Frame(requested: 0, actual: 0, jpeg: $0.data.base64EncodedString()) } : []
             return HarnessResult(output.aiObject ?? [:], images: images)
         }
         let host = try await HarnessHTTP.start(rpc: rpc)
-        activeHarness = host
+        live.activeHarness = host
         defer {
             state.closed = true
             host.stop()
-            activeHarness = nil
-            harnessTask = nil
-            run = state.run
+            live.activeHarness = nil
+            live.harnessTask = nil
         }
-        guard !stopping else { throw LLMError.cancelled }
+        guard !live.stopping else { throw LLMError.cancelled }
         var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
-            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aimContext(run), steering: run.steering,
+            instruction: prompt.harnessInstruction(turn: live.run.turn, thread: history(excluding: live.run.turn.id), aim: aimContext(live.run), steering: live.run.steering,
                                                    reviewLevel: reviewLevel, claude: mode == .claude, projectKit: project.styleKit),
             schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
             timeout: .seconds(120), tag: "agent-chat-session-v1")
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         request.harnessConnection = host.connection
         let finalRequest = request
-        let task = Task { try await self.sendWithThoughts(finalRequest) }
-        harnessTask = task
+        let task = Task { try await self.sendWithThoughts(finalRequest, in: live) }
+        live.harnessTask = task
         do {
             let answer = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             await rpc.stop()
@@ -435,36 +853,36 @@ import Foundation
         }
     }
 
-    private func complete(_ request: LLMRequest) async throws -> RawCompletion {
-        activeStep = .init(ordinal: 0, kind: nil, labelKey: "connector", targetClipID: nil, startedAt: now())
-        onChange?()
-        defer { activeStep = nil; onChange?() }
+    private func complete(_ request: LLMRequest, in live: LiveRun) async throws -> RawCompletion {
+        live.activeStep = .init(ordinal: 0, kind: nil, labelKey: "connector", targetClipID: nil, startedAt: now())
+        refreshStatusAndNotify()
+        defer { live.activeStep = nil; refreshStatusAndNotify() }
         let retries = [2, 8, 30]
         for seconds in retries {
-            do { return try await sendWithThoughts(request) }
+            do { return try await sendWithThoughts(request, in: live) }
             catch let error as LLMError where error == .network || error == .timeout {
-                guard !stopping, !Task.isCancelled else { throw CancellationError() }
+                guard !live.stopping, !Task.isCancelled else { throw CancellationError() }
                 try await delay(.seconds(seconds))
-                guard !stopping, !Task.isCancelled else { throw CancellationError() }
+                guard !live.stopping, !Task.isCancelled else { throw CancellationError() }
             }
         }
-        return try await sendWithThoughts(request)
+        return try await sendWithThoughts(request, in: live)
     }
 
-    private func sendWithThoughts(_ original: LLMRequest) async throws -> RawCompletion {
+    private func sendWithThoughts(_ original: LLMRequest, in live: LiveRun) async throws -> RawCompletion {
         let attempt = UUID()
-        thoughtAttempt = attempt
+        live.thoughtAttempt = attempt
         defer {
-            thoughtAttempt = nil
-            if !thoughtSummary.isEmpty { thoughtSummary = ""; onChange?() }
+            live.thoughtAttempt = nil
+            if !live.thoughtSummary.isEmpty { live.thoughtSummary = ""; refreshStatusAndNotify() }
         }
         var request = original
-        request.thoughtObserver = LLMThoughtObserver { [weak self] text in
-            guard let self, self.thoughtAttempt == attempt, !self.stopping else { return }
+        request.thoughtObserver = LLMThoughtObserver { [weak self, weak live] text in
+            guard let self, let live, live.thoughtAttempt == attempt, !live.stopping else { return }
             let summary = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
-            guard !summary.isEmpty, summary != self.thoughtSummary else { return }
-            self.thoughtSummary = summary
-            self.onChange?()
+            guard !summary.isEmpty, summary != live.thoughtSummary else { return }
+            live.thoughtSummary = summary
+            self.refreshStatusAndNotify()
         }
         return try await connector.send(request, model: model)
     }
@@ -505,21 +923,19 @@ import Foundation
         return .approvalRequired(.init(connector: connector.id, model: model, estimatedUSD: estimatedUSD, threadID: threadID))
     }
 
-    private func finish(_ run: inout Run, status outcome: Status, resumable: Bool = false) throws {
+    private func finish(_ live: LiveRun, status outcome: Status) throws {
         switch outcome {
         case .finished:
-            run.turn.completedAt = now()
-            run.turn.state = mode == .claude || run.turn.changes.isEmpty && run.turn.offers.isEmpty ? .kept : .pending
+            live.run.turn.completedAt = now()
+            live.run.turn.state = mode == .claude || live.run.turn.changes.isEmpty && live.run.turn.offers.isEmpty ? .kept : .pending
         case .question:
-            run.turn.state = run.turn.changes.isEmpty ? .running : .pending
+            live.run.turn.state = live.run.turn.changes.isEmpty ? .running : .pending
         case .failed, .modelUnavailable:
-            run.turn.state = run.turn.changes.isEmpty ? .failed : .partial
+            live.run.turn.state = live.run.turn.changes.isEmpty ? .failed : .partial
         default:
-            run.turn.state = .stopped
+            live.run.turn.state = .stopped
         }
-        try save(run.turn)
-        if resumable { suspended = run }
-        setStatus(outcome)
+        try save(live.run.turn)
     }
 
     @discardableResult
@@ -527,7 +943,7 @@ import Foundation
         var basis = candidate ?? project
         let thread = basis.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
         var checkpoint = turn
-        if let current = thread.turns.last, current.id == turn.id {
+        if let current = thread.turns.first(where: { $0.id == turn.id }) {
             checkpoint.events = current.events
             let currentOffers = Dictionary(uniqueKeysWithValues: current.offers.map { ($0.id, $0) })
             checkpoint.offers = turn.offers.map { currentOffers[$0.id] ?? $0 }
@@ -536,6 +952,7 @@ import Foundation
         let previous = project
         let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id)
         project = next
+        projectRevision &+= 1
         let saved: Project?
         if appliedProposal, let saveProposal { saved = saveProposal(next) } else { saved = next }
         if project == next { project = saved ?? previous }
@@ -548,38 +965,55 @@ import Foundation
     var openClipID: String? { context.clipID ?? project.edits.clips.first(where: \.selected)?.id }
 
     private func setPreflightStatus(_ value: Status) {
-        activityTurnID = nil
-        activityStartedAt = nil
-        activityEndedAt = nil
-        activeStep = nil
-        finishedSteps = []
-        setStatus(value)
+        if activeRuns.isEmpty {
+            lastActivityTurnID = nil
+            lastActivityStartedAt = nil
+            lastActivityEndedAt = nil
+            lastFinishedSteps = []
+        }
+        lastTerminalStatus = value
+        refreshStatusAndNotify()
     }
 
-    private func setStatus(_ value: Status) {
-        if case .running = value { activityEndedAt = nil }
-        else if activityStartedAt != nil, activityEndedAt == nil { activityEndedAt = now() }
-        status = value
+    private func refreshStatusAndNotify() {
+        let computed: Status
+        if let primary = primaryLiveRun {
+            computed = .running(primary.progress, step: primary.step)
+        } else if let approval = pendingApproval {
+            computed = .approvalRequired(approval)
+        } else if let firstQuestion = openQuestions.first {
+            computed = .question(firstQuestion.question)
+        } else {
+            computed = lastTerminalStatus
+        }
+        status = computed
         onChange?()
     }
 
-    private func beginActivityStep(_ call: AgentChatReply.Call) {
+    private func finishIdleIfNeeded() {
+        guard !isRunning, !idleWaiters.isEmpty else { return }
+        let waiters = idleWaiters
+        idleWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func beginActivityStep(_ call: AgentChatReply.Call, in live: LiveRun) {
         let kind = HarnessTool(rawValue: call.tool)
         var target = call.args[ai: "clipId"].aiString
         if kind == .proposeTimeline, case .array(let timelines) = call.args[ai: "timelines"] {
             let targets = Set(timelines.compactMap { $0[ai: "clipId"].aiString })
             target = targets.count == 1 ? targets.first : nil
         }
-        activeStep = .init(ordinal: finishedSteps.count + 1, kind: kind,
-                           labelKey: call.tool, targetClipID: target, startedAt: now())
-        onChange?()
+        live.activeStep = .init(ordinal: live.finishedSteps.count + 1, kind: kind,
+                                labelKey: call.tool, targetClipID: target, startedAt: now())
+        refreshStatusAndNotify()
     }
 
-    private func finishActivityStep() {
-        guard let activeStep else { return }
-        finishedSteps.append(.init(step: activeStep, endedAt: now()))
-        self.activeStep = nil
-        onChange?()
+    private func finishActivityStep(in live: LiveRun) {
+        guard let activeStep = live.activeStep else { return }
+        live.finishedSteps.append(.init(step: activeStep, endedAt: now()))
+        live.activeStep = nil
+        refreshStatusAndNotify()
     }
 
     func appendCheck(_ line: String, to turn: inout AgentTurn) {
@@ -592,14 +1026,15 @@ import Foundation
     }
 
     func retarget(_ run: inout Run, publish: Bool = true) throws {
-        guard let aim = steering.reversed().compactMap(\.aim).first, aim != run.turn.request.aim else { return }
+        let pending = activeRuns[run.requestID]?.pendingSteering ?? run.pendingSteering
+        guard let aim = pending.reversed().compactMap(\.aim).first, aim != run.turn.request.aim else { return }
         run.turn.request.aim = aim
         run.range = AgentAimBounds.resolveRange(aim, project: project)
         if publish { try save(run.turn) }
     }
 
     private func aimContext(_ run: Run) -> JSONValue {
-        run.range?.context ?? AgentAimContext.build(run.turn.request.aim ?? .clip(openClipID), project: project)
+        run.range?.context ?? AgentAimContext.build(run.turn.request.aim ?? .clip(run.scope.clipID ?? openClipID), project: project)
     }
 
     public var reviewLevel: AgentReviewLevel = .balanced
@@ -607,7 +1042,7 @@ import Foundation
     private func makeRequest(_ run: Run) async -> LLMRequest {
         var message = run.turn.request
         if message.styleKit == nil { message.styleKit = project.styleKit }
-        let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
+        let instruction = prompt.instruction(digest: await digest(for: run), thread: history(excluding: run.turn.id),
                                              message: message, aim: aimContext(run), results: run.results,
                                              steering: run.steering, feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude)
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,

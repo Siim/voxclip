@@ -241,10 +241,44 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         return Schedule();
     }
 
+    public void EnqueueWithoutScheduling(Entry entry) =>
+        queued.Add(entry with { HoldUsd = Math.Max(0m, entry.HoldUsd) });
+
     public IReadOnlyList<Entry> EnqueueFront(Entry entry)
     {
         queued.Insert(0, entry with { HoldUsd = Math.Max(0m, entry.HoldUsd) });
         return Schedule();
+    }
+
+    public void EnqueueFrontWithoutScheduling(Entry entry) =>
+        queued.Insert(0, entry with { HoldUsd = Math.Max(0m, entry.HoldUsd) });
+
+    public void RequeueFront(string id)
+    {
+        var index = running.FindIndex(entry => entry.Id == id);
+        if (index >= 0)
+        {
+            var entry = running[index];
+            running.RemoveAt(index);
+            if (holds.Remove(id, out var hold)) hold.Release();
+            queued.Insert(0, entry);
+            return;
+        }
+        var pausedIndex = paused.FindIndex(entry => entry.Id == id);
+        if (pausedIndex >= 0)
+        {
+            var entry = paused[pausedIndex];
+            paused.RemoveAt(pausedIndex);
+            if (holds.Remove(id, out var hold)) hold.Release();
+            queued.Insert(0, entry);
+        }
+    }
+
+    public IReadOnlyList<Entry> ClearQueued()
+    {
+        var removed = queued.ToArray();
+        queued.Clear();
+        return removed;
     }
 
     public (bool Removed, IReadOnlyList<Entry> Started) RemoveQueued(string id)
@@ -291,6 +325,12 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         RemoveActive(id);
         if (holds.Remove(id, out var hold)) hold.Release();
         return Schedule();
+    }
+
+    public void StopWithoutScheduling(string id)
+    {
+        RemoveActive(id);
+        if (holds.Remove(id, out var hold)) hold.Release();
     }
 
     public IReadOnlyList<Entry> Schedule()

@@ -1,0 +1,34 @@
+{
+  "project": "fixtures/projects/five-questions.voxclip",
+  "clip1": "fq-clip-1",
+  "clip2": "fq-clip-2",
+  "firstMessage": "Which opening works for Clip 1?",
+  "firstQuestion": {
+    "say": "Two ways to open.",
+    "calls": [],
+    "done": false,
+    "question": {
+      "text": "Which opening?",
+      "answers": ["The question", "The surprise"]
+    }
+  },
+  "firstAnswer": "The question",
+  "firstFinish": "Opened on the question.",
+  "followUpMessage": "Now tighten the pacing on Clip 1.",
+  "followUpQuestion": {
+    "say": "Two pacing options.",
+    "calls": [],
+    "done": false,
+    "question": {
+      "text": "How tight?",
+      "answers": ["Light trim", "Tight trim"]
+    }
+  },
+  "followUpAnswer": "Light trim",
+  "followUpFinish": "Applied a light trim.",
+  "otherClipMessage": "Speed up Clip 2 while Clip 1 waits.",
+  "otherClipFinish": "Sped up Clip 2.",
+  "skillName": "hook",
+  "skillMessage": "Find the strongest hook for Clip 1.",
+  "skillFinish": "Hook ready for Clip 1."
+}

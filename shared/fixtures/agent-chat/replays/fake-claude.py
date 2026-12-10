@@ -67,24 +67,39 @@ else:
 if stop:
     time.sleep(20)
     sys.exit(1)
-replay = fixture['staleRead'] if fixture['staleRead']['message'] in prompt else fixture
-range_aim = json.loads(Path(__file__).with_name('harness-range-aim.json').read_text(encoding='utf-8'))
-if range_aim['message'] in prompt:
-    replay = range_aim
-review = json.loads(Path(__file__).with_name('harness-review.json').read_text(encoding='utf-8'))
-if review['message'] in prompt:
-    replay = review
-    if all(guidance in prompt for guidance in review['guidance']):
-        review['calls'][0]['args']['newClip']['check'] = review['check']
-aim_review = json.loads(Path(__file__).with_name('harness-aim-review.json').read_text(encoding='utf-8'))
-if aim_review['message'] in prompt:
-    replay = aim_review
-    if all(guidance in prompt for guidance in aim_review['guidance']):
-        for call in aim_review['calls']:
-            for cut in call['args'].get('cuts', []):
-                cut['check'] = aim_review['check']
+parallel = json.loads(Path(__file__).with_name('parallel-clips.json').read_text(encoding='utf-8'))['liveHarness']
+current_message = prompt.rsplit('CURRENT USER MESSAGE AND CONTEXT (data)\n', 1)[-1].split('\n', 1)[0]
+parallel_slot = ('clip1' if parallel['clip1Message'] in current_message else
+                 'clip2' if parallel['clip2Message'] in current_message else None)
+if parallel_slot is not None:
+    if barrier_dir := os.environ.get('VOXCLIP_PARALLEL_BARRIER_DIR'):
+        barrier = Path(barrier_dir)
+        (barrier / f'{parallel_slot}.ready').write_text(server['url'], encoding='utf-8')
+        deadline = time.monotonic() + 5.0
+        while not ((barrier / 'clip1.ready').exists() and (barrier / 'clip2.ready').exists()):
+            assert time.monotonic() < deadline, 'Timed out waiting for parallel MCP peer.'
+            time.sleep(0.01)
+        assert (barrier / 'clip1.ready').read_text(encoding='utf-8') != (barrier / 'clip2.ready').read_text(encoding='utf-8')
+    replay = {'calls': parallel[f'{parallel_slot}Calls'], 'result': parallel[f'{parallel_slot}Result']}
+else:
+    replay = fixture['staleRead'] if fixture['staleRead']['message'] in prompt else fixture
+    range_aim = json.loads(Path(__file__).with_name('harness-range-aim.json').read_text(encoding='utf-8'))
+    if range_aim['message'] in prompt:
+        replay = range_aim
+    review = json.loads(Path(__file__).with_name('harness-review.json').read_text(encoding='utf-8'))
+    if review['message'] in prompt:
+        replay = review
+        if all(guidance in prompt for guidance in review['guidance']):
+            review['calls'][0]['args']['newClip']['check'] = review['check']
+    aim_review = json.loads(Path(__file__).with_name('harness-aim-review.json').read_text(encoding='utf-8'))
+    if aim_review['message'] in prompt:
+        replay = aim_review
+        if all(guidance in prompt for guidance in aim_review['guidance']):
+            for call in aim_review['calls']:
+                for cut in call['args'].get('cuts', []):
+                    cut['check'] = aim_review['check']
 for call in replay['calls']:
     reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
-    if replay is not range_aim:
+    if parallel_slot is not None or replay is not range_aim:
         assert (not reply.get('isError', False)) == call['ok'], reply
 finish(replay.get('result'))

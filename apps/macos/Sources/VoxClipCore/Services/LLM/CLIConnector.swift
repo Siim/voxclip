@@ -34,7 +34,9 @@ public actor CLIConnector: LLMConnector {
     private var modelEfforts: [String: Set<String>] = [:]
     /// The `isDefault` model's supportedReasoningEfforts from the last model/list; nil when it reported none.
     private var defaultModelEfforts: Set<String>?
+    private var probeOccupied = false
     private var occupied = false
+    private var activeHarnessSends = 0
     private var authenticatedPreflight: (fingerprint: CLIFingerprint, at: ContinuousClock.Instant)?
     public internal(set) var refreshWarning: String?
     public private(set) var lastAuthMethod: String?
@@ -100,8 +102,8 @@ public actor CLIConnector: LLMConnector {
     }
 
     private func inspect(refresh: Bool, authenticate checkAuth: Bool) async throws -> Detection {
-        try await acquire()
-        defer { occupied = false }
+        try await acquireProbe()
+        defer { probeOccupied = false }
         authenticatedPreflight = nil
         let configuration = try configuration()
         let detected = try await detect(configuration, refresh: refresh)
@@ -116,8 +118,8 @@ public actor CLIConnector: LLMConnector {
     }
 
     public func models(refresh: Bool) async throws -> [LLMModel] {
-        try await acquire()
-        defer { occupied = false }
+        try await acquireProbe()
+        defer { probeOccupied = false }
         let configuration = try configuration()
         if id == .claudeCode { return curatedModels(configuration) }
         if !refresh { return discoveredModels ?? curatedModels(configuration) }
@@ -142,10 +144,19 @@ public actor CLIConnector: LLMConnector {
     }
 
     public func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
-        try await acquire()
-        defer { occupied = false }
+        let isHarness = request.harnessConnection != nil
+        if isHarness { try await acquireHarnessSend() } else { try await acquireSerialSend() }
+        defer { if isHarness { activeHarnessSends -= 1 } else { occupied = false } }
         let configuration = try configuration()
-        let detected = try await detect(configuration, refresh: false)
+        try await acquireProbe()
+        let detected: CLICapabilities
+        do {
+            detected = try await detect(configuration, refresh: false)
+            probeOccupied = false
+        } catch {
+            probeOccupied = false
+            throw error
+        }
         let redirects = id == .codex && request.feature != .test
         let canRedirect = redirects && request.allowsCodexModelRedirect
         let effectiveModel = canRedirect && request.feature != .voiceRewrite ? modelRedirects[model] ?? model : model
@@ -181,7 +192,14 @@ public actor CLIConnector: LLMConnector {
         authenticatedPreflight = nil
         let method: String?
         if preflight?.fingerprint != detected.fingerprint || preflight.map({ ContinuousClock.now - $0.at >= .seconds(5) }) != false {
-            method = try await authenticate(detected, configuration: configuration)
+            try await acquireProbe()
+            do {
+                method = try await authenticate(detected, configuration: configuration)
+                probeOccupied = false
+            } catch {
+                probeOccupied = false
+                throw error
+            }
         } else { method = lastAuthMethod }
         if request.feature == .agentChat {
             guard let billing = CLISignIn.agentChatBilling(method, connector: id), billing == .plan || request.agentChatKeyApproved else {
@@ -281,11 +299,29 @@ public actor CLIConnector: LLMConnector {
         await log.write(LogEntry(level: .info, category: "llm", message: await log.redact(message)))
     }
 
-    private func acquire() async throws {
+    private func acquireProbe() async throws {
+        do {
+            while probeOccupied { try await Task.sleep(for: .milliseconds(20)) }
+            try Task.checkCancellation()
+            probeOccupied = true
+        } catch { throw LLMError.cancelled }
+    }
+
+    private func acquireSerialSend() async throws {
         do {
             while occupied { try await Task.sleep(for: .milliseconds(20)) }
             try Task.checkCancellation()
             occupied = true
+        } catch { throw LLMError.cancelled }
+    }
+
+    private func acquireHarnessSend() async throws {
+        do {
+            while activeHarnessSends >= AgentChatScheduler.defaultMaxConcurrent {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try Task.checkCancellation()
+            activeHarnessSends += 1
         } catch { throw LLMError.cancelled }
     }
 

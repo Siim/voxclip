@@ -241,6 +241,77 @@ public sealed class ProcessAndCliTests
     [Theory]
     [InlineData(ConnectorId.ClaudeCode)]
     [InlineData(ConnectorId.Codex)]
+    public async Task ParallelClipsRunTwoLiveMcpHarnessSessionsConcurrently(ConnectorId id)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var live = fixture["liveHarness"]!;
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var barrierDir = Path.Combine(Path.GetTempPath(), $"voxclip-mcp-barrier-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(barrierDir);
+        try
+        {
+            var generationCount = 0;
+            using var runner = new FixtureProcessRunner(id, Catalog(), new());
+            var python = PythonPath();
+            var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays",
+                id == ConnectorId.Codex ? "fake-codex.py" : "fake-claude.py");
+            using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+            runner.Generate = async (command, cancellation) =>
+            {
+                Interlocked.Increment(ref generationCount);
+                var environment = new Dictionary<string, string?>(command.Environment!)
+                {
+                    ["VOXCLIP_PARALLEL_BARRIER_DIR"] = barrierDir,
+                };
+                var result = await new ProcessRunner().RunAsync(command with
+                {
+                    Executable = python,
+                    Arguments = [script, .. command.Arguments],
+                    Environment = environment,
+                }, null, cancellation);
+                if (result.ExitCode != 0)
+                    TestContext.Current.TestOutputHelper!.WriteLine($"[parallel-mcp exit={result.ExitCode}] {result.StandardError}");
+                return result;
+            };
+            var connector = new LlmConnector(id, Catalog(), http, new MemoryKeys(null), new Redactor(),
+                processes: runner, binaryOverride: runner.BinaryPath);
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+
+            var first = session.SendAsync(new(live["clip1Message"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), ct);
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            while (!session.IsRunning && session.Status is not AgentChatSession.SessionStatus.ApprovalRequired && DateTimeOffset.UtcNow < deadline)
+                await Task.Delay(10, ct);
+            await session.SendAsync(new(live["clip2Message"]!.GetValue<string>(), [], AgentAim.Clip(clip2)), ct);
+            await first;
+            if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval)
+                await session.RespondAsync(approval.Approval, true, ct);
+            await session.WaitUntilIdleAsync(ct);
+
+            Assert.Equal(2, generationCount);
+            Assert.True(File.Exists(Path.Combine(barrierDir, "clip1.ready")));
+            Assert.True(File.Exists(Path.Combine(barrierDir, "clip2.ready")));
+            Assert.NotEqual(
+                await File.ReadAllTextAsync(Path.Combine(barrierDir, "clip1.ready"), ct),
+                await File.ReadAllTextAsync(Path.Combine(barrierDir, "clip2.ready"), ct));
+
+            var turns = session.Project.AgentThread!.Turns;
+            Assert.Equal(2, turns.Count);
+            Assert.All(turns, turn => Assert.Equal(AgentTurnState.Pending, turn.State));
+            Assert.Equal(1.2, Assert.Single(session.Project.ClipControls, c => c.ClipId == clip1).Speed);
+            Assert.Single(session.Project.ClipControls, c => c.ClipId == clip2);
+        }
+        finally
+        {
+            if (Directory.Exists(barrierDir)) Directory.Delete(barrierDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(ConnectorId.ClaudeCode)]
+    [InlineData(ConnectorId.Codex)]
     public async Task CliNetworkFailuresHaveActionableClassification(ConnectorId id)
     {
         foreach (var marker in new[] { "API Error: Connection refused (ECONNREFUSED)", "ENETUNREACH", "EHOSTUNREACH", "Connection refused", "connect ETIMEDOUT", "getaddrinfo ENOTFOUND", "fetch failed", "error sending request for url", "dns error", "failed to lookup address information", "No route to host", "Network is unreachable", "os error 61", "os error 65", "tcp connect error" })

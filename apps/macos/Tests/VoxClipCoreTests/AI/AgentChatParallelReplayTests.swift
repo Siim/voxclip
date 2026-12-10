@@ -1,0 +1,577 @@
+import Foundation
+import Synchronization
+import Testing
+import VoxClipTestSupport
+@testable import VoxClipCore
+
+@Suite(.offlineFixtures) @MainActor struct AgentChatParallelReplayTests {
+    private struct ParallelFixture: Decodable {
+        struct TwoClips: Decodable {
+            let clip1Request: String
+            let clip2Request: String
+            let clip1Proposal: JSONValue
+            let clip2Proposal: JSONValue
+            let clip1Say: String
+            let clip2Say: String
+        }
+        struct CrossClip: Decodable {
+            let clip1Request: String
+            let clip2Request: String
+            let badProposal: JSONValue
+            let expectedRefusal: String
+            let fixedProposal: JSONValue
+            let clip2Proposal: JSONValue
+        }
+        struct SpendRequest: Decodable {
+            let clipId: String
+            let text: String
+            let quoteUSD: String
+            let say: String
+        }
+        struct SpendHold: Decodable {
+            let capUSD: String
+            let requests: [SpendRequest]
+            let expectedShortfallUSD: String
+        }
+        struct OverlapUndo: Decodable {
+            let clip1Proposal: JSONValue
+            let clip2Proposal: JSONValue
+        }
+        let project: String
+        let clip1: String
+        let clip2: String
+        let clip3: String
+        let clip4: String
+        let twoClips: TwoClips
+        let crossClipRefusal: CrossClip
+        let spendHoldAtCap: SpendHold
+        let overlapUndo: OverlapUndo
+    }
+
+    private struct SkillQuestionFixture: Decodable {
+        let project: String
+        let clip1: String
+        let clip2: String
+        let firstMessage: String
+        let firstQuestion: JSONValue
+        let firstAnswer: String
+        let firstFinish: String
+        let followUpMessage: String
+        let followUpQuestion: JSONValue
+        let followUpAnswer: String
+        let followUpFinish: String
+        let otherClipMessage: String
+        let otherClipFinish: String
+        let skillName: String
+        let skillMessage: String
+        let skillFinish: String
+    }
+
+    private final class AsyncGate: Sendable {
+        struct State: Sendable {
+            var opened = false
+            var waiters: [CheckedContinuation<Void, Never>] = []
+        }
+        private let state = Mutex(State())
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                let shouldResume = state.withLock { s -> Bool in
+                    if s.opened { return true }
+                    s.waiters.append(continuation)
+                    return false
+                }
+                if shouldResume { continuation.resume() }
+            }
+        }
+
+        func open() {
+            let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+                s.opened = true
+                let list = s.waiters
+                s.waiters.removeAll()
+                return list
+            }
+            for waiter in waiters { waiter.resume() }
+        }
+    }
+
+    private final class BarrierState: Sendable {
+        struct Values: Sendable {
+            var active = 0
+            var maxActive = 0
+            var activePerClip: [String: Int] = [:]
+            var maxPerClip: [String: Int] = [:]
+            var entered: [String] = []
+        }
+        let values = Mutex(Values())
+
+        func enter(_ key: String) -> Int {
+            values.withLock { state in
+                state.active += 1
+                state.maxActive = max(state.maxActive, state.active)
+                let per = state.activePerClip[key, default: 0] + 1
+                state.activePerClip[key] = per
+                state.maxPerClip[key] = max(state.maxPerClip[key, default: 0], per)
+                state.entered.append(key)
+                return state.active
+            }
+        }
+
+        func leave(_ key: String) {
+            values.withLock { state in
+                state.active = max(0, state.active - 1)
+                state.activePerClip[key] = max(0, state.activePerClip[key, default: 1] - 1)
+            }
+        }
+    }
+
+    private func reply(_ say: String, done: Bool = true, calls: [JSONValue] = [], question: JSONValue? = nil) -> JSONValue {
+        var obj: [String: JSONValue] = ["say": .string(say), "calls": .array(calls), "done": .bool(done)]
+        if let question { obj["question"] = question }
+        return .object(obj)
+    }
+
+    private nonisolated static func currentMessage(in instruction: String) -> String {
+        let marker = "CURRENT USER MESSAGE AND CONTEXT (data)\n"
+        guard let range = instruction.range(of: marker) else { return instruction }
+        let tail = instruction[range.upperBound...]
+        return String(tail.prefix { $0 != "\n" })
+    }
+
+    private func usd(_ text: String) -> Decimal {
+        Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")) ?? 0
+    }
+
+    @Test func twoClipsRunConcurrentlyWithIndependentRowsAndUndo() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let barrier = BarrierState()
+        let bothIn = AsyncGate()
+        let release = AsyncGate()
+
+        let clip1Reply = reply(fixture.twoClips.clip1Say, calls: [fixture.twoClips.clip1Proposal])
+        let clip2Reply = reply(fixture.twoClips.clip2Say, calls: [fixture.twoClips.clip2Proposal])
+
+        let connector = ScriptedConnector(script: (0..<2).map { _ in
+            { request, model in
+                let isClip1 = Self.currentMessage(in: request.instruction).contains(fixture.twoClips.clip1Request)
+                let key = isClip1 ? fixture.clip1 : fixture.clip2
+                if barrier.enter(key) == 2 { bothIn.open() }
+                await release.wait()
+                barrier.leave(key)
+                return RawCompletion(object: isClip1 ? clip1Reply : clip2Reply, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let running = Task { await session.send(.init(text: fixture.twoClips.clip1Request, aim: .clip(fixture.clip1))) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while session.runningTurns.count < 1 && ContinuousClock.now < deadline { await Task.yield() }
+        await session.send(.init(text: fixture.twoClips.clip2Request, aim: .clip(fixture.clip2)))
+        await bothIn.wait()
+        #expect(session.runningTurns.count == 2)
+        release.open()
+        await running.value
+        await session.waitUntilIdle()
+
+        let snapshot = barrier.values.withLock { $0 }
+        #expect(snapshot.maxActive == 2)
+        #expect(snapshot.maxPerClip[fixture.clip1] == 1)
+        #expect(snapshot.maxPerClip[fixture.clip2] == 1)
+
+        let turns = try #require(session.project.agentThread?.turns)
+        #expect(turns.count == 2)
+        let t1 = try #require(turns.first { $0.request.text == fixture.twoClips.clip1Request })
+        let t2 = try #require(turns.first { $0.request.text == fixture.twoClips.clip2Request })
+        #expect(t1.state == .pending && t2.state == .pending)
+        #expect(t1.changes.count == 1 && t2.changes.count == 1)
+        #expect(t1.check != nil && t2.check != nil)
+
+        // Independent undo: undoing Clip 1 leaves Clip 2 intact with no overlap confirmation.
+        let plan1 = try AgentTurns.planUndo(session.project, turnId: t1.id)
+        #expect(!plan1.requiresConfirmation)
+        let afterUndo1 = try AgentTurns.undo(session.project, plan: plan1)
+        #expect(afterUndo1.clipControls.first { $0.clipId == fixture.clip1 } == nil)
+        #expect(afterUndo1.clipControls.first { $0.clipId == fixture.clip2 } != nil)
+
+        let plan2 = try AgentTurns.planUndo(afterUndo1, turnId: t2.id)
+        #expect(!plan2.requiresConfirmation)
+        let afterUndo2 = try AgentTurns.undo(afterUndo1, plan: plan2)
+        #expect(afterUndo2.clipControls.first { $0.clipId == fixture.clip2 } == nil)
+    }
+
+    @Test func crossClipProposalIsRefusedWhileOtherClipRuns() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let barrier = BarrierState()
+        let (bothIn, markIn) = AsyncStream<Void>.makeStream()
+        let (releaseClip2, allowClip2) = AsyncStream<Void>.makeStream()
+        let (clip1DoneStep1, markClip1Step1) = AsyncStream<Void>.makeStream()
+        let clip1Attempts = Mutex(0)
+
+        let badReply = reply("Trying Clip 2.", done: false, calls: [fixture.crossClipRefusal.badProposal])
+        let fixedReply = reply("Fixed Clip 1.", done: true, calls: [fixture.crossClipRefusal.fixedProposal])
+        let clip2Reply = reply("Done Clip 2.", done: true, calls: [fixture.crossClipRefusal.clip2Proposal])
+
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                if Self.currentMessage(in: request.instruction).contains(fixture.crossClipRefusal.clip1Request) {
+                    let attempt = clip1Attempts.withLock { n -> Int in n += 1; return n }
+                    if attempt == 1 {
+                        if barrier.enter(fixture.clip1) == 2 { markIn.yield(()); markIn.finish() }
+                        for await _ in bothIn { break }
+                        return RawCompletion(object: badReply, model: model, stop: .complete)
+                    }
+                    #expect(request.instruction.contains(fixture.crossClipRefusal.expectedRefusal))
+                    markClip1Step1.yield(()); markClip1Step1.finish()
+                    barrier.leave(fixture.clip1)
+                    return RawCompletion(object: fixedReply, model: model, stop: .complete)
+                } else {
+                    if barrier.enter(fixture.clip2) == 2 { markIn.yield(()); markIn.finish() }
+                    for await _ in releaseClip2 { break }
+                    barrier.leave(fixture.clip2)
+                    return RawCompletion(object: clip2Reply, model: model, stop: .complete)
+                }
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let running = Task { await session.send(.init(text: fixture.crossClipRefusal.clip1Request, aim: .clip(fixture.clip1))) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while session.runningTurns.count < 1 && ContinuousClock.now < deadline { await Task.yield() }
+        await session.send(.init(text: fixture.crossClipRefusal.clip2Request, aim: .clip(fixture.clip2)))
+        for await _ in clip1DoneStep1 { break }
+        allowClip2.finish()
+        await running.value
+        await session.waitUntilIdle()
+
+        let turns = try #require(session.project.agentThread?.turns)
+        let t1 = try #require(turns.first { $0.request.text == fixture.crossClipRefusal.clip1Request })
+        let t2 = try #require(turns.first { $0.request.text == fixture.crossClipRefusal.clip2Request })
+        #expect(t1.steps.first?.ok == false)
+        #expect(t1.steps.first?.digest.contains(fixture.crossClipRefusal.expectedRefusal) == true)
+        #expect(t1.steps.last?.ok == true)
+        #expect(t2.steps.allSatisfy { $0.ok })
+        #expect(session.project.clipControls.first { $0.clipId == fixture.clip1 }?.speed == 1.2)
+        #expect(session.project.clipControls.first { $0.clipId == fixture.clip2 } != nil)
+    }
+
+    @Test func spendHoldWaitsAtTheCapAndStartsWhenAnotherFinishes() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let spend = fixture.spendHoldAtCap
+        let pool = AgentSpendPool(cap: usd(spend.capUSD))
+        let barrier = BarrierState()
+        let (twoStarted, markTwo) = AsyncStream<Void>.makeStream()
+        let (releaseFirst, allowFirst) = AsyncStream<Void>.makeStream()
+        let (releaseRest, allowRest) = AsyncStream<Void>.makeStream()
+
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                for item in spend.requests where Self.currentMessage(in: request.instruction).contains(item.text) {
+                    let active = barrier.enter(item.clipId)
+                    if active == 2 { markTwo.yield(()); markTwo.finish() }
+                    if item.clipId == fixture.clip1 {
+                        for await _ in releaseFirst { break }
+                    } else if item.clipId == fixture.clip2 {
+                        for await _ in releaseRest { break }
+                    }
+                    barrier.leave(item.clipId)
+                    return RawCompletion(object: .object(["say": .string(item.say), "calls": .array([]), "done": .bool(true)]),
+                                         model: model, stop: .complete)
+                }
+                return RawCompletion(object: .object(["say": .string("Done"), "calls": .array([]), "done": .bool(true)]),
+                                     model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                           model: "fixture", spendBudget: pool)
+        let running = Task {
+            await session.send(.init(text: spend.requests[0].text, aim: .clip(spend.requests[0].clipId)),
+                               spendQuote: usd(spend.requests[0].quoteUSD))
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while session.runningTurns.count < 1 && ContinuousClock.now < deadline { await Task.yield() }
+        await session.send(.init(text: spend.requests[1].text, aim: .clip(spend.requests[1].clipId)),
+                           spendQuote: usd(spend.requests[1].quoteUSD))
+        for await _ in twoStarted { break }
+        await session.send(.init(text: spend.requests[2].text, aim: .clip(spend.requests[2].clipId)),
+                           spendQuote: usd(spend.requests[2].quoteUSD))
+
+        #expect(session.runningTurns.count == 2)
+        #expect(pool.remaining == 0)
+        let waiting = try #require(session.queuedRequests.first)
+        #expect(waiting.request.text == spend.requests[2].text)
+        #expect(waiting.placement == .waitingForCap(shortfallUSD: usd(spend.expectedShortfallUSD), remainingUSD: 0, capUSD: usd(spend.capUSD)))
+
+        allowFirst.finish()
+        let waitThird = ContinuousClock.now + .seconds(2)
+        while session.queuedRequests.contains(where: { $0.request.text == spend.requests[2].text }) && ContinuousClock.now < waitThird {
+            await Task.yield()
+        }
+        allowRest.finish()
+        await running.value
+        await session.waitUntilIdle()
+
+        #expect(session.queuedRequests.isEmpty)
+        #expect(pool.remaining == usd(spend.capUSD))
+        #expect(session.project.agentThread?.turns.count == 3)
+    }
+
+    @Test func questionPausesOnlyOneClipAndQueuedSkillSurvivesFollowUpQuestion() async throws {
+        let fixture = try FixtureLoader.decode(SkillQuestionFixture.self, at: "fixtures/agent-chat/replays/skill-queued-question.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: data) }
+        let library = SkillLibrary.load(shared: try FixtureLoader.sharedRoot(), data: data)
+        let skill = try #require(library.entries.first { $0.name == fixture.skillName }?.resolved)
+
+        let (enteredFirst, markFirst) = AsyncStream<Void>.makeStream()
+        let (releaseFirst, allowFirst) = AsyncStream<Void>.makeStream()
+        let firstSeen = Mutex(0)
+        let followUpSeen = Mutex(0)
+
+        let connector = ScriptedConnector(script: (0..<6).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                if current.contains(fixture.firstMessage) {
+                    let count = firstSeen.withLock { n -> Int in n += 1; return n }
+                    if count == 1 {
+                        markFirst.yield(()); markFirst.finish()
+                        for await _ in releaseFirst { break }
+                        return RawCompletion(object: fixture.firstQuestion, model: model, stop: .complete)
+                    }
+                    return RawCompletion(object: .object(["say": .string(fixture.firstFinish), "calls": .array([]), "done": .bool(true)]),
+                                         model: model, stop: .complete)
+                }
+                if current.contains(fixture.otherClipMessage) {
+                    return RawCompletion(object: .object(["say": .string(fixture.otherClipFinish), "calls": .array([]), "done": .bool(true)]),
+                                         model: model, stop: .complete)
+                }
+                if current.contains(fixture.followUpMessage) {
+                    let count = followUpSeen.withLock { n -> Int in n += 1; return n }
+                    if count == 1 {
+                        return RawCompletion(object: fixture.followUpQuestion, model: model, stop: .complete)
+                    }
+                    return RawCompletion(object: .object(["say": .string(fixture.followUpFinish), "calls": .array([]), "done": .bool(true)]),
+                                         model: model, stop: .complete)
+                }
+                return RawCompletion(object: .object(["say": .string(fixture.skillFinish), "calls": .array([]), "done": .bool(true)]),
+                                     model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let running = Task { await session.send(.init(text: fixture.firstMessage, aim: .clip(fixture.clip1))) }
+        for await _ in enteredFirst { break }
+        // Queue follow-up on Clip 1 while Turn 1 is still running.
+        await session.send(.init(text: fixture.followUpMessage, aim: .clip(fixture.clip1)))
+        // Release Turn 1 so it pauses on Question 1.
+        allowFirst.finish()
+        await running.value
+        await session.waitUntilIdle()
+
+        #expect(session.openQuestions.count == 1)
+        #expect(session.queuedRequests.map(\.request.text) == [fixture.followUpMessage])
+
+        // Send /skill while Question 1 is open: it is a new queued request behind followUp, NOT an answer!
+        await session.send(.init(text: fixture.skillMessage, aim: .clip(fixture.clip1), skill: skill))
+        #expect(session.openQuestions.count == 1)
+        #expect(session.queuedRequests.map(\.request.text) == [fixture.followUpMessage, fixture.skillMessage])
+
+        // Another clip runs and finishes while Clip 1 is paused on Question 1!
+        await session.send(.init(text: fixture.otherClipMessage, aim: .clip(fixture.clip2)))
+        await session.waitUntilIdle()
+        #expect(session.project.agentThread?.turns.contains { $0.request.text == fixture.otherClipMessage && $0.state == .kept } == true)
+        #expect(session.openQuestions.count == 1)
+
+        // Answer Question 1 -> Turn 1 finishes -> followUp runs and asks Question 2 -> skill is STILL visibly queued!
+        let q1 = try #require(session.openQuestions.first)
+        await session.answer(turnID: q1.turnID, answer: .init(text: fixture.firstAnswer, aim: .clip(fixture.clip1)))
+        await session.waitUntilIdle()
+        #expect(session.openQuestions.count == 1)
+        #expect(session.openQuestions.first?.question.text == "How tight?")
+        #expect(session.queuedRequests.map(\.request.text) == [fixture.skillMessage])
+
+        // Answer Question 2 -> followUp finishes -> skill runs as its own saved turn with skill intact and NO steering!
+        let q2 = try #require(session.openQuestions.first)
+        await session.answer(turnID: q2.turnID, answer: .init(text: fixture.followUpAnswer, aim: .clip(fixture.clip1)))
+        await session.waitUntilIdle()
+
+        let turns = try #require(session.project.agentThread?.turns)
+        let skillTurn = try #require(turns.last)
+        #expect(skillTurn.request.text == fixture.skillMessage)
+        #expect(skillTurn.request.skill == skill)
+        let skillInstruction = try #require(await connector.requests.last?.instruction)
+        #expect(skillInstruction.contains("The creator's skill for this request: \(skill.name)\n\(skill.text)"))
+        #expect(!skillInstruction.contains("The user added while you worked:"))
+    }
+
+    @Test func stoppingOneClipContinuesOtherAndStartsQueuedSameClip() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let barrier = BarrierState()
+        let (bothIn, markBoth) = AsyncStream<Void>.makeStream()
+        let (releaseClip2, allowClip2) = AsyncStream<Void>.makeStream()
+        let (releaseClip1a, allowClip1a) = AsyncStream<Void>.makeStream()
+
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                if current.contains("First on Clip 1") {
+                    if barrier.enter(fixture.clip1) == 2 { markBoth.yield(()); markBoth.finish() }
+                    defer { barrier.leave(fixture.clip1) }
+                    for await _ in releaseClip1a { break }
+                    return RawCompletion(object: .object(["say": .string("Never saved"), "calls": .array([]), "done": .bool(true)]),
+                                         model: model, stop: .complete)
+                }
+                if current.contains("Second on Clip 1") {
+                    _ = barrier.enter(fixture.clip1)
+                    barrier.leave(fixture.clip1)
+                    return RawCompletion(object: .object(["say": .string("Second done"), "calls": .array([]), "done": .bool(true)]),
+                                         model: model, stop: .complete)
+                }
+                if barrier.enter(fixture.clip2) == 2 { markBoth.yield(()); markBoth.finish() }
+                for await _ in releaseClip2 { break }
+                barrier.leave(fixture.clip2)
+                return RawCompletion(object: .object(["say": .string("Clip 2 done"), "calls": .array([]), "done": .bool(true)]),
+                                     model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let running = Task { await session.send(.init(text: "First on Clip 1", aim: .clip(fixture.clip1))) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while session.runningTurns.count < 1 && ContinuousClock.now < deadline { await Task.yield() }
+        await session.send(.init(text: "Work on Clip 2", aim: .clip(fixture.clip2)))
+        for await _ in bothIn { break }
+        await session.send(.init(text: "Second on Clip 1", aim: .clip(fixture.clip1)))
+        #expect(session.queuedRequests.map(\.request.text) == ["Second on Clip 1"])
+
+        let clip1Turn = try #require(session.runningTurns.first { $0.scope == .clip(fixture.clip1) })
+        session.stop(turnID: clip1Turn.id)
+        allowClip1a.finish()
+
+        let waitSecond = ContinuousClock.now + .seconds(2)
+        while !session.queuedRequests.isEmpty && ContinuousClock.now < waitSecond { await Task.yield() }
+        // Clip 2 must still be running untouched while Second on Clip 1 started!
+        #expect(session.runningTurns.contains { $0.scope == .clip(fixture.clip2) })
+        allowClip2.finish()
+        await running.value
+        await session.waitUntilIdle()
+
+        let snap = barrier.values.withLock { $0 }
+        #expect(snap.maxPerClip[fixture.clip1] == 1)
+        let turns = try #require(session.project.agentThread?.turns)
+        #expect(turns.first { $0.request.text == "First on Clip 1" }?.state == .stopped)
+        #expect(turns.first { $0.request.text == "Second on Clip 1" }?.state == .kept)
+        #expect(turns.first { $0.request.text == "Work on Clip 2" }?.state == .kept)
+    }
+
+    @Test func claudeModeRunsInParallelAndNeverAsks() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let question: JSONValue = .object(["text": .string("Should I trim?"), "answers": .array([.string("Yes"), .string("No")])])
+        let barrier = BarrierState()
+        let bothIn = AsyncGate()
+        let release = AsyncGate()
+
+        let connector = ScriptedConnector(script: (0..<2).map { _ in
+            { request, model in
+                let isClip1 = Self.currentMessage(in: request.instruction).contains(fixture.twoClips.clip1Request)
+                if barrier.enter(isClip1 ? fixture.clip1 : fixture.clip2) == 2 { bothIn.open() }
+                await release.wait()
+                barrier.leave(isClip1 ? fixture.clip1 : fixture.clip2)
+                return RawCompletion(object: .object([
+                    "say": .string(isClip1 ? fixture.twoClips.clip1Say : fixture.twoClips.clip2Say),
+                    "calls": .array([isClip1 ? fixture.twoClips.clip1Proposal : fixture.twoClips.clip2Proposal]),
+                    "done": .bool(true),
+                    "question": question
+                ]), model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                           model: "fixture", defaultMode: .claude)
+        let running = Task { await session.send(.init(text: fixture.twoClips.clip1Request, aim: .clip(fixture.clip1))) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while session.runningTurns.count < 1 && ContinuousClock.now < deadline { await Task.yield() }
+        await session.send(.init(text: fixture.twoClips.clip2Request, aim: .clip(fixture.clip2)))
+        await bothIn.wait()
+        release.open()
+        await running.value
+        await session.waitUntilIdle()
+
+        #expect(session.openQuestions.isEmpty)
+        #expect(barrier.values.withLock { $0.maxActive } == 2)
+        #expect(session.project.agentThread?.turns.allSatisfy { $0.state == .kept } == true)
+    }
+
+    @Test func concurrentWordCutsUndoIndependentlyAndQueuedOverlapConfirms() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let barrier = BarrierState()
+        let bothIn = AsyncGate()
+        let release = AsyncGate()
+
+        let c1Reply = reply("Cut Clip 1 filler.", calls: [fixture.overlapUndo.clip1Proposal])
+        let c2Reply = reply("Cut Clip 2 filler.", calls: [fixture.overlapUndo.clip2Proposal])
+        let c1SpeedReply = reply("Speed up Clip 1.", calls: [fixture.twoClips.clip1Proposal])
+        let c1Speed2Reply = reply("Speed up Clip 1 more.", calls: [
+            .object(["tool": .string("propose_timeline"), "args": .object([
+                "clipId": .string(fixture.clip1),
+                "reason": .string("Speed up Clip 1 more."),
+                "speed": .object(["rate": .number(1.4)])
+            ])])
+        ])
+
+        let connector = ScriptedConnector(script: (0..<4).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                if current.contains("Cut Clip 1") {
+                    if barrier.enter(fixture.clip1) == 2 { bothIn.open() }
+                    await release.wait()
+                    barrier.leave(fixture.clip1)
+                    return RawCompletion(object: c1Reply, model: model, stop: .complete)
+                }
+                if current.contains("Cut Clip 2") {
+                    if barrier.enter(fixture.clip2) == 2 { bothIn.open() }
+                    await release.wait()
+                    barrier.leave(fixture.clip2)
+                    return RawCompletion(object: c2Reply, model: model, stop: .complete)
+                }
+                if current.contains("Speed 1") {
+                    return RawCompletion(object: c1SpeedReply, model: model, stop: .complete)
+                }
+                return RawCompletion(object: c1Speed2Reply, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let running = Task { await session.send(.init(text: "Cut Clip 1", aim: .clip(fixture.clip1))) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while session.runningTurns.count < 1 && ContinuousClock.now < deadline { await Task.yield() }
+        await session.send(.init(text: "Cut Clip 2", aim: .clip(fixture.clip2)))
+        await bothIn.wait()
+        release.open()
+        await running.value
+        await session.waitUntilIdle()
+
+        let cutTurns = try #require(session.project.agentThread?.turns)
+        #expect(cutTurns.count == 2)
+        #expect(session.project.edits.cutWordIds.contains("fq-11"))
+        #expect(session.project.edits.cutWordIds.contains("fq-27"))
+        let cut1 = try #require(cutTurns.first { $0.request.text == "Cut Clip 1" })
+        // Both turns edited /edits/cutWordIds; undoing the earlier turn uses the existing overlap confirmation rule.
+        let cutPlan = try AgentTurns.planUndo(session.project, turnId: cutTurns[0].id)
+        #expect(cutPlan.requiresConfirmation)
+        let afterCutUndo = try AgentTurns.undo(session.project, plan: cutPlan, confirmed: true)
+        #expect(!afterCutUndo.edits.cutWordIds.contains("fq-11"))
+        #expect(cut1.changes.count == 1)
+
+        // Overlapping edits on the same clip's controls require Undo confirmation naming the later turn.
+        await session.send(.init(text: "Speed 1", aim: .clip(fixture.clip1)))
+        await session.send(.init(text: "Speed 2", aim: .clip(fixture.clip1)))
+        await session.waitUntilIdle()
+        let speed1 = try #require(session.project.agentThread?.turns.first { $0.request.text == "Speed 1" })
+        let speed2 = try #require(session.project.agentThread?.turns.first { $0.request.text == "Speed 2" })
+        let overlapPlan = try AgentTurns.planUndo(session.project, turnId: speed1.id)
+        #expect(overlapPlan.requiresConfirmation)
+        #expect(overlapPlan.dependants.map(\.turnId) == [speed2.id])
+    }
+}

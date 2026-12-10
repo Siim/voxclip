@@ -1,10 +1,10 @@
 #pragma warning disable CS1591
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.Project;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
-using System.Text.Json.Nodes;
 
 namespace VoxClip.Core.Services.LLM;
 
@@ -28,36 +28,86 @@ public sealed partial class AgentChatSession
 
     public sealed record Context(string? ClipId = null, double? Playhead = null, IReadOnlyList<AgentContext>? Selection = null, decimal? CapLeft = null);
 
-    public ClipProject Project { get; private set; }
-    public SessionStatus Status { get; private set; } = new SessionStatus.Idle();
+    private readonly object gate = new();
+    private readonly object commitGate = new();
+    private ClipProject project;
+    private long projectRevision;
+    private SessionStatus status = new SessionStatus.Idle();
+
+    public ClipProject Project { get { lock (gate) return project; } }
+    public long ProjectRevision { get { lock (gate) return projectRevision; } }
+    public SessionStatus Status { get { lock (gate) return status; } }
+    public bool IsRunning { get { lock (gate) return activeRuns.Count > 0 || preflightingIds.Count > 0; } }
+    public decimal? LiveCapLeft => spendBudget?.Remaining ?? LiveContext.CapLeft;
+
+    public IReadOnlyList<AgentChatActivity.RunningTurn> RunningTurns
+    {
+        get { lock (gate) return SnapshotRunningTurnsLocked(); }
+    }
+
+    public IReadOnlyList<AgentChatActivity.QueuedTurn> QueuedRequests
+    {
+        get { lock (gate) return SnapshotQueuedRequestsLocked(); }
+    }
+
+    public IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions
+    {
+        get { lock (gate) return SnapshotOpenQuestionsLocked(); }
+    }
+
     public AgentChatActivity Activity => GetActivity(agentWorkers.Snapshot);
     public AgentChatActivity GetActivity(IReadOnlyList<AgentChatActivity.Worker> workers)
     {
-        if (activeHarness is not null && activeStep is { TargetClipId: { } target } step)
+        lock (gate)
         {
-            var number = Array.FindIndex(Project.Edits.Clips.ToArray(), clip => clip.Id == target) + 1;
-            if (number > 0 && !workers.Any(worker => worker.ClipNumber == number))
-                workers = [.. workers, new($"harness-{step.Ordinal}", number,
-                    step.Kind == HarnessTool.ProposeTimeline ? AgentChatActivity.WorkerState.Applying : AgentChatActivity.WorkerState.Checking, step.StartedAt)];
+            var visible = workers;
+            foreach (var entry in scheduler.Running)
+            {
+                if (!activeRuns.TryGetValue(entry.Id, out var live) || live.ActiveHarness is null ||
+                    live.ActiveStep is not { TargetClipId: { } target } step)
+                    continue;
+                var number = Array.FindIndex(project.Edits.Clips.ToArray(), clip => clip.Id == target) + 1;
+                if (number > 0 && !visible.Any(worker => worker.ClipNumber == number))
+                    visible = [.. visible, new($"harness-{live.Run.Turn.Id}-{step.Ordinal}", number,
+                        step.Kind == HarnessTool.ProposeTimeline ? AgentChatActivity.WorkerState.Applying : AgentChatActivity.WorkerState.Checking, step.StartedAt)];
+            }
+            var running = SnapshotRunningTurnsLocked();
+            var queued = SnapshotQueuedRequestsLocked();
+            var questions = SnapshotOpenQuestionsLocked();
+            if (PrimaryLiveRunLocked() is { } primary)
+            {
+                return new(status, primary.Run.Turn.Id, primary.StartedAt, null, primary.ActiveStep, primary.FinishedSteps, visible)
+                {
+                    ThoughtSummary = primary.ThoughtSummary,
+                    RunningTurns = running,
+                    QueuedTurns = queued,
+                    PausedQuestions = questions,
+                };
+            }
+            return new(status, lastActivityTurnId, lastActivityStartedAt, lastActivityEndedAt, null, lastFinishedSteps, visible)
+            {
+                ThoughtSummary = string.Empty,
+                RunningTurns = running,
+                QueuedTurns = queued,
+                PausedQuestions = questions,
+            };
         }
-        return new(Status, activityTurnId, activityStartedAt, activityEndedAt, activeStep, finishedSteps, workers) { ThoughtSummary = thoughtSummary };
     }
+
     private readonly AgentChatWorkers agentWorkers;
-    private string? activityTurnId;
-    private DateTimeOffset? activityStartedAt;
-    private DateTimeOffset? activityEndedAt;
-    private AgentChatActivity.Step? activeStep;
-    private string thoughtSummary = "";
-    private object? thoughtAttempt;
-    private HarnessHttp? activeHarness;
-    private CancellationTokenSource? harnessCancellation;
+    private readonly IAgentSpendBudget? spendBudget;
+    private readonly Func<AgentRequest, decimal>? spendQuote;
+    private string? lastActivityTurnId;
+    private DateTimeOffset? lastActivityStartedAt;
+    private DateTimeOffset? lastActivityEndedAt;
+    private ImmutableArray<AgentChatActivity.FinishedStep> lastFinishedSteps = [];
+
     internal sealed record RequestMetrics(string Loop, long ElapsedMs, int Replies, long? InputTokens, long? OutputTokens,
         long? CacheReadTokens, long? CacheWriteTokens, bool InputIncludesCache)
     {
         internal long? TotalTokens => InputTokens + OutputTokens + (InputIncludesCache ? 0 : CacheReadTokens + CacheWriteTokens);
     }
     internal RequestMetrics? LastRequestMetrics { get; private set; }
-    private ImmutableArray<AgentChatActivity.FinishedStep> finishedSteps = [];
     public IReadOnlyList<string> Next { get; private set; } = [];
     public Context LiveContext { get; set; }
     public Action? OnChange { get; set; }
@@ -73,26 +123,39 @@ public sealed partial class AgentChatSession
     private readonly string? cache;
     private readonly Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames;
     private readonly HarnessMusicLibrary? music;
-    private readonly Func<ClipProject, string, IReadOnlyList<string>, System.Text.Json.JsonElement>? check;
+    private readonly Func<ClipProject, string, IReadOnlyList<string>, JsonElement>? check;
     private readonly Func<DateTimeOffset> now;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly AgentChatPrompt prompt;
     private readonly (decimal Minimum, decimal Maximum)? estimatedUSD;
     private readonly HashSet<string> keyApprovedThreads = [];
-    private Queue<AgentRequest> queue = [];
-    private readonly List<AgentRequest> steering = [];
-    private bool active;
-    private bool stopping;
-    private Run? suspended;
 
-    private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range)
+    private readonly AgentChatScheduler scheduler;
+    private int nextRequestOrdinal;
+    private int nextTurnOrdinal;
+    private readonly Dictionary<string, (AgentRequest Request, decimal SpendQuoteUsd)> pendingRequests = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LiveRun> activeRuns = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LiveRun> pausedRuns = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LiveRun> resumingRuns = new(StringComparer.Ordinal);
+    private LiveRun? resumableRun;
+    private readonly HashSet<string> preflightingIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> preflightStoppingIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, CancellationTokenSource> entryCancellations = new(StringComparer.Ordinal);
+    private AgentChatApproval? pendingApproval;
+    private SessionStatus lastTerminalStatus = new SessionStatus.Idle();
+    private readonly List<TaskCompletionSource> idleWaiters = [];
+
+    private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range, string requestId = "", AgentChatScope? scope = null)
     {
+        internal string RequestId = requestId;
+        internal AgentChatScope Scope = scope ?? new AgentChatScope.WholeProject();
         public AgentAimBounds.Range? Range { get; set; } = range;
         internal AgentTurn Turn = turn;
         internal (ClipProject Project, string ClipId, IReadOnlyList<string> Targets)? Checked;
         internal JsonArray Results { get; } = [];
         internal IReadOnlyList<LlmImage> Images = [];
         internal JsonArray Steering { get; } = [];
+        internal List<AgentRequest> PendingSteering { get; } = [];
         internal string? Feedback;
         internal string? Refusal;
         internal string? RefusedTool;
@@ -101,15 +164,39 @@ public sealed partial class AgentChatSession
         internal bool Asked;
     }
 
+    private sealed class LiveRun(Run run, DateTimeOffset startedAt, decimal spendQuoteUsd)
+    {
+        internal Run Run = run;
+        internal bool Stopping;
+        internal string Progress = "";
+        internal int Step = 1;
+        internal DateTimeOffset StartedAt = startedAt;
+        internal DateTimeOffset? EndedAt;
+        internal AgentChatActivity.Step? ActiveStep;
+        internal ImmutableArray<AgentChatActivity.FinishedStep> FinishedSteps = [];
+        internal string ThoughtSummary = "";
+        internal object? ThoughtAttempt;
+        internal HarnessHttp? ActiveHarness;
+        internal CancellationTokenSource? HarnessCancellation;
+        internal CancellationTokenSource? RunCancellation;
+        internal Question? PendingQuestion;
+        internal decimal SpendQuoteUsd = spendQuoteUsd;
+        internal decimal ChargedUsd { get; set; }
+    }
+
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
         int stepBudget = 8, AgentMode defaultMode = AgentMode.Propose, (decimal Minimum, decimal Maximum)? estimatedUSD = null,
         Context? context = null, string? projectPath = null, string? cache = null,
         Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames = null,
-        HarnessMusicLibrary? music = null, Func<ClipProject, string, IReadOnlyList<string>, System.Text.Json.JsonElement>? check = null,
-        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, AgentChatWorkers? agentWorkers = null)
+        HarnessMusicLibrary? music = null, Func<ClipProject, string, IReadOnlyList<string>, JsonElement>? check = null,
+        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, AgentChatWorkers? agentWorkers = null,
+        IAgentSpendBudget? spendBudget = null, Func<AgentRequest, decimal>? spendQuote = null)
     {
-        Project = project;
+        this.project = project;
         this.agentWorkers = agentWorkers ?? new();
+        this.spendBudget = spendBudget;
+        this.spendQuote = spendQuote;
+        scheduler = new(AgentChatScheduler.DefaultMaxConcurrent, spendBudget);
         this.sharedRoot = sharedRoot;
         this.connector = connector;
         this.model = model;
@@ -130,118 +217,517 @@ public sealed partial class AgentChatSession
 
     public void UpdateProject(ClipProject live)
     {
-        if (live.Id == Project.Id) Project = live;
+        lock (gate)
+        {
+            if (live.Id != project.Id || ReferenceEquals(live, project) || live == project) return;
+            project = live;
+            projectRevision++;
+        }
     }
 
-    public async Task SendAsync(AgentRequest request, CancellationToken ct = default)
+    public async Task SendAsync(AgentRequest request, CancellationToken ct = default, decimal? spendQuoteUsd = null)
     {
-        if (!active && Status is SessionStatus.Waiting)
+        bool shouldWait;
+        IReadOnlyList<AgentChatScheduler.Entry> started = [];
+        string? answerTurnId = null;
+
+        lock (gate)
         {
-            if (request.Skill is null && request.StyleKit is null && suspended is not null)
+            shouldWait = !IsRunningLocked;
+            var open = OpenClipIdLocked;
+            var stamped = request with { Aim = request.Aim ?? AgentAim.Clip(open) };
+            var scope = AgentChatScope.Resolve(stamped, project, open);
+
+            if (stamped.Skill is null && stamped.StyleKit is null && pendingApproval is null &&
+                MatchingPausedQuestionLocked(scope) is { } paused)
             {
-                await ResumeAsync(request, ct);
-                return;
+                answerTurnId = paused.Run.Turn.Id;
+                request = stamped;
             }
-            if (request.Skill is not null || request.StyleKit is not null)
+            else
             {
-                if (Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } last && last.Id == suspended?.Turn.Id)
-                    Save(last with { State = AgentTurnState.Stopped });
-                suspended = null;
-                SetStatus(new SessionStatus.Idle());
+                var quote = Math.Max(0m, spendQuoteUsd ?? this.spendQuote?.Invoke(stamped) ?? 0m);
+                var requestId = AllocateRequestIdLocked();
+                pendingRequests[requestId] = (stamped, quote);
+                var entry = new AgentChatScheduler.Entry(requestId, scope, quote);
+                if (pendingApproval is not null)
+                {
+                    scheduler.EnqueueWithoutScheduling(entry);
+                }
+                else
+                {
+                    started = scheduler.Enqueue(entry);
+                }
             }
         }
-        queue.Enqueue(request);
-        if (!active && Status is not SessionStatus.ApprovalRequired) await DrainAsync(ct);
+
+        if (answerTurnId is not null)
+        {
+            await AnswerAsync(answerTurnId, request, ct);
+            return;
+        }
+
+        Launch(started);
+        RefreshStatusAndNotify();
+        if (shouldWait && started.Count > 0) await WaitUntilIdleAsync(cancelStopsActive: true, ct);
     }
 
     public Task SteerAsync(AgentRequest request, CancellationToken ct = default)
     {
-        if (!active || stopping) return SendAsync(request, ct);
-        steering.Add(request);
-        return Task.CompletedTask;
+        lock (gate)
+        {
+            var open = OpenClipIdLocked;
+            var stamped = request.Aim is null && open is not null ? request with { Aim = AgentAim.Clip(open) } : request;
+            var scope = AgentChatScope.Resolve(stamped, project, open);
+            if (SteeringTargetLocked(scope) is { } target)
+            {
+                target.Run.PendingSteering.Add(request);
+                return Task.CompletedTask;
+            }
+        }
+        return SendAsync(request, ct);
+    }
+
+    public bool RemoveQueued(string id)
+    {
+        IReadOnlyList<AgentChatScheduler.Entry> started;
+        lock (gate)
+        {
+            var result = scheduler.RemoveQueued(id);
+            if (!result.Removed) return false;
+            pendingRequests.Remove(id);
+            started = result.Started;
+        }
+        Launch(started);
+        RefreshStatusAndNotify();
+        return true;
     }
 
     public void Stop()
     {
-        if (!active) return;
-        stopping = true;
-        activeHarness?.Dispose();
-        harnessCancellation?.Cancel();
+        List<(HarnessHttp? Harness, CancellationTokenSource? HarnessCts, CancellationTokenSource? RunCts)> toCancel = [];
+        lock (gate)
+        {
+            if (!IsRunningLocked) return;
+            foreach (var id in preflightingIds)
+            {
+                preflightStoppingIds.Add(id);
+                if (entryCancellations.TryGetValue(id, out var cts)) toCancel.Add((null, null, cts));
+            }
+            foreach (var live in activeRuns.Values)
+            {
+                live.Stopping = true;
+                toCancel.Add((live.ActiveHarness, live.HarnessCancellation, live.RunCancellation));
+            }
+        }
+        foreach (var item in toCancel)
+        {
+            item.Harness?.Dispose();
+            try { item.HarnessCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { item.RunCts?.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        RefreshStatusAndNotify();
+    }
+
+    public void Stop(string turnId)
+    {
+        HarnessHttp? harnessToDispose = null;
+        CancellationTokenSource? harnessCts = null;
+        CancellationTokenSource? runCts = null;
+        AgentTurn? pausedTurnToSave = null;
+        IReadOnlyList<AgentChatScheduler.Entry> started = [];
+        var changed = false;
+
+        lock (gate)
+        {
+            if (activeRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is { } live)
+            {
+                live.Stopping = true;
+                harnessToDispose = live.ActiveHarness;
+                harnessCts = live.HarnessCancellation;
+                runCts = live.RunCancellation;
+                changed = true;
+            }
+            else if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is { } paused)
+            {
+                pausedRuns.Remove(paused.Run.RequestId);
+                paused.PendingQuestion = null;
+                if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is { State: AgentTurnState.Running } current)
+                    pausedTurnToSave = current with { State = AgentTurnState.Stopped };
+                started = scheduler.Stop(paused.Run.RequestId);
+                lastTerminalStatus = new SessionStatus.Stopped();
+                changed = true;
+            }
+        }
+
+        harnessToDispose?.Dispose();
+        try { harnessCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { runCts?.Cancel(); } catch (ObjectDisposedException) { }
+        if (pausedTurnToSave is not null)
+        {
+            try { Save(pausedTurnToSave); } catch (Exception) { }
+        }
+        if (started.Count > 0) Launch(started);
+        if (changed) RefreshStatusAndNotify();
+    }
+
+    public async Task AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default)
+    {
+        bool shouldWait;
+        IReadOnlyList<AgentChatScheduler.Entry> started;
+        lock (gate)
+        {
+            if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is not { } paused ||
+                project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is not { } current)
+                return;
+            shouldWait = !IsRunningLocked;
+            pausedRuns.Remove(paused.Run.RequestId);
+            paused.Run.Turn = current;
+            paused.PendingQuestion = null;
+            paused.Run.PendingSteering.Add(answer);
+            resumingRuns[paused.Run.RequestId] = paused;
+            started = scheduler.Resume(paused.Run.RequestId);
+        }
+        Launch(started);
+        RefreshStatusAndNotify();
+        if (shouldWait && started.Count > 0) await WaitUntilIdleAsync(cancelStopsActive: true, ct);
     }
 
     public async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
     {
-        if (active || Status is not SessionStatus.ApprovalRequired pending || pending.Approval != approval || approval.ThreadId != ThreadId) return;
-        SetStatus(new SessionStatus.Idle());
+        LiveRun? resumable = null;
+        IReadOnlyList<AgentChatScheduler.Entry> started = [];
+        lock (gate)
+        {
+            if (IsRunningLocked || pendingApproval != approval || approval.ThreadId != ThreadIdLocked) return;
+            pendingApproval = null;
+            lastTerminalStatus = new SessionStatus.Idle();
+            if (!allow)
+            {
+                scheduler.ClearQueued();
+                pendingRequests.Clear();
+                resumingRuns.Clear();
+                resumableRun = null;
+            }
+            else
+            {
+                keyApprovedThreads.Add(approval.ThreadId);
+                if (resumableRun is not null)
+                {
+                    resumable = resumableRun;
+                    resumableRun = null;
+                }
+                else
+                {
+                    started = scheduler.Schedule();
+                }
+            }
+        }
         if (!allow)
         {
-            queue.Clear();
-            steering.Clear();
-            suspended = null;
+            RefreshStatusAndNotify();
             return;
         }
-        keyApprovedThreads.Add(approval.ThreadId);
-        if (suspended is not null) await ResumeAsync(ct: ct);
-        else await DrainAsync(ct);
+        if (resumable is not null)
+        {
+            await ResumeLiveAsync(resumable, ct);
+            return;
+        }
+        Launch(started);
+        RefreshStatusAndNotify();
+        if (started.Count > 0) await WaitUntilIdleAsync(cancelStopsActive: true, ct);
     }
 
     public async Task ResumeAsync(AgentRequest? answer = null, CancellationToken ct = default)
     {
-        if (active || suspended is not { } run || Project.AgentThread?.Turns.LastOrDefault() is not { } last || last.Id != run.Turn.Id ||
-            (Status is SessionStatus.Waiting && answer is null)) return;
-        if (answer is not null) steering.Add(answer);
-        active = true;
-        stopping = false;
-        try
+        string? pausedTurnId = null;
+        LiveRun? resumable = null;
+        lock (gate)
         {
-            if (await PreflightAsync(ct) is { } blocker) { SetStatus(blocker); return; }
-            if (Project.AgentThread is not { } thread || thread.Turns.LastOrDefault() is not { } current || current.Id != last.Id) return;
-            suspended = null;
-            run.Turn = current with { State = AgentTurnState.Running };
-            Project = Project with { AgentThread = thread with { Turns = [.. thread.Turns.SkipLast(1), run.Turn] } };
-            await ExecuteAsync(run, ct);
-        }
-        finally { active = false; }
-        await DrainAsync(ct);
-    }
-
-    private async Task DrainAsync(CancellationToken ct)
-    {
-        if (active) return;
-        active = true;
-        try
-        {
-            while (queue.Count > 0 && Status is not (SessionStatus.Waiting or SessionStatus.ApprovalRequired) && !ct.IsCancellationRequested)
+            if (SnapshotOpenQuestionsLocked().FirstOrDefault() is { } firstQuestion)
             {
-                suspended = null;
-                stopping = false;
-                var blocker = await PreflightAsync(ct);
-                if (stopping)
-                {
-                    queue.Dequeue();
-                    steering.Clear();
-                    SetPreflightStatus(new SessionStatus.Stopped());
-                    break;
-                }
-                if (blocker is not null)
-                {
-                    if (blocker is not SessionStatus.ApprovalRequired) queue.Dequeue();
-                    SetPreflightStatus(blocker);
-                    break;
-                }
-                if (ct.IsCancellationRequested) break;
-                var request = queue.Dequeue();
-                request = request with { Aim = request.Aim ?? AgentAim.Clip(OpenClipId) };
-                var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
-                var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
-                    AgentTurnState.Running, [], [], []);
-                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)), ct);
+                if (answer is null) return;
+                pausedTurnId = firstQuestion.TurnId;
+            }
+            else
+            {
+                if (IsRunningLocked || resumableRun is not { } live ||
+                    project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current ||
+                    (status is SessionStatus.Waiting && answer is null))
+                    return;
+                resumableRun = null;
+                live.Run.Turn = current;
+                if (answer is not null) live.Run.PendingSteering.Add(answer);
+                resumable = live;
             }
         }
-        finally { active = false; }
+        if (pausedTurnId is not null && answer is not null)
+        {
+            await AnswerAsync(pausedTurnId, answer, ct);
+            return;
+        }
+        if (resumable is not null) await ResumeLiveAsync(resumable, ct);
     }
 
-    private async Task ExecuteAsync(Run run, CancellationToken ct)
+    public void RecheckQueue()
+    {
+        IReadOnlyList<AgentChatScheduler.Entry> started;
+        lock (gate)
+        {
+            if (pendingApproval is not null) return;
+            started = scheduler.Schedule();
+        }
+        if (started.Count > 0) Launch(started);
+        RefreshStatusAndNotify();
+    }
+
+    public Task WaitUntilIdleAsync(CancellationToken ct = default) => WaitUntilIdleAsync(cancelStopsActive: false, ct);
+
+    private async Task WaitUntilIdleAsync(bool cancelStopsActive, CancellationToken ct)
+    {
+        Task waitTask;
+        lock (gate)
+        {
+            if (!IsRunningLocked) return;
+            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            idleWaiters.Add(waiter);
+            waitTask = waiter.Task;
+        }
+        if (!cancelStopsActive)
+        {
+            await waitTask.WaitAsync(ct);
+            return;
+        }
+        using var registration = ct.CanBeCanceled ? ct.Register(() => Stop()) : default;
+        await waitTask;
+    }
+
+    private async Task ResumeLiveAsync(LiveRun live, CancellationToken ct)
+    {
+        IReadOnlyList<AgentChatScheduler.Entry> started;
+        lock (gate)
+        {
+            var entry = new AgentChatScheduler.Entry(live.Run.RequestId, live.Run.Scope, live.SpendQuoteUsd, IsResume: true);
+            resumingRuns[entry.Id] = live;
+            started = scheduler.EnqueueFront(entry);
+        }
+        Launch(started);
+        RefreshStatusAndNotify();
+        if (started.Count > 0) await WaitUntilIdleAsync(cancelStopsActive: true, ct);
+    }
+
+    private bool IsRunningLocked => activeRuns.Count > 0 || preflightingIds.Count > 0;
+
+    private IReadOnlyList<AgentChatActivity.RunningTurn> SnapshotRunningTurnsLocked()
+    {
+        var list = new List<AgentChatActivity.RunningTurn>();
+        foreach (var entry in scheduler.Running)
+        {
+            if (!activeRuns.TryGetValue(entry.Id, out var live)) continue;
+            list.Add(new(
+                live.Run.Turn.Id,
+                live.Run.RequestId,
+                live.Run.Scope,
+                live.Run.Turn.Request.Text,
+                live.Progress,
+                live.Step,
+                live.StartedAt,
+                live.ActiveStep,
+                live.FinishedSteps,
+                live.ThoughtSummary,
+                live.Stopping,
+                scheduler.HeldUsd(entry.Id)));
+        }
+        return list;
+    }
+
+    private IReadOnlyList<AgentChatActivity.QueuedTurn> SnapshotQueuedRequestsLocked()
+    {
+        var list = new List<AgentChatActivity.QueuedTurn>();
+        foreach (var item in scheduler.QueuedItems())
+        {
+            if (pendingRequests.TryGetValue(item.Entry.Id, out var pending))
+                list.Add(new(item.Entry.Id, pending.Request, item.Entry.Scope, item.Placement, pending.SpendQuoteUsd));
+            else if (resumingRuns.TryGetValue(item.Entry.Id, out var resuming))
+                list.Add(new(item.Entry.Id, resuming.Run.Turn.Request, item.Entry.Scope, item.Placement, resuming.SpendQuoteUsd));
+        }
+        return list;
+    }
+
+    private IReadOnlyList<AgentChatActivity.PausedQuestion> SnapshotOpenQuestionsLocked()
+    {
+        var list = new List<AgentChatActivity.PausedQuestion>();
+        foreach (var entry in scheduler.Paused)
+        {
+            if (pausedRuns.TryGetValue(entry.Id, out var paused) && paused.PendingQuestion is { } question)
+                list.Add(new(paused.Run.Turn.Id, paused.Run.RequestId, paused.Run.Scope, question));
+        }
+        return list;
+    }
+
+    private LiveRun? MatchingPausedQuestionLocked(AgentChatScope scope)
+    {
+        foreach (var entry in scheduler.Paused)
+            if (pausedRuns.TryGetValue(entry.Id, out var paused) && paused.Run.Scope == scope) return paused;
+        return null;
+    }
+
+    private LiveRun? SteeringTargetLocked(AgentChatScope scope)
+    {
+        foreach (var entry in scheduler.Running)
+            if (activeRuns.TryGetValue(entry.Id, out var live) && !live.Stopping && live.Run.Scope == scope) return live;
+        for (var index = scheduler.Running.Count - 1; index >= 0; index--)
+            if (activeRuns.TryGetValue(scheduler.Running[index].Id, out var live) && !live.Stopping) return live;
+        return null;
+    }
+
+    private LiveRun? PrimaryLiveRunLocked()
+    {
+        foreach (var entry in scheduler.Running)
+            if (activeRuns.TryGetValue(entry.Id, out var live)) return live;
+        return null;
+    }
+
+    private bool IsStopped(Run run)
+    {
+        lock (gate) return activeRuns.TryGetValue(run.RequestId, out var live) && live.Stopping;
+    }
+
+    private string AllocateRequestIdLocked() => $"q{++nextRequestOrdinal}";
+
+    private string AllocateTurnIdLocked()
+    {
+        var existingMax = (project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max();
+        nextTurnOrdinal = Math.Max(nextTurnOrdinal, existingMax) + 1;
+        return $"t{nextTurnOrdinal}";
+    }
+
+    private void Launch(IReadOnlyList<AgentChatScheduler.Entry> entries)
+    {
+        if (entries.Count == 0) return;
+        foreach (var entry in entries)
+        {
+            var cts = new CancellationTokenSource();
+            lock (gate)
+            {
+                preflightingIds.Add(entry.Id);
+                entryCancellations[entry.Id] = cts;
+            }
+            _ = RunEntryAsync(entry, cts);
+        }
+    }
+
+    private async Task RunEntryAsync(AgentChatScheduler.Entry entry, CancellationTokenSource cts)
+    {
+        try
+        {
+            SessionStatus? blocker;
+            try { blocker = await PreflightAsync(cts.Token); }
+            catch (OperationCanceledException) { blocker = null; }
+
+            bool wasStopping;
+            lock (gate)
+            {
+                wasStopping = preflightStoppingIds.Remove(entry.Id);
+                preflightingIds.Remove(entry.Id);
+            }
+
+            if (wasStopping || cts.IsCancellationRequested)
+            {
+                lock (gate)
+                {
+                    scheduler.StopWithoutScheduling(entry.Id);
+                    pendingRequests.Remove(entry.Id);
+                    resumingRuns.Remove(entry.Id);
+                    entryCancellations.Remove(entry.Id);
+                }
+                SetPreflightStatus(new SessionStatus.Stopped());
+                FinishIdleIfNeeded();
+                return;
+            }
+
+            if (blocker is not null)
+            {
+                lock (gate)
+                {
+                    if (blocker is SessionStatus.ApprovalRequired approval)
+                    {
+                        if (resumingRuns.Remove(entry.Id, out var resuming))
+                        {
+                            resumableRun = resuming;
+                            scheduler.StopWithoutScheduling(entry.Id);
+                        }
+                        else
+                        {
+                            scheduler.RequeueFront(entry.Id);
+                        }
+                        pendingApproval = approval.Approval;
+                    }
+                    else
+                    {
+                        scheduler.StopWithoutScheduling(entry.Id);
+                        pendingRequests.Remove(entry.Id);
+                        resumingRuns.Remove(entry.Id);
+                    }
+                    entryCancellations.Remove(entry.Id);
+                }
+                SetPreflightStatus(blocker);
+                FinishIdleIfNeeded();
+                return;
+            }
+
+            LiveRun? live = null;
+            lock (gate)
+            {
+                if (resumingRuns.Remove(entry.Id, out var resuming))
+                {
+                    resuming.Stopping = false;
+                    resuming.RunCancellation = cts;
+                    if (project.AgentThread is { } thread)
+                    {
+                        var turns = thread.Turns.ToArray();
+                        var idx = Array.FindIndex(turns, item => item.Id == resuming.Run.Turn.Id);
+                        if (idx >= 0)
+                        {
+                            resuming.Run.Turn = turns[idx] with { State = AgentTurnState.Running };
+                            turns[idx] = resuming.Run.Turn;
+                            project = project with { AgentThread = thread with { Turns = turns } };
+                            projectRevision++;
+                        }
+                    }
+                    live = resuming;
+                }
+                else if (pendingRequests.Remove(entry.Id, out var pending))
+                {
+                    var turn = new AgentTurn(AllocateTurnIdLocked(), AgentTurnKind.Agent, now(), pending.Request,
+                        LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Running, [], [], []);
+                    var run = new Run(turn, AgentAimBounds.ResolveRange(pending.Request.Aim, project), entry.Id, entry.Scope);
+                    live = new LiveRun(run, now(), pending.SpendQuoteUsd) { RunCancellation = cts };
+                }
+                else
+                {
+                    scheduler.Stop(entry.Id);
+                    entryCancellations.Remove(entry.Id);
+                }
+                if (live is not null) activeRuns[entry.Id] = live;
+            }
+
+            if (live is null)
+            {
+                FinishIdleIfNeeded();
+                return;
+            }
+
+            await ExecuteAsync(live, cts.Token);
+        }
+        finally
+        {
+            lock (gate) entryCancellations.Remove(entry.Id);
+            cts.Dispose();
+        }
+    }
+
+    private async Task ExecuteAsync(LiveRun live, CancellationToken ct)
     {
         var harness = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex && connector is LlmConnector;
         var harnessName = connector.Id == ConnectorId.Codex ? "Codex" : "Claude Code";
@@ -249,68 +735,93 @@ public sealed partial class AgentChatSession
         var usage = new List<LlmUsage?>();
         LastRequestMetrics = null;
         Next = [];
-        if (activityTurnId != run.Turn.Id)
-        {
-            activityTurnId = run.Turn.Id;
-            activityStartedAt = now();
-            activityEndedAt = null;
-            finishedSteps = [];
-        }
+        SessionStatus outcome = new SessionStatus.Stopped();
+        Question? pausedOnQuestion = null;
+        var resumable = false;
+        var toolDiscoveryFailed = false;
+        var saveFailed = false;
+
         try
         {
-            if (!harness) Save(run.Turn);
+            if (!harness) Save(live.Run.Turn);
             var index = 0;
             var badReply = false;
-            while (index < stepBudget || run.Feedback is not null && run.DidMatchRetry)
+            while (index < stepBudget || live.Run.Feedback is not null && live.Run.DidMatchRetry)
             {
-                if (stopping || ct.IsCancellationRequested) break;
-                if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
-                Retarget(run);
-                foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
-                steering.Clear();
-                SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
+                if (live.Stopping || ct.IsCancellationRequested) break;
+                if (index > 0 && await PreflightAsync(ct) is { } blocker)
+                {
+                    if (blocker is SessionStatus.ApprovalRequired approval)
+                    {
+                        lock (gate) pendingApproval = approval.Approval;
+                    }
+                    outcome = blocker;
+                    resumable = true;
+                    Finish(live, blocker);
+                    return;
+                }
+                Retarget(live.Run);
+                lock (gate)
+                {
+                    foreach (var addition in live.Run.PendingSteering)
+                        live.Run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
+                    live.Run.PendingSteering.Clear();
+                    live.Progress = live.Run.Turn.Summary;
+                    live.Step = index + 1;
+                }
+                RefreshStatusAndNotify();
                 var expectedProposalInputs = Project;
-                if (stopping || ct.IsCancellationRequested) break;
+                if (live.Stopping || ct.IsCancellationRequested) break;
                 AgentChatReply reply;
                 try
                 {
                     RawCompletion raw;
-                    if (harness) raw = await CompleteHarnessAsync(run, ct);
+                    if (harness) raw = await CompleteHarnessAsync(live, ct);
                     else
                     {
-                        var request = await MakeRequestAsync(run, ct);
-                        if (stopping || ct.IsCancellationRequested) break;
-                        raw = await CompleteAsync(request, ct);
+                        var request = await MakeRequestAsync(live.Run, ct);
+                        if (live.Stopping || ct.IsCancellationRequested) break;
+                        raw = await CompleteAsync(request, live, ct);
                     }
                     usage.Add(raw.Usage);
-                    if (stopping || ct.IsCancellationRequested) break;
+                    if (live.Stopping || ct.IsCancellationRequested) break;
                     reply = AgentChatReply.Read(raw, harness);
                     badReply = false;
                 }
                 catch (LlmException error) when (!harness && error.Error.Kind == LlmErrorKind.InvalidOutput && !badReply)
                 {
-                    if (stopping || ct.IsCancellationRequested) break;
+                    if (live.Stopping || ct.IsCancellationRequested) break;
                     badReply = true;
-                    run.Feedback = $"Your reply did not match agent_step: {error.Error.Reason} Reply again using the required schema.";
+                    live.Run.Feedback = $"Your reply did not match agent_step: {error.Error.Reason} Reply again using the required schema.";
                     continue;
                 }
                 index++;
-                run.Feedback = null;
-                run.Turn = run.Turn with { Summary = reply.Say };
-                if (!reply.Done) SetStatus(new SessionStatus.Running(reply.Say, index));
+                live.Run.Feedback = null;
+                live.Run.Turn = live.Run.Turn with { Summary = reply.Say };
+                if (!reply.Done)
+                {
+                    lock (gate)
+                    {
+                        live.Progress = reply.Say;
+                        live.Step = index;
+                    }
+                    RefreshStatusAndNotify();
+                }
                 foreach (var call in reply.Calls)
                 {
-                    if (stopping || ct.IsCancellationRequested) break;
-                    BeginActivityStep(call);
-                    try { expectedProposalInputs = await PerformAsync(call, run, expectedProposalInputs, ct) ?? expectedProposalInputs; }
-                    finally { FinishActivityStep(); }
+                    if (live.Stopping || ct.IsCancellationRequested) break;
+                    BeginActivityStep(call, live);
+                    try { expectedProposalInputs = await PerformAsync(call, live.Run, expectedProposalInputs, ct) ?? expectedProposalInputs; }
+                    finally { FinishActivityStep(live); }
                 }
-                if (stopping || ct.IsCancellationRequested) break;
-                Retarget(run);
-                if (reply.Question is { } question && !run.Asked && Mode != AgentMode.Claude)
+                if (live.Stopping || ct.IsCancellationRequested) break;
+                Retarget(live.Run);
+                if (reply.Question is { } question && !live.Run.Asked && Mode != AgentMode.Claude)
                 {
-                    run.Asked = true;
-                    Finish(run, new SessionStatus.Waiting(question), resumable: true);
+                    live.Run.Asked = true;
+                    pausedOnQuestion = question;
+                    outcome = new SessionStatus.Waiting(question);
+                    Finish(live, outcome);
                     return;
                 }
                 if (!reply.Done)
@@ -318,49 +829,74 @@ public sealed partial class AgentChatSession
                     if (harness) throw AgentChatPrompt.Invalid($"The {harnessName} session did not finish its turn.");
                     continue;
                 }
-                if (!harness && steering.Count > 0 && index < stepBudget) continue;
-                var mismatch = AgentChatMatch.Missing(reply.Say, run.Turn.Changes, run.Claims);
-                if (mismatch is not null && !harness && !run.DidMatchRetry)
+                bool hasSteering;
+                lock (gate) hasSteering = live.Run.PendingSteering.Count > 0;
+                if (!harness && hasSteering && index < stepBudget) continue;
+                var mismatch = AgentChatMatch.Missing(reply.Say, live.Run.Turn.Changes, live.Run.Claims);
+                if (mismatch is not null && !harness && !live.Run.DidMatchRetry)
                 {
-                    run.DidMatchRetry = true;
-                    run.Feedback = $"Your summary mentions {mismatch}, but no {mismatch} change was made. Fix it or correct the summary.";
+                    live.Run.DidMatchRetry = true;
+                    live.Run.Feedback = $"Your summary mentions {mismatch}, but no {mismatch} change was made. Fix it or correct the summary.";
                     continue;
                 }
                 Next = reply.Next;
-                var prior = run.Checked;
-                var clip = prior?.ClipId ?? OpenClipId ?? Project.Edits.ActiveClipId ?? Project.Edits.Clips.FirstOrDefault()?.Id;
+                var currentProject = Project;
+                var liveIds = currentProject.Edits.Clips.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+                var prior = live.Run.Checked;
+                var checkedClip = prior?.ClipId is { } checkedId && liveIds.Contains(checkedId) ? checkedId : null;
+                var scopedClip = live.Run.Scope.TargetClipId is { } scopeId && liveIds.Contains(scopeId) ? scopeId : null;
+                var openClip = OpenClipId is { } openId && liveIds.Contains(openId) ? openId
+                    : currentProject.Edits.ActiveClipId is { } activeId && liveIds.Contains(activeId) ? activeId : null;
+                var clip = checkedClip ?? scopedClip ?? openClip ?? currentProject.Edits.Clips.FirstOrDefault()?.Id;
                 var explicitTargets = prior?.Targets ?? [];
-                var names = explicitTargets.Concat(TimelineCheck.NamedPlatforms(run.Turn.Request.Text)
+                var names = explicitTargets.Concat(TimelineCheck.NamedPlatforms(live.Run.Turn.Request.Text)
                     .Except(explicitTargets, StringComparer.OrdinalIgnoreCase)).ToArray();
-                if (prior is null || prior.Value.Project != (Project with { AgentThread = null }) || explicitTargets.Count != names.Length)
-                    run.Turn = run.Turn with { Check = null };
-                if (run.Turn.Check is null && clip is not null)
+                if (prior is null || prior.Value.Project != (currentProject with { AgentThread = null }) || explicitTargets.Count != names.Length)
+                    live.Run.Turn = live.Run.Turn with { Check = null };
+                if (live.Run.Turn.Check is null && clip is not null)
                 {
                     try
                     {
-                        var result = check is null ? HarnessTools.CheckTimeline(Project, clip, names, sharedRoot, projectPath)
-                            : JsonNode.Parse(check(Project, clip, names).GetRawText());
-                        run.Turn = run.Turn with { Check = ReadCheck(result) };
+                        var result = check is null ? HarnessTools.CheckTimeline(currentProject, clip, names, sharedRoot, projectPath)
+                            : JsonNode.Parse(check(currentProject, clip, names).GetRawText());
+                        if (live.Stopping || ct.IsCancellationRequested) break;
+                        live.Run.Turn = live.Run.Turn with { Check = ReadCheck(result) };
                     }
                     catch (Exception) when (!ct.IsCancellationRequested) { }
                 }
-                if (mismatch is not null) AppendCheck(run, $"Claude said it added {mismatch}, but nothing changed there.");
-                if (run.Refusal is not null) AppendCheck(run, $"Couldn't make this change: {run.Refusal}");
-                Finish(run, new SessionStatus.Finished());
+                if (mismatch is not null) AppendCheck(live.Run, $"Claude said it added {mismatch}, but nothing changed there.");
+                if (live.Run.Refusal is not null) AppendCheck(live.Run, $"Couldn't make this change: {live.Run.Refusal}");
+                outcome = new SessionStatus.Finished();
+                Finish(live, outcome);
                 return;
             }
-            if (stopping || ct.IsCancellationRequested) Finish(run, new SessionStatus.Stopped());
-            else Finish(run, new SessionStatus.Budget(stepBudget), resumable: true);
+            if (live.Stopping || ct.IsCancellationRequested)
+            {
+                outcome = new SessionStatus.Stopped();
+                Finish(live, outcome);
+            }
+            else
+            {
+                outcome = new SessionStatus.Budget(stepBudget);
+                resumable = true;
+                Finish(live, outcome);
+            }
         }
-        catch (HarnessToolDiscoveryException) when (!stopping && !ct.IsCancellationRequested)
+        catch (HarnessToolDiscoveryException) when (!live.Stopping && !ct.IsCancellationRequested)
         {
-            SetStatus(new SessionStatus.Failed($"{harnessName} couldn't connect to VoxClip's tools. Try again."));
+            toolDiscoveryFailed = true;
+            outcome = new SessionStatus.Failed($"{harnessName} couldn't connect to VoxClip's tools. Try again.");
         }
         catch (Exception error)
         {
-            var outcome = stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error, run.Turn);
-            try { Finish(run, outcome, resumable: outcome is not SessionStatus.Stopped); }
-            catch (Exception) { SetStatus(new SessionStatus.Failed("Couldn't save the chat turn. The project and paid output are intact.")); }
+            outcome = live.Stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error, live.Run.Turn);
+            resumable = outcome is not SessionStatus.Stopped;
+            try { Finish(live, outcome); }
+            catch (Exception)
+            {
+                saveFailed = true;
+                outcome = new SessionStatus.Failed("Couldn't save the chat turn. The project and paid output are intact.");
+            }
         }
         finally
         {
@@ -373,14 +909,83 @@ public sealed partial class AgentChatSession
                 Total(item => item.Input), Total(item => item.Output),
                 Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true),
                 InputIncludesCache: connector.Id == ConnectorId.Codex);
-            if (steering.Count > 0) queue = new(steering.Concat(queue));
-            steering.Clear();
+
+            IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
+            bool shouldLaunchNext = false;
+            lock (gate)
+            {
+                activeRuns.Remove(live.Run.RequestId);
+                live.EndedAt = now();
+                live.ActiveStep = null;
+                live.ThoughtSummary = "";
+                live.RunCancellation = null;
+
+                if (activeRuns.Count == 0)
+                {
+                    if (toolDiscoveryFailed)
+                    {
+                        lastActivityTurnId = null;
+                        lastActivityStartedAt = null;
+                        lastActivityEndedAt = null;
+                        lastFinishedSteps = [];
+                    }
+                    else
+                    {
+                        lastActivityTurnId = live.Run.Turn.Id;
+                        lastActivityStartedAt = live.StartedAt;
+                        lastActivityEndedAt = live.EndedAt;
+                        lastFinishedSteps = live.FinishedSteps;
+                    }
+                }
+
+                if (pausedOnQuestion is not null)
+                {
+                    live.PendingQuestion = pausedOnQuestion;
+                    pausedRuns[live.Run.RequestId] = live;
+                    lastTerminalStatus = outcome;
+                    nextEntries = scheduler.Pause(live.Run.RequestId);
+                    shouldLaunchNext = nextEntries.Count > 0;
+                }
+                else
+                {
+                    if (resumable && !saveFailed) resumableRun = live;
+                    var undelivered = live.Run.PendingSteering.ToArray();
+                    live.Run.PendingSteering.Clear();
+                    if (undelivered.Length > 0 && outcome is not SessionStatus.Stopped)
+                    {
+                        for (var idx = undelivered.Length - 1; idx >= 0; idx--)
+                        {
+                            var open = OpenClipIdLocked;
+                            var stamped = undelivered[idx] with { Aim = undelivered[idx].Aim ?? live.Run.Turn.Request.Aim ?? AgentAim.Clip(open) };
+                            var scope = AgentChatScope.Resolve(stamped, project, open);
+                            var quote = Math.Max(0m, spendQuote?.Invoke(stamped) ?? 0m);
+                            var reqId = AllocateRequestIdLocked();
+                            pendingRequests[reqId] = (stamped, quote);
+                            scheduler.EnqueueFrontWithoutScheduling(new(reqId, scope, quote));
+                        }
+                    }
+                    lastTerminalStatus = outcome;
+                    nextEntries = outcome is SessionStatus.Stopped || toolDiscoveryFailed
+                        ? scheduler.Stop(live.Run.RequestId)
+                        : scheduler.Finish(live.Run.RequestId, live.ChargedUsd);
+                    shouldLaunchNext = nextEntries.Count > 0 && pendingApproval is null;
+                }
+            }
+
+            // Notify terminal state before launching the next queued turn so sequential announcements fire in order.
+            RefreshStatusAndNotify();
+            if (shouldLaunchNext)
+            {
+                Launch(nextEntries);
+                RefreshStatusAndNotify();
+            }
+            FinishIdleIfNeeded();
         }
     }
 
     private sealed class HarnessToolDiscoveryException : Exception { }
 
-    private async Task<RawCompletion> CompleteHarnessAsync(Run run, CancellationToken ct)
+    private async Task<RawCompletion> CompleteHarnessAsync(LiveRun live, CancellationToken ct)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var turnToken = cancellation.Token;
@@ -392,16 +997,25 @@ public sealed partial class AgentChatSession
         var rpc = new HarnessRpc(tools, HarnessToolDefinition.McpDefinitions(sharedRoot),
             "Read the open VoxClip project. Only the creator can spend, export, or post.", Dispatch);
         using var host = new HarnessHttp(rpc);
-        activeHarness = host;
-        harnessCancellation = cancellation;
+        lock (gate)
+        {
+            live.ActiveHarness = host;
+            live.HarnessCancellation = cancellation;
+        }
         try
         {
-            var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id), AimContext(run), run.Steering,
-                ReviewLevel, Mode == AgentMode.Claude, Project.StyleKit);
+            bool keyApproved;
+            string instruction;
+            lock (gate)
+            {
+                keyApproved = keyApprovedThreads.Contains(ThreadIdLocked);
+                instruction = prompt.HarnessInstruction(live.Run.Turn, History(live.Run.Turn.Id), AimContext(live.Run), live.Run.Steering,
+                    ReviewLevel, ModeLocked == AgentMode.Claude, project.StyleKit);
+            }
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
-                { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
-            var answer = await SendWithThoughtsAsync(request, turnToken);
+                { AgentChatKeyApproved = keyApproved, HarnessConnection = host.Connection };
+            var answer = await SendWithThoughtsAsync(request, live, turnToken);
             if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
             return answer;
         }
@@ -409,8 +1023,11 @@ public sealed partial class AgentChatSession
         {
             host.Dispose();
             cancellation.Cancel();
-            activeHarness = null;
-            harnessCancellation = null;
+            lock (gate)
+            {
+                live.ActiveHarness = null;
+                live.HarnessCancellation = null;
+            }
         }
 
         Task<HarnessResult> Dispatch(HarnessTool tool, JsonElement arguments, CancellationToken callToken)
@@ -428,7 +1045,7 @@ public sealed partial class AgentChatSession
         async Task<HarnessResult> InvokeAsync(HarnessTool tool, JsonElement arguments, CancellationToken callToken)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(turnToken, callToken);
-            if (stopping || linked.IsCancellationRequested || Project.Id != projectId)
+            if (live.Stopping || linked.IsCancellationRequested || Project.Id != projectId)
                 throw new HarnessException("This chat request is no longer open.");
             var args = arguments.ValueKind switch
             {
@@ -437,68 +1054,88 @@ public sealed partial class AgentChatSession
                 _ => throw new HarnessException("The tool expects object arguments.")
             };
             var call = new AgentChatReply.Call(names[tool], args);
-            BeginActivityStep(call);
-            SetStatus(new SessionStatus.Running(run.Turn.Summary, finishedSteps.Length + 1));
+            BeginActivityStep(call, live);
+            lock (gate)
+            {
+                live.Progress = live.Run.Turn.Summary;
+                live.Step = live.FinishedSteps.Length + 1;
+            }
+            RefreshStatusAndNotify();
             try
             {
-                var count = run.Results.Count;
-                snapshot = await PerformAsync(call, run, snapshot, linked.Token, advanceOnRead: true) ?? snapshot;
+                var count = live.Run.Results.Count;
+                snapshot = await PerformAsync(call, live.Run, snapshot, linked.Token, advanceOnRead: true) ?? snapshot;
                 linked.Token.ThrowIfCancellationRequested();
-                if (run.Results.Count == count) throw new HarnessException("This chat request is no longer open.");
-                var result = run.Results[^1]!;
+                if (live.Run.Results.Count == count) throw new HarnessException("This chat request is no longer open.");
+                var result = live.Run.Results[^1]!;
                 var output = result["result"]!.AsObject();
                 if (result["ok"]?.GetValue<bool>() != true)
                     throw new HarnessException(AgentChatPrompt.String(output["refusal"]) ?? AgentChatPrompt.Text(output));
-                var frames = tool == HarnessTool.ReadFrames ? run.Images.Select(image => new HarnessFrame(0, 0, Convert.ToBase64String(image.Data))).ToArray() : null;
+                var frames = tool == HarnessTool.ReadFrames ? live.Run.Images.Select(image => new HarnessFrame(0, 0, Convert.ToBase64String(image.Data))).ToArray() : null;
                 return new HarnessResult(output.DeepClone().AsObject(), frames);
             }
-            finally { FinishActivityStep(); }
+            finally { FinishActivityStep(live); }
         }
     }
 
-    private async Task<RawCompletion> CompleteAsync(LlmRequest request, CancellationToken ct)
+    private async Task<RawCompletion> CompleteAsync(LlmRequest request, LiveRun live, CancellationToken ct)
     {
-        activeStep = new(0, null, "connector", null, now());
-        OnChange?.Invoke();
-        try { return await CompleteWithRetriesAsync(request, ct); }
-        finally { activeStep = null; OnChange?.Invoke(); }
+        lock (gate) live.ActiveStep = new(0, null, "connector", null, now());
+        RefreshStatusAndNotify();
+        try { return await CompleteWithRetriesAsync(request, live, ct); }
+        finally
+        {
+            lock (gate) live.ActiveStep = null;
+            RefreshStatusAndNotify();
+        }
     }
 
-    private async Task<RawCompletion> CompleteWithRetriesAsync(LlmRequest request, CancellationToken ct)
+    private async Task<RawCompletion> CompleteWithRetriesAsync(LlmRequest request, LiveRun live, CancellationToken ct)
     {
         foreach (var seconds in new[] { 2, 8, 30 })
         {
-            try { return await SendWithThoughtsAsync(request, ct); }
+            try { return await SendWithThoughtsAsync(request, live, ct); }
             catch (LlmException error) when (error.Error.Kind is LlmErrorKind.Network or LlmErrorKind.Timeout)
             {
-                if (stopping) throw new OperationCanceledException();
+                if (live.Stopping) throw new OperationCanceledException();
                 await delay(TimeSpan.FromSeconds(seconds), ct);
-                if (stopping) throw new OperationCanceledException();
+                if (live.Stopping) throw new OperationCanceledException();
             }
         }
-        return await SendWithThoughtsAsync(request, ct);
+        return await SendWithThoughtsAsync(request, live, ct);
     }
 
-    private async Task<RawCompletion> SendWithThoughtsAsync(LlmRequest request, CancellationToken ct)
+    private async Task<RawCompletion> SendWithThoughtsAsync(LlmRequest request, LiveRun live, CancellationToken ct)
     {
         var attempt = new object();
-        thoughtAttempt = attempt;
+        lock (gate) live.ThoughtAttempt = attempt;
         var context = SynchronizationContext.Current;
         try { return await connector.SendAsync(request with { OnThought = PublishAsync }, model, ct); }
         finally
         {
-            thoughtAttempt = null;
-            if (thoughtSummary.Length > 0) { thoughtSummary = ""; OnChange?.Invoke(); }
+            bool cleared;
+            lock (gate)
+            {
+                live.ThoughtAttempt = null;
+                cleared = live.ThoughtSummary.Length > 0;
+                if (cleared) live.ThoughtSummary = "";
+            }
+            if (cleared) RefreshStatusAndNotify();
         }
 
         void Publish(string text)
         {
-            if (thoughtAttempt != attempt || stopping || ct.IsCancellationRequested) return;
-            var summary = text.Trim();
-            if (summary.Length > 600) summary = summary[..600];
-            if (summary.Length == 0 || summary == thoughtSummary) return;
-            thoughtSummary = summary;
-            OnChange?.Invoke();
+            bool changed = false;
+            lock (gate)
+            {
+                if (live.ThoughtAttempt != attempt || live.Stopping || ct.IsCancellationRequested) return;
+                var summary = text.Trim();
+                if (summary.Length > 600) summary = summary[..600];
+                if (summary.Length == 0 || summary == live.ThoughtSummary) return;
+                live.ThoughtSummary = summary;
+                changed = true;
+            }
+            if (changed) RefreshStatusAndNotify();
         }
 
         ValueTask PublishAsync(string text)
@@ -535,64 +1172,105 @@ public sealed partial class AgentChatSession
         if (availability is not ConnectorStatus.Ready) return new SessionStatus.Unavailable(availability);
         var usesKey = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : true;
         if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
-        return usesKey == true && !keyApprovedThreads.Contains(ThreadId) ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadId)) : null;
+        lock (gate)
+            return usesKey == true && !keyApprovedThreads.Contains(ThreadIdLocked) ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadIdLocked)) : null;
     }
 
-    private void Finish(Run run, SessionStatus outcome, bool resumable = false)
+    private void Finish(LiveRun live, SessionStatus outcome)
     {
+        var currentMode = Mode;
         var state = outcome switch
         {
-            SessionStatus.Finished => Mode == AgentMode.Claude || (run.Turn.Changes.Count == 0 && run.Turn.Offers.Count == 0) ? AgentTurnState.Kept : AgentTurnState.Pending,
-            SessionStatus.Waiting => run.Turn.Changes.Count == 0 ? AgentTurnState.Running : AgentTurnState.Pending,
-            SessionStatus.Failed or SessionStatus.ModelUnavailable => run.Turn.Changes.Count == 0 ? AgentTurnState.Failed : AgentTurnState.Partial,
+            SessionStatus.Finished => currentMode == AgentMode.Claude || (live.Run.Turn.Changes.Count == 0 && live.Run.Turn.Offers.Count == 0) ? AgentTurnState.Kept : AgentTurnState.Pending,
+            SessionStatus.Waiting => live.Run.Turn.Changes.Count == 0 ? AgentTurnState.Running : AgentTurnState.Pending,
+            SessionStatus.Failed or SessionStatus.ModelUnavailable => live.Run.Turn.Changes.Count == 0 ? AgentTurnState.Failed : AgentTurnState.Partial,
             _ => AgentTurnState.Stopped
         };
-        run.Turn = run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
-        Save(run.Turn);
-        if (resumable) suspended = run;
-        SetStatus(outcome);
+        live.Run.Turn = live.Run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
+        Save(live.Run.Turn);
     }
 
     private ClipProject? Save(AgentTurn turn, ClipProject? candidate = null, bool appliedProposal = false)
     {
-        var basis = candidate ?? Project;
-        var thread = basis.AgentThread ?? new AgentThread(ThreadId, Mode, []);
-        if (thread.Turns.LastOrDefault() is { } current && current.Id == turn.Id)
+        ClipProject previous;
+        ClipProject checkpoint;
+        lock (commitGate)
         {
-            var offers = current.Offers.ToDictionary(offer => offer.Id);
-            turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
+            lock (gate)
+            {
+                var basis = candidate ?? project;
+                var thread = basis.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
+                if (thread.Turns.FirstOrDefault(existing => existing.Id == turn.Id) is { } current)
+                {
+                    var offers = current.Offers.ToDictionary(offer => offer.Id);
+                    turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
+                }
+                previous = project;
+                checkpoint = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
+                project = checkpoint;
+                projectRevision++;
+            }
         }
-        var previous = Project;
-        var checkpoint = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
-        Project = checkpoint;
         var saved = appliedProposal && SaveProposal is { } saveProposal ? saveProposal(checkpoint) : checkpoint;
-        if (ReferenceEquals(Project, checkpoint)) Project = saved ?? previous;
+        lock (gate)
+        {
+            if (ReferenceEquals(project, checkpoint)) project = saved ?? previous;
+        }
         OnChange?.Invoke();
         return saved;
     }
 
-    private AgentMode Mode => Project.AgentThread?.Mode ?? defaultMode;
-    private string ThreadId => Project.AgentThread?.Id ?? $"agent-{Project.Id}";
-    private string? OpenClipId => LiveContext.ClipId ?? Project.Edits.Clips.FirstOrDefault(clip => clip.Selected)?.Id;
+    private AgentMode Mode { get { lock (gate) return ModeLocked; } }
+    private AgentMode ModeLocked => project.AgentThread?.Mode ?? defaultMode;
+    private string ThreadIdLocked => project.AgentThread?.Id ?? $"agent-{project.Id}";
+    private string? OpenClipId { get { lock (gate) return OpenClipIdLocked; } }
+    private string? OpenClipIdLocked => LiveContext.ClipId ?? project.Edits.Clips.FirstOrDefault(clip => clip.Selected)?.Id;
+
     private void SetPreflightStatus(SessionStatus value)
     {
-        activityTurnId = null;
-        activityStartedAt = null;
-        activityEndedAt = null;
-        activeStep = null;
-        finishedSteps = [];
-        SetStatus(value);
+        lock (gate)
+        {
+            if (activeRuns.Count == 0)
+            {
+                lastActivityTurnId = null;
+                lastActivityStartedAt = null;
+                lastActivityEndedAt = null;
+                lastFinishedSteps = [];
+            }
+            lastTerminalStatus = value;
+        }
+        RefreshStatusAndNotify();
     }
 
-    private void SetStatus(SessionStatus value)
+    private void RefreshStatusAndNotify()
     {
-        if (value is SessionStatus.Running) activityEndedAt = null;
-        else if (activityStartedAt is not null && activityEndedAt is null) activityEndedAt = now();
-        Status = value;
+        lock (gate)
+        {
+            if (PrimaryLiveRunLocked() is { } primary)
+                status = new SessionStatus.Running(primary.Progress, primary.Step);
+            else if (pendingApproval is not null)
+                status = new SessionStatus.ApprovalRequired(pendingApproval);
+            else if (SnapshotOpenQuestionsLocked().FirstOrDefault() is { } firstQuestion)
+                status = new SessionStatus.Waiting(firstQuestion.Question);
+            else
+                status = lastTerminalStatus;
+        }
         OnChange?.Invoke();
     }
 
-    private void BeginActivityStep(AgentChatReply.Call call)
+    private void FinishIdleIfNeeded()
+    {
+        TaskCompletionSource[] waiters;
+        lock (gate)
+        {
+            if (IsRunningLocked || idleWaiters.Count == 0) return;
+            waiters = [.. idleWaiters];
+            idleWaiters.Clear();
+        }
+        foreach (var waiter in waiters) waiter.TrySetResult();
+    }
+
+    private void BeginActivityStep(AgentChatReply.Call call, LiveRun live)
     {
         HarnessTool? kind = HarnessToolDefinition.AgentTools.TryGetValue(call.Tool, out var tool) ? tool : null;
         var target = ClipTarget(call.Args);
@@ -601,42 +1279,56 @@ public sealed partial class AgentChatSession
             var targets = timelines.OfType<JsonObject>().Select(ClipTarget).OfType<string>().Distinct(StringComparer.Ordinal).Take(2).ToArray();
             target = targets.Length == 1 ? targets[0] : null;
         }
-        activeStep = new(finishedSteps.Length + 1, kind, call.Tool, target, now());
-        OnChange?.Invoke();
+        lock (gate) live.ActiveStep = new(live.FinishedSteps.Length + 1, kind, call.Tool, target, now());
+        RefreshStatusAndNotify();
     }
 
     private static string? ClipTarget(JsonObject arguments) =>
         arguments["clipId"] is JsonValue clip && clip.TryGetValue<string>(out var id) ? id : null;
 
-    private void FinishActivityStep()
+    private void FinishActivityStep(LiveRun live)
     {
-        if (activeStep is not { } step) return;
-        finishedSteps = finishedSteps.Add(new(step, now()));
-        activeStep = null;
-        OnChange?.Invoke();
+        lock (gate)
+        {
+            if (live.ActiveStep is not { } step) return;
+            live.FinishedSteps = live.FinishedSteps.Add(new(step, now()));
+            live.ActiveStep = null;
+        }
+        RefreshStatusAndNotify();
     }
 
     private static void AppendCheck(Run run, string line) => run.Turn = run.Turn with { Check = new(false, [.. run.Turn.Check?.Lines ?? [], line]) };
 
     private void Retarget(Run run, bool publish = true)
     {
-        if (steering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } aim || aim == run.Turn.Request.Aim) return;
+        AgentAim? aim;
+        ClipProject snapshot;
+        lock (gate)
+        {
+            aim = run.PendingSteering.LastOrDefault(addition => addition.Aim is not null)?.Aim;
+            if (aim is null || aim == run.Turn.Request.Aim) return;
+            snapshot = project;
+        }
         run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
-        run.Range = AgentAimBounds.ResolveRange(aim, Project);
+        run.Range = AgentAimBounds.ResolveRange(aim, snapshot);
         if (publish) Save(run.Turn);
     }
 
     private JsonNode AimContext(Run run) =>
-        run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(OpenClipId), Project);
+        run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(run.Scope.TargetClipId ?? OpenClipId), Project);
 
     public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
 
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var message = run.Turn.Request with { StyleKit = run.Turn.Request.StyleKit ?? Project.StyleKit };
-        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), message,
+        var snapshot = Project;
+        var message = run.Turn.Request with { StyleKit = run.Turn.Request.StyleKit ?? snapshot.StyleKit };
+        var digest = await DigestAsync(run, ct);
+        bool keyApproved;
+        lock (gate) keyApproved = keyApprovedThreads.Contains(ThreadIdLocked);
+        var instruction = prompt.Instruction(digest, History(run.Turn.Id), message,
             AimContext(run), run.Results, run.Steering, run.Feedback, ReviewLevel, Mode == AgentMode.Claude);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
-            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
+            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApproved };
     }
 }

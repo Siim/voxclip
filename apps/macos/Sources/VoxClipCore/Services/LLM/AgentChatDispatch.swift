@@ -1,7 +1,48 @@
 import Foundation
 
 extension AgentChatSession {
+    public static func clipInputsMatch(_ snapshot: Project, _ current: Project, clipID: String?) -> Bool {
+        let snapshot = snapshot.schemaVersion < 4 && current.schemaVersion >= 4 ? ((try? ContextDemoProject.upgradeToV4(snapshot)) ?? snapshot) : snapshot
+        let current = current.schemaVersion < 4 && snapshot.schemaVersion >= 4 ? ((try? ContextDemoProject.upgradeToV4(current)) ?? current) : current
+        guard let clipID else { return proposalInputsMatch(snapshot, current) }
+        guard snapshot.id == current.id && snapshot.transcript == current.transcript
+            && snapshot.media == current.media && snapshot.captions == current.captions
+            && snapshot.styleKit == current.styleKit && snapshot.share.captions == current.share.captions
+            && snapshot.voiceLab == current.voiceLab
+            && snapshot.edits.pauseThresholdSeconds == current.edits.pauseThresholdSeconds else {
+            return false
+        }
+        func scopedClipStyle(_ style: ClipStyle?) -> ClipStyle? {
+            guard var style else { return nil }
+            style.captionPicks = style.captionPicks.filter { $0.key == clipID }
+            return style
+        }
+        guard scopedClipStyle(snapshot.clipStyle) == scopedClipStyle(current.clipStyle) else { return false }
+        guard snapshot.clipControls.filter({ $0.clipId == clipID }) == current.clipControls.filter({ $0.clipId == clipID }) else { return false }
+        guard snapshot.motionCues.filter({ $0.clipID == clipID }) == current.motionCues.filter({ $0.clipID == clipID }) else { return false }
+        guard snapshot.clipEffects.filter({ $0.clipId == clipID || $0.clipId == nil || $0.kind.isCensor })
+            == current.clipEffects.filter({ $0.clipId == clipID || $0.clipId == nil || $0.kind.isCensor }) else { return false }
+        guard snapshot.music.filter({ $0.clipId == clipID || $0.clipId == nil })
+            == current.music.filter({ $0.clipId == clipID || $0.clipId == nil }) else { return false }
+        let snapshotClip = snapshot.edits.clips.first { $0.id == clipID }
+        let currentClip = current.edits.clips.first { $0.id == clipID }
+        guard snapshotClip == currentClip else { return false }
+        guard let clip = snapshotClip else { return true }
+        let words = ProjectClock.build(snapshot).words
+        let clipWordIDs = Self.clipWordIDs(of: clip, words: words)
+        if Set(snapshot.edits.cutWordIds).intersection(clipWordIDs) != Set(current.edits.cutWordIds).intersection(clipWordIDs) { return false }
+        if snapshot.edits.corrections.filter({ clipWordIDs.contains($0.key) }) != current.edits.corrections.filter({ clipWordIDs.contains($0.key) }) { return false }
+        let snapshotEdges = (snapshot.edits.cutEdges ?? [:]).filter { clipWordIDs.contains($0.key) }
+        let currentEdges = (current.edits.cutEdges ?? [:]).filter { clipWordIDs.contains($0.key) }
+        if snapshotEdges != currentEdges { return false }
+        let clipPauseIDs = Self.clipPauseIDs(of: clip, in: snapshot, words: words)
+        if Set(snapshot.edits.cutPauseIds).intersection(clipPauseIDs) != Set(current.edits.cutPauseIds).intersection(clipPauseIDs) { return false }
+        return true
+    }
+
     static func proposalInputsMatch(_ snapshot: Project, _ current: Project) -> Bool {
+        let snapshot = snapshot.schemaVersion < 4 && current.schemaVersion >= 4 ? ((try? ContextDemoProject.upgradeToV4(snapshot)) ?? snapshot) : snapshot
+        let current = current.schemaVersion < 4 && snapshot.schemaVersion >= 4 ? ((try? ContextDemoProject.upgradeToV4(current)) ?? current) : current
         var snapshotEdits = snapshot.edits, currentEdits = current.edits
         snapshotEdits.activeClipId = current.edits.activeClipId
         // The editor rebuilds cuts from sets, so their order carries no meaning.
@@ -15,6 +56,171 @@ extension AgentChatSession {
             && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
     }
 
+    private static func clipWordIDs(of clip: ClipRange, words: [TimedWord]) -> Set<String> {
+        var result: Set<String> = []
+        for range in clip.playPartIndices(in: words) ?? [] {
+            for word in words[range] { result.insert(word.id) }
+        }
+        return result
+    }
+
+    private static func clipPauseIDs(of clip: ClipRange, in project: Project, words: [TimedWord]) -> Set<String> {
+        let wordIDs = clipWordIDs(of: clip, words: words)
+        let pauses = (try? ProjectClock.build(project).pauses(thresholdSeconds: project.edits.pauseThresholdSeconds)) ?? []
+        var result: Set<String> = []
+        for pause in pauses {
+            guard words.indices.contains(pause.afterIndex), words.indices.contains(pause.afterIndex + 1) else { continue }
+            if wordIDs.contains(words[pause.afterIndex].id) || wordIDs.contains(words[pause.afterIndex + 1].id) {
+                result.insert(pause.id)
+            }
+        }
+        return result
+    }
+
+    private static func singleTargetClipID(in arguments: JSONValue) -> String? {
+        let proposals = arguments[ai: "timelines"].aiArray.isEmpty ? [arguments] : arguments[ai: "timelines"].aiArray
+        var targets: Set<String> = []
+        for proposal in proposals {
+            if proposal[ai: "newClip"].aiObject != nil { return nil }
+            guard let clipID = proposal[ai: "clipId"].aiString, !clipID.isEmpty else { return nil }
+            targets.insert(clipID)
+        }
+        return targets.count == 1 ? targets.first : nil
+    }
+
+    private func clipLabel(_ clipID: String?, in project: Project) -> String {
+        if let clipID, let index = project.edits.clips.firstIndex(where: { $0.id == clipID }) {
+            return "Clip \(index + 1)"
+        }
+        return "another clip"
+    }
+
+    private func isolationRefusal(targetClipID: String?, excluding requestID: String, in project: Project) -> String {
+        if let targetClipID, scheduler.activeOwner(for: targetClipID, excluding: requestID) != nil {
+            return "Another request is working on \(clipLabel(targetClipID, in: project)). Ask again after it finishes."
+        }
+        if let otherClip = scheduler.activeClips(excluding: requestID).first {
+            return "Another request is working on \(clipLabel(otherClip, in: project)). Ask again after it finishes."
+        }
+        return "Another request is working on another clip. Ask again after it finishes."
+    }
+
+    private func requireClipIsolation(run: Run, arguments: JSONValue, revision: String?, in project: Project) throws {
+        guard !run.requestID.isEmpty, scheduler.hasOtherActive(excluding: run.requestID) else { return }
+        guard case .clip(let ownedClipID) = run.scope else {
+            throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: project))
+        }
+        let proposals = arguments[ai: "timelines"].aiArray.isEmpty ? [arguments] : arguments[ai: "timelines"].aiArray
+        for proposal in proposals {
+            if proposal[ai: "newClip"].aiObject != nil {
+                throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: project))
+            }
+            let target = proposal[ai: "clipId"].aiString
+            if target != ownedClipID {
+                throw HarnessError.invalid(isolationRefusal(targetClipID: target, excluding: run.requestID, in: project))
+            }
+        }
+        if let revision, let revisedTurn = project.agentThread?.turns.first(where: { $0.id == revision }) {
+            let revisedScope = AgentChatScope.resolve(request: revisedTurn.request, in: project)
+            if revisedScope != .clip(ownedClipID) {
+                throw HarnessError.invalid(isolationRefusal(targetClipID: revisedScope.clipID, excluding: run.requestID, in: project))
+            }
+        }
+    }
+
+    private func requireClipIsolation(run: Run, changes: [AgentChange], in live: Project, candidate: Project) throws {
+        guard !run.requestID.isEmpty, scheduler.hasOtherActive(excluding: run.requestID) else { return }
+        guard case .clip(let ownedClipID) = run.scope else {
+            throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
+        }
+        let otherClips = scheduler.activeClips(excluding: run.requestID)
+        let words = ProjectClock.build(live).words
+        var protectedWords: [(clipID: String, words: Set<String>, pauses: Set<String>)] = []
+        for otherID in otherClips {
+            if let clip = live.edits.clips.first(where: { $0.id == otherID }) {
+                protectedWords.append((otherID, Self.clipWordIDs(of: clip, words: words), Self.clipPauseIDs(of: clip, in: live, words: words)))
+            }
+        }
+        for change in changes {
+            for patch in change.patch {
+                guard let tokens = AgentPatchPath.tokens(patch.path), let first = tokens.first else { continue }
+                switch first {
+                case .key("styleKit"), .key("captions"), .key("export"), .key("share"):
+                    throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
+                case .key("clipStyle"):
+                    if tokens.count >= 3, tokens[1] == .key("captionPicks"), case .key(let clip) = tokens[2] {
+                        if clip != ownedClipID {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                        }
+                    } else if live.clipStyle == nil, let afterStyle = candidate.clipStyle,
+                              Set(afterStyle.captionPicks.keys).isSubset(of: [ownedClipID]) {
+                        break
+                    } else {
+                        throw HarnessError.invalid(isolationRefusal(targetClipID: nil, excluding: run.requestID, in: live))
+                    }
+                case .key("edits"):
+                    if tokens.count >= 3, tokens[1] == .key("clips"), case .member(let clip) = tokens[2], clip != ownedClipID {
+                        throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                    }
+                    if tokens == [.key("edits"), .key("cutWordIds")] {
+                        let before = Set(patch.before.aiArray.compactMap(\.aiString))
+                        let after = Set(patch.after.aiArray.compactMap(\.aiString))
+                        let touched = before.symmetricDifference(after)
+                        for protected in protectedWords where !touched.isDisjoint(with: protected.words) {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: protected.clipID, excluding: run.requestID, in: live))
+                        }
+                    }
+                    if tokens == [.key("edits"), .key("cutPauseIds")] {
+                        let before = Set(patch.before.aiArray.compactMap(\.aiString))
+                        let after = Set(patch.after.aiArray.compactMap(\.aiString))
+                        let touched = before.symmetricDifference(after)
+                        for protected in protectedWords where !touched.isDisjoint(with: protected.pauses) {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: protected.clipID, excluding: run.requestID, in: live))
+                        }
+                    }
+                    if tokens.count == 3, tokens[1] == .key("corrections") || tokens[1] == .key("cutEdges"), case .key(let wordID) = tokens[2] {
+                        for protected in protectedWords where protected.words.contains(wordID) {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: protected.clipID, excluding: run.requestID, in: live))
+                        }
+                    }
+                case .key("clipControls"):
+                    if tokens.count >= 2, case .member(let clip) = tokens[1], clip != ownedClipID {
+                        throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                    }
+                case .key("clipEffects"):
+                    if tokens.count >= 2, case .member(let id) = tokens[1] {
+                        let clip = candidate.clipEffects.first(where: { $0.id == id })?.clipId
+                            ?? live.clipEffects.first(where: { $0.id == id })?.clipId
+                            ?? patch.after[ai: "clipId"].aiString ?? patch.before[ai: "clipId"].aiString
+                        if clip != ownedClipID {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                        }
+                    }
+                case .key("motionCues"):
+                    if tokens.count >= 2, case .member(let id) = tokens[1] {
+                        let clip = candidate.motionCues.first(where: { $0.id == id })?.clipID
+                            ?? live.motionCues.first(where: { $0.id == id })?.clipID
+                            ?? patch.after[ai: "clipID"].aiString ?? patch.before[ai: "clipID"].aiString
+                        if clip != ownedClipID {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                        }
+                    }
+                case .key("music"):
+                    if tokens.count >= 2, case .member(let id) = tokens[1] {
+                        let clip = candidate.music.first(where: { $0.id == id })?.clipId
+                            ?? live.music.first(where: { $0.id == id })?.clipId
+                            ?? patch.after[ai: "clipId"].aiString ?? patch.before[ai: "clipId"].aiString
+                        if clip != ownedClipID {
+                            throw HarnessError.invalid(isolationRefusal(targetClipID: clip, excluding: run.requestID, in: live))
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+        }
+    }
+
     func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
                  advanceOnRead: Bool = false) async throws -> Project? {
         try retarget(&run, publish: false)
@@ -25,14 +231,21 @@ extension AgentChatSession {
         let output: JSONValue
         var appliedProposal = false
         var ok = false
+        var scopedClipForStale: String? = nil
         do {
             guard let tool = HarnessTool(rawValue: call.tool) else { throw HarnessError.invalid("Unknown tool: \(call.tool)") }
-            if tool == .proposeTimeline, !Self.proposalInputsMatch(expectedProposalInputs, snapshot) {
-                throw HarnessError.invalid("stale: the words changed")
-            }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
             let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
             if let timeline {
+                if case .clip(let ownedClipID) = run.scope, Self.singleTargetClipID(in: timeline.0) == ownedClipID {
+                    scopedClipForStale = ownedClipID
+                }
+            }
+            if tool == .proposeTimeline, !Self.clipInputsMatch(expectedProposalInputs, snapshot, clipID: scopedClipForStale) {
+                throw HarnessError.invalid("stale: the words changed")
+            }
+            if let timeline {
+                try requireClipIsolation(run: run, arguments: timeline.0, revision: timeline.1, in: snapshot)
                 try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0,
                                            revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
             }
@@ -44,17 +257,18 @@ extension AgentChatSession {
             }
             let result = try await HarnessTools.call(tool, arguments: call.args, project: snapshot, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
-                                                     music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit)
-            guard !stopping, !Task.isCancelled else { return nil }
+                                                     music: music, check: check, postableCap: liveCapLeft, styleKit: turn.request.styleKit)
+            guard !isStopped(run), !Task.isCancelled else { return nil }
             if timeline != nil {
                 try retarget(&run, publish: false)
                 turn = run.turn
             }
             let live = project
-            guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
+            guard tool != .proposeTimeline || Self.clipInputsMatch(snapshot, live, clipID: scopedClipForStale) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
             if let timeline {
+                try requireClipIsolation(run: run, arguments: timeline.0, revision: revision, in: live)
                 try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0,
                                            revision: revision, appliesStyleKit: turn.request.styleKit != nil)
             }
@@ -63,6 +277,7 @@ extension AgentChatSession {
             var fields = result.fields
             if let proposal = result.proposal {
                 let change = try apply(proposal, result: result, to: candidate, turn: &turn, revision: revision)
+                try requireClipIsolation(run: run, changes: change.changes, in: live, candidate: change.project)
                 candidate = change.project
                 fields["clipIds"] = .array(change.clipIDs.map(JSONValue.string))
                 fields["changes"] = .array(change.changes.map { change in
@@ -105,7 +320,7 @@ extension AgentChatSession {
             ok = refusal == nil
             appliedProposal = result.proposal != nil && candidate != live
         } catch {
-            guard !stopping, !Task.isCancelled else { return nil }
+            guard !isStopped(run), !Task.isCancelled else { return nil }
             candidate = project
             turn = run.turn
             let refusal = (error as? LocalizedError)?.errorDescription ?? "The change was refused."
@@ -121,14 +336,14 @@ extension AgentChatSession {
         let saved = try save(turn, in: candidate, appliedProposal: appliedProposal)
         run.turn = turn
         if advanceOnRead, ok, call.tool.hasPrefix("read_") {
-            return Self.proposalInputsMatch(snapshot, candidate) ? saved : snapshot
+            return Self.clipInputsMatch(snapshot, candidate, clipID: run.scope.clipID) ? saved : snapshot
         }
         return appliedProposal ? saved : nil
     }
 
     private func appendReviewChange(from before: Project, to after: Project, label: String, check: String?, turn: inout AgentTurn) throws {
         guard var change = try AgentTurns.change(from: before, to: after, id: "\(turn.id)-c\(turn.changes.count + 1)",
-                                                 label: label, undoName: "Agent edit") else { return }
+                                                 label: label, undoName: "Agent edit", turnId: turn.id) else { return }
         change.check = check
         change.review = check != nil && mode != .claude ? .needsYou : .applied
         change.version = 1
@@ -307,13 +522,13 @@ extension AgentChatSession {
         return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision) : revised, clipIDs, changes)
     }
 
-    func digest() async -> JSONValue {
+    func digest(for run: Run) async -> JSONValue {
         let snapshot = project
-        let clip = openClipID
+        let clip = run.scope.clipID ?? openClipID
         let listing = try? await HarnessTools.call(.readClips, arguments: .object([:]), project: snapshot, shared: shared)
         var digest: [String: JSONValue] = ["mode": .string(mode.rawValue), "openClip": clip.map(JSONValue.string) ?? .null,
                                           "playhead": context.playhead.map(JSONValue.number) ?? .null,
-                                          "capLeft": context.capLeft.map { .string(NSDecimalNumber(decimal: $0).stringValue) } ?? .null]
+                                          "capLeft": liveCapLeft.map { .string(NSDecimalNumber(decimal: $0).stringValue) } ?? .null]
         func add(_ name: String, _ value: JSONValue) {
             var proposed = digest
             proposed[name] = value

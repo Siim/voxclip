@@ -473,6 +473,10 @@ public sealed class AgentChatSessionTests
         await session.SendAsync(new(firstMessage, []), Cancellation);
         Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
         await session.SendAsync(new(skillMessage, [], Skill: skill), Cancellation);
+        var question = Assert.Single(session.OpenQuestions);
+        Assert.Equal([skillMessage], session.QueuedRequests.Select(item => item.Request.Text));
+        session.Stop(question.TurnId);
+        await session.WaitUntilIdleAsync(Cancellation);
 
         var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
         var turns = saved.AgentThread!.Turns;

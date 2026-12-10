@@ -27,6 +27,70 @@ public struct AgentChatActivity: Equatable, Sendable {
         public let endedAt: Date?
     }
 
+    public struct RunningTurn: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let requestID: String
+        public let scope: AgentChatScope
+        public let requestText: String
+        public let progress: String
+        public let step: Int
+        public let startedAt: Date
+        public let activeStep: Step?
+        public let finishedSteps: [FinishedStep]
+        public let thoughtSummary: String
+        public let stopping: Bool
+        public let heldUSD: Decimal
+
+        public init(id: String, requestID: String, scope: AgentChatScope, requestText: String, progress: String, step: Int,
+                    startedAt: Date, activeStep: Step?, finishedSteps: [FinishedStep], thoughtSummary: String,
+                    stopping: Bool, heldUSD: Decimal) {
+            self.id = id
+            self.requestID = requestID
+            self.scope = scope
+            self.requestText = requestText
+            self.progress = progress
+            self.step = step
+            self.startedAt = startedAt
+            self.activeStep = activeStep
+            self.finishedSteps = finishedSteps
+            self.thoughtSummary = thoughtSummary
+            self.stopping = stopping
+            self.heldUSD = heldUSD
+        }
+    }
+
+    public struct QueuedTurn: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let request: AgentTurn.Request
+        public let scope: AgentChatScope
+        public let placement: AgentChatScheduler.Placement
+        public let spendQuoteUSD: Decimal
+
+        public init(id: String, request: AgentTurn.Request, scope: AgentChatScope,
+                    placement: AgentChatScheduler.Placement, spendQuoteUSD: Decimal) {
+            self.id = id
+            self.request = request
+            self.scope = scope
+            self.placement = placement
+            self.spendQuoteUSD = spendQuoteUSD
+        }
+    }
+
+    public struct PausedQuestion: Equatable, Sendable, Identifiable {
+        public var id: String { turnID }
+        public let turnID: String
+        public let requestID: String
+        public let scope: AgentChatScope
+        public let question: AgentChatSession.Question
+
+        public init(turnID: String, requestID: String, scope: AgentChatScope, question: AgentChatSession.Question) {
+            self.turnID = turnID
+            self.requestID = requestID
+            self.scope = scope
+            self.question = question
+        }
+    }
+
     public let state: AgentChatSession.Status
     public let turnID: String?
     public let startedAt: Date?
@@ -35,9 +99,13 @@ public struct AgentChatActivity: Equatable, Sendable {
     public let finishedSteps: [FinishedStep]
     public let workers: [Worker]
     public private(set) var thoughtSummary = ""
+    public let runningTurns: [RunningTurn]
+    public let queuedTurns: [QueuedTurn]
+    public let pausedQuestions: [PausedQuestion]
 
     init(state: AgentChatSession.Status, turnID: String?, startedAt: Date?, endedAt: Date?, activeStep: Step?,
-         finishedSteps: [FinishedStep], workers: [Worker], thoughtSummary: String = "") {
+         finishedSteps: [FinishedStep], workers: [Worker], thoughtSummary: String = "",
+         runningTurns: [RunningTurn] = [], queuedTurns: [QueuedTurn] = [], pausedQuestions: [PausedQuestion] = []) {
         self.state = state
         self.turnID = turnID
         self.startedAt = startedAt
@@ -46,6 +114,9 @@ public struct AgentChatActivity: Equatable, Sendable {
         self.finishedSteps = finishedSteps
         self.workers = workers
         self.thoughtSummary = thoughtSummary
+        self.runningTurns = runningTurns
+        self.queuedTurns = queuedTurns
+        self.pausedQuestions = pausedQuestions
     }
 
     public static func idle(workers: [Worker] = []) -> Self {
