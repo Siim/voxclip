@@ -467,6 +467,10 @@ write(replays / "mark.json", dict(
                  footage=dict(sourceKey=companion["recordingHash"], start=0)),
         ]))),
 ))
+# A live session that cannot take an image mid-turn gets a steered mark as text with its next request (S2).
+write(replays / "harness-mark-steer.json", dict(
+    message="Point at what I marked.", initialAim=dict(kind="clip", clipId=mark_aim["clipId"]), aim=mark_aim,
+    calls=[dict(call("read_clips"), ok=True)], result=dict(say="I read the clip.", done=True, question=None, next=[])))
 range_request = next(request for request in aim_requests if request["aim"]["kind"] == "range")
 outside = next(deepcopy(tool) for tool in live_harness["calls"] if tool["tool"] == "propose_timeline")
 outside["ok"] = False

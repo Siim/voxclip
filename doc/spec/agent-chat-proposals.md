@@ -38,7 +38,7 @@ A mark points at the paused picture without restricting the time span of an edit
 
 Choose a mark tool while paused, then drag on the picture. With the box tool focused, Enter starts a centered box, arrow keys move it, Shift with an arrow resizes it, and Enter finishes it. Clear returns to the clip aim. Undo mark is separate from project undo.
 
-Only Send shares the mark with the selected connector. Image-capable connectors receive one marked JPEG (320 px or smaller on its long edge); text-only connectors receive the frame time, shape and coordinates. The composer describes that fallback. The JPEG never becomes part of the project or thread history.
+Only Send shares the mark with the selected connector. Image-capable connectors receive one marked JPEG (320 px or smaller on its long edge); text-only connectors receive the frame time, shape and coordinates. The composer describes that fallback. The JPEG goes with the message that carried the mark: the first message, or a steer at any step of a turn. A live Claude Code or Codex session gets a mark steered mid-turn with its next request, as text when it cannot take images. The JPEG never becomes part of the project or thread history.
 
 Timeline effects can take the mark’s optional `region`. Blur holds that source region unless tracking is used. Zoom and punch-in aim toward its visible center. A title uses the closest placement, and B-roll fills the marked area rather than replacing the entire picture. The renderer reapplies the clip’s framing to resolve that source region. The saved motion cue or footage entry keeps the region, so the edit reopens as applied.
 

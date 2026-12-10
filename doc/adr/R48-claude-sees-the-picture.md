@@ -43,7 +43,9 @@ small frames may be sent to the chosen AI. The cover is saved as `cover.jpg` nex
    sRGB JPEG of the marked edited frame (320 px long edge, quality 0.7) and the shape and time to the selected connector
    under its existing consent. Connectors without image support receive only the text description and coordinates. This
    applies to Ollama and LM Studio on loopback; chat does not send to a remote server configured as local. Drawing
-   never sends media, and chat does not store the image in the saved project.
+   never sends media, and chat does not store the image in the saved project. The JPEG goes with the message that
+   carried the mark, the first message or a steer at any step. A live session gets a mark steered mid-turn with its next
+   request, as text when it cannot take images.
 
 ## Consequences
 

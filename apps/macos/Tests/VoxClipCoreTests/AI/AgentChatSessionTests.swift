@@ -112,6 +112,40 @@ import VoxClipTestSupport
         #expect(text.instruction.contains("\"region\":"))
     }
 
+    @Test func steeredMarkSendsItsPictureWithTheSteer() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let readStep = reply("Reading the clip.", done: false, calls: [read])
+        let doneStep = reply("Blurred the marked screen.")
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: readStep, model: model, stop: .complete) },
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: doneStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { aim in aim.isSameMark(replay.request.aim) ? image : nil }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.request.aim?.clipId))) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        release.yield(())
+        await sending.value
+        let requests = await connector.requests
+        #expect(requests.count == 3, "Chat stopped at \(session.status)")
+        let images = requests.map(\.images)
+        #expect(images == [[], [], [image]])
+        let steered = requests.last?.instruction ?? ""
+        #expect(steered.contains("\"kind\":\"mark\""))
+    }
+
     @Test func markWhoseFrameWasCutIsDroppedAndNoImageGoesOut() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }

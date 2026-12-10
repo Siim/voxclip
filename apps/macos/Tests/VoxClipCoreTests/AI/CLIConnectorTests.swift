@@ -21,7 +21,7 @@ struct CLIConnectorTests {
 
     /// Claude Code replays every scenario; the Codex fake covers the shared session scenarios.
     static let liveToolCases: [(ConnectorID, String)] =
-        ["", "staleRead", "noConnection", "partial", "rangeAim", "review", "aimReview"].map { (ConnectorID.claudeCode, $0) }
+        ["", "staleRead", "noConnection", "partial", "rangeAim", "review", "aimReview", "markSteer"].map { (ConnectorID.claudeCode, $0) }
         + ["", "staleRead", "noConnection", "partial"].map { (ConnectorID.codex, $0) }
 
     @Test(arguments: liveToolCases)
@@ -32,20 +32,26 @@ struct CLIConnectorTests {
         case "rangeAim": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-range-aim.json"))
         case "review": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-review.json"))
         case "aimReview": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-aim-review.json"))
+        case "markSteer": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-mark-steer.json"))
         default: scenario.isEmpty ? fixture : fixture[ai: scenario]
         }
         let calls = (replay[ai: "calls"].aiArray.isEmpty ? fixture : replay)[ai: "calls"].aiArray
         let (entered, ready) = AsyncStream<Void>.makeStream()
         let (released, proceed) = AsyncStream<Void>.makeStream()
         let process = try await harnessRunner(id, catalog: catalog) {
-            guard scenario == "rangeAim" else { return }
+            guard scenario == "rangeAim" || scenario == "markSteer" else { return }
             ready.yield(())
             ready.finish()
             for await _ in released {}
         }
+        // This Claude Code lists no image input, so the live session can only take a mark as text.
+        if scenario == "markSteer" { await process.omit(["--input-format"]) }
         let connector = cliTestConnector(id, runner: process, catalog: catalog)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        if scenario == "markSteer" {
+            session.markedFrame = { _ in LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180) }
+        }
         if replay[ai: "check"].aiString != nil { session.reviewLevel = .more }
         var thoughts: [String] = []
         if scenario == "partial" {
@@ -64,7 +70,7 @@ struct CLIConnectorTests {
             }
         }
         let message = try #require(replay[ai: "message"].aiString)
-        let aim = scenario == "rangeAim" ? try JSONDecoder().decode(AgentAim.self, from: replay[ai: "aim"].aiEncoded()) : nil
+        let aim = scenario == "rangeAim" || scenario == "markSteer" ? try JSONDecoder().decode(AgentAim.self, from: replay[ai: "aim"].aiEncoded()) : nil
         let initialAim = replay[ai: "initialAim"].aiObject == nil ? nil : try JSONDecoder().decode(AgentAim.self, from: replay[ai: "initialAim"].aiEncoded())
         let sending = Task {
             defer { ready.finish() }
@@ -80,6 +86,16 @@ struct CLIConnectorTests {
             let error = try #require((id == .codex ? fixture[ai: "codex"][ai: scenario] : replay)[ai: "error"].aiString)
             #expect(session.status == .failed(error))
             #expect(session.project == project)
+            return
+        }
+        if scenario == "markSteer" {
+            // The steer reaches the live session with its next request; without image input it carries the mark as text.
+            let turns = session.project.agentThread?.turns ?? []
+            #expect(session.status == .finished)
+            #expect(turns.count == 2 && turns.last?.request.aim?.isSameMark(aim) == true)
+            let stdin = String(decoding: await process.requests.last?.stdin ?? Data(), as: UTF8.self)
+            #expect(stdin.contains("Point at what I marked.") && stdin.contains(#""kind":"mark""#) && stdin.contains(#""region":"#))
+            #expect(!stdin.contains("image/jpeg"))
             return
         }
         let turn = try #require(aim == nil ? session.project.agentThread?.turns.last : session.project.agentThread?.turns.first)

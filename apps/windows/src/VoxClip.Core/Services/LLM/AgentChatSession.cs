@@ -100,6 +100,8 @@ public sealed partial class AgentChatSession
         internal bool DidMatchRetry;
         internal List<string> Claims { get; } = [];
         internal bool Asked;
+        /// <summary>The mark whose picture already went out in this run; a steer with a new mark sends its own (ADR-R48).</summary>
+        internal AgentAim? SentMark;
     }
 
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
@@ -280,8 +282,7 @@ public sealed partial class AgentChatSession
                     else
                     {
                         var request = await MakeRequestAsync(run, ct);
-                        if (index == 0 && await MarkImageAsync(run.Turn.Request.Aim, ct) is { } mark)
-                            request = request with { Images = [mark] };
+                        if (await NewMarkImageAsync(run, ct) is { } mark) request = request with { Images = [mark] };
                         if (stopping || ct.IsCancellationRequested) break;
                         raw = await CompleteAsync(request, ct);
                     }
@@ -404,7 +405,7 @@ public sealed partial class AgentChatSession
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
-            if (await MarkImageAsync(run.Turn.Request.Aim, turnToken) is { } mark) request = request with { Images = [mark] };
+            if (await NewMarkImageAsync(run, turnToken) is { } mark) request = request with { Images = [mark] };
             var answer = await SendWithThoughtsAsync(request, turnToken);
             if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
             return answer;
@@ -642,6 +643,15 @@ public sealed partial class AgentChatSession
         run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(OpenClipId), Project);
 
     public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
+
+    /// <summary>The marked picture travels with the message that carried the mark: the first message or a steer, at any
+    /// step. Without an image, the step's prompt still carries the mark's time and coordinates.</summary>
+    private Task<LlmImage?> NewMarkImageAsync(Run run, CancellationToken ct)
+    {
+        if (run.Turn.Request.Aim is not { Kind: AgentAimKind.Mark } aim || aim.IsSameMark(run.SentMark)) return Task.FromResult<LlmImage?>(null);
+        run.SentMark = aim;
+        return MarkImageAsync(aim, ct);
+    }
 
     private async Task<LlmImage?> MarkImageAsync(AgentAim? aim, CancellationToken ct)
     {

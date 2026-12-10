@@ -118,6 +118,8 @@ import Foundation
         var didMatchRetry = false
         var claims: [String] = []
         var asked = false
+        /// The mark whose picture already went out in this run; a steer with a new mark sends its own (ADR-R48).
+        var sentMark: AgentAim?
     }
 
     public init(project: Project, shared: SharedResources, connector: any LLMConnector, model: String,
@@ -285,7 +287,7 @@ import Foundation
                     if harness { raw = try await completeHarness(&run) }
                     else {
                         var request = await makeRequest(run)
-                        if index == 0, let image = await markImage(run.turn.request.aim) { request.images = [image] }
+                        if let image = await newMarkImage(&run) { request.images = [image] }
                         guard !stopping, !Task.isCancelled else { break }
                         raw = try await complete(request)
                     }
@@ -423,7 +425,7 @@ import Foundation
             timeout: .seconds(120), tag: "agent-chat-session-v1")
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         request.harnessConnection = host.connection
-        if let image = await markImage(run.turn.request.aim) { request.images = [image] }
+        if let image = await newMarkImage(&run) { request.images = [image] }
         let finalRequest = request
         let task = Task { try await self.sendWithThoughts(finalRequest) }
         harnessTask = task
@@ -616,6 +618,14 @@ import Foundation
     }
 
     public var reviewLevel: AgentReviewLevel = .balanced
+
+    /// The marked picture travels with the message that carried the mark: the first message or a steer, at any step.
+    /// Without an image, the step's prompt still carries the mark's time and coordinates.
+    private func newMarkImage(_ run: inout Run) async -> LLMImage? {
+        guard let aim = run.turn.request.aim, aim.kind == .mark, !aim.isSameMark(run.sentMark) else { return nil }
+        run.sentMark = aim
+        return await markImage(aim)
+    }
 
     private func markImage(_ aim: AgentAim?) async -> LLMImage? {
         guard let aim, aim.kind == .mark, aim.shape?.region != nil, let markedFrame, await connector.supportsImages(),
