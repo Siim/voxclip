@@ -210,6 +210,8 @@ PY
   npm --prefix tools/design test
   check_drift
   bash tools/release/check-version.sh
+  "$python" tools/skills/check_boundary.py
+  "$python" -m unittest discover -s tools/skills -p 'test_*.py'
   for suite in tools/release tools/parity tools/voice-lab tools/media/tests; do
     "$python" -m unittest discover -s "$suite" -p 'test_*.py'
   done

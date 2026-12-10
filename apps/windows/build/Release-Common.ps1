@@ -402,7 +402,7 @@ function Set-ReleasePrivateAcl {
 
 function Get-ReleaseRuntimeFolders {
     # The shared folders a release ships; test-release-tools.ps1 checks they cover every folder the sources read.
-    return @('caption-styles', 'catalog', 'data', 'design', 'fonts', 'prompts', 'schemas')
+    return @('caption-styles', 'catalog', 'data', 'design', 'fonts', 'prompts', 'schemas', 'skills')
 }
 
 function Assert-ReleaseResources {
