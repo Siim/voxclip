@@ -94,6 +94,12 @@ public enum StoryJoins {
         public let outgoing: MediaInterval
         public let incoming: MediaInterval
 
+        func fitting(halfLength: Int64, rate: Double) -> Self {
+            let half = min(self.halfLength, halfLength)
+            return .init(kind: kind, seam: seam, halfLength: 2 * Double(half) / rate >= 0.1 ? half : 0,
+                         requestedHalfLength: requestedHalfLength, outgoing: outgoing, incoming: incoming)
+        }
+
         func warning(rate: Double) -> String? {
             guard halfLength < requestedHalfLength else { return nil }
             let time = Int64(Double(seam) / rate)
@@ -128,6 +134,14 @@ public enum StoryJoins {
             let half = min(desired, available)
             result.append(.init(kind: kind, seam: offset, halfLength: 2 * Double(half) / plan.sampleRate >= 0.1 ? half : 0,
                                 requestedHalfLength: desired, outgoing: outgoing, incoming: incoming))
+        }
+        for index in result.indices.dropFirst() {
+            let left = result[index - 1], right = result[index]
+            let gap = right.seam - left.seam
+            guard left.halfLength + right.halfLength > gap else { continue }
+            let leftHalf = min(left.halfLength, max(gap / 2, gap - right.halfLength))
+            result[index - 1] = left.fitting(halfLength: leftHalf, rate: plan.sampleRate)
+            result[index] = right.fitting(halfLength: gap - leftHalf, rate: plan.sampleRate)
         }
         return result
     }

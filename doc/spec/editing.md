@@ -160,6 +160,8 @@ A join belongs to the part that follows it. A plain cut has no `transition` fiel
 
 If cuts remove a whole part, joins between parts that were already neighbors keep their settings. A new seam across the removed part is a plain cut.
 
+When two picture transitions would overlap on a short middle part, split the available space between them. A transition that already fits its share keeps its length, leaving the rest for the other. `check` reports each shortened transition.
+
 Preview and export use the same picture composition for joins on both platforms. The transition is centred on the edit point and takes the same amount of handle footage from each recording. Shorten it to fit and use a plain cut below 0.1 seconds. Push shifts the picture by the cubic smoothstep of the transition's progress; Whip uses quintic smoothstep. Both round the horizontal shift to a whole pixel and do not blur it. The shared `story-join-pictures.json` vectors give the offset fractions and reference pixels. Mac FCPXML hands off a supported dissolve as Cross Dissolve and describes other transitions at the incoming part's marker. Audio lead or lag is a note, not a split edit, in this interchange format.
 
 In the recorded voice path, J/L offsets use the quiet handle on one side of the edit, with an equal-power crossfade up to 10 ms in place of the usual seam fade. The recording bounds, kept spans, neighboring words and seated cut edges constrain the handle so a join neither restores a removed word nor replaces kept speech. Picture timing and total duration stay the same. `check` notes when a picture transition or audio offset is shorter than requested. The intended fields remain saved so the author can change the join or its parts without losing those settings.

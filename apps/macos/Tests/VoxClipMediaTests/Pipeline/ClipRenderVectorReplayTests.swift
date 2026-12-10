@@ -108,6 +108,34 @@ import Testing
     static func cases() throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/clip-render/clip-render-cases.json"))
     }
+
+    @Test func shortMiddlePartFinishesItsFirstDissolveBeforeTheSecond() async throws {
+        let data = try FixtureLoader.data("fixtures/agent-chat/check-cases.json")
+        let checkCases = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "cases"].aiArray
+        let fixture = try #require(checkCases.first { $0[ai: "id"].aiString == "dissolves-with-short-middle" })
+        let project = try ProjectJSON.decoder().decode(Project.self, from: JSONEncoder().encode(fixture[ai: "project"]))
+        let clip = try #require(project.edits.clips.first)
+        let source = try SharedResources.locate().root.appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: clip.id)
+        let base = RenderRequest(sourceURL: source, plan: plan,
+            output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 500_000))
+        let request = try RenderCallerInputs.prepare(base, project: project, clipID: clip.id, dataRoot: source.deletingLastPathComponent())
+        func picture(_ request: RenderRequest) async throws -> [[Int]] {
+            let graph = try await CompositionBuilder().build(request, includesSourceAudio: false)
+            let generator = AVAssetImageGenerator(asset: graph.composition)
+            generator.videoComposition = graph.videoComposition
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            return Self.bytes(CIImage(cgImage: try await generator.image(at: CMTime(value: 34, timescale: 30)).image)).pixels
+        }
+        var secondOnly = request
+        secondOnly.storyPictureJoins.removeFirst()
+        var plain = request
+        plain.storyPictureJoins = []
+        let both = try await picture(request)
+        #expect(both == (try await picture(secondOnly)))
+        #expect(both != (try await picture(plain)))
+    }
     static func doubles(_ value: JSONValue) -> [Double] { value.aiArray.compactMap(\.aiDouble) }
     static func ints(_ value: JSONValue) -> [Int] { value.aiArray.compactMap(\.aiInt) }
     static func look(_ name: String) -> ClipLook? { ClipLook.allCases.first { $0.rawValue == name } }

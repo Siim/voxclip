@@ -129,6 +129,17 @@ public static class StoryJoins
             var half = Math.Min(desired, available);
             result.Add(new(kind, offset, 2 * half / plan.SampleRate >= 0.1 ? half : 0, desired, outgoing, incoming));
         }
+        for (var index = 1; index < result.Count; index++)
+        {
+            var left = result[index - 1];
+            var right = result[index];
+            var gap = right.Seam - left.Seam;
+            if (left.HalfLength + right.HalfLength <= gap) continue;
+            var leftHalf = Math.Min(left.HalfLength, Math.Max(gap / 2, gap - right.HalfLength));
+            var rightHalf = gap - leftHalf;
+            result[index - 1] = left with { HalfLength = 2 * leftHalf / plan.SampleRate >= 0.1 ? leftHalf : 0 };
+            result[index] = right with { HalfLength = 2 * rightHalf / plan.SampleRate >= 0.1 ? rightHalf : 0 };
+        }
         return result;
     }
 }
