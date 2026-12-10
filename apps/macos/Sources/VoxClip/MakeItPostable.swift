@@ -584,9 +584,11 @@ extension EditorModel {
     }
 
     func makeStoryRequest(_ transcript: Transcript, findNote: String? = nil) -> ClipAutopilotRequest {
-        ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
+        var request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
                              captionPreference: makeItStyle.captionPreference, note: findNote ?? makeItNoteText(), tone: makeItPlannerTone(),
                              footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
+        request.recordingNotes = RecordingNotes.RequestContext(project)
+        return request
     }
 
     func makeStoryPostable(_ story: [MakeItSeriesMoment], budget: MakeItBudget? = nil, clock: ClaudeModeClock? = nil) {
@@ -950,6 +952,7 @@ extension EditorModel {
                                     captionPreference: makeItStyle.captionPreference, note: consumesNote ? makeItNoteText() : nil,
                                     tone: consumesNote ? makeItPlannerTone() : nil,
                                     footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
+        request.recordingNotes = RecordingNotes.RequestContext(project)
         request.creativeShapes = true
         if clip.parts != nil {
             request.selectedParts = clip.playPartIndices(in: transcript.words)?.map { .init(startWord: $0.lowerBound, endWord: $0.upperBound) }
@@ -2138,7 +2141,20 @@ extension EditorModel {
         #endif
     }
 
-    func registerUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool = false) {
+    func registerNoteUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool) {
+        guard let undoManager else { return }
+        let opens = !undoManager.groupsByEvent && undoManager.groupingLevel == 0
+        if opens { undoManager.beginUndoGrouping() }
+        registerUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope, isolatesNote: true)
+        if opens { undoManager.endUndoGrouping() }
+    }
+
+    func registerUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool = false, isolatesNote: Bool = false) {
+        if let undoManager, undoManager.groupsByEvent, !undoManager.isUndoing, !undoManager.isRedoing,
+           undoManager.groupingLevel == 1, isolatesNote || noteUndoEventName == undoManager.undoActionName {
+            undoManager.endUndoGrouping()
+            undoManager.beginUndoGrouping()
+        }
         undoManager?.registerUndo(withTarget: self) { model in
             let redoing = model.undoManager?.isRedoing == true
             if redoing { snapshot.rewriteFinish?.reapply(in: model) }
@@ -2157,6 +2173,7 @@ extension EditorModel {
             if !redoing { snapshot.rewriteFinish?.restore(in: model) }
         }
         undoManager?.setActionName(name)
+        noteUndoEventName = isolatesNote && undoManager?.groupsByEvent == true && undoManager?.groupingLevel == 1 ? name : nil
     }
 }
 

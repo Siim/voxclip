@@ -136,6 +136,16 @@ public sealed partial class EditorPage
         SelectorBar.Children.Clear();
         recordingProgressText = null;
         SelectorBar.Children.Add(scroll);
+        void AddNotesButton(string key, string? unavailable = null, Panel? host = null)
+        {
+            var reason = ViewModel.NotesEntryReason ?? unavailable;
+            var notes = Ui.Button("Take notes", () => OpenRecordingNotes(key));
+            notes.IsEnabled = reason is null;
+            ToolTipService.SetToolTip(notes, reason);
+            AutomationProperties.SetHelpText(notes, reason ?? "");
+            (host ?? chips).Children.Add(notes);
+        }
+        var singleRecording = false;
         if (ViewModel.ColorRecording is { Video: not null } colorRecording)
             SelectorBar.Children.Add(RecordingColorRow(colorRecording));
         var scope = ViewModel.TranscriptRecordingView;
@@ -152,9 +162,11 @@ public sealed partial class EditorPage
             }
             if (ViewModel.HasSeveralRecordings) Chip(new(RecordingViewKind.All), "All");
         }
+        else singleRecording = true;
         foreach (var source in ViewModel.RecordingCompanions.Where(source => source.ContentKey != pendingRecording?.ContentKey))
         {
             chips.Children.Add(Ui.Text($"{ProjectClock.Label(source)} · Not transcribed"));
+            AddNotesButton(source.ContentKey);
             var transcribe = Ui.Button("Transcribe on this PC", () => TranscribeCompanion(source));
             transcribe.IsEnabled = RecordingImportReason is null && ViewModel.ResolvedRecordingPath(source) is not null;
             chips.Children.Add(transcribe);
@@ -163,11 +175,22 @@ public sealed partial class EditorPage
         {
             recordingProgressText = Ui.Text($"{ProjectClock.Label(pending)} · {recordingProgress ?? "Not transcribed"}");
             chips.Children.Add(recordingProgressText);
+            AddNotesButton(pending.ContentKey, ViewModel.RecordingCompanions.Any(source => source.ContentKey == pending.ContentKey)
+                ? null : "Save this recording to the project before taking notes.");
             var cancel = Ui.Button("Cancel", () => recordingTranscription?.RequestClose());
             chips.Children.Add(cancel);
         }
         else if (readingRecording) chips.Children.Add(Ui.Text("Reading recording…"));
-        AddRecordingControl(SelectorBar);
+        if (singleRecording)
+        {
+            // A single recording's Take notes sits beside Add a recording, in the row that was already there, so opening
+            // a one-recording project doesn't take a button row's height from the transcript.
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            AddNotesButton(ViewModel.Project.Media.Source.ContentKey, host: actions);
+            AddRecordingControl(actions);
+            SelectorBar.Children.Add(actions);
+        }
+        else AddRecordingControl(SelectorBar);
         pickAdd = null;
         pickReason = null;
         if (ViewModel.PartPickPrompt is { } prompt)
@@ -197,6 +220,9 @@ public sealed partial class EditorPage
             if (region is not null)
             {
                 var menu = new MenuFlyout();
+                var notes = new MenuFlyoutItem { Text = "Take notes on this recording", IsEnabled = ViewModel.NotesEntryReason is null };
+                notes.Click += (_, _) => OpenRecordingNotes(region.Key);
+                menu.Items.Add(notes);
                 var start = new MenuFlyoutItem { Text = $"Start a New Clip from {region.Label}" };
                 var unmatch = new MenuFlyoutItem { Text = "Don't match level" };
                 menu.Opening += (_, _) =>

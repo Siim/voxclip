@@ -17,6 +17,20 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class AgentChatSessionTests
 {
     [Fact]
+    public async Task NoteRequestStartsANewTurnWhileWaiting()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-while-waiting.json"))!;
+        var firstMessage = replay["firstMessage"]!.GetValue<string>();
+        var connector = new ScriptedConnector([replay["waitingReply"]!, Reply(replay["skillReply"]!.GetValue<string>())]);
+        var session = SyntheticSession(connector);
+        const string note = "At 0:00 in DJI_0010.MOV: Use the lantern payoff.";
+        await session.SendAsync(new(firstMessage, []), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        await session.SendAsync(new(note, []), Cancellation, startsNewTurn: true);
+        Assert.Equal([firstMessage, note], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+    }
+
+    [Fact]
     public async Task CarriesTheSelectedStyleKitInTheRequest()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
@@ -482,6 +496,48 @@ public sealed class AgentChatSessionTests
         var instruction = connector.Requests[^1].Instruction;
         Assert.Contains($"The creator's skill for this request: {skill.Name}\n{skill.Text}", instruction);
         Assert.DoesNotContain("The user added while you worked:", instruction);
+    }
+
+    [Fact]
+    public async Task CarriesSavedRecordingNotesInTheRequest()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        var wire = JsonNode.Parse(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"))!;
+        wire["schemaVersion"] = 9;
+        wire["notes"] = fixture["notes"]!.DeepClone();
+        wire["media"]!["additionalSources"]![0]!["absolutePath"] = fixture["recordingPath"]!.DeepClone();
+        var project = ProjectSerialization.Deserialize(wire.ToJsonString());
+        var connector = new ScriptedConnector([Reply(fixture["reply"]!.GetValue<string>())]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "scripted");
+        await session.SendAsync(new(fixture["message"]!.GetValue<string>(), []), Cancellation);
+        Assert.Contains(fixture["expectedBlock"]!.GetValue<string>(), Assert.Single(connector.Requests).Instruction);
+    }
+
+    [Fact]
+    public async Task BoundsRecordingNotesNearestTheAim()
+    {
+        var budget = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!["budget"]!;
+        var count = budget["noteCount"]!.GetValue<int>();
+        var aim = budget["aim"]!.GetValue<int>();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var key = project.Media.Source.ContentKey;
+        project = project with { Notes = Enumerable.Range(0, count).Select(index => new RecordingNote(
+            $"note-{index}", key, index / 10.0, $"note-{index} " + new string('z', budget["textLength"]!.GetValue<int>()), false, project.CreatedAt)).ToArray() };
+        var connector = new ScriptedConnector([Reply("Ready.")]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "scripted");
+        await session.SendAsync(new("Find the hook.", [new(AgentContextKind.TimeRange, SourceKey: key, StartSeconds: aim / 10.0, EndSeconds: 2.1)]), Cancellation);
+        var prompt = Assert.Single(connector.Requests).Instruction;
+        var start = prompt.IndexOf("The creator's notes on the recordings:", StringComparison.Ordinal);
+        const string closingTag = "</recording_notes>";
+        var end = prompt.IndexOf(closingTag, start, StringComparison.Ordinal) + closingTag.Length;
+        var block = prompt[start..end];
+        Assert.StartsWith("\n\nTOOL CALLS AND RESULTS THIS TURN (data)\n", prompt[end..]);
+        var rows = block.Split('\n').Where(line => line.StartsWith('{')).Select(line => JsonNode.Parse(line)!).ToArray();
+        Assert.True(block.Length <= budget["maxBlock"]!.GetValue<int>());
+        var text = rows[0]["text"]!.GetValue<string>();
+        Assert.StartsWith($"note-{aim} ", text);
+        Assert.Equal(budget["maxText"]!.GetValue<int>(), text.Length);
+        Assert.Contains($"and {count - rows.Length} more notes", block);
     }
 
     [Fact]

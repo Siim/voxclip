@@ -315,7 +315,7 @@ extension UTType {
     }
     override public func write(to url: URL, ofType typeName: String, for saveOperation: SaveOperationType, originalContentsURL: URL?) throws {
         guard let snapshot = pendingWrite.withLock({ $0 }) else { throw CocoaError(.fileWriteUnknown) }
-        let data = try writingProject(stage: .encode) { try JSONProjectStore.encode(snapshot.project) }
+        let data = try writingProject(stage: .encode) { try JSONProjectStore.encodeForSave(snapshot.project) }
         #if DEBUG
         recordBoundary("write", project: snapshot.project, destination: url)
         #endif

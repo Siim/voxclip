@@ -464,8 +464,8 @@ import VoxClipMedia
         effectEditRedo = nil
     }
 
-    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], skill: ResolvedSkill? = nil,
-              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil) async {
+    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil,
+              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         session.reviewLevel = editor.app.agentReviewLevel
@@ -474,9 +474,14 @@ import VoxClipMedia
         if notice != Self.missingWordsNotice { notice = nil }
         sending += 1
         defer { sending -= 1 }
-        let request = AgentTurn.Request(text: text, context: context, aim: currentAim, skill: skill, styleKit: styleKit)
+        let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
         if steer { await session.steer(request) }
-        else { await session.send(request) }
+        else {
+            await session.send(request, startsNewTurn: startsNewTurn) {
+                onAccepted()
+                syncProject()
+            }
+        }
     }
 
     func submitDraft(steer: Bool = false) async {

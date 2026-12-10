@@ -5,6 +5,22 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func noteRequestStartsANewTurnWhileWaiting() async throws {
+        struct Replay: Decodable {
+            let firstMessage: String
+            let waitingReply: JSONValue
+            let skillReply: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/skill-while-waiting.json")
+        let connector = ScriptedConnector(replies: [replay.waitingReply, reply(replay.skillReply)])
+        let session = try syntheticSession(connector)
+        let note = "At 0:00 in DJI_0010.MOV: Use the lantern payoff."
+        await session.send(.init(text: replay.firstMessage))
+        guard case .question = session.status else { Issue.record("Expected a question"); return }
+        await session.send(.init(text: note), startsNewTurn: true)
+        #expect(session.project.agentThread?.turns.map(\.request.text) == [replay.firstMessage, note])
+    }
+
     @Test func sharedAimValidationAndLabels() throws {
         struct Vector: Decodable {
             let aim: AgentAim
@@ -283,6 +299,57 @@ import VoxClipTestSupport
         let instruction = try #require(await connector.requests.last?.instruction)
         #expect(instruction.contains("The creator's skill for this request: \(skill.name)\n\(skill.text)"))
         #expect(!instruction.contains("The user added while you worked:"))
+    }
+
+    @Test func carriesSavedRecordingNotesInTheRequest() async throws {
+        struct Replay: Decodable {
+            let message: String
+            let reply: String
+            let expectedBlock: String
+            let recordingPath: String
+        }
+        let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+        let replay = try JSONDecoder().decode(Replay.self, from: fixture)
+        let fields = try #require(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        let take = try FixtureLoader.data("fixtures/recordings/two-recordings.voxclip")
+        var wire = try #require(JSONSerialization.jsonObject(with: take) as? [String: Any])
+        wire["schemaVersion"] = 9
+        wire["notes"] = fields["notes"]
+        var project = try ProjectJSON.decode(JSONSerialization.data(withJSONObject: wire))
+        project.media.additionalSources[0].absolutePath = replay.recordingPath
+        let connector = ScriptedConnector(replies: [reply(replay.reply)])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: replay.message))
+        let request = try #require(await connector.requests.first)
+        #expect(request.instruction.contains(replay.expectedBlock))
+    }
+
+    @Test func boundsRecordingNotesNearestTheAim() async throws {
+        struct Budget: Decodable { let noteCount: Int; let textLength: Int; let aim: Int; let maxText: Int; let maxBlock: Int }
+        struct Vector: Decodable { let budget: Budget }
+        let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+        let budget = try JSONDecoder().decode(Vector.self, from: fixture).budget
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+        let key = project.media.source.contentKey
+        project.notes = (0..<budget.noteCount).map { index in
+            .init(id: "note-\(index)", recordingKey: key, seconds: Double(index) / 10, text: "note-\(index) " + String(repeating: "z", count: budget.textLength), spoken: false, createdAt: project.createdAt)
+        }
+        let connector = ScriptedConnector(replies: [reply("Ready.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: "Find the hook.", context: [.init(kind: .timeRange, sourceKey: key, startSeconds: Double(budget.aim) / 10, endSeconds: 2.1)]))
+        let request = try #require(await connector.requests.first)
+        let section = try #require(request.instruction.range(of: "The creator's notes on the recordings:"))
+        let close = try #require(request.instruction.range(of: "</recording_notes>", range: section.upperBound..<request.instruction.endIndex))
+        let block = request.instruction[section.lowerBound..<close.upperBound]
+        #expect(request.instruction[close.upperBound...].hasPrefix("\n\nTOOL CALLS AND RESULTS THIS TURN (data)\n"))
+        let rows = try block.split(separator: "\n").filter { $0.hasPrefix("{") }.map {
+            try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8))
+        }
+        #expect(block.count <= budget.maxBlock)
+        let text = rows.first?[ai: "text"].aiString
+        #expect(text?.hasPrefix("note-\(budget.aim) ") == true)
+        #expect(text?.count == budget.maxText)
+        #expect(block.contains("and \(budget.noteCount - rows.count) more notes"))
     }
 
     @Test func carriesTheSelectedSkillInTheRequest() async throws {

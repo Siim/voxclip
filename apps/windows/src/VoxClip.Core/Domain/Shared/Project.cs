@@ -16,6 +16,9 @@ public sealed record Project(string Format, int SchemaVersion, string Id, DateTi
     /// <summary>Optional persistent agent thread; only written in schema v8.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentThread? AgentThread { get; init; }
+    /// <summary>Creator notes on source recordings, omitted when none are stored.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<RecordingNote>? Notes { get; init; }
     /// <summary>The unreviewed spoken retake cuts, if any.</summary>
     [JsonIgnore]
     public SpokenRetakeReceipt? PendingSpokenRetakes

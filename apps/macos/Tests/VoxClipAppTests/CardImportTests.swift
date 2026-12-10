@@ -569,7 +569,8 @@ private actor CardPreviewTranscriber: Transcriber {
         for url in projects {
             let project = try await JSONProjectStore().load(from: url)
             let sources = [project.media.source] + project.media.additionalSources
-            #expect(project.schemaVersion == 4 && sources.count == 2)
+            #expect(project.schemaVersion == 8)
+            #expect(sources.count == 2)
             #expect(Set(sources.compactMap(\.recordingHash)) == cards)
             #expect(sources.allSatisfy { FileManager.default.fileExists(atPath: $0.absolutePath) })
         }

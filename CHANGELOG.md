@@ -4,6 +4,8 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Take timestamped notes while watching a raw recording. Claude reads them when you ask for an edit, spoken notes stay on your device, and **Edit now instead** starts a separate request at the saved moment.
+- Clip requests keep recording names and notes separate from instructions, even when a name or note contains a line break.
 - Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
 - A style kit's caption choice affects only the clip you apply it to.
 - Name a clip style, pick it with `@` in chat, and save effects you like back to the kit.

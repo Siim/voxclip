@@ -86,7 +86,7 @@ import Foundation
     private let prompt: AgentChatPrompt
     var active = false
     var stopping = false
-    private var queue: [AgentTurn.Request] = []
+    private var queue: [(request: AgentTurn.Request, startsNewTurn: Bool)] = []
     private var steering: [AgentTurn.Request] = []
     private var suspended: Run?
 
@@ -143,23 +143,30 @@ import Foundation
         project = live
     }
 
-    public func send(_ request: AgentTurn.Request) async {
-        if active { queue.append(request); return }
-        if case .approvalRequired = status { queue.append(request); return }
-        if case .question = status {
-            if request.skill == nil, request.styleKit == nil, suspended != nil { await resume(with: request); return }
-            if request.skill != nil || request.styleKit != nil {
-                if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
-                    last.state = .stopped
-                    do { try save(last) }
-                    catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")); return }
-                }
-                suspended = nil
-                setStatus(.idle)
+    public func send(_ request: AgentTurn.Request, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async {
+        guard !Task.isCancelled else { return }
+        if !active, case .question = status {
+            if startsNewTurn || request.skill != nil || request.styleKit != nil {
+                guard stopWaitingTurn() else { return }
+            } else if suspended != nil {
+                await resume(with: request)
+                return
             }
         }
-        queue.append(request)
+        queue.append((request, startsNewTurn))
+        onAccepted()
         await drain()
+    }
+
+    private func stopWaitingTurn() -> Bool {
+        if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
+            last.state = .stopped
+            do { try save(last) }
+            catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")); return false }
+        }
+        suspended = nil
+        setStatus(.idle)
+        return true
     }
 
     public func steer(_ request: AgentTurn.Request) async {
@@ -204,7 +211,9 @@ import Foundation
         active = true
         defer { active = false }
         while !queue.isEmpty {
-            if case .question = status { break }
+            if case .question = status {
+                guard queue.contains(where: { $0.startsNewTurn }), stopWaitingTurn() else { break }
+            }
             if case .approvalRequired = status { break }
             suspended = nil; stopping = false
             let blocker = await preflight()
@@ -219,7 +228,7 @@ import Foundation
                 setPreflightStatus(blocker)
                 break
             }
-            var request = queue.removeFirst()
+            var request = queue.removeFirst().request
             request.aim = request.aim ?? .clip(openClipID)
             let turns = project.agentThread?.turns ?? []
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
@@ -250,7 +259,7 @@ import Foundation
                                        cacheReadTokens: total(\.cacheRead, missingAsZero: true),
                                        cacheWriteTokens: total(\.cacheWrite, missingAsZero: true),
                                        inputIncludesCache: connector.id == .codex)
-            if !steering.isEmpty { queue.insert(contentsOf: steering, at: 0) }
+            if !steering.isEmpty { queue.insert(contentsOf: steering.map { ($0, false) }, at: 0) }
             steering.removeAll()
         }
         var run = initial
@@ -414,9 +423,11 @@ import Foundation
             run = state.run
         }
         guard !stopping else { throw LLMError.cancelled }
+        let aim = aimContext(run)
         var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
-            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aimContext(run), steering: run.steering,
-                                                   reviewLevel: reviewLevel, claude: mode == .claude, projectKit: project.styleKit),
+            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aim, steering: run.steering,
+                                                   reviewLevel: reviewLevel, claude: mode == .claude, recordingNotes: notesBlock(run.turn.request, aim: aim),
+                                                   projectKit: project.styleKit),
             schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
             timeout: .seconds(120), tag: "agent-chat-session-v1")
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
@@ -604,12 +615,39 @@ import Foundation
 
     public var reviewLevel: AgentReviewLevel = .balanced
 
+    private func notesBlock(_ request: AgentTurn.Request, aim: JSONValue) -> String {
+        guard !project.notes.isEmpty else { return "" }
+        if request.aim?.kind == .words {
+            let words = aim[ai: "words"].aiArray
+            if let start = words.compactMap({ $0[ai: "start"].aiDouble }).min(),
+               let end = words.compactMap({ $0[ai: "end"].aiDouble }).max() {
+                return RecordingNotes.requestBlock(project, near: start...end)
+            }
+        }
+        if let edited = aim[ai: "start"].aiDouble ?? aim[ai: "seconds"].aiDouble,
+           let target = request.aim, let timeline = AgentAimContext.timeline(project, clipID: target.clipId) {
+            let first = timeline.sourceTime(edited)
+            let last = timeline.sourceTime(aim[ai: "end"].aiDouble ?? edited)
+            return RecordingNotes.requestBlock(project, near: min(first, last)...max(first, last))
+        }
+        let attached = request.context.first { $0.kind == .timeRange }
+        let range = (attached?.startSeconds ?? context.playhead).flatMap { start -> ClosedRange<Double>? in
+            guard start.isFinite else { return nil }
+            let end = attached?.endSeconds ?? start
+            return start...max(start, end.isFinite ? end : start)
+        }
+        return RecordingNotes.requestBlock(project, near: range)
+    }
+
     private func makeRequest(_ run: Run) async -> LLMRequest {
         var message = run.turn.request
         if message.styleKit == nil { message.styleKit = project.styleKit }
-        let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
-                                             message: message, aim: aimContext(run), results: run.results,
-                                             steering: run.steering, feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude)
+        let projectDigest = await digest()
+        let aim = aimContext(run)
+        let instruction = prompt.instruction(digest: projectDigest, thread: history(excluding: run.turn.id),
+                                             message: message, aim: aim, results: run.results,
+                                             steering: run.steering, feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude,
+                                             recordingNotes: notesBlock(run.turn.request, aim: aim))
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),
                                  tag: "agent-chat-v3", images: run.images)

@@ -7,11 +7,13 @@ enum ProjectMigrations {
     static let frameVersion = 8
     static let agentThreadVersion = frameVersion
     static let colorGradeVersion = frameVersion
-    static let currentVersion = frameVersion
+    static let recordingNotesVersion = 9
+    static let currentVersion = recordingNotesVersion
 
     /// The version the fields present need: 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken
     /// recordings, otherwise none (1); story parts and timeline edit fields promote on their own.
     static func requiredVersion(_ project: Project) -> Int {
+        if !project.notes.isEmpty { return recordingNotesVersion }
         if project.agentThread != nil || !project.edits.cutEdges.isEmpty || project.clipControls.contains(where: { $0.colorGrade != nil }) {
             return frameVersion
         }
@@ -23,21 +25,24 @@ enum ProjectMigrations {
     static func writtenVersion(_ project: Project) -> Int {
         let required = requiredVersion(project)
         if (1..<required).contains(project.schemaVersion) { return required }
+        if project.schemaVersion == recordingNotesVersion && required < recordingNotesVersion { return frameVersion }
         if project.schemaVersion >= spokenSourcesVersion, project.schemaVersion > required { return max(required, TimelineEditFields.version) }
         return project.schemaVersion
     }
 
     /// The project at `writtenVersion`, upgraded to the v4 shape when it rises past 3.
-    static func framed(_ project: Project) throws -> Project {
-        let version = writtenVersion(project)
+    static func framed(_ project: Project, minimumVersion: Int = 1) throws -> Project {
+        let written = writtenVersion(project)
+        let needsVoiceLabReview = written == 2 && !project.voiceLab.segments.isEmpty
+        let version = (1..<minimumVersion).contains(written) && !needsVoiceLabReview ? minimumVersion : written
         guard version != project.schemaVersion else { return project }
         var result = project.schemaVersion < 4 ? try ContextDemoProject.upgradeToV4(project) : project
         result.schemaVersion = version
         return result
     }
 
-    static func forWriting(_ project: Project) throws -> Project {
-        try StoryClips.forWriting(TimelineEditFields.promoting(framed(project)))
+    static func forWriting(_ project: Project, minimumVersion: Int = 1) throws -> Project {
+        try StoryClips.forWriting(TimelineEditFields.promoting(framed(project, minimumVersion: minimumVersion)))
     }
 
     static func checkVersion(_ value: JSONValue, maximumSupportedVersion: Int = currentVersion) throws {
@@ -49,7 +54,7 @@ enum ProjectMigrations {
         }
         if version > Double(maximumSupportedVersion) { throw VoxClipError.projectTooNew }
         switch version {
-        case 1, 2, 3, 4, 5, 6, 7, 8: return
+        case 1...Double(currentVersion): return
         default: try ProjectValidation.fail("no migration exists before schema version 1", at: "schemaVersion")
         }
     }

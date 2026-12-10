@@ -114,12 +114,21 @@ import Testing
         rest.voiceLab = original.voiceLab
         #expect(rest == original)
         let reopened = try await saveAndReload(upgraded)
-        #expect(reopened.schemaVersion == 3 && reopened.voiceLab == upgraded.voiceLab)
+        #expect(reopened.schemaVersion == ProjectMigrations.frameVersion && reopened.voiceLab == upgraded.voiceLab)
         #expect(reopened.transcript == original.transcript && reopened.edits == original.edits)
         #expect(reopened.captions == original.captions && reopened.share == original.share && reopened.export == original.export)
         #expect(reopened.extensions == original.extensions && reopened.ai == original.ai)
         #expect(reopened.id == original.id && reopened.title == original.title && reopened.createdAt == original.createdAt)
         try VoiceLabProject.validate(reopened)
+    }
+
+    /// Rewrite calibrates the speaking rate without any Voice Lab segment, so an ordinary save's upgrade must keep it.
+    @Test func upgradeKeepsSpeakingRateSamples() throws {
+        let rates = ["eleven_v3": [VoiceLabRateSample(id: "take-1", ratio: 1.08), VoiceLabRateSample(id: "take-2", ratio: 0.97)]]
+        for var legacy in [try voiceLabV1(), try segmentFreeV2()] {
+            legacy.voiceLab.speakingRateSamples = rates
+            #expect(try VoiceLabProject.upgradeToV3(legacy).voiceLab.speakingRateSamples == rates)
+        }
     }
 
     @Test func segmentFreeV2KeepsAssetsAndV3IsUnchanged() throws {
@@ -146,13 +155,15 @@ import Testing
         #expect(throws: VoiceLabProjectError.invalidSegment) { try VoiceLabProject.upgradeToV3(future) }
     }
 
-    @Test func loadingAndSavingNeverUpgrade() async throws {
+    @Test func savingLegacyProjectsWithoutSegmentsUsesBaselineAndKeepsVoiceLabOff() async throws {
         let v1 = try extendedV1()
         let reopenedV1 = try await saveAndReload(v1)
-        #expect(reopenedV1.schemaVersion == 1 && reopenedV1.voiceLab == ProjectVoiceLab() && reopenedV1.extensions == v1.extensions)
+        #expect(reopenedV1.schemaVersion == ProjectMigrations.frameVersion && reopenedV1.extensions == v1.extensions)
+        #expect(reopenedV1.voiceLab == (try VoiceLabProject.upgradeToV3(v1)).voiceLab)
         let v2 = try segmentFreeV2()
         let reopenedV2 = try await saveAndReload(v2)
-        #expect(reopenedV2.schemaVersion == 2 && reopenedV2.voiceLab == v2.voiceLab)
+        #expect(reopenedV2.schemaVersion == ProjectMigrations.frameVersion)
+        #expect(reopenedV2.voiceLab == (try VoiceLabProject.upgradeToV3(v2)).voiceLab)
     }
 
     @Test func acceptUpgradesV1AndSegmentFreeV2AndNeverWritesV2() throws {

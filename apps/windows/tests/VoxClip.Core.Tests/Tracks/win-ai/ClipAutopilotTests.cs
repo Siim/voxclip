@@ -342,7 +342,7 @@ public sealed class ClipAutopilotTests
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(21, prompt.PromptVersion);
+        Assert.Equal(22, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -1205,7 +1205,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((21, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((22, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count(request => request.SchemaName == "clip_autopilot_plan"));
         Assert.All(stub.Requests.Where(request => request.SchemaName == "clip_autopilot_plan"), request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -1227,9 +1227,76 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
+    public async Task SeriesKeepsTheHookWhenThePlannerReadsTheNote()
+    {
+        var notes = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        var expectedBlock = notes["expectedBlock"]!.GetValue<string>();
+        var hook = notes["hook"]!.GetValue<string>();
+        var vector = Fixture("plan-parts-cases.json")["withRecordings"]!;
+        var project = ProjectSerialization.Deserialize(vector["project"]!.ToJsonString());
+        var clock = ProjectClock.Build(project);
+        var transcript = Assert.IsType<Transcript>(clock.Transcript);
+        var input = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Series(null))
+        {
+            Recordings = RecordingProposalContext.Create(clock), Notes = AiTestSupport.ReplayRecordingNotes(notes),
+        };
+        var planReply = Sendable(Reply("valid-clip"));
+        planReply["parts"] = vector["planReply"]!["parts"]!.DeepClone();
+        planReply["cuts"] = vector["planReply"]!["cuts"]!.DeepClone();
+        planReply["hook"] = hook;
+        var stub = new ScriptedConnector(ConnectorId.Ollama, (request, model, cancellation) =>
+        {
+            var reply = request.SchemaName switch
+            {
+                "clip_listen_through" => """{"problems":[]}""",
+                _ when request.CachedBlock?.Contains(expectedBlock, StringComparison.Ordinal) != true => """{"clips":[]}""",
+                "clip_autopilot_moments" => vector["momentsReply"]!.ToJsonString(),
+                _ => planReply.ToJsonString(),
+            };
+            return Task.FromResult(new RawCompletion(reply, null, model, new StopKind.Complete(), null, null));
+        });
+        var result = await Service().PlanAsync(input, stub, "fixture", ct: TestContext.Current.CancellationToken);
+        var kept = Assert.Single(result.Series.Plans);
+        Assert.Contains(expectedBlock, Assert.Single(stub.Requests, request => request.SchemaName == "clip_listen_through").CachedBlock);
+        Assert.Equal(hook, kept.Hook);
+        Assert.Equal(vector["planParts"]!.AsArray().Select(part => (part![0]!.GetValue<int>(), part[1]!.GetValue<int>())),
+            kept.Parts.Select(part => (part.StartWord, part.EndWord)));
+    }
+
+    [Fact]
+    public async Task ListenThroughRanksNotesNearTheProposedClip()
+    {
+        var fixture = Fixture("listen-through-notes.json");
+        var part = Range(fixture["part"]);
+        var note = fixture["clipNote"]!.GetValue<string>();
+        var count = fixture["earlyNoteCount"]!.GetValue<int>();
+        var text = new string('a', fixture["earlyTextLength"]!.GetValue<int>());
+        var transcript = Transcript();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var key = project.Media.Source.ContentKey;
+        var notes = Enumerable.Range(0, count).Select(index => new RecordingNote($"early-{index}", key, 0, text, false, project.CreatedAt))
+            .Append(new("near-clip", key, transcript.Words[part.Start].Start, note, false, project.CreatedAt)).ToArray();
+        var input = new ClipAutopilotRequest(transcript, Edits(), new ClipAutopilotMode.Clip(new(0, transcript.Words.Count - 1)))
+        {
+            Notes = new(project with { Notes = notes }),
+        };
+        var reply = Sendable(Reply("valid-clip"));
+        reply["parts"] = new JsonArray(new JsonObject { ["startWord"] = part.Start, ["endWord"] = part.End });
+        reply["cuts"] = new JsonArray();
+        var stub = Stub(reply.ToJsonString());
+        var result = await Service().PlanAsync(input, stub, "fixture", ct: TestContext.Current.CancellationToken);
+        var kept = Assert.Single(Assert.IsType<ClipAutopilotPlan>(result.Plan).Parts);
+        Assert.Equal((part.Start, part.End), (kept.StartWord, kept.EndWord));
+        Assert.DoesNotContain(note, Assert.Single(stub.Requests, request => request.SchemaName == "clip_autopilot_plan").CachedBlock!, StringComparison.Ordinal);
+        Assert.Contains(note, Assert.Single(stub.Requests, request => request.SchemaName == "clip_listen_through").CachedBlock!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task SeriesCarriesValidatedTakeReasonsAcrossRecordings()
     {
         var vector = Fixture("plan-parts-cases.json")["withRecordings"]!;
+        var notes = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        vector["project"]!["media"]!["source"]!["absolutePath"] = notes["bestTakesPath"]!.DeepClone();
         var project = ProjectSerialization.Deserialize(vector["project"]!.ToJsonString());
         var clock = ProjectClock.Build(project);
         var recordings = Assert.IsType<RecordingProposalContext>(RecordingProposalContext.Create(clock));
@@ -1255,7 +1322,9 @@ public sealed class ClipAutopilotTests
         Assert.Equal(loaded.Parts.Select(part => part.TakeReason), clip.PlayParts.Select(part => part.TakeReason));
         Assert.Equal(loaded.Parts.Select(part => (part.StartWord, part.EndWord)), clip.PlayPartIndices(transcript.Words)!.Select(part => (part.Start, part.End)));
         Assert.Equal(2, stub.Requests.Count(request => request.SchemaName != "clip_listen_through"));
-        Assert.Contains("Recording take-3:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
+        Assert.Contains("Recording \"take-3\":", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
+        Assert.Contains($"Recording {notes["bestTakesLabel"]!.GetValue<string>()}:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("take\none.mov", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("<takes>", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("Solo:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("Use one take of each beat", stub.Requests[0].System, StringComparison.Ordinal);
@@ -1292,7 +1361,7 @@ public sealed class ClipAutopilotTests
                 !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)
                 && !line.StartsWith("  \"outlineThreshold\":", StringComparison.Ordinal)
                 && !line.StartsWith("    \"graphics\":", StringComparison.Ordinal) && line != "      \"graphics\","))
-                .Replace("\"promptVersion\": 21", "\"promptVersion\": 12", StringComparison.Ordinal)
+                .Replace("\"promptVersion\": 22", "\"promptVersion\": 12", StringComparison.Ordinal)
                 .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
                 .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
                 .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)

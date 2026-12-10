@@ -55,6 +55,66 @@ public sealed class EditingProjectTests
     }
 
     [Fact]
+    public void AnUnchangedV8ProjectSavesIdenticalBytes()
+    {
+        var fixture = File.ReadAllBytes(Path.Join(FixtureLoader.SharedRoot, "fixtures", "projects", "writer", "pending-turn.windows.voxclip"));
+        var opened = ProjectSerialization.Deserialize(System.Text.Encoding.UTF8.GetString(fixture));
+        Assert.Equal(8, opened.SchemaVersion);
+        Assert.Empty(opened.Notes ?? []);
+        var saved = System.Text.Encoding.UTF8.GetBytes(ProjectSerialization.SerializeForSave(opened));
+        Assert.Equal(fixture, saved);
+    }
+
+    [Fact]
+    public async Task SavingAfterDeletingTheOnlyNoteUsesTheCurrentBaseline()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        var wire = JsonNode.Parse(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"))!;
+        Assert.Equal(7, wire["schemaVersion"]!.GetValue<int>());
+        wire["schemaVersion"] = 9;
+        wire["notes"] = fixture["notes"]!.DeepClone();
+        var project = ProjectSerialization.Deserialize(wire.ToJsonString()) with { SchemaVersion = 7 };
+        var path = Path.Join(Path.GetTempPath(), $"voxclip-notes-{Guid.NewGuid():N}.voxclip");
+        var token = TestContext.Current.CancellationToken;
+        try
+        {
+            var store = new ProjectStore("0.1.0");
+            await store.SaveAsync(project, path, token);
+            Assert.Equal(9, ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, token)).SchemaVersion);
+            await store.SaveAsync(project with { Notes = [] }, path, token);
+            Assert.Equal(8, ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, token)).SchemaVersion);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void RecordingNotesPromoteOnlyOnUse()
+    {
+        var legacy = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "recordings", "two-recordings.voxclip"));
+        var fixture = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "projects", "recording-notes.json"));
+        var notes = JsonNode.Parse(fixture)!["notes"]!;
+        var wire = JsonNode.Parse(legacy)!.AsObject();
+        wire["schemaVersion"] = 9;
+        wire["notes"] = notes.DeepClone();
+        var data = wire.ToJsonString();
+        Assert.Equal(VoxClipErrorCode.ProjectTooNew,
+            Assert.Throws<VoxClipException>(() => ProjectSerialization.Deserialize(data, 8)).Code);
+        var loaded = ProjectSerialization.Deserialize(data) with { SchemaVersion = 7 };
+        var written = JsonNode.Parse(ProjectSerialization.Serialize(loaded))!;
+        Assert.Equal(9, written["schemaVersion"]!.GetValue<int>());
+        Assert.True(JsonNode.DeepEquals(notes, written["notes"]));
+        var removable = ProjectSerialization.Deserialize(written.ToJsonString());
+        removable = removable with { Edits = removable.Edits with { Clips = [], ActiveClipId = null, CutWordIds = [], CutPauseIds = [], Corrections = new Dictionary<string, string>() } };
+        var recording = Assert.Single(removable.Notes!).RecordingKey;
+        var removed = Assert.IsType<RecordingEditResult.Applied>(RecordingEdits.Apply(new RecordingEdit.RemoveSpokenSource(recording), removable)).Project;
+        Assert.Empty(removed.Notes ?? []);
+        Assert.Equal(8, ProjectSerialization.Deserialize(ProjectSerialization.Serialize(removed)).SchemaVersion);
+        wire.Remove("notes");
+        wire["schemaVersion"] = 7;
+        Assert.Equal(7, ProjectSerialization.Deserialize(ProjectSerialization.Serialize(ProjectSerialization.Deserialize(wire.ToJsonString()))).SchemaVersion);
+    }
+
+    [Fact]
     public void AgentThreadPromotesOnlyOnUse()
     {
         var legacy = ProjectSerialization.Serialize(ContextDemoProject.UpgradeToV4(TestStorage.ProjectFixture()));

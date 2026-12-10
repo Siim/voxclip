@@ -139,7 +139,7 @@ EditState {
   corrections: Map<wordId, String>     // only kind == word; value != the transcribed text
   clips: [ClipRange]                   // the clip range layer
   activeClipId: String?                // the selected clip, or null for the full take
-  cutEdges: Map<wordId, Double>        // §5.10: later word's clock id -> that recording's local seconds; v8 only
+  cutEdges: Map<wordId, Double>        // §5.10: later word's clock id -> that recording's local seconds; v8 and later
 }
 ClipRange { id, startWordId, endWordId, title?, origin: manual | ai, aiResultId?, aiClipIndex?, selected: Bool, parts?, kind? }
 ```
@@ -1058,6 +1058,18 @@ Re-transcribing ("Transcribe Again…", design 11.3) replaces `transcript` and a
 - `export` stores the Export sheet's choices: `aspect` (`source`, `16:9`, `9:16`, `1:1`), `quality` (`standard`, `high`), `srt` and the last `folder` (null for the settings default). Output size, bitrate and frame rate are never stored; they are derived at export time (architecture 4.1). New projects copy the settings defaults (`export.defaultAspect`, `export.quality`, `export.srt`). Framing is the M1 centre crop; face-tracked reframe (M2) adds fields in a new schemaVersion.
 - `share.captions` maps an export target (`full` or a clip id) to the caption text the user edited in the share row (publishing 2.1). Entries for removed clips are dropped by `removeClip` and on load (10.4).
 - `voiceLab.segments` is reserved for M3 and MUST be empty in schemaVersion 1. `extensions` holds reverse-DNS-keyed data from forks, which VoxClip preserves when saving.
+
+### 10.8 Recording notes
+
+Recording notes are stored in the project's `notes` array (see [ADR-R59](../adr/R59-notes-are-part-of-the-project.md)). Times are nonnegative seconds on each raw recording, not on the project or edited playback clock. A range end may not precede its start. Identifiers are unique within the project. A project with notes saves as v9; without notes it saves as v8. One exception: a v2 project with Voice Lab segments pending review stays at v2 on saves that don't otherwise need a newer schema, and adding notes does not bypass that guard. Upgrading keeps Voice Lab speaking-rate samples. Saving a project writes v9 when notes exist and v8 otherwise, regardless of the version originally opened. Notes follow a confirmed relink to the new recording key and are deleted when their recording is removed.
+
+**Edit now instead** starts a separate timestamped chat request, even if chat was asking a question. If a turn is running, the new request waits in the queue. The original note stays in the project until chat accepts the request.
+
+Adding, editing, and deleting notes each have their own Undo step, separate from any running edit even when the changes share a Mac undo event. Undoing a saved note dismisses its notice and **Edit now instead** action.
+
+A transcript gutter mark belongs to the paragraph on the same recording. A hidden recording's notes do not mark a visible paragraph.
+
+**Take notes on this recording** uses the selected transcript recording when there is one, otherwise the recording under the playhead.
 
 ## 11. Conformance
 

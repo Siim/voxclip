@@ -13,7 +13,7 @@ struct AgentChatPrompt {
     init(shared: SharedResources) throws {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
         let prompt = try JSONDecoder().decode(JSONValue.self, from: data)
-        guard prompt[ai: "promptVersion"].aiInt == 6,
+        guard prompt[ai: "promptVersion"].aiInt == 7,
               let system = prompt[ai: "system"].aiString, let headings = prompt[ai: "request"].aiObject,
               let schemaName = prompt[ai: "output"][ai: "name"].aiString else {
             throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
@@ -41,10 +41,10 @@ struct AgentChatPrompt {
     }
 
     func harnessInstruction(turn: AgentTurn, thread: [JSONValue], aim: JSONValue, steering: [JSONValue],
-                            reviewLevel: AgentReviewLevel, claude: Bool, projectKit: StyleKit? = nil) -> String {
+                            reviewLevel: AgentReviewLevel, claude: Bool, recordingNotes: String = "", projectKit: StyleKit? = nil) -> String {
         var sections = [(headings["thread"]?.aiString ?? "Thread", Self.text(.array(thread))),
                         (headings["message"]?.aiString ?? "Message", Self.text(Self.messageData(turn.request, projectKit: projectKit))),
-                        (headings["aim"]?.aiString ?? "Aim", Self.text(aim))]
+                        (headings["aim"]?.aiString ?? "Aim", Self.text(aim) + recordingNotes)]
         if let skill = turn.request.skill, let heading = headings["skill"]?.aiString { sections.append((heading + " " + skill.name, skill.text)) }
         if !turn.changes.isEmpty {
             let pending = JSONValue.object(["id": .string(turn.id), "summary": .string(turn.summary),
@@ -56,9 +56,9 @@ struct AgentChatPrompt {
     }
 
     func instruction(digest: JSONValue, thread: [JSONValue], message: AgentTurn.Request, aim: JSONValue, results: [JSONValue],
-                     steering: [JSONValue], feedback: String?, reviewLevel: AgentReviewLevel, claude: Bool) -> String {
+                     steering: [JSONValue], feedback: String?, reviewLevel: AgentReviewLevel, claude: Bool, recordingNotes: String) -> String {
         let sections = [("tools", tools), ("project", Self.text(digest)), ("thread", Self.text(.array(thread))),
-                        ("message", Self.text(Self.messageData(message))), ("aim", Self.text(aim)), ("results", Self.text(.array(results)))]
+                        ("message", Self.text(Self.messageData(message))), ("aim", Self.text(aim) + recordingNotes), ("results", Self.text(.array(results)))]
         var blocks = sections.map { key, value in "\(headings[key]?.aiString ?? key)\n\(value)" }
         blocks.append(contentsOf: reviewGuidance(reviewLevel, claude: claude))
         if let skill = message.skill, let heading = headings["skill"]?.aiString {

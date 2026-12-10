@@ -23,7 +23,7 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 6 || String(prompt["system"]) is not { } system ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 7 || String(prompt["system"]) is not { } system ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
@@ -44,11 +44,11 @@ internal sealed class AgentChatPrompt
     }
 
     internal string HarnessInstruction(AgentTurn turn, JsonNode thread, JsonNode aim, JsonArray steering,
-        AgentReviewLevel reviewLevel, bool claude, StyleKit? projectKit = null)
+        AgentReviewLevel reviewLevel, bool claude, string recordingNotes = "", StyleKit? projectKit = null)
     {
         var sections = new List<string> { $"{String(headings["thread"]) ?? "Thread"}\n{Text(thread)}",
             $"{String(headings["message"]) ?? "Message"}\n{Text(MessageData(turn.Request, projectKit))}",
-            $"{String(headings["aim"]) ?? "Aim"}\n{Text(aim)}" };
+            $"{String(headings["aim"]) ?? "Aim"}\n{Text(aim)}{recordingNotes}" };
         if (turn.Request.Skill is { } skill) sections.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
         if (turn.Changes.Count > 0)
         {
@@ -62,12 +62,12 @@ internal sealed class AgentChatPrompt
     }
 
     internal string Instruction(JsonNode digest, JsonNode thread, AgentRequest message, JsonNode aim, JsonNode results, JsonArray steering, string? feedback,
-        AgentReviewLevel reviewLevel, bool claude)
+        AgentReviewLevel reviewLevel, bool claude, string recordingNotes)
     {
         var sections = new (string Key, string Content)[]
         {
             ("tools", tools), ("project", Text(digest)), ("thread", Text(thread)),
-            ("message", Text(MessageData(message))), ("aim", Text(aim)), ("results", Text(results))
+            ("message", Text(MessageData(message))), ("aim", Text(aim) + recordingNotes), ("results", Text(results))
         };
         var blocks = sections.Select(section => $"{String(headings[section.Key]) ?? section.Key}\n{section.Content}").ToList();
         AppendReviewGuidance(blocks, reviewLevel, claude);
