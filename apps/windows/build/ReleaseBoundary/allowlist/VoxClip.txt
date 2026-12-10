@@ -3119,6 +3119,7 @@ member VoxClip.App.Pages.EditorPage :: method private WorkflowStatusChanged(obje
 member VoxClip.App.Pages.EditorPage :: method private ZoomFocusedEditor(int)
 member VoxClip.App.Pages.EditorPage :: method private get_BoundRecordingChanged()
 member VoxClip.App.Pages.EditorPage :: method private get_CanRedoWithChat()
+member VoxClip.App.Pages.EditorPage :: method private get_CanToggleShellTimeline()
 member VoxClip.App.Pages.EditorPage :: method private get_ChatOn()
 member VoxClip.App.Pages.EditorPage :: method private get_ChatProvider()
 member VoxClip.App.Pages.EditorPage :: method private get_ChatSelection()
