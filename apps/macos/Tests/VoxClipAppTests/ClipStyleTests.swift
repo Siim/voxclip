@@ -26,8 +26,16 @@ private actor PickFixtureConnector: LLMConnector {
 /// status bar's "Style: …" item that reopens it, the Auto pick from a stub reply, and a fixed style no pick replaces.
 /// Stub connectors only, settings in memory, nothing shown on screen.
 @Suite("Clip style", .serialized, .offlineFixtures)
-@MainActor struct ClipStyleTests {
-    private func open(app: AppModel = AppModel(settingsStore: RegressionSettingsStore())) async throws -> (WorkspaceShell, EditorModel) {
+@MainActor final class ClipStyleTests {
+    private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    deinit { try? FileManager.default.removeItem(at: dataRoot) }
+
+    private func makeApp() -> AppModel {
+        AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+    }
+
+    private func open(app suppliedApp: AppModel? = nil) async throws -> (WorkspaceShell, EditorModel) {
+        let app = suppliedApp ?? makeApp()
         _ = NSApplication.shared
         app.loadCatalogue()
         // "I'll pick" (design §6.6): the clip style card shows once, as before Claude mode; card A has been answered.
@@ -83,7 +91,7 @@ private actor PickFixtureConnector: LLMConnector {
     }
 
     @Test func aNewProjectStartsFromTheSavedDefault() async throws {
-        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let app = makeApp()
         let (_, first) = try await open(app: app)
         first.chooseClipPreset(.calm)
         first.close()
@@ -95,7 +103,7 @@ private actor PickFixtureConnector: LLMConnector {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR; only stub connectors are called."))
     func autoPicksAStylePerClipFromAStubReply() async throws {
-        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let app = makeApp()
         let reply = #"{"picks":[{"clip":"C1","style":"punch-in","reason":"Punchy hook."},{"clip":"C2","style":"minimal","reason":"Quiet story."}]}"#
         let fake = PickFixtureConnector(reply: reply)
         app.connectorOverride = { _ in fake }
