@@ -5,6 +5,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 
 - Codex keeps one session open per chat request, with live steps and thoughts as it works on the open project.
+- Keep Codex's live project connection working even when a personal Codex environment file defines an older connection variable.
 - Preserve smoother gradients on Mac when applying a Log conversion to untagged 10-bit footage in preview and export.
 - Normalize Apple Log and set recording color inline, use a conversion LUT for D-Log M, and import `.cube` files as Looks with Amount.
 - Recognize native Apple Log in QuickTime recordings on Windows even when the decoder reports no transfer curve.

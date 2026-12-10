@@ -222,6 +222,9 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
             var schemaFile = Path.Combine(workspace.Io, "schema.json");
             var outputFile = Path.Combine(workspace.Io, "last.json");
             var args = new List<string>();
+            var harnessBearerVariable = id == ConnectorId.Codex && request.HarnessConnection is not null
+                ? $"VOXCLIP_HARNESS_BEARER_{Guid.NewGuid():N}"
+                : null;
             var images = SendableImages(request, detection);
             var text = LlmConnector.UserContent(request);
             var stdin = text;
@@ -262,8 +265,8 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 // or the catalog's levels when model/list reported none (AI §6.9).
                 IEnumerable<string> supported = model == "default" ? defaultEfforts ?? (IEnumerable<string>)catalog.EffortLevels(id) : efforts.GetValueOrDefault(model) ?? [];
                 if (EffortLevel.Resolve(request.Effort, supported) is { } codexEffort) args.AddRange(new[] { "-c", "model_reasoning_effort=" + Toml(codexEffort.Wire()) });
-                var servers = request.HarnessConnection is { } connection
-                    ? $"{{voxclip={{url={Toml(connection.Url.AbsoluteUri)},bearer_token_env_var={Toml(HarnessBearerVariable)},default_tools_approval_mode=\"approve\"}}}}"
+                var servers = request.HarnessConnection is { } connection && harnessBearerVariable is not null
+                    ? $"{{voxclip={{url={Toml(connection.Url.AbsoluteUri)},bearer_token_env_var={Toml(harnessBearerVariable)},default_tools_approval_mode=\"approve\"}}}}"
                     : "{}";
                 args.AddRange(new[] { "-c", "web_search=\"disabled\"", "-c", "approval_policy=\"never\"", "-c", "mcp_servers=" + servers, "-c", "developer_instructions=" + Toml(request.System) });
                 foreach (var feature in Strings(settings["disableFeatures"]).Where(detection.Features.Contains)) args.AddRange(new[] { "--disable", feature });
@@ -287,7 +290,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 var overrides = environment?.ToDictionary(pair => pair.Key, pair => pair.Value) ?? new();
                 overrides["NO_PROXY"] = bypass;
                 if (!OperatingSystem.IsWindows()) overrides["no_proxy"] = bypass;
-                if (id == ConnectorId.Codex) overrides[HarnessBearerVariable] = harnessConnection.Secret;
+                if (harnessBearerVariable is not null) overrides[harnessBearerVariable] = harnessConnection.Secret;
                 else
                 {
                     // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
@@ -496,7 +499,6 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
         catch (Exception) { }
     }
 
-    private const string HarnessBearerVariable = "VOXCLIP_HARNESS_BEARER";
 
     internal static string Toml(string value)
     {

@@ -44,7 +44,9 @@ class ProposalSchema(unittest.TestCase):
             cwd.mkdir()
             schema, output = root / "schema.json", root / "last.json"
             schema.write_text('{"type":"object","properties":{}}', encoding="utf-8")
-            server = 'mcp_servers={voxclip={url="http://127.0.0.1:1/mcp",bearer_token_env_var="VOXCLIP_HARNESS_BEARER",default_tools_approval_mode="approve"}}'
+            bearer_variable = "VOXCLIP_HARNESS_BEARER_0123456789abcdef0123456789abcdef"
+            server = ('mcp_servers={voxclip={url="http://127.0.0.1:1/mcp",'
+                      f'bearer_token_env_var="{bearer_variable}",default_tools_approval_mode="approve"}}}}')
             args = []
             for entry in codex["invocation"]["args"]:
                 if isinstance(entry, str):
@@ -55,7 +57,8 @@ class ProposalSchema(unittest.TestCase):
                 elif "forEach" in entry:
                     for feature in codex["disableFeatures"]:
                         args.extend(arg.replace("{feature}", feature) for arg in entry["args"])
-            env = dict(os.environ, VOXCLIP_HARNESS_BEARER="fixture-only", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+            env = dict(os.environ, VOXCLIP_HARNESS_BEARER="decoy", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+            env[bearer_variable] = "fixture-only"
 
             def replay(argv):
                 return subprocess.run([sys.executable, str(script), *argv], cwd=cwd, env=env,
@@ -64,6 +67,11 @@ class ProposalSchema(unittest.TestCase):
 
             result = replay(args)
             self.assertEqual(result.returncode, 0, result.stderr)
+            missing_variable = "VOXCLIP_HARNESS_BEARER_ffffffffffffffffffffffffffffffff"
+            env.pop(missing_variable, None)
+            result = replay([arg.replace(bearer_variable, missing_variable) if arg == server else arg for arg in args])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"KeyError: '{missing_variable}'", result.stderr)
             replacements = {"--ignore-user-config": "--profile", "read-only": "workspace-write",
                             'web_search="disabled"': 'web_search="live"', 'approval_policy="never"': 'approval_policy="on-request"',
                             server: 'mcp_servers={other={url="http://127.0.0.1:1/mcp"}}', codex["disableFeatures"][0]: "other_feature"}
