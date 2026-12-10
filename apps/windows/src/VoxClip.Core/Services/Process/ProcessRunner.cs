@@ -19,7 +19,7 @@ public sealed partial class ProcessRunner
         var stopwatch = Stopwatch.StartNew();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(request.Timeout);
-        using var child = StartChild(request);
+        using var child = StartChild(request, CheckLaunchDeadline);
         request.SkillDraftDispatch?.MarkSent();
         using var drain = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         long stdoutBytes = 0;
@@ -63,9 +63,18 @@ public sealed partial class ProcessRunner
             }
             throw;
         }
+
+        void CheckLaunchDeadline()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!deadline.IsCancellationRequested && stopwatch.Elapsed < request.Timeout) return;
+            if (request.CaptureTimeoutOutput) throw new CliProcessTimeoutException("", "");
+            throw new TimeoutException("The process exceeded its time limit.");
+        }
     }
 
-    internal static Child StartChild(ProcessRequest request) => OperatingSystem.IsWindows() ? NativeWindows.Start(request)
+    private static Child StartChild(ProcessRequest request, Action checkLaunchDeadline) => OperatingSystem.IsWindows()
+        ? NativeWindows.Start(request, checkLaunchDeadline)
         : OperatingSystem.IsMacOS() ? Child.StartMac(request) : Child.StartManaged(request);
 
     private static void Validate(ProcessRequest request, CancellationToken ct)

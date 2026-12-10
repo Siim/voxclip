@@ -11,6 +11,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Process;
 using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Tests.Tracks.WinAi;
 using VoxClip.Core.Tests.Tracks.WinUi;
@@ -21,6 +22,46 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    [Fact]
+    public async Task PaidSkillCancellationAtTheWindowsLaunchLockReleasesTheHold()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Windows process-create lock.");
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var cancellation = new CancellationTokenSource();
+            var budget = new MakeItBudget(1m);
+            var launchLock = typeof(System.Diagnostics.Process).GetField("s_createProcessLock",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+            var result = new TaskCompletionSource<Task<ProcessResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var request = new ProcessRequest(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                ["/d", "/c", "echo started>started.txt"], root.FullName, null, TimeSpan.FromSeconds(15));
+            bool waitedForLock;
+            AgentSkillDraft.Dispatch dispatch;
+            using (var hold = Assert.IsType<MakeItBudget.Purchase>(budget.ReservePurchase(0.03m)))
+            {
+                dispatch = new AgentSkillDraft.Dispatch(() => hold.Capture(0.03m));
+                var worker = new Thread(() => result.SetResult(new ProcessRunner().RunAsync(
+                    request with { SkillDraftDispatch = dispatch }, null, cancellation.Token)));
+                lock (launchLock)
+                {
+                    worker.Start();
+                    waitedForLock = SpinWait.SpinUntil(() => (worker.ThreadState & ThreadState.WaitSleepJoin) != 0,
+                        TimeSpan.FromSeconds(5));
+                    cancellation.Cancel();
+                }
+                var running = await result.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+            }
+            Assert.True(waitedForLock);
+            Assert.False(dispatch.WasSent);
+            Assert.False(File.Exists(Path.Combine(root.FullName, "started.txt")));
+            Assert.Equal(0m, budget.Spent);
+            Assert.Equal(1m, budget.Remaining);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task SaveAsSkillOpensAnUnsavedRecipeOnlyForAFinishedTurn()
     {
