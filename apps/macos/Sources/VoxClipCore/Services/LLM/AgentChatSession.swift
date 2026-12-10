@@ -175,7 +175,8 @@ import Foundation
                 setPreflightStatus(blocker)
                 break
             }
-            let request = queue.removeFirst()
+            var request = queue.removeFirst()
+            request.aim = request.aim ?? .clip(openClipID)
             let turns = project.agentThread?.turns ?? []
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
             let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
@@ -439,12 +440,15 @@ import Foundation
     }
 
     private func makeRequest(_ run: Run) async -> LLMRequest {
+        var message = run.turn.request
+        let aim = message.aim ?? .clip(openClipID)
+        message.aim = nil
         let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
-                                             message: AgentChatPrompt.json(run.turn.request), results: run.results,
+                                             message: AgentChatPrompt.json(message), aim: AgentAimContext.build(aim, project: project), results: run.results,
                                              steering: run.steering, feedback: run.feedback)
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),
-                                 tag: "agent-chat-v1", images: run.images)
+                                 tag: "agent-chat-v2", images: run.images)
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         return request
     }

@@ -52,13 +52,21 @@ def populate(schema):
                                'turns': arr(ref('agentTurn'), maxItems=200)})
     defs['agentTurn'] = obj({
         'id': identifier, 'kind': choice('agent', 'run', 'outside'), 'createdAt': ref('timestamp'),
-        'request': obj({'text': text, 'context': arr(ref('agentContext'))}),
+        'request': obj({'text': text, 'context': arr(ref('agentContext'))}, {'aim': ref('agentAim')}),
         'connector': text, 'model': text, 'summary': {**text, 'maxLength': 600},
         'steps': arr(obj({'tool': text, 'ok': boolean, 'digest': text, 'ms': integer}), maxItems=24),
         'state': choice('running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),
         'changes': arr(ref('agentChange')), 'offers': arr(ref('agentOffer')), 'events': arr(ref('agentEvent')),
-    }, {'revisionOf': nullable(text), 'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
+    }, {'completedAt': ref('timestamp'), 'revisionOf': nullable(text), 'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
+        'proposedClips': arr(obj({'id': identifier, 'number': positive, 'title': text}, {'wasKept': boolean})),
         'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
+    defs['agentAim'] = {'oneOf': [
+        obj({'kind': choice('clip')}, {'clipId': identifier}),
+        obj({'kind': choice('moment'), 'clipId': identifier, 'seconds': {'type': 'number'}}),
+        obj({'kind': choice('range'), 'clipId': identifier, 'start': {'type': 'number'}, 'end': {'type': 'number'}}),
+        obj({'kind': choice('words'), 'recordingKey': identifier, 'wordIds': arr(identifier, minItems=1, uniqueItems=True)}),
+        obj({'kind': choice('change'), 'turnId': identifier, 'changeId': identifier}),
+    ]}
     defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel', 'laneItem', 'timeRange')}, {
         'clipId': nullable(text), 'part': nullable(positive), 'sourceKey': nullable(text), 'startWordId': nullable(text),
         'endWordId': nullable(text), 'line': nullable(positive), 'panel': nullable(text),

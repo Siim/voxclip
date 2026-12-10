@@ -5,6 +5,42 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func aimedRequestsReachPromptAndSavedTurns() async throws {
+        let data = try FixtureLoader.data("fixtures/agent-chat/replays/aim.json")
+        let requests = try JSONDecoder().decode([AgentTurn.Request].self, from: data)
+        let connector = ScriptedConnector(replies: requests.map { _ in reply("Checked.") })
+        let session = try syntheticSession(connector)
+        for request in requests { await session.send(request) }
+        let prompts = await connector.requests
+        let turns = try #require(session.project.agentThread?.turns)
+        #expect(prompts.count == requests.count)
+        #expect(turns.count == requests.count)
+        for (index, kind) in ["clip", "moment", "range", "words", "change"].enumerated() {
+            let block = prompts[index].instruction.components(separatedBy: "The creator is pointing at:\n").last ?? ""
+            #expect(prompts[index].instruction.contains("The creator is pointing at:\n"))
+            #expect(block.components(separatedBy: "\n\n")[0].contains("\"kind\":\"\(kind)\""))
+            let encoded = try HarnessTools.json(turns[index].request)
+            #expect(encoded[ai: "aim"][ai: "kind"].aiString == kind)
+        }
+    }
+
+    @Test(arguments: [2, 3]) func refusesOutsideAimAndAppliesTheCorrection(_ requestIndex: Int) async throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-proposals.json"))
+        let requests = try JSONDecoder().decode([AgentTurn.Request].self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim.json"))
+        let connector = ScriptedConnector(replies: [reply("Checking.", done: false, calls: [fixture[ai: "outside"]]),
+            reply("Correcting.", done: false, calls: [fixture[ai: "inside"]]), reply("Done.")])
+        let session = try syntheticSession(connector)
+        await session.send(requests[requestIndex])
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let prompts = await connector.requests
+        let reason = try #require(fixture[ai: "refusal"].aiString)
+        #expect(turn.steps.first?.ok == false)
+        #expect(prompts[1].instruction.contains(reason))
+        #expect(turn.steps.last?.ok == true)
+        #expect(session.project.edits.corrections["w17"] == nil)
+        #expect(session.project.edits.corrections["w11"] == "orbit")
+    }
+
     @Test func workerStaysActiveAfterPlanning() throws {
         let workers = AgentChatWorkers()
         let series = workers.begin(clipIDs: ["synthetic-clip"])

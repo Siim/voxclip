@@ -5597,9 +5597,6 @@
         "createdAt": {
           "$ref": "#/$defs/timestamp"
         },
-        "completedAt": {
-          "$ref": "#/$defs/timestamp"
-        },
         "request": {
           "type": "object",
           "additionalProperties": false,
@@ -5616,6 +5613,9 @@
               "items": {
                 "$ref": "#/$defs/agentContext"
               }
+            },
+            "aim": {
+              "$ref": "#/$defs/agentAim"
             }
           }
         },
@@ -5688,6 +5688,9 @@
             "$ref": "#/$defs/agentEvent"
           }
         },
+        "completedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
         "revisionOf": {
           "anyOf": [
             {
@@ -5751,13 +5754,14 @@
               },
               "number": {
                 "type": "integer",
-                "minimum": 1
-              },
-              "wasKept": {
-                "type": "boolean"
+                "minimum": 1,
+                "maximum": 2147483647
               },
               "title": {
                 "type": "string"
+              },
+              "wasKept": {
+                "type": "boolean"
               }
             }
           }
@@ -6381,6 +6385,131 @@
           ]
         }
       }
+    },
+    "agentAim": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "clip"
+              ]
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "clipId",
+            "seconds"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "moment"
+              ]
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "seconds": {
+              "type": "number"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "clipId",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "range"
+              ]
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "start": {
+              "type": "number"
+            },
+            "end": {
+              "type": "number"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "recordingKey",
+            "wordIds"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "words"
+              ]
+            },
+            "recordingKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "wordIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "turnId",
+            "changeId"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "change"
+              ]
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "changeId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
     }
   }
 }

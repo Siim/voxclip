@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
@@ -13,6 +14,48 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class AgentChatSessionTests
 {
+    [Fact]
+    public async Task AimedRequestsReachPromptAndSavedTurns()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim.json"))!.AsArray();
+        var requests = fixture.Select(row => row.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!).ToArray();
+        var connector = new ScriptedConnector(requests.Select(_ => Reply("Checked.")).ToArray());
+        var session = SyntheticSession(connector);
+        foreach (var request in requests) await session.SendAsync(request, TestContext.Current.CancellationToken);
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal(requests.Length, connector.Requests.Count);
+        Assert.Equal(requests.Length, turns.Count);
+        foreach (var (row, index) in fixture.Select((row, index) => (row!, index)))
+        {
+            var kind = row["aim"]!["kind"]!.GetValue<string>();
+            var sections = connector.Requests[index].Instruction.Split("The creator is pointing at:\n");
+            Assert.Equal(2, sections.Length);
+            Assert.Contains($"\"kind\":\"{kind}\"", sections[1].Split("\n\n")[0]);
+            var saved = JsonSerializer.SerializeToNode(turns[index].Request, JsonSerializerOptions.Web);
+            Assert.Equal(kind, saved?["aim"]?["kind"]?.GetValue<string>());
+        }
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task RefusesOutsideAimAndAppliesTheCorrection(int requestIndex)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-proposals.json"))!;
+        var requests = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim.json"))!.AsArray();
+        var request = requests[requestIndex].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var connector = new ScriptedConnector([Reply("Checking.", false, fixture["outside"]!.DeepClone()),
+            Reply("Correcting.", false, fixture["inside"]!.DeepClone()), Reply("Done.")]);
+        var session = SyntheticSession(connector);
+        await session.SendAsync(request, TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.False(turn.Steps[0].Ok);
+        Assert.Contains(fixture["refusal"]!.GetValue<string>(), connector.Requests[1].Instruction);
+        Assert.True(turn.Steps[1].Ok);
+        Assert.False(session.Project.Edits.Corrections.ContainsKey("w17"));
+        Assert.Equal("orbit", session.Project.Edits.Corrections.GetValueOrDefault("w11"));
+    }
+
     [Fact]
     public void WorkerStaysActiveAfterPlanning()
     {

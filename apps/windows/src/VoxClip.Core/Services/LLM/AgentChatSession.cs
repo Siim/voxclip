@@ -197,6 +197,7 @@ public sealed partial class AgentChatSession
                 }
                 if (ct.IsCancellationRequested) break;
                 var request = queue.Dequeue();
+                request = request with { Aim = request.Aim ?? AgentAim.Clip(OpenClipId) };
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
@@ -471,8 +472,11 @@ public sealed partial class AgentChatSession
 
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), JsonSerializer.SerializeToNode(run.Turn.Request, Wire.AgentRequest)!, run.Results, run.Steering, run.Feedback);
+        var aim = run.Turn.Request.Aim ?? AgentAim.Clip(OpenClipId);
+        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id),
+            JsonSerializer.SerializeToNode(run.Turn.Request with { Aim = null }, Wire.AgentRequest)!, AgentAimContext.Build(aim, Project),
+            run.Results, run.Steering, run.Feedback);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
-            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v1") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
+            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v2") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }
 }

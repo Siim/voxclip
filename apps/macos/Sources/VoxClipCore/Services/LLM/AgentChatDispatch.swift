@@ -29,7 +29,9 @@ extension AgentChatSession {
                 throw HarnessError.invalid("stale: the words changed")
             }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
-            let revision = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args).1 : nil
+            let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
+            if let timeline { try AgentAimBounds.require(turn.request.aim, project: snapshot, arguments: timeline.0, revision: timeline.1) }
+            let revision = timeline?.1
             if let revision {
                 guard snapshot.agentThread?.turns.first(where: { $0.id == revision })?.isPending == true else {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")

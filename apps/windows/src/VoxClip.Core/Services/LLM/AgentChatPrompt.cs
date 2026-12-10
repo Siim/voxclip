@@ -17,7 +17,7 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 1 || String(prompt["system"]) is not { } system ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 2 || String(prompt["system"]) is not { } system ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
@@ -30,12 +30,12 @@ internal sealed class AgentChatPrompt
         tools = Text(HarnessToolDefinition.AgentDefinitions(sharedRoot));
     }
 
-    internal string Instruction(JsonNode digest, JsonNode thread, JsonNode message, JsonNode results, JsonArray steering, string? feedback)
+    internal string Instruction(JsonNode digest, JsonNode thread, JsonNode message, JsonNode aim, JsonNode results, JsonArray steering, string? feedback)
     {
         var sections = new (string Key, string Content)[]
         {
             ("tools", tools), ("project", Text(digest)), ("thread", Text(thread)),
-            ("message", Text(message)), ("results", Text(results))
+            ("message", Text(message)), ("aim", Text(aim)), ("results", Text(results))
         };
         var blocks = sections.Select(section => $"{String(headings[section.Key]) ?? section.Key}\n{section.Content}").ToList();
         if (String(headings["strictArgs"]) is { } strictArgs) blocks.Add(strictArgs);

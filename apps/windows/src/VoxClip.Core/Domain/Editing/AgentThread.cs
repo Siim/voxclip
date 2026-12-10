@@ -46,7 +46,8 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
          Events.Any(item => item.Kind == AgentEventKind.Keep && item.UndoName == AgentTurns.EffectKeepName(patch.Path)));
 }
 
-public sealed record AgentRequest(string Text, IReadOnlyList<AgentContext> Context);
+public sealed record AgentRequest(string Text, IReadOnlyList<AgentContext> Context,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentAim? Aim = null);
 public sealed record AgentContext(AgentContextKind Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ClipId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Part = null,
