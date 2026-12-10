@@ -6,9 +6,13 @@ Recognize explicit Apple Log (including `com.apple.rec2020.apple-log`) and D-Log
 
 For Apple Log, invert the piecewise transfer function in Apple's *Apple Log Profile White Paper*: `sqrt(max(0,P)/47.28711236) − 0.05641088` below `P = 0.2085553187`, otherwise `2^((P − 0.69336945)/0.08550479) − 0.00964052`. Convert the resulting linear Rec.2020 RGB to linear Rec.709. Above a peak channel of 0.75, scale all three channels together to a new peak of `1 − 0.25/(1 + 4(peak − 0.75))`. Clamp negative channels to zero and encode for a gamma 2.4 display. The shoulder is VoxClip's, not Apple's. The Core vectors in `shared/fixtures/looks/camera-log-cases.json` cover detection, the curve knee, a color patch and a neutral highlight.
 
-On macOS, the source recording's format description or a decoded frame's Log attachment identifies Apple Log. The shared `FrameCompositor` normalizes the source picture before framing and Looks in both preview and export. A caption-only preview refresh retains the recording profiles.
+On macOS, the format description, explicit container metadata, or a decoded frame's Log attachment identifies a profile. The shared `FrameCompositor` normalizes the source picture before framing and Looks in both preview and export. A caption-only preview refresh retains the recording profiles.
 
-On Windows, the decoder forwards a recognized camera profile from the stream and container metadata. The shared `FrameComposer` normalizes a copy of the Apple Log source before resizing; it doesn't overwrite a decoded frame that preview or export could reuse. An untagged recording is left alone. Detection alone does not provide a D-Log M conversion.
+On Windows, the decoder forwards a recognized camera profile from the stream and container metadata. The shared `FrameComposer` normalizes a copy before resizing; it doesn't overwrite a decoded frame that preview or export could reuse.
+
+The recording row's **Shot in Log?** control defaults to **Auto**. Untagged footage stays as filmed unless the creator chooses **Apple Log**, **D-Log M**, or **Use a LUT…**. **None** suppresses even a detected profile. Each project override is saved by recording content key in `extensions.recordingLog` and is one undo step. The row shows the active conversion or explains that D-Log M still needs a LUT.
+
+VoxClip has no built-in D-Log M curve. Drop a creator-supplied conversion `.cube` onto the inline import target; it applies at full strength before the clip's Look and Amount. **Use for every D-Log M recording** stores that LUT's content ID in the creator's library as the D-Log M default. The default does not classify unidentified footage as D-Log M: choose that profile for an untagged take.
 
 ## Cube lookup tables
 
