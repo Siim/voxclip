@@ -74,6 +74,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.outlineScrollWordID == word.id)
     }
 
+    @Test func changesRowsAnnounceStateSeparatelyFromTheMarker() {
+        let change = AgentChange(id: "zoom", label: "Move closer", undoName: "Zoom", patch: [])
+        let applied = AgentChatViewModel.ReviewRow(turnID: "fixture", change: change, state: .applied)
+        #expect(applied.accessibilityLabel(time: "0:02", marker: "Zoom") == "0:02, Move closer, Applied, Zoom")
+
+        var flagged = change
+        flagged.check = "Check the framing."
+        let waiting = AgentChatViewModel.ReviewRow(turnID: "fixture", change: flagged, state: .needsYou)
+        #expect(waiting.accessibilityLabel(time: "0:02", marker: "Zoom") == "0:02, Move closer, Needs you, Zoom, Check the framing.")
+    }
+
     @Test func projectGroupSuggestionIsPrivateUnmeteredAndOptIn() async throws {
         struct NoKeys: KeyProvider {
             func key(for provider: String) async throws -> String? { nil }

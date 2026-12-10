@@ -10,6 +10,19 @@ internal sealed partial class AgentChatViewModel
     {
         internal AgentChange Change => Entry.Change;
         internal bool IsSafe => State == AgentReviewState.Applied && Change.Check is null;
+
+        internal string AccessibilityName(string time, string marker)
+        {
+            var status = State switch
+            {
+                AgentReviewState.NeedsYou => "Needs you",
+                AgentReviewState.Kept => "Kept",
+                AgentReviewState.Undone => "Undone",
+                AgentReviewState.Revising => "Revising…",
+                _ => "Applied",
+            };
+            return string.Join(", ", new[] { time, Change.Label, status, marker == status ? null : marker, Change.Check }.OfType<string>());
+        }
     }
 
     internal bool ShowChanges { get; set; }

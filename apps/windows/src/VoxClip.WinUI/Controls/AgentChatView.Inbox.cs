@@ -176,8 +176,7 @@ public sealed partial class AgentChatView
             if (inboxButtons.TryGetValue($"{target.Entry.Turn.Id}/{target.Change.Id}", out var focus)) focus.Focus(FocusState.Keyboard);
             args.Handled = true;
         };
-        AutomationProperties.SetName(button, string.Join(", ", new[] { time, row.Change.Label,
-            row.State == AgentReviewState.NeedsYou ? "Needs you" : marker, row.Change.Check }.OfType<string>()));
+        AutomationProperties.SetName(button, row.AccessibilityName(time, marker));
         inboxButtons[id] = button;
         if (!selected || row.State != AgentReviewState.NeedsYou) return button;
 

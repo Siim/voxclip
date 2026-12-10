@@ -86,6 +86,17 @@ public sealed class AgentChatTests
         Assert.Equal(expected, chat.ReviewRowDetails(Assert.Single(chat.ReviewRows)).Time);
     }
 
+    [Fact]
+    public void ChangesRowsAnnounceStateSeparatelyFromTheMarker()
+    {
+        var change = new AgentChange("zoom", "Move closer", "Zoom", AgentChangeState.Applied, []);
+        var applied = new AgentChatViewModel.ReviewRow(new(Turn(), change), AgentReviewState.Applied);
+        Assert.Equal("0:02, Move closer, Applied, Zoom", applied.AccessibilityName("0:02", "Zoom"));
+
+        var waiting = new AgentChatViewModel.ReviewRow(new(Turn(), change with { Check = "Check the framing." }), AgentReviewState.NeedsYou);
+        Assert.Equal("0:02, Move closer, Needs you, Zoom, Check the framing.", waiting.AccessibilityName("0:02", "Zoom"));
+    }
+
     private sealed class ChipControl(AgentSuggestions.Chip chip)
     {
         internal AgentSuggestions.Chip Chip { get; set; } = chip;

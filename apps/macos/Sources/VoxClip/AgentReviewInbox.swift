@@ -16,6 +16,18 @@ extension AgentChatViewModel {
 
         var id: String { "\(turnID)/\(change.id)" }
         var cursor: ProposalCursor { .init(turnID: turnID, changeID: change.id) }
+
+        func accessibilityLabel(time: String, marker: String) -> String {
+            let status = switch state {
+            case .needsYou: "Needs you"
+            case .applied: "Applied"
+            case .kept: "Kept"
+            case .undone: "Undone"
+            case .revising: "Revising…"
+            }
+            return [time, change.label, status, marker == status ? nil : marker, change.check]
+                .compactMap { $0 }.joined(separator: ", ")
+        }
     }
 
     var reviewRows: [ReviewRow] {
@@ -195,7 +207,7 @@ extension AgentChatViewModel {
                 .padding(5).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel([time, row.change.label, row.state == .needsYou ? "Needs you" : marker, row.change.check].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityLabel(row.accessibilityLabel(time: time, marker: marker))
             if selected, row.state == .needsYou {
                 HStack {
                     ChatAction(title: "Keep", reason: chat.reviewEditReason) { chat.keepReviewRow(row) }

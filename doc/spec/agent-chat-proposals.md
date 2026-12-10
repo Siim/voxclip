@@ -20,6 +20,8 @@ Opening a speech-change row seeks to its cut, correction or pause on the current
 
 A Changes row shows the edited time of its affected speech or timed timeline item, including zoom and overlay effects. A row without a time anchor shows “All”.
 
+VoiceOver and Narrator read the row's time, change label, review state, distinct end marker and check reason. When the marker repeats the state, they read it only once.
+
 ## Paid offers (macOS and Windows)
 
 Chat purchases and automatic paid work in Claude mode and Make it postable hold their approved amounts before sending. All three see the video's remaining cap after subtracting live holds. A standalone Make it postable run also respects the price approved for that click. A rewrite that can make multiple paid requests holds its approved allowance until it returns.
