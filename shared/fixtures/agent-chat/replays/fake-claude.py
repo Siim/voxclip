@@ -48,7 +48,9 @@ assert set(args[args.index('--allowedTools') + 1].split(',')) == {f"mcp__voxclip
 stop = 'Stop the fixture.' in prompt
 if stop:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
+    if pid_file := os.environ.get('VOXCLIP_FAKE_CHILD_PID_FILE'):
+        Path(pid_file).write_text(str(child.pid))
 if fixture['partial']['message'] in prompt:
     for event in fixture['partial']['deltas']:
         print(json.dumps({'type': 'stream_event', 'event': {'type': 'content_block_delta', **event}}), flush=True)

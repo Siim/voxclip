@@ -1,5 +1,5 @@
 using System.Text.Json.Nodes;
-using System.Text;
+using System.Diagnostics;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
@@ -18,58 +18,30 @@ public sealed class ProcessAndCliTests
     [InlineData("staleRead")]
     [InlineData("noConnection")]
     [InlineData("partial")]
+    [InlineData("stop")]
     public async Task ClaudeChatReplaysLiveToolsInOneTurn(string name)
     {
         var ct = TestContext.Current.CancellationToken;
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
-        var scenario = name.Length == 0 ? fixture : fixture[name]!;
+        var scenario = name is "" or "stop" ? fixture : fixture[name]!;
         var calls = (name == "staleRead" ? scenario : fixture)["calls"]!.AsArray();
         var generationCount = 0;
         using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
+        var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
+        var executable = OperatingSystem.IsWindows() ? "python.exe" : "python3";
+        var python = Assert.IsType<string>((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Where(directory => Path.IsPathFullyQualified(directory.Trim('"')) && !directory.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase))
+            .Select(directory => Path.Combine(directory.Trim('"'), executable)).FirstOrDefault(File.Exists));
+        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", "fake-claude.py");
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
         runner.ClaudeTurn = async (command, cancellation) =>
         {
             generationCount++;
-            var index = command.Arguments.ToList().IndexOf("--mcp-config");
-            if (index < 0) return new(1, "{}", "", TimeSpan.Zero, false);
-            Assert.Contains("127.0.0.1", command.Environment!["NO_PROXY"]!.Split(','));
-            foreach (var flag in fixture["requiredFlags"]!.AsArray()) Assert.Contains(flag!.GetValue<string>(), command.Arguments);
-            foreach (var flag in fixture["disabledValueFlags"]!.AsArray())
-                Assert.Equal("", command.Arguments[command.Arguments.ToList().IndexOf(flag!.GetValue<string>()) + 1]);
-            var config = JsonNode.Parse(await File.ReadAllTextAsync(command.Arguments[index + 1], cancellation))!;
-            var server = config["mcpServers"]!["voxclip"]!;
-            async Task<JsonNode> Send(string method, JsonObject parameters)
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Post, server["url"]!.GetValue<string>())
-                {
-                    Content = new StringContent(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1,
-                        ["method"] = method, ["params"] = parameters }.ToJsonString(), Encoding.UTF8, "application/json")
-                };
-                request.Headers.TryAddWithoutValidation("Authorization", server["headers"]!["Authorization"]!.GetValue<string>());
-                request.Headers.Accept.ParseAdd("application/json, text/event-stream");
-                using var response = await http.SendAsync(request, cancellation);
-                response.EnsureSuccessStatusCode();
-                return JsonNode.Parse(await response.Content.ReadAsStringAsync(cancellation))!["result"]!;
-            }
-            ProcessResult Finish() => new(0, new JsonObject { ["type"] = "result", ["subtype"] = "success", ["is_error"] = false,
-                ["structured_output"] = fixture["result"]!.DeepClone(), ["usage"] = fixture["usage"]!.DeepClone() }.ToJsonString(), "", TimeSpan.Zero, false);
-            if (name == "noConnection") return Finish();
-            await Send("initialize", new() { ["protocolVersion"] = "2025-11-25" });
-            var listed = (await Send("tools/list", new()))["tools"]!.AsArray();
-            var names = listed.Select(tool => tool!["name"]!.GetValue<string>()).Order().ToArray();
-            Assert.Equal(fixture["toolNames"]!.AsArray().Select(tool => tool!.GetValue<string>()).Order(), names);
-            Assert.Equal(names.Select(name => $"mcp__voxclip__{name}"),
-                command.Arguments[command.Arguments.ToList().IndexOf("--allowedTools") + 1].Split(',').Order());
-            if (name == "partial")
-                foreach (var delta in scenario["deltas"]!.AsArray())
-                {
-                    var partial = delta!.DeepClone();
-                    partial["type"] = "content_block_delta";
-                    await command.OnOutputLine!(Encoding.UTF8.GetBytes(new JsonObject { ["type"] = "stream_event", ["event"] = partial }.ToJsonString()));
-                }
-            foreach (var call in calls)
-                await Send("tools/call", new() { ["name"] = call!["tool"]!.DeepClone(), ["arguments"] = call["args"]!.DeepClone() });
-            return Finish();
+            var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
+            var result = await new ProcessRunner().RunAsync(command with
+                { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
+            Assert.True(result.ExitCode == 0, result.StandardError);
+            return result;
         };
         var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
@@ -86,8 +58,37 @@ public sealed class ProcessAndCliTests
                     session.UpdateProject(session.Project with { Edits = edits with { CutWordIds = [.. edits.CutWordIds, word.Id] } });
             };
         }
-        await session.SendAsync(new(scenario["message"]!.GetValue<string>(), []), ct);
-        if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval) await session.RespondAsync(approval.Approval, true, ct);
+        async Task Send(string text)
+        {
+            await session.SendAsync(new(text, []), ct);
+            if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval) await session.RespondAsync(approval.Approval, true, ct);
+        }
+        if (name == "stop")
+        {
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session.OnChange = () => { if (session.Activity.ThoughtSummary.Length > 0) ready.TrySetResult(); };
+            var sending = Send("Stop the fixture.");
+            try
+            {
+                await Task.WhenAny(ready.Task, sending).WaitAsync(TimeSpan.FromSeconds(10), ct);
+                Assert.True(File.Exists(childPath), "Claude never launched the fixture child.");
+                using var child = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(childPath, ct), System.Globalization.CultureInfo.InvariantCulture));
+                var elapsed = Stopwatch.StartNew();
+                session.Stop();
+                await sending;
+                await child.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(1), ct);
+                if (OperatingSystem.IsWindows()) Assert.True(elapsed.Elapsed < TimeSpan.FromMilliseconds(1500));
+                Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+                Assert.Equal(AgentTurnState.Stopped, session.Project.AgentThread!.Turns.Last().State);
+            }
+            finally
+            {
+                session.Stop();
+                await sending;
+            }
+            return;
+        }
+        await Send(scenario["message"]!.GetValue<string>());
         if (name == "noConnection")
         {
             Assert.Equal(new AgentChatSession.SessionStatus.Failed(scenario["error"]!.GetValue<string>()), session.Status);

@@ -128,7 +128,7 @@ The shared [agent-chat replay](../shared/fixtures/agent-chat/replays/harness-ses
 | .NET | Step | 32 ms | 5 | 1,500 | 100 |
 | .NET | Session | 84 ms | 1 | 240 | 38 |
 
-Token values are scripted stand-ins, not live measurements or savings claims. Elapsed time includes local startup and loopback overhead; the Swift session launches the fake executable, while the .NET replay injects a scripted process runner. A live before/after comparison on the same fixture is still owed.
+Token values are scripted stand-ins, not live measurements or savings claims. Both Cores launch the shared fake CLI through their native process runner, so session timings include process startup and loopback overhead. The .NET replay needs Python on PATH and verifies teardown of the fake CLI's child process. The older .NET timings in the table used an in-process runner and omit process startup. A live before/after comparison on the same fixture is still owed.
 
 ## Side by side
 
