@@ -1011,6 +1011,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tools/parity -p 'test_*.py'
 
+      - name: Check editing skills boundary
+        if: ${{ !cancelled() }}
+        run: |
+          python3 tools/skills/check_boundary.py
+          python3 -m unittest discover -s tools/skills -p 'test_*.py'
+
       - name: Validate JSON in shared/
         if: ${{ !cancelled() }}
         shell: bash

@@ -5618,9 +5618,6 @@
         "createdAt": {
           "$ref": "#/$defs/timestamp"
         },
-        "completedAt": {
-          "$ref": "#/$defs/timestamp"
-        },
         "request": {
           "type": "object",
           "additionalProperties": false,
@@ -5636,6 +5633,22 @@
               "type": "array",
               "items": {
                 "$ref": "#/$defs/agentContext"
+              }
+            },
+            "skill": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "text"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -5709,6 +5722,9 @@
             "$ref": "#/$defs/agentEvent"
           }
         },
+        "completedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
         "revisionOf": {
           "anyOf": [
             {
@@ -5774,11 +5790,11 @@
                 "type": "integer",
                 "minimum": 1
               },
-              "wasKept": {
-                "type": "boolean"
-              },
               "title": {
                 "type": "string"
+              },
+              "wasKept": {
+                "type": "boolean"
               }
             }
           }

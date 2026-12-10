@@ -34,6 +34,77 @@ import VoxClipTestSupport
         #expect(undone.edits.clips.first?.playParts.last?.transition == nil)
     }
 
+    @Test func aSkillSentWhileWaitingStartsASavedTurn() async throws {
+        struct Replay: Decodable {
+            let firstMessage: String
+            let waitingReply: JSONValue
+            let skillName: String
+            let skillMessage: String
+            let skillReply: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/skill-while-waiting.json")
+        let connector = ScriptedConnector(replies: [replay.waitingReply, reply(replay.skillReply)])
+        let session = try syntheticSession(connector)
+        let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let library = SkillLibrary.load(shared: try FixtureLoader.sharedRoot(), data: data)
+        let skill = try #require(library.entries.first { $0.name == replay.skillName }?.resolved)
+
+        await session.send(.init(text: replay.firstMessage))
+        guard case .question = session.status else { Issue.record("Expected a question"); return }
+        await session.send(.init(text: replay.skillMessage, skill: skill))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turns = try #require(saved.agentThread?.turns)
+        #expect(turns.map(\.request.text) == [replay.firstMessage, replay.skillMessage])
+        #expect(turns.first?.state == .stopped)
+        #expect(turns.last?.request.skill == skill)
+        let instruction = try #require(await connector.requests.last?.instruction)
+        #expect(instruction.contains("The creator's skill for this request: \(skill.name)\n\(skill.text)"))
+        #expect(!instruction.contains("The user added while you worked:"))
+    }
+
+    @Test func carriesTheSelectedSkillInTheRequest() async throws {
+        struct Replay: Decodable {
+            let skillName: String
+            let message: String
+            let reply: String
+            let expectedBlock: String
+            let suggestionId: String
+            let suggestionLabel: String
+            let builtInAction: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/skill-request.json")
+        let connector = ScriptedConnector(replies: [reply(replay.reply), reply(replay.reply)])
+        let session = try syntheticSession(connector)
+        let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let library = SkillLibrary.load(shared: try FixtureLoader.sharedRoot(), data: data)
+        let skill = try #require(library.entries.first { $0.name == replay.skillName }?.resolved)
+        await session.send(.init(text: replay.message, skill: skill))
+        let chips = AgentSuggestions.chips(state: .init(project: session.project, lengthSeconds: 30, next: [replay.suggestionLabel]),
+                                           skillBindings: [replay.suggestionId: replay.skillName])
+        let chip = try #require(chips.first { $0.id == replay.suggestionId })
+        #expect(chip.label == replay.suggestionLabel)
+        await session.send(chip.request(using: library))
+        let requests = await connector.requests
+        #expect(requests.count == 2 && requests.allSatisfy { $0.instruction.contains(replay.expectedBlock) })
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(saved.agentThread?.turns.map(\.request.skill) == [skill, skill])
+
+        let emptyLibrary = SkillLibrary.load(shared: data, data: data)
+        #expect(emptyLibrary.entries.isEmpty)
+        let action = try #require(AgentSuggestions.WorkspaceAction(rawValue: replay.builtInAction))
+        #expect(action.chip(reason: nil).enabled)
+        let command = try #require(action.edit)
+        let transcript = try #require(saved.transcript)
+        let word = try #require(transcript.words.first { $0.kind == .word })
+        var history = EditHistory(state: try EditState(transcript: transcript, edits: saved.edits))
+        history.apply(.setActiveClip(clipId: nil))
+        history.apply(.cutSelection(ids: [word.id]))
+        #expect(history.state.cutWordIds.contains(word.id))
+        history.apply(command)
+        #expect(history.state.cutWordIds.isEmpty)
+    }
+
     @Test func workerStaysActiveAfterPlanning() throws {
         let workers = AgentChatWorkers()
         let series = workers.begin(clipIDs: ["synthetic-clip"])

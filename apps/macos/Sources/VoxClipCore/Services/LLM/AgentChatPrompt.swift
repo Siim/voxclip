@@ -31,11 +31,15 @@ struct AgentChatPrompt {
         tools = Self.text(.array(try HarnessTool.agentDefinitions(shared: shared)))
     }
 
-    func instruction(digest: JSONValue, thread: [JSONValue], message: JSONValue, results: [JSONValue],
+    func instruction(digest: JSONValue, thread: [JSONValue], message: AgentTurn.Request, results: [JSONValue],
                      steering: [JSONValue], feedback: String?) -> String {
+        let current = AgentTurn.Request(text: message.text, context: message.context)
         let sections = [("tools", tools), ("project", Self.text(digest)), ("thread", Self.text(.array(thread))),
-                        ("message", Self.text(message)), ("results", Self.text(.array(results)))]
+                        ("message", Self.text(Self.json(current))), ("results", Self.text(.array(results)))]
         var blocks = sections.map { key, value in "\(headings[key]?.aiString ?? key)\n\(value)" }
+        if let skill = message.skill, let heading = headings["skill"]?.aiString {
+            blocks.append("\(heading) \(skill.name)\n\(skill.text)")
+        }
         if let strictArgs = headings["strictArgs"]?.aiString { blocks.append(strictArgs) }
         if !steering.isEmpty { blocks.append("\(headings["steer"]?.aiString ?? "Steer:")\n\(Self.text(.array(steering)))") }
         if let feedback { blocks.append(feedback) }

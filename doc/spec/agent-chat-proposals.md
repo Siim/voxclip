@@ -2,6 +2,15 @@
 
 Each proposal in a chat reply checks for edits made outside the reply before it applies. Once the editor saves a proposal, the next proposal compares against that saved project, including any cut edges seated during the save.
 
+## Editing skills (macOS and Windows)
+
+Type `/` at the start of the composer to list recipes by category. Filter by
+name or description; use ↑ and ↓ to move, Return to pick, or Esc to close.
+Disabled recipes show why they cannot run. A picked recipe is a removable tag.
+Send the tag on its own or add a message. Bound suggestion chips keep their
+labels and send the same kind of recipe snapshot. Without a recipe, the ordinary
+chat and built-in actions still work. See [ADR-R57](../adr/R57-taste-lives-in-skills.md).
+
 ## Paid offers (macOS and Windows)
 
 Chat purchases and automatic paid work in Claude mode and Make it postable hold their approved amounts before sending. All three see the video's remaining cap after subtracting live holds. A standalone Make it postable run also respects the price approved for that click. A rewrite that can make multiple paid requests holds its approved allowance until it returns.

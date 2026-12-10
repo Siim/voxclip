@@ -117,10 +117,20 @@ public sealed partial class AgentChatSession
 
     public async Task SendAsync(AgentRequest request, CancellationToken ct = default)
     {
-        if (!active && Status is SessionStatus.Waiting && suspended is not null)
+        if (!active && Status is SessionStatus.Waiting)
         {
-            await ResumeAsync(request, ct);
-            return;
+            if (request.Skill is null && suspended is not null)
+            {
+                await ResumeAsync(request, ct);
+                return;
+            }
+            if (request.Skill is not null)
+            {
+                if (Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } last && last.Id == suspended?.Turn.Id)
+                    Save(last with { State = AgentTurnState.Stopped });
+                suspended = null;
+                SetStatus(new SessionStatus.Idle());
+            }
         }
         queue.Enqueue(request);
         if (!active && Status is not SessionStatus.ApprovalRequired) await DrainAsync(ct);
@@ -471,8 +481,8 @@ public sealed partial class AgentChatSession
 
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), JsonSerializer.SerializeToNode(run.Turn.Request, Wire.AgentRequest)!, run.Results, run.Steering, run.Feedback);
+        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request, run.Results, run.Steering, run.Feedback);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
-            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v1") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
+            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v2") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }
 }

@@ -1429,6 +1429,41 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.agentChat.capLeft == Decimal(string: "1.99"))
     }
 
+    @Test func skillPickerFiltersPicksRemovesAndClosesInline() async throws {
+        let editor = try open(ScriptedConnector(replies: []))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.draft = "/"
+        #expect(chat.skillPickerOpen)
+        let first = chat.highlightedSkill?.name
+        chat.moveSkillHighlight(1)
+        #expect(chat.highlightedSkill?.name != first)
+        chat.draft = "/stakes"
+        #expect(chat.skillMatches.map(\.name) == ["hook"])
+        chat.pickHighlightedSkill()
+        #expect(chat.chosenSkill?.name == "hook")
+        #expect(chat.draft.isEmpty && !chat.skillPickerOpen)
+        chat.removeSkill()
+        #expect(chat.chosenSkill == nil)
+        chat.draft = "/"
+        chat.dismissSkills()
+        #expect(!chat.skillPickerOpen && chat.draft == "/")
+    }
+
+    @Test func slashDraftSendsUnchangedAfterDismissingSkillPicker() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let text = "/usr/bin/ffmpeg appears in the transcript "
+        chat.draft = text
+        #expect(chat.skillPickerOpen)
+        await chat.submitDraft()
+        #expect(chat.turns.isEmpty)
+        chat.dismissSkills()
+        await chat.submitDraft()
+        #expect(chat.turns.last?.request.text == text)
+    }
+
     @Test func modeShortcutDoesNotReopenMenuOnComposerRemount() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }
