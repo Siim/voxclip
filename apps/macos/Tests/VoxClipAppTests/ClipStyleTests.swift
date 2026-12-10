@@ -27,6 +27,27 @@ private actor PickFixtureConnector: LLMConnector {
 /// Stub connectors only, settings in memory, nothing shown on screen.
 @Suite("Clip style", .serialized, .offlineFixtures)
 @MainActor final class ClipStyleTests {
+    @Test func malformedKitImportExplainsTheFieldInline() throws {
+        let fixtures = try SharedResources.locate().root.appending(path: "fixtures/agent-chat/replays/style-kit-request.json")
+        let replay = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: fixtures)) as? [String: Any])
+        let scenario = try #require(replay["importErrorReplay"] as? [String: Any])
+        let request = try #require(replay["request"] as? [String: Any])
+        var kit = try #require(request["styleKit"] as? [String: Any])
+        var style = try #require(kit["clipStyle"] as? [String: Any])
+        style["maxLengthSec"] = scenario["maxLengthSec"]
+        kit["clipStyle"] = style
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).voxclipkit")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try JSONSerialization.data(withJSONObject: kit).write(to: file)
+        let library = StyleKitLibrary(data: dataRoot)
+        do {
+            _ = try library.importing(contentsOf: file)
+            Issue.record("Expected the kit's clip length to be rejected")
+        } catch {
+            #expect(StyleKitSettings.importErrorMessage(error) == scenario["expected"] as? String)
+        }
+    }
+
     @Test func settingsDescribeSavedEffects() throws {
         let style = ClipStyle(preset: .auto, captions: .auto, music: .auto, maxLengthSec: 30, shapes: [.portrait], rewording: .fixOnly)
         var kit = StyleKit(id: "weekend", name: "Weekend", clipStyle: style)

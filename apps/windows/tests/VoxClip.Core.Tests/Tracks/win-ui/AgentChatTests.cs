@@ -27,6 +27,25 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void MalformedKitImportExplainsTheFieldInline()
+    {
+        var replay = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures/agent-chat/replays/style-kit-request.json")))!;
+        var scenario = replay["importErrorReplay"]!;
+        var kit = replay["request"]!["styleKit"]!;
+        kit["clipStyle"]!["maxLengthSec"] = scenario["maxLengthSec"]!.DeepClone();
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(directory.FullName, "test.voxclipkit");
+            File.WriteAllText(file, kit.ToJsonString());
+            var library = new StyleKitLibrary(directory.FullName);
+            var error = Assert.Throws<VoxClipException>(() => library.ImportFile(file, TestContext.Current.CancellationToken));
+            Assert.Equal(scenario["expected"]!.GetValue<string>(), StyleKitSettingsModel.ImportErrorMessage(error));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void SettingsDescribeSavedEffects()
     {
         var kit = new StyleKit("weekend", "Weekend", 1, new ClipStyle("auto", "auto", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()),

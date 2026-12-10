@@ -96,7 +96,7 @@ extension AppModel {
         }
     }
 
-    private func run(_ action: (StyleKitLibrary) throws -> Void) {
+    private func run(onError: (Error) -> String = { $0.localizedDescription }, _ action: (StyleKitLibrary) throws -> Void) {
         do {
             let library = try app.openStyleKitLibrary()
             notice = nil
@@ -104,7 +104,7 @@ extension AppModel {
             entries = library.list()
             defaultID = library.defaultID
             app.styleKitRevision += 1
-        } catch { notice = error.localizedDescription }
+        } catch { notice = onError(error) }
     }
 
     static func save(_ loaded: StyleKit, name: String, music: String, in library: StyleKitLibrary) throws
@@ -171,8 +171,23 @@ extension AppModel {
         panel.canChooseDirectories = false
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
-            Task { @MainActor in run { select(try $0.importing(contentsOf: url)) } }
+            Task { @MainActor in run(onError: Self.importErrorMessage) { select(try $0.importing(contentsOf: url)) } }
         }
+    }
+
+    static func importErrorMessage(_ error: Error) -> String {
+        var field = (error as? StyleKitError)?.field
+        if case .projectUnreadable(let path)? = error as? VoxClipError { field = path }
+        let detail = switch field {
+        case "clipStyle.maxLengthSec": "clip length must be 5–600 s."
+        case "name": "kit name must be 1–80 characters with no control characters."
+        case "musicTaste": "music taste must be text of at most 1,000 characters."
+        case "file size": "the file must be 256 KiB or smaller."
+        case "JSON": "the file does not contain valid kit JSON."
+        case let path?: "check the \(path.prefix(80)) field."
+        case nil: "the file could not be read."
+        }
+        return "Couldn't import this kit: \(detail)"
     }
 
     private func export(_ kit: StyleKit) {

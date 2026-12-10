@@ -124,7 +124,7 @@ public sealed partial class SettingsWindow
                 feedback.Text = "";
                 Refresh();
             }
-            catch (Exception error) { feedback.Text = error.Message; }
+            catch (Exception error) { feedback.Text = StyleKitSettingsModel.ImportErrorMessage(error); }
         };
         search.TextChanged += (_, _) => Refresh();
         foreach (var control in new FrameworkElement[] { search, newKit, import, feedback, list, details }) Body.Children.Add(control);

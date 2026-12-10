@@ -1,11 +1,33 @@
 using System.Text.Json;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.App.ViewModels;
 
 internal static class StyleKitSettingsModel
 {
+    internal static string ImportErrorMessage(Exception error)
+    {
+        var field = error switch
+        {
+            StyleKitException kit => kit.Field,
+            VoxClipException { Code: VoxClipErrorCode.ProjectUnreadable } clip => clip.Message,
+            _ => null
+        };
+        var detail = field switch
+        {
+            "clipStyle.maxLengthSec" => "clip length must be 5–600 s.",
+            "name" => "kit name must be 1–80 characters with no control characters.",
+            "musicTaste" => "music taste must be text of at most 1,000 characters.",
+            "file size" => "the file must be 256 KiB or smaller.",
+            "JSON" => "the file does not contain valid kit JSON.",
+            null => "the file could not be read.",
+            _ => $"check the {field[..Math.Min(field.Length, 80)]} field."
+        };
+        return $"Couldn't import this kit: {detail}";
+    }
+
     internal static IReadOnlyList<(string Kind, string Details)> SavedEffects(StyleKit kit)
     {
         static string? Display(JsonElement element, string key)
