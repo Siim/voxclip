@@ -499,7 +499,7 @@ public sealed class ClipAutopilotTests
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
         foreach (var (prompt, sentence) in vector["moved"]!.AsObject())
             Assert.DoesNotContain((string)sentence!, FixtureLoader.ReadText($"prompts/{prompt}.json"));
-        var service = Service();
+        var service = Service(SkillLibrary.Load(Root, null));
         var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null));
         var standard = service.Request(input, ConnectorId.ClaudeCode);
         var story = (string)vector["moved"]!["clip-autopilot"]!;

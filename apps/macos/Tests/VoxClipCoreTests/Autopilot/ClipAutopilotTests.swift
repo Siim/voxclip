@@ -307,7 +307,8 @@ import Testing
             let text = String(decoding: try FixtureLoader.data("prompts/\(prompt).json"), as: UTF8.self)
             #expect(!text.contains(sentence))
         }
-        let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared())
+        let shared = try Self.shared()
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: .load(shared: shared.root, data: nil))
         var input = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .series(nil))
         let standard = try await service.request(input, connector: .claudeCode)
         let story = try #require(vector.moved["clip-autopilot"])

@@ -11,6 +11,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Tests.Tracks.WinAi;
 using VoxClip.Core.Tests.Tracks.WinUi;
@@ -192,10 +193,11 @@ public sealed class AgentChatTests
     [Fact]
     public async Task ShapeIdeasSendChatNotesAndStayVisibleWhenDisabled()
     {
+        using var data = new ShapeSkillData();
         var (editor, _) = AskClaudeAppTests.Open();
         var project = editor.Project;
         string? sendReason = "Choose an AI in Settings to chat.";
-        var chat = new AgentChatViewModel(() => project, (_, _) => false, sendReason: () => sendReason);
+        var chat = new AgentChatViewModel(() => project, (_, _) => false, sendReason: () => sendReason, data: data.Locations);
         var catalog = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "data/agent-shape-chips.json")))!;
         var ideas = catalog["ideas"]!.AsArray();
         chat.Refresh();
@@ -221,6 +223,13 @@ public sealed class AgentChatTests
         var disabled = chat.Chips.Where(chip => chip.Id.StartsWith("shape-", StringComparison.Ordinal)).ToArray();
         Assert.Equal(chips.Select(chip => chip.Id), disabled.Select(chip => chip.Id));
         Assert.All(disabled, chip => { Assert.False(chip.Enabled); Assert.Equal(catalog["noWordsReason"]!.GetValue<string>(), chip.Reason); });
+    }
+
+    private sealed class ShapeSkillData : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("voxclip-shape-chips-");
+        internal DataLocations Locations => DataLocations.Resolve(directory.FullName, directory.FullName, testing: true);
+        public void Dispose() => directory.Delete(recursive: true);
     }
 
     [Fact]

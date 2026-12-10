@@ -74,9 +74,11 @@ internal sealed partial class AgentChatViewModel
     internal void DismissSkills() => skillsDismissed = true;
     internal void RemoveSkill() => ChosenSkill = null;
 
-    private static SkillLibrary LoadSkills()
+    private SkillLibrary LoadSkills()
     {
-        try { return SkillLibrary.Load(SharedResources.ResolveRoot(), DataLocations.Resolve().Root); }
+        var root = data?.Root ?? (TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR"))
+            ? null : DataLocations.Resolve().Root);
+        try { return SkillLibrary.Load(SharedResources.ResolveRoot(), root); }
         catch (VoxClipException) { return new(new Dictionary<string, string>(), new Dictionary<string, string>()); }
     }
     internal IReadOnlyList<AgentContext> Attachments => attachments;

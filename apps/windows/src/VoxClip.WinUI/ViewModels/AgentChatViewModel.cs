@@ -94,12 +94,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private bool buying;
     private bool purchasing;
 
+    private readonly DataLocations? data;
+
     internal AgentChatViewModel(Func<Project> project, Func<Project, string, bool> replaceProject,
         Func<string?>? editReason = null, Func<AgentOffer, string?>? offerReason = null,
         Func<AgentOffer, CancellationToken, Task>? openOffer = null, Func<int>? duration = null,
         Func<AgentSuggestions.Transcription?>? transcribing = null, Func<MakeItBudget?>? cap = null,
         Func<string?>? sendReason = null, Func<decimal, bool>? approveTopUp = null,
-        Func<Project, Project?>? saveProposal = null)
+        Func<Project, Project?>? saveProposal = null, DataLocations? data = null)
     {
         this.project = project;
         this.replaceProject = replaceProject;
@@ -112,6 +114,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         this.transcribing = transcribing ?? (() => null);
         this.cap = cap ?? (() => null);
         this.approveTopUp = approveTopUp;
+        this.data = data;
         Refresh();
     }
 
