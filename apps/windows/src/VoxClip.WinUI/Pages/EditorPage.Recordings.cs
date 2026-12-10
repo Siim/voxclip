@@ -136,15 +136,16 @@ public sealed partial class EditorPage
         SelectorBar.Children.Clear();
         recordingProgressText = null;
         SelectorBar.Children.Add(scroll);
-        void AddNotesButton(string key, string? unavailable = null)
+        void AddNotesButton(string key, string? unavailable = null, Panel? host = null)
         {
             var reason = ViewModel.NotesEntryReason ?? unavailable;
             var notes = Ui.Button("Take notes", () => OpenRecordingNotes(key));
             notes.IsEnabled = reason is null;
             ToolTipService.SetToolTip(notes, reason);
             AutomationProperties.SetHelpText(notes, reason ?? "");
-            chips.Children.Add(notes);
+            (host ?? chips).Children.Add(notes);
         }
+        var singleRecording = false;
         if (ViewModel.ColorRecording is { Video: not null } colorRecording)
             SelectorBar.Children.Add(RecordingColorRow(colorRecording));
         var scope = ViewModel.TranscriptRecordingView;
@@ -161,7 +162,7 @@ public sealed partial class EditorPage
             }
             if (ViewModel.HasSeveralRecordings) Chip(new(RecordingViewKind.All), "All");
         }
-        else AddNotesButton(ViewModel.Project.Media.Source.ContentKey);
+        else singleRecording = true;
         foreach (var source in ViewModel.RecordingCompanions.Where(source => source.ContentKey != pendingRecording?.ContentKey))
         {
             chips.Children.Add(Ui.Text($"{ProjectClock.Label(source)} · Not transcribed"));
@@ -180,7 +181,16 @@ public sealed partial class EditorPage
             chips.Children.Add(cancel);
         }
         else if (readingRecording) chips.Children.Add(Ui.Text("Reading recording…"));
-        AddRecordingControl(SelectorBar);
+        if (singleRecording)
+        {
+            // A single recording's Take notes sits beside Add a recording, in the row that was already there, so opening
+            // a one-recording project doesn't take a button row's height from the transcript.
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            AddNotesButton(ViewModel.Project.Media.Source.ContentKey, host: actions);
+            AddRecordingControl(actions);
+            SelectorBar.Children.Add(actions);
+        }
+        else AddRecordingControl(SelectorBar);
         pickAdd = null;
         pickReason = null;
         if (ViewModel.PartPickPrompt is { } prompt)
