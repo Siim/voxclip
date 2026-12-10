@@ -16,12 +16,16 @@ or `>` block. No YAML aliases, anchors or tags. Category is one of Clips,
 Story and pacing, Sound, Picture and captions, or Posting.
 
 `runs` is a comma-separated list from `shared/fixtures/skills/bindings.json`.
-Both Cores reject unknown actions. A built-in action prefers a matching creator
-choice, then its shipped default, using an available override of the same name.
-If the choice or override is unavailable, the action uses the shipped recipe
-and says so inline. A recipe without `runs` still works from chat. The planner
-includes the relevant shape and look recipes and includes the B-roll recipe
-only when there is companion footage to choose from.
+Both Cores reject unknown actions. A valid creator override of a shipped skill
+replaces that skill's text everywhere and binds only the actions its own `runs`
+declares; the shipped copy of that name no longer runs anything. Actions dropped
+by a valid override run with no recipe from that name and no fallback notice.
+A built-in action prefers a matching creator choice, then its default binding.
+Fallback to the shipped recipe with an inline notice happens only when a choice
+or override is off, invalid, deleted, or too long for the model. Requests carry
+each skill name once with its effective text. A recipe without `runs` still works
+from chat. The planner includes the relevant shape and look recipes and includes
+the B-roll recipe only when there is companion footage to choose from.
 
 Resolve the comma-separated bases in order, then append the selected recipe.
 Separate the bodies with a Markdown horizontal rule. An invalid header,

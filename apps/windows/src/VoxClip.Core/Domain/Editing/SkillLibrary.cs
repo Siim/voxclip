@@ -62,8 +62,12 @@ public sealed partial class SkillLibrary
         Entries = creator.Count == 0 ? shippedEntries : ResolveEntries(shipped, creator);
     }
 
+    private HashSet<string> ValidCreatorOverrides => Entries
+        .Where(entry => creatorNames.Contains(entry.Name) && entry.Resolved is not null)
+        .Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
+
     public IReadOnlyList<ResolvedSkill> Choices(string run) => !Runs.Contains(run) ? [] :
-        EffectiveChoices(Entries, run).Concat(EffectiveChoices(shippedEntries, run))
+        EffectiveChoices(Entries, run).Concat(ActiveShippedChoices(run))
             .DistinctBy(skill => skill.Name, StringComparer.Ordinal).OrderBy(skill => skill.Name, StringComparer.Ordinal).ToArray();
 
     public IReadOnlyList<ResolvedSkill> CreatorChoices(string run) => !Runs.Contains(run) ? [] :
@@ -73,15 +77,19 @@ public sealed partial class SkillLibrary
     {
         if (!Runs.Contains(run)) return null;
         var choices = Choices(run);
-        var shipped = EffectiveChoices(shippedEntries, run).ToArray();
+        var shipped = ActiveShippedChoices(run).ToArray();
+        var defaultName = EffectiveChoices(shippedEntries, run).FirstOrDefault()?.Name;
         var skill = choices.FirstOrDefault(choice => choice.Name == preferred)
-            ?? choices.FirstOrDefault(choice => choice.Name == shipped.FirstOrDefault()?.Name) ?? choices.FirstOrDefault();
+            ?? choices.FirstOrDefault(choice => choice.Name == defaultName) ?? choices.FirstOrDefault();
         if (skill is null) return null;
         var effective = EffectiveChoices(Entries, run).Any(choice => choice.Name == skill.Name);
         if (!effective || (preferred is not null && (preferred != skill.Name || !creatorNames.Contains(skill.Name))))
         {
             var fallback = shipped.FirstOrDefault(choice => choice.Name == skill.Name) ?? shipped.FirstOrDefault();
             if (fallback is not null) return new(fallback, $"Using the shipped skill {fallback.Name} because your skill is unavailable.");
+            if (preferred is not null && choices.FirstOrDefault(choice => choice.Name == defaultName) is { } overrideDefault)
+                return new(overrideDefault, $"Using the shipped skill {overrideDefault.Name} because your skill is unavailable.");
+            return null;
         }
         return new(skill, null);
     }
@@ -92,8 +100,20 @@ public sealed partial class SkillLibrary
         if (binding is null || contextTokens is not { } context || estimate(binding.Skill.Text) <= context / 4) return binding;
         var shipped = EffectiveChoices(shippedEntries, run).ToArray();
         if (shipped.Contains(binding.Skill)) return binding;
-        var fallback = shipped.FirstOrDefault(skill => skill.Name == binding.Skill.Name) ?? shipped.FirstOrDefault();
-        return fallback is null ? binding : new(fallback, $"Your {binding.Skill.Name} skill is too long for this model, so VoxClip used the shipped one.");
+        var overridden = ValidCreatorOverrides;
+        var eligible = shipped.Where(skill => skill.Name == binding.Skill.Name || !overridden.Contains(skill.Name)).ToArray();
+        var fallback = eligible.FirstOrDefault(skill => skill.Name == binding.Skill.Name) ?? eligible.FirstOrDefault();
+        if (fallback is not null) return new(fallback, $"Your {binding.Skill.Name} skill is too long for this model, so VoxClip used the shipped one.");
+        if (shipped.FirstOrDefault()?.Name is { } defaultName &&
+            Choices(run).FirstOrDefault(skill => skill.Name == defaultName && estimate(skill.Text) <= context / 4) is { } overrideDefault)
+            return new(overrideDefault, $"Your {binding.Skill.Name} skill is too long for this model, so VoxClip used the shipped one.");
+        return shipped.Length == 0 ? binding : null;
+    }
+
+    private IEnumerable<ResolvedSkill> ActiveShippedChoices(string run)
+    {
+        var overridden = ValidCreatorOverrides;
+        return EffectiveChoices(shippedEntries, run).Where(skill => !overridden.Contains(skill.Name));
     }
 
     private static IEnumerable<ResolvedSkill> EffectiveChoices(IEnumerable<Entry> entries, string run) =>

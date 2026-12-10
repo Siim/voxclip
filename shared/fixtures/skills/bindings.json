@@ -12,6 +12,7 @@
     {"creator": {}, "action": "Claude mode", "preferred": "deleted-recipe", "text": "Keep the first payoff.", "fallback": true},
     {"creator": {}, "action": "Claude mode", "preferred": "default-recipe", "text": "Keep the first payoff.", "fallback": true},
     {"creator": {"looks": "---\nname: looks\ndescription: A broken look override.\ncategory: Picture and captions\nruns: Unknown action\n---\nDo not send this."}, "action": "Look choices", "text": "Keep the natural color.", "fallback": true, "invalid": "looks"},
+    {"creator": {"default-recipe": "---\nname: default-recipe\ndescription: Moved to Claude mode only.\ncategory: Clips\nruns: Claude mode\n---\nKeep only the final payoff."}, "action": "Find clips", "fallback": false},
     {"creator": {}, "action": "Unknown action", "fallback": false}
   ],
   "plannerNotices": [

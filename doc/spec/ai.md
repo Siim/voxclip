@@ -2008,8 +2008,11 @@ Planner v2 evaluation (Claude Code 2.1.318, Opus, plan sign-in, three prompt rou
 Settings › Clips remembers the skill Claude mode uses to find clips, and the
 skill Make it postable uses to write post text. Each list shows only recipes
 bound to that action in their `runs` header (ADR-R57). Default uses the shipped
-binding or its creator override. If the chosen recipe is missing or invalid,
-the app uses the shipped recipe and says so inline. The outline uses the same
+binding or its creator override. A valid creator override of a shipped skill
+replaces that name everywhere and binds only its own `runs`; actions it drops
+run with no recipe from that name and no notice. If a chosen recipe or override
+is invalid, deleted, or too long for the model, the app falls back to the
+shipped recipe and says so inline. The outline uses the same
 discovery taste as the clip search. No new question interrupts Claude mode.
 Fallback notices appear once per skill in the run's results, including notices
 from discovery, planning, Listen Through repairs and Change. Confirming a

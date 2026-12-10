@@ -87,10 +87,14 @@ public struct SkillLibrary: Sendable {
         entries = creator.isEmpty ? shippedEntries : Self.resolveEntries(shipped: shipped, creator: creator)
     }
 
+    private var validCreatorOverrides: Set<String> {
+        Set(entries.compactMap { creatorNames.contains($0.name) && $0.resolved != nil ? $0.name : nil })
+    }
+
     public func choices(for run: Run) -> [ResolvedSkill] {
         let effective = entries.filter { Self.actions($0.runs).contains(run.rawValue) }.compactMap(\.resolved)
         let names = Set(effective.map(\.name))
-        return (effective + shippedChoices(for: run).filter { !names.contains($0.name) }).sorted { $0.name < $1.name }
+        return (effective + activeShippedChoices(for: run).filter { !names.contains($0.name) }).sorted { $0.name < $1.name }
     }
 
     public func creatorChoices(for run: Run) -> [ResolvedSkill] {
@@ -100,15 +104,19 @@ public struct SkillLibrary: Sendable {
 
     public func binding(for run: Run, preferred: String? = nil) -> Binding? {
         let choices = choices(for: run)
-        let shipped = shippedChoices(for: run)
+        let shipped = activeShippedChoices(for: run)
+        let defaultName = shippedChoices(for: run).first?.name
         guard let skill = choices.first(where: { $0.name == preferred })
-            ?? choices.first(where: { $0.name == shipped.first?.name }) ?? choices.first else { return nil }
+            ?? choices.first(where: { $0.name == defaultName }) ?? choices.first else { return nil }
         let effective = entries.contains { $0.name == skill.name && $0.resolved != nil && Self.actions($0.runs).contains(run.rawValue) }
         if !effective || (preferred != nil && (preferred != skill.name || !creatorNames.contains(skill.name))) {
-            let fallback = shipped.first(where: { $0.name == skill.name }) ?? shipped.first
-            if let fallback {
+            if let fallback = shipped.first(where: { $0.name == skill.name }) ?? shipped.first {
                 return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")
             }
+            if preferred != nil, let fallback = choices.first(where: { $0.name == defaultName }) {
+                return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")
+            }
+            return nil
         }
         return Binding(skill: skill, notice: nil)
     }
@@ -117,9 +125,22 @@ public struct SkillLibrary: Sendable {
         guard let binding = binding(for: run, preferred: preferred) else { return nil }
         let shipped = shippedChoices(for: run)
         guard let contextTokens, !shipped.contains(binding.skill),
-              tokenPolicy.estimate(binding.skill.text) > contextTokens / 4,
-              let fallback = shipped.first(where: { $0.name == binding.skill.name }) ?? shipped.first else { return binding }
-        return Binding(skill: fallback, notice: "Your \(binding.skill.name) skill is too long for this model, so VoxClip used the shipped one.")
+              tokenPolicy.estimate(binding.skill.text) > contextTokens / 4 else { return binding }
+        let overridden = validCreatorOverrides
+        let eligible = shipped.filter { $0.name == binding.skill.name || !overridden.contains($0.name) }
+        if let fallback = eligible.first(where: { $0.name == binding.skill.name }) ?? eligible.first {
+            return Binding(skill: fallback, notice: "Your \(binding.skill.name) skill is too long for this model, so VoxClip used the shipped one.")
+        }
+        if let defaultName = shipped.first?.name,
+           let fallback = choices(for: run).first(where: { $0.name == defaultName && tokenPolicy.estimate($0.text) <= contextTokens / 4 }) {
+            return Binding(skill: fallback, notice: "Your \(binding.skill.name) skill is too long for this model, so VoxClip used the shipped one.")
+        }
+        return shipped.isEmpty ? binding : nil
+    }
+
+    private func activeShippedChoices(for run: Run) -> [ResolvedSkill] {
+        let overridden = validCreatorOverrides
+        return shippedChoices(for: run).filter { !overridden.contains($0.name) }
     }
 
     private func shippedChoices(for run: Run) -> [ResolvedSkill] {

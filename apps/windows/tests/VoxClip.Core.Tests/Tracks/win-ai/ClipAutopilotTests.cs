@@ -442,6 +442,64 @@ public sealed class ClipAutopilotTests
         Assert.All(new[] { plan, followUp }, send => Assert.Equal(2, (send.CachedBlock ?? "").Split(expected, StringSplitOptions.None).Length));
     }
 
+    [Fact]
+    public async Task MovedShowreelOverrideRunsClaudeModeWithoutShippedTextOrNotice()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var moved = vector["movedOverride"]!;
+        var choice = (string)moved["choice"]!;
+        var expectedChoice = (string)moved["expectedChoice"]!;
+        var shippedText = (string)moved["shippedText"]!;
+        var parts = moved["parts"]!.AsArray().Select(item => new ClipProposal.Part((int)item![0]!, (int)item[1]!)).ToArray();
+        var span = new WordSpan(parts[0].StartWord, parts[^1].EndWord);
+        using var data = new RecipeData(new Dictionary<string, string> { [choice] = (string)moved["recipe"]! });
+        var service = data.Service();
+
+        var discoveryInput = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null))
+        {
+            DiscoveryRun = SkillLibrary.ClaudeMode,
+            DiscoverySkill = choice
+        };
+        var discoveryStub = Stub((string)vector["momentsReply"]!);
+        var discoveryNotices = new List<string>();
+        var picked = await service.PickMomentsAsync(discoveryInput, discoveryStub, "fixture-style", TestContext.Current.CancellationToken,
+            notice => discoveryNotices.Add(notice.Text));
+        var discoveryBlock = Assert.Single(discoveryStub.Requests).CachedBlock ?? "";
+        Assert.Equal(2, discoveryBlock.Split(expectedChoice, StringSplitOptions.None).Length);
+        Assert.DoesNotContain(shippedText, discoveryBlock, StringComparison.Ordinal);
+        Assert.Empty(discoveryNotices);
+        Assert.Empty(picked.Result.SkillNotices);
+
+        var moment = ClipAutopilotMoment.Found(span, "Showreel beat", "High energy", 8) with
+        {
+            OrderedParts = parts,
+            Shape = "showreel"
+        };
+        var planInput = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clips([span]))
+        {
+            Moments = [moment],
+            DiscoveryRun = SkillLibrary.ClaudeMode,
+            DiscoverySkill = choice
+        };
+        var reply = Sendable(Reply("valid-clip")).DeepClone().AsObject();
+        reply["parts"] = new JsonArray(parts.Select(part => (JsonNode)new JsonObject { ["startWord"] = part.StartWord, ["endWord"] = part.EndWord }).ToArray());
+        var planStub = Stub(reply.ToJsonString());
+        var planNotices = new List<string>();
+        var result = await service.PlanAsync(planInput, planStub, "fixture-style",
+            progress: update => { if (update is ClipAutopilotProgress.SkillNotice notice) planNotices.Add(notice.Notice.Text); },
+            ct: TestContext.Current.CancellationToken);
+        var planBlock = planStub.Requests.First(request => request.SchemaName == "clip_autopilot_plan").CachedBlock ?? "";
+        Assert.Equal(2, planBlock.Split(expectedChoice, StringSplitOptions.None).Length);
+        Assert.DoesNotContain(shippedText, planBlock, StringComparison.Ordinal);
+        Assert.Empty(planNotices);
+        Assert.Empty(result.SkillNotices);
+
+        var followUp = service.Request(planInput.ForClip(span) with { SelectedKind = "showreel", Note = (string)vector["changeInstruction"]! }, ConnectorId.ClaudeCode);
+        var followUpBlock = followUp.CachedBlock ?? "";
+        Assert.Equal(2, followUpBlock.Split(expectedChoice, StringSplitOptions.None).Length);
+        Assert.DoesNotContain(shippedText, followUpBlock, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("stretch")]
     [InlineData("showreel")]

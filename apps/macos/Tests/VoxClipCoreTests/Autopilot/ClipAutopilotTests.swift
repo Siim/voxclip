@@ -224,6 +224,65 @@ import Testing
         #expect(plan.cachedBlock?.contains(vector.expectedChoice) == true)
     }
 
+    @Test func movedShowreelOverrideRunsClaudeModeWithoutShippedTextOrNotice() async throws {
+        struct Vector: Decodable {
+            struct MovedOverride: Decodable {
+                let choice: String
+                let recipe: String
+                let expectedChoice: String
+                let shippedText: String
+                let parts: [[Int]]
+            }
+            let momentsReply: String
+            let movedOverride: MovedOverride
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/request.json")
+        let moved = vector.movedOverride
+        let shared = try Self.shared()
+        let root = FileManager.default.temporaryDirectory.appending(path: "voxclip-moved-override-\(UUID().uuidString)")
+        let folder = root.appending(path: "skills/\(moved.choice)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try moved.recipe.write(to: folder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        let library = SkillLibrary.load(shared: shared.root, data: root)
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: library)
+        let parts = moved.parts.map { ClipProposal.Part(startWord: $0[0], endWord: $0[1]) }
+        let span = parts[0].startWord...parts[parts.count - 1].endWord
+
+        var discoveryInput = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .series(nil))
+        discoveryInput.discoveryRun = .claudeMode
+        discoveryInput.discoverySkill = moved.choice
+        let discoveryStub = AutopilotStub(replies: [vector.momentsReply])
+        let discoveryNotices = SkillNoticeLog()
+        let picked = try await service.pickMoments(discoveryInput, connector: discoveryStub, model: "fixture-style",
+                                                   skillNotice: { await discoveryNotices.add($0.text) })
+        let discoveryBlock = try #require(await discoveryStub.requests.first?.cachedBlock)
+        #expect(discoveryBlock.components(separatedBy: moved.expectedChoice).count - 1 == 1)
+        #expect(!discoveryBlock.contains(moved.shippedText))
+        #expect(await discoveryNotices.lines.isEmpty)
+        #expect(picked.result.skillNotices.isEmpty)
+
+        var moment = ClipAutopilotMoment.found(span, title: "Showreel beat", reason: "High energy", score: 8)
+        moment.orderedParts = parts
+        moment.shape = .showreel
+        var planInput = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .clips([span]))
+        planInput.moments = [moment]
+        planInput.discoveryRun = .claudeMode
+        planInput.discoverySkill = moved.choice
+        var reply = try #require(Self.sendable(Self.reply("valid-clip")).aiObject)
+        reply["parts"] = .array(parts.map { .object(["startWord": .number(Double($0.startWord)), "endWord": .number(Double($0.endWord))]) })
+        let planStub = AutopilotStub(replies: [try JSONValue.object(reply).aiCompact()])
+        let planNotices = Mutex<[String]>([])
+        let result = try await service.plan(planInput, connector: planStub, model: "fixture-style", progress: { event in
+            if case .skillNotice(let notice) = event { planNotices.withLock { $0.append(notice.text) } }
+        })
+        let planBlock = try #require(await planStub.requests.first { $0.schemaName == "clip_autopilot_plan" }?.cachedBlock)
+        #expect(planBlock.components(separatedBy: moved.expectedChoice).count - 1 == 1)
+        #expect(!planBlock.contains(moved.shippedText))
+        #expect(planNotices.withLock { $0 }.isEmpty)
+        #expect(result.skillNotices.isEmpty)
+    }
+
     @Test func fixedShapesCarryHookAndPayoff() async throws {
         struct Vector: Decodable { let shapeGuidance: String }
         let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/request.json")
