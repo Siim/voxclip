@@ -11,6 +11,7 @@ public struct ProcessRequest: Sendable, Equatable {
     public var timeout: Duration
     public var maxOutputBytes: Int
     var cliCapturesTimeoutOutput = false
+    var interactiveCancellation = false
     var cliCompletionResponseID: Int?
     var cliInitializationResponseID: Int?
     var stdoutObserver: ProcessOutputObserver?
@@ -218,7 +219,8 @@ private enum CLIProcessExecution {
                 reap()
                 if !reaped { terminate(.timeout) }
             }
-            if let started = terminationStarted, now() - started >= .seconds(3), killedAt == nil {
+            let grace: Duration = request.interactiveCancellation && failure == .cancelled ? .milliseconds(500) : .seconds(3)
+            if let started = terminationStarted, now() - started >= grace, killedAt == nil {
                 _ = kill(-processID, SIGKILL)
                 killedAt = now()
             }

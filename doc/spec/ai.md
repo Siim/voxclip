@@ -774,6 +774,8 @@ Apple's Private Cloud Compute model is not used in v1.
 
 ### 6.8 Claude Code CLI (`claude -p`)
 
+**Agent chat.** A request uses one Claude Code process configured with the [open-project MCP tools](../harness.md#in-app-tool-surface), not a new process per tool step. VoxClip uses `stream-json`, keeps built-in tools off, and passes only the VoxClip tool allowlist and one strict MCP config. The prompt carries the user's request and chat context, not a project digest. Tool results stay in that session. The structured `agent_turn` response contains `say`, `done`, optional `question`, and `next`, with no `calls` array. Stop cancels the process; a revision uses a fresh session with the pending turn's summary and changes. See [ADR-R58](../adr/R58-live-harness-sessions.md).
+
 The user's own installed, unmodified Claude Code runs headless. The CLI owns sign-in. VoxClip only spawns it and reads its stdout. The compliance rules are in §7. The process rules shared with Codex are in §6.10.
 
 **Verified on this machine (2026-10-25, Claude Code 2.1.309, macOS 27.0.1).** This command ran in an empty temporary directory:
@@ -816,7 +818,7 @@ claude -p --output-format json
        [--fallback-model {fallback}]     first fallbackOrder entry ≠ model, if --fallback-model is supported;
                                          never for a voiceRewrite send (§12.8)
        [--effort {effort}]               if supported; the resolved level (§4.4.1), xhigh for AI decisions
-       --safe-mode                       always (required flag)
+       --safe-mode                       always (required flag), except in a live harness session (ADR-R58)
        [--strict-mcp-config]             if supported
        [--disable-slash-commands]        if supported
 stdin: {cachedBlock}\n\n{instruction}

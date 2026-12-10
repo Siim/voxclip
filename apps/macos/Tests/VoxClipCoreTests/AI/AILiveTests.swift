@@ -4,6 +4,8 @@ import Testing
 
 private let aiLive = ProcessInfo.processInfo.environment["VOXCLIP_LIVE_TESTS"] == "1"
 private let aiLiveCLI = aiLive && ProcessInfo.processInfo.environment["VOXCLIP_LIVE_CLI"] == "1"
+private let aiLiveClaudeChat = aiLive && ProcessInfo.processInfo.environment["VOXCLIP_LIVE_CLAUDE"] == "1"
+    && ProcessInfo.processInfo.environment["CI"] == nil
 private let aiLiveOllama = aiLive && ProcessInfo.processInfo.environment["VOXCLIP_LIVE_OLLAMA"] == "1"
 
 @Test("Live Claude Code structured envelope", .enabled(if: aiLiveCLI, "Requires VOXCLIP_LIVE_TESTS=1 and VOXCLIP_LIVE_CLI=1 for a paid CLI call"))
@@ -11,6 +13,52 @@ func aiLiveClaudeEnvelope() async throws { try await aiLiveCLIEnvelope(.claudeCo
 
 @Test("Live standalone Codex structured envelope", .enabled(if: aiLiveCLI, "Requires VOXCLIP_LIVE_TESTS=1 and VOXCLIP_LIVE_CLI=1 for a paid CLI call"))
 func aiLiveCodexEnvelope() async throws { try await aiLiveCLIEnvelope(.codex) }
+
+@Test(.enabled(if: aiLiveClaudeChat, "Requires VOXCLIP_LIVE_TESTS=1 and VOXCLIP_LIVE_CLAUDE=1 outside CI"))
+@MainActor func aiLiveClaudeChatBenchmark() async throws {
+    let shared = SharedResources(root: try FixtureLoader.sharedRoot())
+    let connector = CLIConnector(id: .claudeCode, catalog: try LLMCatalog(shared: shared),
+        log: RedactingLogger(homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path))
+    try #require(await connector.status() == .ready)
+    let signIn = await connector.knownCLIAuthMethod()
+    try #require(CLISignIn.agentChatBilling(signIn, connector: .claudeCode) == .plan)
+
+    let words = "On the moon our tiny kiosk sells warm cinnamon rolls to sleepy robots. Every morning the robots trade silver buttons for a seat beside the window.".split(separator: " ")
+        .enumerated().map { index, text in
+            TimedWord(id: "w\(index)", text: String(text), start: Double(index) * 0.5, end: Double(index) * 0.5 + 0.45)
+        }
+    let key = String(repeating: "0", count: 64)
+    let time = Date(timeIntervalSince1970: 0)
+    let duration = Double(words.count) * 0.5
+    let media = MediaReference(absolutePath: "/tmp/voxclip-live-synthetic.mp4", sizeBytes: 1, durationSeconds: duration, contentKey: key)
+    let transcript = Transcript(words: words, language: "en", durationSeconds: duration,
+        engine: .init(id: .whispercpp, engineVersion: "fixture"), rawKey: key, createdAt: time)
+    let project = Project(id: UUID().uuidString.lowercased(), title: "Moon kiosk", createdAt: time, modifiedAt: time,
+        savedBy: ProjectWriter(version: "1.0.0"), media: ProjectMedia(source: media), transcript: transcript)
+    let request = AgentTurn.Request(text: "Read the transcript and propose a new stretch clip covering just the first sentence. Do not fetch frames, use music, or offer paid work.")
+    let loops: [(String, any LLMConnector)] = [("session", connector), ("step", LiveClaudeStepConnector(connector: connector))]
+    for (loop, runner) in loops {
+        let session = try AgentChatSession(project: project, shared: shared, connector: runner, model: "haiku")
+        await session.send(request)
+        try #require(session.status == .finished)
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.contains { $0.tool == "read_transcript" && $0.ok })
+        #expect(turn.isPending && !turn.changes.isEmpty)
+        let metric = try #require(session.lastRequestMetrics)
+        #expect(metric.loop == loop)
+        printAgentChatBenchmark(metric)
+    }
+}
+
+private struct LiveClaudeStepConnector: LLMConnector {
+    let connector: CLIConnector
+    var id: ConnectorID { connector.id }
+    func status() async -> ConnectorStatus { await connector.status() }
+    func knownCLIAuthMethod() async -> String? { await connector.knownCLIAuthMethod() }
+    func models(refresh: Bool) async throws -> [LLMModel] { try await connector.models(refresh: refresh) }
+    func contextTokens(model: String) async -> Int? { await connector.contextTokens(model: model) }
+    func send(_ request: LLMRequest, model: String) async throws -> RawCompletion { try await connector.send(request, model: model) }
+}
 
 private func aiLiveCLIEnvelope(_ id: ConnectorID) async throws {
     let catalog = try LLMCatalog(shared: SharedResources(root: FixtureLoader.sharedRoot()))
