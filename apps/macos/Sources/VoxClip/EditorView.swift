@@ -106,6 +106,8 @@ import VoxClipCore
 
     var body: some View {
         VStack(spacing: 0) {
+            if let mode = model.recordingNotesMode { RecordingNotesView(editor: model, mode: mode) }
+            else {
             ConnectorConfirmationView(confirmation: model.sendConfirmation, model: model)
             HarnessReview(model: model, shell: shell)
             if shell.layout.chatVisible {
@@ -119,6 +121,7 @@ import VoxClipCore
             } else {
                 Button("Show Chat") { shell.focusChat(for: model, includeSelection: false) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             }
         }
     }

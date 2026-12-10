@@ -584,9 +584,11 @@ extension EditorModel {
     }
 
     func makeStoryRequest(_ transcript: Transcript, findNote: String? = nil) -> ClipAutopilotRequest {
-        ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
+        var request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
                              captionPreference: makeItStyle.captionPreference, note: findNote ?? makeItNoteText(), tone: makeItPlannerTone(),
                              footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
+        request.recordingNotesBlock = RecordingNotes.requestBlock(project)
+        return request
     }
 
     func makeStoryPostable(_ story: [MakeItSeriesMoment], budget: MakeItBudget? = nil, clock: ClaudeModeClock? = nil) {
@@ -617,6 +619,7 @@ extension EditorModel {
         if !storyFirst { request.mode = .clips(ranked.map(\.span)) }
         request.moments = ranked.map(\.moment)
         request.creativeShapes = true
+        request.recordingNotesBlock = RecordingNotes.requestBlock(project)
         let musicProject = project
         let offerTracks = makeItStyle.music || ranked.contains { $0.moment.kind == .showreel }
         let task = Task { [weak self] () -> Void in

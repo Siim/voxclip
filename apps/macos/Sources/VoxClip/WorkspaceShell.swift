@@ -642,8 +642,9 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         layout.explorerVisible = true
     }
     var sidebarShown: Bool { layout.explorerVisible || sidebarOverlay }
-    var stageColumnShown: Bool { layout.variant.timelineInCanvas ? windowWidth >= rightColumnCollapseWidth : layout.rightVisible }
-    var stageOverlayShown: Bool { layout.variant.timelineInCanvas ? !stageColumnShown : rightOverlay }
+    var takingRecordingNotes: Bool { editor?.recordingNotesMode != nil }
+    var stageColumnShown: Bool { takingRecordingNotes || (layout.variant.timelineInCanvas ? windowWidth >= rightColumnCollapseWidth : layout.rightVisible) }
+    var stageOverlayShown: Bool { !takingRecordingNotes && (layout.variant.timelineInCanvas ? !stageColumnShown : rightOverlay) }
     /// The right column shows, in its column or over the editor.
     var viewerShown: Bool { stageColumnShown || stageOverlayShown }
     func selectWorkspaceVariant(_ variant: WorkspaceVariant) {
@@ -673,6 +674,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     }
 
     func showsViewerPane(for job: PanelJob) -> Bool {
+        if takingRecordingNotes { return true }
         if layout.variant.timelineInCanvas { return layout.canvasTab == .viewer && layout.canvasViewerVisible }
         return job != .transcript || !chatViewerHidden
     }
@@ -1191,6 +1193,11 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         }
         if event.type == .keyDown, event.keyCode == 53, event.modifierFlags.intersection([.command, .option, .control]).isEmpty, attachedSheet == nil,
            let shell = (windowController as? ShellWindowController)?.shell, shell.dismissOverlaysOnEscape(in: self) {
+            return
+        }
+        if event.type == .keyDown, event.keyCode == 53, attachedSheet == nil,
+           let editor = (windowController as? ShellWindowController)?.shell.editor, editor.recordingNotesMode != nil {
+            editor.closeRecordingNotes()
             return
         }
         // ⌃Tab and ⌃⇧Tab show the next and previous tab when the Window menu has not taken

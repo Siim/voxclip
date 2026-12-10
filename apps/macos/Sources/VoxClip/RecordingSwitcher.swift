@@ -71,12 +71,21 @@ struct RecordingFeedback: Equatable {
                             }
                         }
                         .accessibilityLabel("Recording \(region.label), \(index + 1) of \(editor.recordingRegions.count), transcribed")
+                        .contextMenu { Button("Take notes on this recording") { editor.openRecordingNotes(region.key) } }
                     }
                 }
                 if editor.hasSeveralRecordings { chip(.all) { Text("All") } }
+                if !editor.hasSeveralRecordings && editor.pendingRecording == nil {
+                    Button("Take notes on this recording", systemImage: "pencil") { editor.openRecordingNotes() }
+                        .labelStyle(.iconOnly)
+                        .disabled(!editor.capabilities.writable)
+                        .help(editor.capabilities.writable ? "Take notes on this recording" : "This version is read-only.")
+                }
                 ForEach(editor.recordingCompanions.filter { $0.contentKey != editor.pendingRecording?.reference.contentKey }, id: \.contentKey) { source in
                     HStack(spacing: 5) {
                         Text("\(ProjectClock.label(source)) · Not transcribed")
+                        Button { editor.openRecordingNotes(source.contentKey) } label: { Image(systemName: "pencil") }
+                            .accessibilityLabel("Take notes on this recording")
                         Button("Transcribe on this Mac") {
                             editor.addRecording(at: editor.recordingURL(source), companion: source, onThisMac: true)
                         }
@@ -86,6 +95,10 @@ struct RecordingFeedback: Equatable {
                 }
                 if let pending = editor.pendingRecording {
                     Text("\(pending.label) · \(pending.state)").font(.system(size: 11))
+                    Button { editor.openRecordingNotes(pending.reference.contentKey) } label: { Image(systemName: "pencil") }
+                        .accessibilityLabel("Take notes on this recording")
+                        .disabled(!editor.recordingCompanions.contains { $0.contentKey == pending.reference.contentKey })
+                        .help("Save this recording to the project before taking notes.")
                     if pending.transcriber.isRunning {
                         Button("Cancel") { pending.transcriber.cancel() }
                     } else if !pending.transcriber.isVisible {

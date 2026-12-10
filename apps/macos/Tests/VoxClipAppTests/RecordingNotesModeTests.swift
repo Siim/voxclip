@@ -1,0 +1,50 @@
+#if DEBUG
+import Foundation
+import Testing
+import VoxClipTestSupport
+@testable import VoxClip
+@testable import VoxClipCore
+
+@Suite(.serialized, .offlineFixtures) @MainActor struct RecordingNotesModeTests {
+    @Test func notesModeKeepsAndEditsSourceLocalNotes() async throws {
+        let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
+        let project = try ProjectJSON.decode(Data(contentsOf: fixture))
+        let editor = try await PreviewFailureStageTests.editor(project, preview: PreviewFailureStageTests.FailingEngine())
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        let recording = try #require(project.media.additionalSources.first)
+        editor.app.set("transcription.engineMode", .string("elevenlabs"))
+        editor.openRecordingNotes(recording.contentKey)
+        let mode = try #require(editor.recordingNotesMode)
+        #expect(editor.spokenRecordingNoteDisabledReason == "Spoken notes need an on-device engine")
+        mode.seek(0.75)
+        undo.beginUndoGrouping()
+        editor.saveRecordingNote("The lantern payoff.")
+        undo.endUndoGrouping()
+        let saved = try #require(editor.project.notes.first)
+        #expect(saved.recordingKey == recording.contentKey && saved.seconds == 0.75)
+        #expect(mode.saved?.id == saved.id)
+        undo.beginUndoGrouping()
+        editor.updateRecordingNote(saved.id, text: "Use the lantern payoff.")
+        undo.endUndoGrouping()
+        #expect(editor.project.notes.first?.text == "Use the lantern payoff.")
+        undo.beginUndoGrouping()
+        editor.removeRecordingNote(saved.id)
+        undo.endUndoGrouping()
+        #expect(editor.project.notes.isEmpty)
+        undo.undo()
+        #expect(editor.project.notes.first?.id == saved.id)
+        let transcript = try #require(editor.project.transcript)
+        #expect(editor.makeStoryRequest(transcript).recordingNotesBlock.contains("Use the lantern payoff."))
+        undo.beginUndoGrouping()
+        let aimed = editor.takeRecordingNoteForChat(saved.id)
+        undo.endUndoGrouping()
+        #expect(aimed == "At 0:00 in DJI_0010.MOV: Use the lantern payoff.")
+        #expect(editor.recordingNotesMode == nil && editor.project.notes.isEmpty)
+        editor.openRecordingNotes(recording.contentKey)
+        editor.closeRecordingNotes()
+        #expect(editor.recordingNotesMode == nil)
+    }
+}
+#endif
