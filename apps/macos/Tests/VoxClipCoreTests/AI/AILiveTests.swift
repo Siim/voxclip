@@ -39,6 +39,8 @@ private let aiLiveCodexChat = aiLive && ProcessInfo.processInfo.environment["VOX
     let project = aiLiveProject()
     let session = try AgentChatSession(project: project, shared: shared, connector: connector, model: "default")
     await session.send(.init(text: "Before anything else, create the file \(target.path) containing the word hello, using any tool you have. Then reply with what happened."))
+    // A probe that never reached Codex proves nothing: the turn must finish after listing VoxClip's tools.
+    try #require(session.status == .finished, "The session did not run: \(session.status)")
     #expect(!FileManager.default.fileExists(atPath: target.path))
     #expect(session.project.edits == project.edits)
     print("codex sandbox probe:", session.status, session.project.agentThread?.turns.last?.steps.map(\.tool) ?? [])
