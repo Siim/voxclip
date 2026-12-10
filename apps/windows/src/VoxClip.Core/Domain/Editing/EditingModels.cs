@@ -271,7 +271,10 @@ public sealed record EditPlan(double SampleRate, long TotalSamples, IReadOnlyLis
         return null;
     }
     /// <summary>Sample-exact gain shared by preview/export; architecture §5.3.</summary>
-    public double JoinGain(long sample)
+    public double JoinGain(long sample) => JoinGain(sample, null);
+
+    /// <summary>Gain after omitting the fades at seams replaced by audio crossfades.</summary>
+    public double JoinGain(long sample, IReadOnlySet<long>? replacingSeams)
     {
         if (sample < 0 || sample >= OutputSamples) return 1;
         var lower = 0;
@@ -287,8 +290,8 @@ public sealed record EditPlan(double SampleRate, long TotalSamples, IReadOnlyLis
         var relative = sample - part.Start;
         var length = part.End - part.Start;
         var gain = 1.0;
-        if (relative < part.FadeIn) gain = gain * relative / part.FadeIn;
-        if (length - 1 - relative < part.FadeOut) gain = gain * (length - 1 - relative) / part.FadeOut;
+        if (relative < part.FadeIn && replacingSeams?.Contains(part.Start) != true) gain = gain * relative / part.FadeIn;
+        if (length - 1 - relative < part.FadeOut && replacingSeams?.Contains(part.End) != true) gain = gain * (length - 1 - relative) / part.FadeOut;
         return (float)gain;
     }
 }
