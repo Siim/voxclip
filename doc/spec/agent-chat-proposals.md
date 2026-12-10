@@ -2,7 +2,7 @@
 
 An agent change row can store a one-line model `check` reason (at most 140 characters), a `review` state and a positive `version`. The review metadata is optional in the v8 project wire. For older rows, the review state follows the original apply, Keep and Undo decisions, and the version is 1. Review metadata does not change or replace the row's undo patch.
 
-In agent chat, `propose_timeline` accepts `check` on parts, new clips, word cuts, pause cuts, effects (including text overlays), and music. A part arrangement is one editing operation and takes one reason. Only the operation that produced a patch inherits its reason; other edits in the same proposal remain safe. In Claude mode a reason remains attached for later review and does not hold up the run.
+In agent chat, `propose_timeline` accepts `check` on parts, new clips, word cuts, pause cuts, effects (including text overlays), and music. A part arrangement applies as one edit, but each changed part with a check has its own review row. Unchecked parts stay together in the arrangement row and do not inherit another part's reason. Only the edit that produced a patch inherits its reason. In Claude mode a reason remains attached for later review and does not hold up the run.
 
 The v2 chat prompt sends kinds of judgment rather than a quota. Less flags likely mistakes; Balanced also flags taste calls on story and openings; More also flags removals of a sentence or more. Claude mode always uses Less and answers its own questions.
 

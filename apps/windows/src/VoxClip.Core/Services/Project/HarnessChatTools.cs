@@ -70,13 +70,13 @@ internal static class HarnessChatTools
             if (item is not JsonObject fields || !fields.TryGetPropertyValue("check", out var check)) return;
             if (check is not JsonValue value || !value.TryGetValue<string>(out var reason) || !AgentChange.IsValidCheck(reason))
                 throw new HarnessException("Use a single-line check of at most 140 characters.");
-            if (!checks.TryAdd(key, reason)) throw new HarnessException("Use one check for the clip's parts together.");
+            checks.Add(key, reason);
             fields.Remove("check");
         }
-        foreach (var (field, prefix) in new[] { ("parts", "clip"), ("cuts", "cut"), ("pauseCuts", "pause"), ("effects", "effect") })
+        foreach (var (field, prefix) in new[] { ("parts", "part"), ("cuts", "cut"), ("pauseCuts", "pause"), ("effects", "effect") })
             if (timeline[field] is JsonArray items)
                 for (var index = 0; index < items.Count; index++)
-                    Strip(items[index], field == "parts" ? prefix : $"{prefix}-{index.ToString(CultureInfo.InvariantCulture)}");
+                    Strip(items[index], $"{prefix}-{index.ToString(CultureInfo.InvariantCulture)}");
         Strip(timeline["music"], "music");
         Strip(timeline["newClip"], "clip");
         return checks;

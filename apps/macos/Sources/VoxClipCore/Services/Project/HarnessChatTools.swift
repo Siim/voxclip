@@ -48,15 +48,13 @@ enum HarnessChatTools {
             guard case .string(let reason) = check, AgentChange.isValidCheck(reason) else {
                 throw HarnessError.invalid("Use a single-line check of at most 140 characters.")
             }
-            guard checks.updateValue(reason, forKey: key) == nil else {
-                throw HarnessError.invalid("Use one check for the clip's parts together.")
-            }
+            checks[key] = reason
             return .object(fields)
         }
-        for (field, prefix) in [("parts", "clip"), ("cuts", "cut"), ("pauseCuts", "pause"), ("effects", "effect")] {
+        for (field, prefix) in [("parts", "part"), ("cuts", "cut"), ("pauseCuts", "pause"), ("effects", "effect")] {
             guard case .array(let items) = timeline[field] else { continue }
             timeline[field] = .array(try items.enumerated().map { index, item in
-                try strip(item, key: field == "parts" ? prefix : "\(prefix)-\(index)")
+                try strip(item, key: "\(prefix)-\(index)")
             })
         }
         for (field, key) in [("music", "music"), ("newClip", "clip")] {

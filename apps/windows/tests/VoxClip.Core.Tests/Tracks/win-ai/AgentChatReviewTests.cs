@@ -9,6 +9,27 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 
 public sealed class AgentChatReviewTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task CheckedPartsKeepTheirOwnRows(int index)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-parts.json"))!;
+        var entry = replay["cases"]![index]!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(entry["replies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var turn = saved.AgentThread!.Turns.Last();
+        Assert.True(turn.Steps.FirstOrDefault()?.Ok == true, string.Join("; ", turn.Steps.Select(step => step.Digest)));
+        Assert.Equal(entry["checks"]!.AsArray().Select(check => check?.GetValue<string>()), turn.Changes.Select(change => change.Check));
+        var flagged = turn.Changes.First(change => change.Check is not null);
+        var undone = AgentTurns.Undo(saved, AgentTurns.PlanUndo(saved, turn.Id, flagged.Id));
+        Assert.Equal(["w1", "w9", "w13"], undone.Edits.Clips[0].PlayParts.Select(part => part.StartWordId));
+    }
+
     [Fact]
     public async Task AFlagDoesNotClaimTheSafeEditBesideIt()
     {

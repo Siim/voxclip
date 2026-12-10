@@ -148,6 +148,46 @@ public sealed partial class AgentChatSession
         return turn with { Changes = [.. turn.Changes, change with { Check = check, Review = review, Version = 1 }] };
     }
 
+    private AgentTurn AppendPartReviewChanges(ClipProject before, ClipProject after, string clipId, string label,
+        IReadOnlyDictionary<string, string> checks, AgentTurn turn)
+    {
+        var clip = after.Edits.Clips.First(candidate => candidate.Id == clipId);
+        var parts = clip.PlayParts;
+        var included = Enumerable.Range(0, parts.Count).Where(index => !checks.ContainsKey(PartKey(index))).ToHashSet();
+        var pending = Enumerable.Range(0, parts.Count).Where(index => !included.Contains(index)).ToArray();
+        var words = ProjectClock.Build(after).Words.Select((word, index) => (word.Id, index)).ToDictionary(word => word.Id, word => word.index);
+        if (included.Count > 0) turn = Append(included, checks.GetValueOrDefault("clip"), turn);
+        foreach (var index in pending)
+        {
+            included.Add(index);
+            turn = Append(included, checks[PartKey(index)], turn);
+        }
+        return turn;
+
+        AgentTurn Append(HashSet<int> indices, string? reason, AgentTurn current)
+        {
+            var snapshot = after;
+            if (indices.Count < parts.Count)
+            {
+                var subset = parts.Where((_, index) => indices.Contains(index)).ToArray();
+                var range = clip with
+                {
+                    StartWordId = subset.MinBy(part => words[part.StartWordId])!.StartWordId,
+                    EndWordId = subset.MaxBy(part => words[part.EndWordId])!.EndWordId,
+                    Parts = subset.Length > 1 ? subset : null,
+                    Kind = subset.Length > 1 ? clip.Kind : null,
+                    LeadInSeconds = subset[0].StartWordId == parts[0].StartWordId ? clip.LeadInSeconds : null,
+                };
+                snapshot = after with { Edits = after.Edits with { Clips = after.Edits.Clips.Select(candidate => candidate.Id == clipId ? range : candidate).ToArray() } };
+            }
+            var updated = AppendReviewChange(before, snapshot, label, reason, current);
+            before = snapshot;
+            return updated;
+        }
+
+        static string PartKey(int index) => $"part-{index.ToString(CultureInfo.InvariantCulture)}";
+    }
+
     private (ClipProject Project, AgentTurn Turn) Apply(HarnessProposal proposal, HarnessResult result, JsonObject fields, ClipProject basis,
         ClipProject live, AgentTurn turn, string? revision, Run run)
     {
@@ -177,7 +217,10 @@ public sealed partial class AgentChatSession
                 foreach (var (operation, snapshot) in checkpoints)
                 {
                     var reviewKey = operation.Id.StartsWith(effectPrefix, StringComparison.Ordinal) ? "effect-" + operation.Id[effectPrefix.Length..] : operation.Id;
-                    turn = AppendReviewChange(previous, snapshot, operation.Reason.Length == 0 ? label : operation.Reason, checks?.GetValueOrDefault(reviewKey), turn);
+                    var changeLabel = operation.Reason.Length == 0 ? label : operation.Reason;
+                    turn = reviewKey == "clip" && checks is not null && checks.Keys.Any(key => key.StartsWith("part-", StringComparison.Ordinal))
+                        ? AppendPartReviewChanges(previous, snapshot, target, changeLabel, checks, turn)
+                        : AppendReviewChange(previous, snapshot, changeLabel, checks?.GetValueOrDefault(reviewKey), turn);
                     previous = snapshot;
                 }
                 turn = AppendReviewChange(previous, review.Project, label, null, turn);

@@ -117,6 +117,41 @@ extension AgentChatSession {
         turn.changes.append(change)
     }
 
+    private func appendPartReviewChanges(from before: Project, to after: Project, clipID: String, label: String,
+                                         checks: [String: String], turn: inout AgentTurn) throws {
+        guard let clipIndex = after.edits.clips.firstIndex(where: { $0.id == clipID }) else { return }
+        let clip = after.edits.clips[clipIndex]
+        let parts = clip.playParts
+        var included = Set(parts.indices.filter { checks["part-\($0)"] == nil })
+        let pending = parts.indices.filter { !included.contains($0) }
+        let words = ProjectClock.build(after).words
+        let order = Dictionary(uniqueKeysWithValues: words.enumerated().map { ($0.element.id, $0.offset) })
+        var previous = before
+
+        func append(_ check: String?) throws {
+            var snapshot = after
+            if included.count < parts.count {
+                let subset = parts.indices.filter { included.contains($0) }.map { parts[$0] }
+                guard let first = subset.first else { return }
+                var range = clip
+                range.startWordId = subset.min { order[$0.startWordId, default: 0] < order[$1.startWordId, default: 0] }?.startWordId ?? first.startWordId
+                range.endWordId = subset.max { order[$0.endWordId, default: 0] < order[$1.endWordId, default: 0] }?.endWordId ?? first.endWordId
+                range.parts = subset.count > 1 ? subset : nil
+                range.kind = subset.count > 1 ? clip.kind : nil
+                if first.startWordId != parts.first?.startWordId { range.leadInSeconds = nil }
+                snapshot.edits.clips[clipIndex] = range
+            }
+            try appendReviewChange(from: previous, to: snapshot, label: label, check: check, turn: &turn)
+            previous = snapshot
+        }
+
+        if !included.isEmpty { try append(checks["clip"]) }
+        for index in pending {
+            included.insert(index)
+            try append(checks["part-\(index)"])
+        }
+    }
+
     private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,
                        turn: inout AgentTurn, revision: String?) throws -> (project: Project, clipIDs: [String], changes: [AgentChange]) {
         let refused = Set(result.fields["refusals"]?.aiArray.compactMap { $0[ai: "timelineIndex"].aiInt } ?? [])
@@ -141,8 +176,12 @@ extension AgentChatSession {
                 let effectPrefix = "\(target.prefix(48))-plan-fx-"
                 for (operation, project) in checkpoints {
                     let key = operation.id.hasPrefix(effectPrefix) ? "effect-" + operation.id.dropFirst(effectPrefix.count) : operation.id
-                    try appendReviewChange(from: previous, to: project, label: operation.reason.isEmpty ? label : operation.reason,
-                                           check: checks[key], turn: &turn)
+                    let changeLabel = operation.reason.isEmpty ? label : operation.reason
+                    if key == "clip", checks.keys.contains(where: { $0.hasPrefix("part-") }) {
+                        try appendPartReviewChanges(from: previous, to: project, clipID: target, label: changeLabel, checks: checks, turn: &turn)
+                    } else {
+                        try appendReviewChange(from: previous, to: project, label: changeLabel, check: checks[key], turn: &turn)
+                    }
                     previous = project
                 }
                 try appendReviewChange(from: previous, to: review.project, label: label, check: nil, turn: &turn)

@@ -267,6 +267,19 @@ write(replays / "review-decisions.json", dict(
     questionReplies=[dict(review_step, question=dict(text="Music under the whole clip?", answers=["Yes", "No"]))],
 ))
 
+def review_parts(*checks):
+    parts = [dict(startWord=start, endWord=start + 1) for start in (0, 4, 8, 12)]
+    for part, check in zip(parts[1:], checks):
+        part["check"] = check
+    return dict(checks=[None, *checks], replies=[step("Chose the story parts.", call(
+        "propose_timeline", clipId="clip-main", reason="Choose the story parts.", parts=parts))])
+
+
+write(replays / "review-parts.json", dict(project=clean, request="Choose the story parts.", cases=[
+    review_parts("Does this detail belong?"),
+    review_parts("Does this detail belong?", "Check this aside."),
+]))
+
 
 paid = "fixtures/projects/clip-from-long-take.voxclip"
 paid_clip = json.loads((ROOT.parent / paid).read_text())["edits"]["clips"][0]

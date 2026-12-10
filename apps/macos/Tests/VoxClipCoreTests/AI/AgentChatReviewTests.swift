@@ -12,6 +12,34 @@ import VoxClipTestSupport
         let questionReplies: [JSONValue]
     }
 
+    private struct PartsReplay: Decodable {
+        struct Case: Decodable {
+            let checks: [String?]
+            let replies: [JSONValue]
+        }
+
+        let project: JSONValue
+        let request: String
+        let cases: [Case]
+    }
+
+    @Test(arguments: [0, 1]) func checkedPartsKeepTheirOwnRows(index: Int) async throws {
+        let replay = try FixtureLoader.decode(PartsReplay.self, at: "fixtures/agent-chat/replays/review-parts.json")
+        let entry = replay.cases[index]
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: entry.replies), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turn = try #require(saved.agentThread?.turns.last)
+        try #require(turn.steps.first?.ok == true, "\(turn.steps.map(\.digest))")
+        #expect(turn.changes.map(\.check) == entry.checks)
+        let flagged = try #require(turn.changes.first { $0.check != nil })
+        let undone = try AgentTurns.undo(saved, plan: AgentTurns.planUndo(saved, turnId: turn.id, changeId: flagged.id))
+        #expect(undone.edits.clips.first?.playParts.map(\.startWordId) == ["w1", "w9", "w13"])
+    }
+
     @Test func aFlagDoesNotClaimTheSafeEditBesideIt() async throws {
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
