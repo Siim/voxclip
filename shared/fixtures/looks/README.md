@@ -2,6 +2,8 @@
 
 Synthetic data only, for the looks in `shared/looks/clip-looks.json` (looks spec 2026-11-28, sections 4, 8.3 and 9.6).
 
+`cube-cases.json` is hand-maintained: the invented tables are small enough to calculate the expected RGB values and refusal line numbers directly. Both Core suites replay it.
+
 - `frozen-looks.json` (`voxclip-frozen-looks/1`): the looks of the last release, which never change. A retune ships under a
   new ID and the old entry stays in clip-looks.json, `"hidden": true` if it should leave the pickers. No release has
   shipped yet, so it holds the eight looks projects already used before the library (the four base looks and Clean Pop,
