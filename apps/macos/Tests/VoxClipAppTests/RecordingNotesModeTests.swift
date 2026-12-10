@@ -95,6 +95,10 @@ import VoxClipTestSupport
         editor.closeRecordingNotes()
         #expect(editor.recordingNotesMode == nil)
 
+        undo.groupsByEvent = true
+        undo.beginUndoGrouping()
+        undo.endUndoGrouping()
+        #expect(undo.groupingLevel == 1)
         editor.beginUndoGroup("Make it postable")
         var cutProject = editor.project
         cutProject.edits.cutWordIds = [word.id]
@@ -105,6 +109,7 @@ import VoxClipTestSupport
         editor.updateRecordingNote(groupedNote.id, text: "Use the lantern payoff.")
         editor.removeRecordingNote(groupedNote.id)
         editor.endUndoGroup()
+        #expect(undo.groupsByEvent)
         undo.undo()
         #expect(editor.project.notes.first { $0.id == groupedNote.id }?.text == "Use the lantern payoff.")
         undo.undo()
@@ -112,6 +117,8 @@ import VoxClipTestSupport
         undo.undo()
         #expect(!editor.project.notes.contains { $0.id == groupedNote.id })
         #expect(editor.cutWordIDs.contains(word.id))
+        undo.undo()
+        #expect(!editor.cutWordIDs.contains(word.id))
     }
 }
 #endif

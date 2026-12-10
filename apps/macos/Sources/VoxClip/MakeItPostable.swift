@@ -2141,6 +2141,21 @@ extension EditorModel {
         #endif
     }
 
+    func registerNoteUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool) {
+        guard let undoManager else { return }
+        let groupsByEvent = undoManager.groupsByEvent
+        if groupsByEvent && undoManager.groupingLevel == 1 { undoManager.endUndoGrouping() }
+        guard undoManager.groupingLevel == 0 else {
+            registerUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope)
+            return
+        }
+        undoManager.groupsByEvent = false
+        undoManager.beginUndoGrouping()
+        registerUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope)
+        undoManager.endUndoGrouping()
+        undoManager.groupsByEvent = groupsByEvent
+    }
+
     func registerUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool = false) {
         undoManager?.registerUndo(withTarget: self) { model in
             let redoing = model.undoManager?.isRedoing == true

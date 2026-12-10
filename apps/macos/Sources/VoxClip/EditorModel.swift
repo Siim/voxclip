@@ -1370,11 +1370,12 @@ struct EditorRenderSnapshot {
                 }
             } else {
                 if !restoringSnapshot, let group = undoGroup { flush(group) }
-                let opensNoteStep = notesOnly && !restoringSnapshot && undoManager?.groupingLevel == 0
-                if opensNoteStep { undoManager?.beginUndoGrouping() }
-                registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish),
-                             name: name, restoresRecordingScope: restoresRecordingScope)
-                if opensNoteStep { undoManager?.endUndoGrouping() }
+                let snapshot = EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish)
+                if notesOnly && !restoringSnapshot {
+                    registerNoteUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope)
+                } else {
+                    registerUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope)
+                }
                 #if DEBUG
                 undoSteps += 1
                 #endif
