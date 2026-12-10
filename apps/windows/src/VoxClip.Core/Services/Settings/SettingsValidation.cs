@@ -79,6 +79,7 @@ internal static class SettingsValidation
                 case "llm.baseUrl.ollama": case "llm.baseUrl.lmstudio": Pattern(value, "https?://[\\s\\S]*"); break;
                 case "llm.clips.lastPreset": Choice(value, "best", "hooks", "topics", "quotes", "custom"); break;
                 case "llm.tighten.strength": Choice(value, "light", "normal", "strong"); break;
+                case "llm.reviewLevel": Choice(value, "less", "balanced", "more"); break;
                 case "general.showLowConfidence": case "general.showPlaceholderWords": case "general.openLastProject": case "onboarding.completed": case "transcription.cloudConsent.elevenlabs":
                 case "export.srt": case "export.openFolderAfter": case "update.autoCheck": case "llm.clips.snapToLines": case "voiceLab.enabled":
                 case "voiceLab.c2pa": case "voiceLab.betaNoticeAccepted": Boolean(value); break;

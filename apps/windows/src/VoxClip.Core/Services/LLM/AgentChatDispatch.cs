@@ -143,6 +143,102 @@ public sealed partial class AgentChatSession
         return appliedProposal ? saved : null;
     }
 
+    private AgentTurn AppendReviewChange(ClipProject before, ClipProject after, string label, string? check, AgentTurn turn)
+    {
+        var change = AgentTurns.Change(before, after, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit");
+        if (change is null) return turn;
+        var review = check is not null && Mode != AgentMode.Claude ? AgentReviewState.NeedsYou : AgentReviewState.Applied;
+        return turn with { Changes = [.. turn.Changes, change with { Check = check, Review = review, Version = 1 }] };
+    }
+
+    private AgentTurn AppendPartReviewChanges(ClipProject before, ClipProject after, string clipId, string label,
+        IReadOnlyDictionary<string, string> checks, AgentTurn turn)
+    {
+        var clip = after.Edits.Clips.First(candidate => candidate.Id == clipId);
+        var parts = clip.PlayParts;
+        var pending = Enumerable.Range(0, parts.Count).Where(index => checks.ContainsKey(PartKey(index))).ToArray();
+        var priorParts = before.Edits.Clips.FirstOrDefault(candidate => candidate.Id == clipId)?.Parts ?? [];
+        var survivingIds = parts.Select(part => part.Id).Intersect(priorParts.Select(part => part.Id)).ToHashSet();
+        (string?, string?) Slot(IReadOnlyList<ClipPart> arrangement, int index) => (
+            arrangement.Take(index).LastOrDefault(part => survivingIds.Contains(part.Id))?.Id,
+            arrangement.Skip(index + 1).FirstOrDefault(part => survivingIds.Contains(part.Id))?.Id);
+        var priorSlots = priorParts.Select((part, index) => (Part: part, Slot: Slot(priorParts, index))).ToArray();
+        var unmatched = priorSlots.Where(prior => !survivingIds.Contains(prior.Part.Id)).ToArray();
+        var words = ProjectClock.Build(after).Words;
+        var order = words.Select((word, index) => (word.Id, index)).ToDictionary(word => word.Id, word => word.index);
+        var staged = parts.Cast<ClipPart?>().ToArray();
+        var checkpoints = new List<(ClipProject Snapshot, string? Check)>();
+
+        foreach (var index in pending)
+        {
+            var part = parts[index];
+            var proposedSlot = Slot(parts, index);
+            var matching = priorSlots.FirstOrDefault(prior => prior.Part.Id == part.Id);
+            if (matching.Part is { } priorPart)
+            {
+                staged[index] = priorPart == part || matching.Slot == proposedSlot ? priorPart : null;
+                continue;
+            }
+            var candidates = unmatched.Where(prior => prior.Slot == proposedSlot).Select(prior => prior.Part).ToArray();
+            var overlapping = candidates.Where(prior => order[prior.StartWordId] <= order[part.EndWordId] &&
+                order[part.StartWordId] <= order[prior.EndWordId]).ToArray();
+            if (overlapping.Length > 1) return AppendCombined();
+            staged[index] = overlapping.FirstOrDefault() ??
+                (priorParts.Count == parts.Count && unmatched.Length == 1 ? candidates.FirstOrDefault() : null);
+        }
+        // Replacements sharing a slot must keep the old parts' order; otherwise Undo could restore one at the wrong end.
+        var lastInSlot = new Dictionary<(string?, string?), int>();
+        foreach (var index in pending)
+        {
+            if (staged[index] is not { } prior || prior.Id == parts[index].Id) continue;
+            var priorIndex = priorParts.Select((part, position) => (part.Id, position)).First(entry => entry.Id == prior.Id).position;
+            var key = Slot(parts, index);
+            if (lastInSlot.TryGetValue(key, out var last) && last >= priorIndex) return AppendCombined();
+            lastInSlot[key] = priorIndex;
+        }
+
+        if (!Capture(checks.GetValueOrDefault("clip"))) return AppendCombined();
+        foreach (var index in pending)
+        {
+            staged[index] = parts[index];
+            if (!Capture(checks[PartKey(index)])) return AppendCombined();
+        }
+        var previous = before;
+        foreach (var (snapshot, check) in checkpoints)
+        {
+            turn = AppendReviewChange(previous, snapshot, label, check, turn);
+            previous = snapshot;
+        }
+        return turn;
+
+        AgentTurn AppendCombined() => AppendReviewChange(before, after, label,
+            checks.GetValueOrDefault("clip") ?? checks[PartKey(pending[0])], turn);
+
+        bool Capture(string? reason)
+        {
+            var subset = staged.OfType<ClipPart>().ToArray();
+            if (subset.Length == 0 && reason is null) return true;
+            var snapshot = after;
+            if (!subset.SequenceEqual(parts))
+            {
+                var range = clip with
+                {
+                    StartWordId = subset.MinBy(part => order[part.StartWordId])?.StartWordId ?? clip.StartWordId,
+                    EndWordId = subset.MaxBy(part => order[part.EndWordId])?.EndWordId ?? clip.EndWordId,
+                    Parts = subset.Length > 1 ? subset : null,
+                    Kind = subset.Length > 1 ? clip.Kind : null,
+                    LeadInSeconds = subset.FirstOrDefault()?.StartWordId == parts[0].StartWordId ? clip.LeadInSeconds : null,
+                };
+                if (!StoryClips.Valid(range, words)) return false;
+                snapshot = after with { Edits = after.Edits with { Clips = after.Edits.Clips.Select(candidate => candidate.Id == clipId ? range : candidate).ToArray() } };
+            }
+            checkpoints.Add((snapshot, reason));
+            return true;
+        }
+    }
+
+    private static string PartKey(int index) => $"part-{index.ToString(CultureInfo.InvariantCulture)}";
+
     private (ClipProject Project, AgentTurn Turn) Apply(HarnessProposal proposal, HarnessResult result, JsonObject fields, ClipProject basis,
         ClipProject live, AgentTurn turn, string? revision, Run run)
     {
@@ -152,17 +248,40 @@ public sealed partial class AgentChatSession
         fields["changes"] = new JsonArray();
         var priorChanges = turn.Changes.Count;
         var edited = basis;
+        string? revisionCheck = null;
+        var revisionRanges = new List<(string ClipId, IReadOnlyDictionary<string, string> Checks)>();
         var intents = proposal.Timelines;
         for (var index = 0; index < intents.Count; index++)
         {
             if (refused.Contains(index)) continue;
             var single = proposal.PinTimeline(index, edited);
             var transcript = proposal.RecordingKeyAt(index) is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
-            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic);
-            var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
-            if (revision is null && AgentTurns.Change(edited, review.Project, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit") is { } change)
-                turn = turn with { Changes = [.. turn.Changes, change] };
             var target = proposal.ClipIdAt(index);
+            var checks = result.ReviewChecks is { } allChecks && index < allChecks.Count ? allChecks[index] : null;
+            if (revision is not null && checks is { Count: > 0 }) revisionRanges.Add((target, checks));
+            var checkpoints = new List<(ClipAutopilotOperation Operation, ClipProject Project)>();
+            Action<ClipAutopilotOperation, ClipProject>? capture = checks is { Count: > 0 }
+                ? (operation, project) => checkpoints.Add((operation, project)) : null;
+            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic, checkpoint: capture);
+            var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
+            var previous = edited;
+            var effectPrefix = $"{target[..Math.Min(48, target.Length)]}-plan-fx-";
+            foreach (var (operation, snapshot) in checkpoints)
+            {
+                var reviewKey = operation.Id.StartsWith(effectPrefix, StringComparison.Ordinal) ? "effect-" + operation.Id[effectPrefix.Length..] : operation.Id;
+                var changeLabel = operation.Reason.Length == 0 ? label : operation.Reason;
+                var firstPartCheck = reviewKey == "clip" ? checks?.Keys.Order(StringComparer.Ordinal).FirstOrDefault(key => key.StartsWith("part-", StringComparison.Ordinal)) : null;
+                if (revision is not null)
+                {
+                    if (reviewKey != "clip" && revisionCheck is null && previous != snapshot)
+                        revisionCheck = checks?.GetValueOrDefault(reviewKey);
+                }
+                else turn = firstPartCheck is not null && checks is not null
+                    ? AppendPartReviewChanges(previous, snapshot, target, changeLabel, checks, turn)
+                    : AppendReviewChange(previous, snapshot, changeLabel, checks?.GetValueOrDefault(reviewKey), turn);
+                previous = snapshot;
+            }
+            if (revision is null) turn = AppendReviewChange(previous, review.Project, label, null, turn);
             targets.Add(target);
             using var rewrites = review.Pending.Select(operation => operation.Action).OfType<ClipAutopilotAction.Rewrite>().GetEnumerator();
             foreach (var action in fields["pricedActions"] as JsonArray ?? [])
@@ -195,7 +314,8 @@ public sealed partial class AgentChatSession
         }
         if (edited == basis) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
-            AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit");
+            AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit", ReviewCheck,
+            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou);
         if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)
@@ -208,6 +328,29 @@ public sealed partial class AgentChatSession
         if (Mode == AgentMode.Claude) return (AgentTurns.Keep(revised, revision), turn);
         run.Claims.AddRange(AgentChatMatch.Kinds(changes));
         return (revised, turn);
+
+        string? ReviewCheck(ClipProject checkpoint)
+        {
+            foreach (var (clipId, checks) in revisionRanges)
+            {
+                if (edited.Edits.Clips.FirstOrDefault(candidate => candidate.Id == clipId) is not { } clip) continue;
+                var prior = checkpoint.Edits.Clips.FirstOrDefault(candidate => candidate.Id == clipId);
+                if (prior is null && checks.TryGetValue("clip", out var clipCheck)) return clipCheck;
+                var priorParts = prior?.PlayParts.ToArray() ?? [];
+                var parts = clip.PlayParts;
+                var survivingIds = priorParts.Select(part => part.Id).Intersect(parts.Select(part => part.Id)).ToHashSet();
+                for (var index = 0; index < parts.Count; index++)
+                {
+                    if (!checks.TryGetValue(PartKey(index), out var partCheck)) continue;
+                    var priorIndex = Array.IndexOf(priorParts, parts[index]);
+                    if (priorIndex < 0) return partCheck;
+                    var priorPredecessors = priorParts.Take(priorIndex).Select(part => part.Id).Intersect(survivingIds).ToHashSet();
+                    var newPredecessors = parts.Take(index).Select(part => part.Id).Intersect(survivingIds);
+                    if (!priorPredecessors.SetEquals(newPredecessors)) return partCheck;
+                }
+            }
+            return revisionCheck;
+        }
     }
 
     private static JsonArray ChangeList(IEnumerable<AgentChange> changes) => new([.. changes.Select(change => new JsonObject

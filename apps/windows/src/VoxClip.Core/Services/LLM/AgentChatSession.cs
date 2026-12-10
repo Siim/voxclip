@@ -391,7 +391,8 @@ public sealed partial class AgentChatSession
         try
         {
             var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id),
-                JsonSerializer.SerializeToNode(run.Turn.Request with { Skill = null }, Wire.AgentRequest)!, run.Steering);
+                JsonSerializer.SerializeToNode(run.Turn.Request with { Skill = null }, Wire.AgentRequest)!, run.Steering,
+                ReviewLevel, Mode == AgentMode.Claude);
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
@@ -608,10 +609,13 @@ public sealed partial class AgentChatSession
 
     private static void AppendCheck(Run run, string line) => run.Turn = run.Turn with { Check = new(false, [.. run.Turn.Check?.Lines ?? [], line]) };
 
+    public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
+
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request, run.Results, run.Steering, run.Feedback);
+        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request,
+            run.Results, run.Steering, run.Feedback, ReviewLevel, Mode == AgentMode.Claude);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
-            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v2") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
+            effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }
 }

@@ -76,6 +76,10 @@ extension AgentChatViewModel {
         let index = proposalIndex(in: changes) + offset
         guard changes.indices.contains(index) else { return }
         let (turnID, change) = changes[index]
+        revealProposal(turnID: turnID, change: change)
+    }
+
+    func revealProposal(turnID: String, change: AgentChange) {
         let cursor = ProposalCursor(turnID: turnID, changeID: change.id)
         proposalCursor = cursor
         let project = editor.project
@@ -103,14 +107,26 @@ extension AgentChatViewModel {
             return editor.timelineItemDisplay(item, axis: axis, story: story, partRange: partRange)
         }
         let ghost = item == nil ? editor.timelineAgentGhost(matching: cursor) : nil
+        let speech = item == nil && ghost == nil ? affectedSpeech(for: change) : []
+        let anchor = speech.map { (time: editor.timelineTime(source: $0.source, on: axis), wordID: $0.wordID) }
+            .min { $0.time < $1.time }
         let lane = item?.lane ?? ghost?.lane ?? (change.touchesCaptions(in: active) ? .captions : change.touches("/music") ? .music
             : change.touches("/clipEffects") || change.touches("/motionCues") ? .effects : .video)
-        let time = display?.ranges.first?.start ?? display?.marker ?? ghost?.ranges.first?.start
+        let time = display?.ranges.first?.start ?? display?.marker ?? ghost?.ranges.first?.start ?? anchor?.time
             ?? editor.timelineTime(source: item?.sourceAnchor ?? editor.scopeSourceRange?.lowerBound ?? editor.sourceTime, on: axis)
         if item != nil { editor.timelineKeyframeFocus = nil }
         editor.selectTimelineItems(item.map { [$0.id] } ?? [])
         proposalFocus = ProposalFocus(item: item?.id, lane: lane, row: item?.row ?? ghost?.row ?? 0, time: time)
         editor.seekTimeline(time, on: axis, exact: true)
+        if let wordID = anchor?.wordID {
+            editor.selectedWordIDs = Set(speech.compactMap(\.wordID))
+            if editor.hasSeveralRecordings, let recording = editor.recordingClock?.region(of: wordID) {
+                editor.chooseRecordingTranscript(.recording(recording.key), scrollTo: wordID)
+            } else {
+                editor.outlineScrollWordID = wordID
+                editor.scopeScrollRevision += 1
+            }
+        }
     }
 }
 

@@ -1,0 +1,687 @@
+{
+  "project": {
+    "format": "voxclip-project",
+    "schemaVersion": 4,
+    "id": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11",
+    "title": "Synthetic clip controls wire fixture",
+    "createdAt": "2026-10-25T09:12:03Z",
+    "modifiedAt": "2026-10-25T09:31:47Z",
+    "savedBy": {
+      "app": "VoxClip",
+      "version": "0.1.0",
+      "platform": "macos"
+    },
+    "media": {
+      "source": {
+        "absolutePath": "/synthetic/DJI_0007.MOV",
+        "relativePath": "DJI_0007.MOV",
+        "sizeBytes": 9437184,
+        "durationSeconds": 8,
+        "contentKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "video": {
+          "width": 1920,
+          "height": 1080,
+          "frameRate": 30,
+          "rotationDegrees": 0
+        },
+        "audio": {
+          "sampleRate": 48000,
+          "channels": 1
+        }
+      }
+    },
+    "transcript": {
+      "schemaVersion": 1,
+      "words": [
+        {
+          "id": "w1",
+          "text": "We",
+          "kind": "word",
+          "start": 0.0,
+          "end": 0.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w2",
+          "text": "built",
+          "kind": "word",
+          "start": 0.5,
+          "end": 1.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w3",
+          "text": "this",
+          "kind": "word",
+          "start": 1.0,
+          "end": 1.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w4",
+          "text": "for",
+          "kind": "word",
+          "start": 1.5,
+          "end": 2.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w5",
+          "text": "creators.",
+          "kind": "word",
+          "start": 2.0,
+          "end": 2.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w6",
+          "text": "It",
+          "kind": "word",
+          "start": 2.5,
+          "end": 3.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w7",
+          "text": "saves",
+          "kind": "word",
+          "start": 3.0,
+          "end": 3.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w8",
+          "text": "hours",
+          "kind": "word",
+          "start": 3.5,
+          "end": 4.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w9",
+          "text": "every",
+          "kind": "word",
+          "start": 4.0,
+          "end": 4.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w10",
+          "text": "week.",
+          "kind": "word",
+          "start": 4.5,
+          "end": 5.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w11",
+          "text": "Now",
+          "kind": "word",
+          "start": 5.0,
+          "end": 5.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w12",
+          "text": "ship",
+          "kind": "word",
+          "start": 5.5,
+          "end": 6.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w13",
+          "text": "the",
+          "kind": "word",
+          "start": 6.0,
+          "end": 6.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w14",
+          "text": "next",
+          "kind": "word",
+          "start": 6.5,
+          "end": 7.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w15",
+          "text": "version.",
+          "kind": "word",
+          "start": 7.0,
+          "end": 7.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        }
+      ],
+      "language": "en",
+      "languageProbability": 0.99,
+      "durationSeconds": 8,
+      "engine": {
+        "id": "elevenlabs",
+        "modelId": "scribe_v2",
+        "modelSha256": null,
+        "engineVersion": "scribe_v2",
+        "locale": null
+      },
+      "verbatim": true,
+      "refined": true,
+      "pipelineVersion": 1,
+      "rawKey": "1c030c022ede1c5e2e0277f1c50750593503573d674b82084a060e9c67351d4d",
+      "createdAt": "2026-10-25T09:12:41Z"
+    },
+    "edits": {
+      "pauseThresholdSeconds": 0.8,
+      "pauseKeepSeconds": 0.15,
+      "cutWordIds": [],
+      "cutPauseIds": [],
+      "corrections": {},
+      "clips": [
+        {
+          "id": "clip-main",
+          "startWordId": "w1",
+          "endWordId": "w15",
+          "title": "Synthetic clip",
+          "origin": "manual",
+          "aiResultId": null,
+          "aiClipIndex": null,
+          "selected": true
+        }
+      ],
+      "activeClipId": "clip-main"
+    },
+    "captions": {
+      "styleId": "off",
+      "overrides": {},
+      "position": null,
+      "positionByAspect": {}
+    },
+    "export": {
+      "aspect": "9:16",
+      "quality": "standard",
+      "srt": false,
+      "folder": null
+    },
+    "share": {
+      "captions": {
+        "full": "Today we shipped the clipper. Thanks"
+      }
+    },
+    "ai": {
+      "results": []
+    },
+    "voiceLab": {
+      "segments": [],
+      "assets": [],
+      "cleanAudio": {
+        "mode": "off",
+        "assetId": null,
+        "mix": null
+      },
+      "voices": [],
+      "videoAssets": []
+    },
+    "extensions": {}
+  },
+  "request": "Choose the story parts.",
+  "storyReply": {
+    "say": "Set up the story.",
+    "calls": [
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "clipId": "clip-main",
+          "reason": "Set up the story.",
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 1
+            },
+            {
+              "startWord": 4,
+              "endWord": 5
+            },
+            {
+              "startWord": 12,
+              "endWord": 13
+            }
+          ]
+        }
+      }
+    ],
+    "done": true
+  },
+  "reorderedRevision": {
+    "setup": [
+      {
+        "say": "Set up two parts.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "reason": "Set up two parts.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 1
+                },
+                {
+                  "startWord": 8,
+                  "endWord": 9
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      },
+      {
+        "say": "Named the story.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "reason": "Name the story.",
+              "title": "A paper desk"
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "reply": {
+      "say": "Switch the order.",
+      "calls": [
+        {
+          "tool": "propose_timeline",
+          "args": {
+            "clipId": "clip-main",
+            "reason": "Switch the order.",
+            "parts": [
+              {
+                "startWord": 8,
+                "endWord": 9,
+                "check": "Does the new opening work?"
+              },
+              {
+                "startWord": 0,
+                "endWord": 1
+              }
+            ]
+          }
+        }
+      ],
+      "done": true
+    },
+    "check": "Does the new opening work?",
+    "version": 2,
+    "starts": [
+      "w9",
+      "w1"
+    ]
+  },
+  "checkedStoryReply": {
+    "say": "Chose a new story.",
+    "calls": [
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "newClip": {
+            "kind": "story",
+            "title": "A paper desk",
+            "check": "Does this story belong?"
+          },
+          "reason": "Choose a new story.",
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 1,
+              "check": "Check the opening."
+            },
+            {
+              "startWord": 8,
+              "endWord": 9,
+              "check": "Check the ending."
+            }
+          ]
+        }
+      }
+    ],
+    "done": true
+  },
+  "doubleCheckedStretchReply": {
+    "say": "Chose a new stretch.",
+    "calls": [
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "newClip": {
+            "kind": "stretch",
+            "title": "A paper desk",
+            "check": "Does this clip belong?"
+          },
+          "reason": "Choose a new stretch.",
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 1,
+              "check": "Check the opening."
+            }
+          ]
+        }
+      }
+    ],
+    "done": true
+  },
+  "cases": [
+    {
+      "checks": [
+        null,
+        "Does this detail belong?"
+      ],
+      "replies": [
+        {
+          "say": "Chose the story parts.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "reason": "Choose the story parts.",
+                "parts": [
+                  {
+                    "startWord": 0,
+                    "endWord": 1
+                  },
+                  {
+                    "startWord": 4,
+                    "endWord": 5,
+                    "check": "Does this detail belong?"
+                  },
+                  {
+                    "startWord": 8,
+                    "endWord": 9
+                  },
+                  {
+                    "startWord": 12,
+                    "endWord": 13
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
+    },
+    {
+      "checks": [
+        null,
+        "Does this detail belong?",
+        "Check this aside."
+      ],
+      "replies": [
+        {
+          "say": "Chose the story parts.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "reason": "Choose the story parts.",
+                "parts": [
+                  {
+                    "startWord": 0,
+                    "endWord": 1
+                  },
+                  {
+                    "startWord": 4,
+                    "endWord": 5,
+                    "check": "Does this detail belong?"
+                  },
+                  {
+                    "startWord": 8,
+                    "endWord": 9,
+                    "check": "Check this aside."
+                  },
+                  {
+                    "startWord": 12,
+                    "endWord": 13
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
+    },
+    {
+      "setupStory": true,
+      "checks": [
+        "Does the shorter detail work?"
+      ],
+      "restoredStarts": [
+        "w1",
+        "w5",
+        "w13"
+      ],
+      "replies": [
+        {
+          "say": "Shorten the detail.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "reason": "Shorten the detail.",
+                "parts": [
+                  {
+                    "startWord": 0,
+                    "endWord": 1
+                  },
+                  {
+                    "startWord": 5,
+                    "endWord": 5,
+                    "check": "Does the shorter detail work?"
+                  },
+                  {
+                    "startWord": 12,
+                    "endWord": 13
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
+    },
+    {
+      "setupStory": true,
+      "checks": [
+        null
+      ],
+      "restoredStarts": [
+        "w1",
+        "w5",
+        "w14"
+      ],
+      "replies": [
+        {
+          "say": "Shorten the ending.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "reason": "Shorten the ending.",
+                "parts": [
+                  {
+                    "startWord": 0,
+                    "endWord": 1
+                  },
+                  {
+                    "startWord": 4,
+                    "endWord": 5,
+                    "check": "Does this detail belong?"
+                  },
+                  {
+                    "startWord": 13,
+                    "endWord": 13
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
+    },
+    {
+      "setupStory": true,
+      "checks": [
+        null,
+        "Does the new tail belong?"
+      ],
+      "restoredStarts": [
+        "w1",
+        "w13"
+      ],
+      "replies": [
+        {
+          "say": "Move on to a new tail.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "reason": "Move on to a new tail.",
+                "parts": [
+                  {
+                    "startWord": 0,
+                    "endWord": 1
+                  },
+                  {
+                    "startWord": 12,
+                    "endWord": 13
+                  },
+                  {
+                    "startWord": 14,
+                    "endWord": 14,
+                    "check": "Does the new tail belong?"
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
+    },
+    {
+      "setupStory": true,
+      "checks": [
+        "Does the ending work first?"
+      ],
+      "restoredStarts": [
+        "w1",
+        "w5",
+        "w13"
+      ],
+      "replies": [
+        {
+          "say": "Flip the story.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "reason": "Flip the story.",
+                "parts": [
+                  {
+                    "startWord": 11,
+                    "endWord": 13,
+                    "check": "Does the ending work first?"
+                  },
+                  {
+                    "startWord": 3,
+                    "endWord": 5
+                  },
+                  {
+                    "startWord": 1,
+                    "endWord": 1,
+                    "check": "Does the short opening work last?"
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
+    }
+  ]
+}

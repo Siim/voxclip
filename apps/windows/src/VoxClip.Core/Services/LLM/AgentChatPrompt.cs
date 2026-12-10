@@ -21,7 +21,7 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 2 || String(prompt["system"]) is not { } system ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 4 || String(prompt["system"]) is not { } system ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
@@ -41,7 +41,8 @@ internal sealed class AgentChatPrompt
         tools = Text(HarnessToolDefinition.AgentDefinitions(sharedRoot));
     }
 
-    internal string HarnessInstruction(AgentTurn turn, JsonNode thread, JsonNode message, JsonArray steering)
+    internal string HarnessInstruction(AgentTurn turn, JsonNode thread, JsonNode message, JsonArray steering,
+        AgentReviewLevel reviewLevel, bool claude)
     {
         var sections = new List<string> { $"{String(headings["thread"]) ?? "Thread"}\n{Text(thread)}",
             $"{String(headings["message"]) ?? "Message"}\n{Text(message)}" };
@@ -53,10 +54,12 @@ internal sealed class AgentChatPrompt
             sections.Add($"{pendingHeading}\n{Text(pending)}");
         }
         if (steering.Count > 0) sections.Add($"{String(headings["steer"]) ?? "Steer"}\n{Text(steering)}");
+        AppendReviewGuidance(sections, reviewLevel, claude);
         return string.Join("\n\n", sections);
     }
 
-    internal string Instruction(JsonNode digest, JsonNode thread, AgentRequest message, JsonNode results, JsonArray steering, string? feedback)
+    internal string Instruction(JsonNode digest, JsonNode thread, AgentRequest message, JsonNode results, JsonArray steering, string? feedback,
+        AgentReviewLevel reviewLevel, bool claude)
     {
         var sections = new (string Key, string Content)[]
         {
@@ -65,11 +68,20 @@ internal sealed class AgentChatPrompt
             ("results", Text(results))
         };
         var blocks = sections.Select(section => $"{String(headings[section.Key]) ?? section.Key}\n{section.Content}").ToList();
+        AppendReviewGuidance(blocks, reviewLevel, claude);
         if (message.Skill is { } skill) blocks.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
         if (String(headings["strictArgs"]) is { } strictArgs) blocks.Add(strictArgs);
         if (steering.Count > 0) blocks.Add($"{String(headings["steer"]) ?? "Steer:"}\n{Text(steering)}");
         if (feedback is not null) blocks.Add(feedback);
         return string.Join("\n\n", blocks);
+    }
+
+    private void AppendReviewGuidance(List<string> blocks, AgentReviewLevel reviewLevel, bool claude)
+    {
+        var level = claude ? AgentReviewLevel.Less : reviewLevel;
+        if (String(headings["reviewRule"]) is { } reviewRule) blocks.Add(reviewRule);
+        if (String(headings[$"review{level}"]) is { } guidance) blocks.Add(guidance);
+        if (claude && String(headings["reviewClaude"]) is { } claudeRule) blocks.Add(claudeRule);
     }
 
     internal static string? String(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;

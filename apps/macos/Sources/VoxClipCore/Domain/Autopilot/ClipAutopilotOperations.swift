@@ -388,10 +388,11 @@ public enum ClipAutopilotMapping {
     /// The look is a look of `looks` at its amount (`ClipControlsProject.settingLookPreset`, looks spec §9.6), the clip's Fix
     /// kept; without the library only the four base looks apply.
     public static func apply(_ operations: [ClipAutopilotOperation], to project: Project, clipCaptions: (id: String, style: ClipStyle)? = nil,
-                             savedTracks: [ProjectMusic] = [], looks: ClipLookLibrary? = .located) throws -> (project: Project, pending: [ClipAutopilotOperation]) {
+                             savedTracks: [ProjectMusic] = [], looks: ClipLookLibrary? = .located,
+                             checkpoint: ((ClipAutopilotOperation, Project) -> Void)? = nil) throws -> (project: Project, pending: [ClipAutopilotOperation]) {
         var result = project
         var pending: [ClipAutopilotOperation] = []
-        var effects: [ClipEffect] = []
+        var effects: [(ClipAutopilotOperation, ClipEffect)] = []
         for operation in operations {
             switch operation.action {
             case .edit(let command): try result.applyEditing(command)
@@ -403,7 +404,7 @@ public enum ClipAutopilotMapping {
                 guard let next = addingMotionCue(cue, to: result) else { pending.append(operation); continue }
                 result = next
             case .shareText(let clipID, let text): result.share.captions[clipID] = text
-            case .effect(let effect): effects.append(effect)
+            case .effect(let effect): effects.append((operation, effect)); continue
             case .footage(let entry):
                 if !result.media.setFootage(entry) { pending.append(operation) }
                 else { result.schemaVersion = max(4, result.schemaVersion); result = try TimelineEditFields.promoting(result) }
@@ -441,14 +442,22 @@ public enum ClipAutopilotMapping {
                 result = try ClipControlsProject.settingSpeed(rate, clipId: whole, in: result)
             case .hook(let clipID, let text):
                 guard let card = ClipHookTitle.effect(hook: text, clipID: clipID, in: result) else { pending.append(operation); continue }
-                effects.append(card)
+                effects.append((operation, card)); continue
             case .translateCaptions(let clipID, let start, let end, let language, let text):
                 // The captions of those words in another language (ai.md §18.2); the voice and transcript stay.
                 result = try CaptionTranslations.translating(start...end, clipID: clipID, language: language, text: text, in: result)
             case .rewrite, .music, .asset, .timeline: pending.append(operation)
             }
+            checkpoint?(operation, result)
         }
-        result = try ClipEffects.adding(effects, to: result)
+        if let checkpoint {
+            for (operation, effect) in effects {
+                result = try ClipEffects.adding([effect], to: result)
+                checkpoint(operation, result)
+            }
+        } else {
+            result = try ClipEffects.adding(effects.map(\.1), to: result)
+        }
         return (result, pending)
     }
 
