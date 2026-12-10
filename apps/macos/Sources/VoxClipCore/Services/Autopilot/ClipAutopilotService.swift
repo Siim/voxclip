@@ -549,12 +549,13 @@ public actor ClipAutopilotService {
             form["required"] = .array((form["required"]?.aiArray ?? []) + [.string("kind")])
             schema = .object(form)
         }
-        let request = LLMRequest(feature: .clipAutopilot, system: system, cachedBlock: block, instruction: instruction,
+        var request = LLMRequest(feature: .clipAutopilot, system: system, cachedBlock: block, instruction: instruction,
             schemaName: moments ? prompt.momentsSchemaName : prompt.schemaName, schema: schema,
             maxOutputTokens: output, effort: moments ? Self.momentsEffort : Self.effort, timeout: timeout,
             language: input.language ?? input.transcript.language,
             tag: moments ? "clip-autopilot-moments" : moment == nil ? "clip-autopilot" : "clip-autopilot-series-clip",
             images: shown?.images ?? [])
+        request.transcriptLanguageSample = request.language == nil ? rendered.transcriptBlock : nil
         var context = ClipAutopilotContext(words: input.transcript.words, corrections: input.edits.corrections,
             cutWordIDs: Set(input.edits.cutWordIds), pauses: state.pauses, cutPauseIDs: Set(input.edits.cutPauseIds),
             pauseKeepSeconds: input.edits.pauseKeepSeconds, scope: rendered.scope, styleIDs: Set(resources.styles.map(\.id)),

@@ -720,7 +720,7 @@ The response and errors are parsed as for xAI (§6.3). An error message containi
 - `.unavailable(.deviceNotEligible)`, `.unavailable(.appleIntelligenceNotEnabled)` and `.unavailable(.modelNotReady)` each map to `unavailable` with the matching message in §5.
 
 **Locale gate (before every run, no model call).**
-1. `lang = request.language`. If nil, use the dominant language from `NLLanguageRecognizer` over the first 2,000 words of the transcript.
+1. `lang = request.language`. If nil, use the dominant language from `NLLanguageRecognizer` over the first 2,000 words of the transcript. For clip requests, sample the transcript before adding any skill text or recording metadata.
 2. If `lang` is nil, or `SystemLanguageModel.default.supportsLocale(Locale(identifier: lang))` is false, raise `unsupportedLanguage(lang)`.
 
 Estonian is not supported (measured on macOS 27.0.1). The UI then points to API keys, CLIs or local servers.

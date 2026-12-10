@@ -83,6 +83,7 @@ public struct LLMRequest: Sendable, Equatable {
     public var effort: Effort?
     public var timeout: Duration
     public var language: String?
+    package var transcriptLanguageSample: String?
     public var tag: String
     var allowsCodexModelRedirect = true
     /// Small frames for a connector that takes images (ai.md §19.3). A connector whose catalogue entry has no

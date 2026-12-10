@@ -108,14 +108,17 @@ public struct ClipRequestBuilder: Sendable {
     public func request(words: [ClipWord], window: ClipWindow, preset: ClipPreset, instruction: String? = nil, windowIndex: Int = 0, windowCount: Int = 1, lastTopicEnd: Int? = nil, timeout: Duration, language: String? = nil, recordings: RecordingProposalContext? = nil) -> LLMRequest {
         let document = prompt.document
         let takes = preset.id == .bestTakes
-        let block = sentenceBlock(words: words, lines: window.lines) + (takes ? "\n" + recordingBlock(recordings, lines: window.lines) : "") + taste
+        let transcript = sentenceBlock(words: words, lines: window.lines)
+        let block = transcript + (takes ? "\n" + recordingBlock(recordings, lines: window.lines) : "") + taste
         let system = (document[ai: "system"].aiString ?? "") + (takes ? "\n\n" + (document[ai: "takesSystem"].aiString ?? "") : "")
-        return LLMRequest(feature: .clipFinder, system: system, cachedBlock: block,
+        var request = LLMRequest(feature: .clipFinder, system: system, cachedBlock: block,
                           instruction: renderInstruction(words: words, lines: window.lines, preset: preset, instruction: instruction, windowCount: windowCount, maxClips: window.maxClips, lastTopicEnd: windowIndex > 0 ? lastTopicEnd : nil),
                           schemaName: document[ai: "output"][ai: "name"].aiString ?? "clips", schema: prompt.schema(for: preset.id),
                           maxOutputTokens: window.maxOutputTokens ?? document[ai: "generation"][ai: "maxOutputTokens"].aiInt ?? 16000,
                           effort: Effort(rawValue: document[ai: "generation"][ai: "effort"].aiString ?? Effort.decision.rawValue), timeout: timeout, language: language,
                           tag: "clips/\(preset.id.rawValue)\(windowCount > 1 ? " part \(windowIndex + 1) of \(windowCount)" : "")")
+        request.transcriptLanguageSample = language == nil ? transcript : nil
+        return request
     }
 
     private func recordingBlock(_ recordings: RecordingProposalContext?, lines: [TranscriptLine]) -> String {
