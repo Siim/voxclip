@@ -28,7 +28,13 @@ enum AgentThreadWire {
             }
             let request = try fields(turn["request"], "text context", "aim skill")
             if let aim = request["aim"] {
-                _ = try fields(aim, "kind", "clipId seconds start end recordingKey wordIds turnId changeId")
+                let aim = try fields(aim, "kind", "clipId seconds start end recordingKey wordIds turnId changeId shape")
+                if let shape = aim["shape"] {
+                    let shape = try fields(shape, "kind", "x y w h x1 y1 x2 y2 points")
+                    if let points = shape["points"] {
+                        for point in try ProjectValidation.array(points) { _ = try fields(point, "x y") }
+                    }
+                }
             }
             if let skill = request["skill"] { _ = try fields(skill, "name text") }
             for context in try ProjectValidation.array(request["context"]) {

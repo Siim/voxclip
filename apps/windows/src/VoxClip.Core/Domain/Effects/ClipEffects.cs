@@ -79,6 +79,11 @@ public static class ClipEffects
             Require(keys is not null);
             var kind = kindValue.GetString()!;
             var fields = Common.Concat(keys!);
+            if (kind is "title" or "lowerThird" && entry.TryGetProperty("rect", out var anchor))
+            {
+                Require(RectIsValid(anchor));
+                fields = fields.Append("rect");
+            }
             if (entry.TryGetProperty("animation", out var animation) && kind is "title" or "lowerThird" or "sticker")
             {
                 Require(animation.ValueKind == JsonValueKind.String && animation.GetString() == (kind == "sticker" ? "pop" : "rise"));

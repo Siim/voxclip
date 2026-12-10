@@ -72,6 +72,7 @@ public sealed partial class AgentChatSession
     private readonly string? projectPath;
     private readonly string? cache;
     private readonly Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames;
+    public Func<AgentAim, CancellationToken, Task<LlmImage?>>? MarkedFrame { get; set; }
     private readonly HarnessMusicLibrary? music;
     private readonly Func<ClipProject, string, IReadOnlyList<string>, System.Text.Json.JsonElement>? check;
     private readonly Func<DateTimeOffset> now;
@@ -279,6 +280,8 @@ public sealed partial class AgentChatSession
                     else
                     {
                         var request = await MakeRequestAsync(run, ct);
+                        if (index == 0 && await MarkImageAsync(run.Turn.Request.Aim, ct) is { } mark)
+                            request = request with { Images = [mark] };
                         if (stopping || ct.IsCancellationRequested) break;
                         raw = await CompleteAsync(request, ct);
                     }
@@ -401,6 +404,7 @@ public sealed partial class AgentChatSession
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
+            if (await MarkImageAsync(run.Turn.Request.Aim, turnToken) is { } mark) request = request with { Images = [mark] };
             var answer = await SendWithThoughtsAsync(request, turnToken);
             if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
             return answer;
@@ -529,10 +533,11 @@ public sealed partial class AgentChatSession
 
     private async Task<SessionStatus?> PreflightAsync(CancellationToken ct)
     {
-        if (connector.Id is not (ConnectorId.ClaudeCode or ConnectorId.Codex or ConnectorId.Anthropic or ConnectorId.OpenAI))
+        if (connector.Id is not (ConnectorId.ClaudeCode or ConnectorId.Codex or ConnectorId.Anthropic or ConnectorId.OpenAI or ConnectorId.Ollama or ConnectorId.LmStudio))
             return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("This connector isn't available for agent chat."));
         var availability = await connector.GetStatusAsync(ct);
         if (availability is not ConnectorStatus.Ready) return new SessionStatus.Unavailable(availability);
+        if (connector.Id is ConnectorId.Ollama or ConnectorId.LmStudio) return null;
         var usesKey = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : true;
         if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
         return usesKey == true && !keyApprovedThreads.Contains(ThreadId) ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadId)) : null;
@@ -630,6 +635,14 @@ public sealed partial class AgentChatSession
         run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(OpenClipId), Project);
 
     public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
+
+    private async Task<LlmImage?> MarkImageAsync(AgentAim? aim, CancellationToken ct)
+    {
+        if (aim is not { Kind: AgentAimKind.Mark, Shape: { } shape } || shape.Region() is null ||
+            !connector.SupportsImages || MarkedFrame is not { } capture || stopping || ct.IsCancellationRequested) return null;
+        var image = await capture(aim, ct);
+        return !stopping && !ct.IsCancellationRequested && image is { MediaType: "image/jpeg", Width: > 0 and <= 320, Height: > 0 and <= 320 } ? image : null;
+    }
 
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {

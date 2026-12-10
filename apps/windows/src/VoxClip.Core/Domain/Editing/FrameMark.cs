@@ -78,6 +78,31 @@ public sealed record FrameMark(
     public FrameMark Map(ProjectClipControls? controls, ClipEffectRect crop) => Transform(controls, crop, inverse: false);
     public FrameMark Unmap(ProjectClipControls? controls, ClipEffectRect crop) => Transform(controls, crop, inverse: true);
 
+    public static ClipEffectRect? RenderedRegion(ClipEffectRect region, ProjectClipControls? controls, ClipEffectRect crop, ClipEffectRect? motion = null)
+    {
+        if (crop.Width <= 0 || crop.Height <= 0) return null;
+        var points = Box(region).Map(controls, crop).Vertices();
+        if (points.Count < 2) return null;
+        FrameMarkPoint Place(FrameMarkPoint point) => motion is { } window
+            ? new((point.X - window.X) / window.Width, (point.Y - window.Y) / window.Height) : point;
+        var start = Place(points[0]);
+        var end = Place(points[1]);
+        var left = Math.Max(0, start.X);
+        var top = Math.Max(0, start.Y);
+        var right = Math.Min(1, end.X);
+        var bottom = Math.Min(1, end.Y);
+        return left < right && top < bottom ? new(left, top, right - left, bottom - top) : null;
+    }
+
+    public static string TitlePosition(ClipEffectRect region)
+    {
+        var centerX = region.X + region.Width / 2;
+        var centerY = region.Y + region.Height / 2;
+        if (centerY < 1d / 3) return centerX < 1d / 3 ? "topLeft" : centerX > 2d / 3 ? "topRight" : "top";
+        if (centerY > 2d / 3) return centerX < 1d / 3 ? "bottomLeft" : centerX > 2d / 3 ? "bottomRight" : "bottom";
+        return "center";
+    }
+
     private FrameMark Transform(ProjectClipControls? controls, ClipEffectRect crop, bool inverse)
     {
         if (crop.Width <= 0 || crop.Height <= 0) return this;

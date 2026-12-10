@@ -3560,6 +3560,9 @@
           },
           "minContains": 1,
           "maxContains": 1
+        },
+        "region": {
+          "$ref": "#/$defs/clipEffectRect"
         }
       },
       "description": "Canonical wire only: duration is 0.1...120 seconds with 1e-9 arithmetic tolerance; progress is strictly ascending with first 0 and last 1. Runtime rejects noncanonical arrays before model normalization. Overlap is permitted for defensive evaluation; authored UI rejects it."
@@ -4469,6 +4472,7 @@
                 "text",
                 "position",
                 "animation",
+                "rect",
                 "fadeInSeconds",
                 "fadeOutSeconds"
               ]
@@ -4508,6 +4512,7 @@
                 "text",
                 "position",
                 "animation",
+                "rect",
                 "fadeInSeconds",
                 "fadeOutSeconds"
               ]
@@ -5255,6 +5260,9 @@
           "type": "number",
           "minimum": 0,
           "maximum": 2
+        },
+        "region": {
+          "$ref": "#/$defs/clipEffectRect"
         }
       }
     },

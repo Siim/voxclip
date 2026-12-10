@@ -79,6 +79,35 @@ import VoxClipTestSupport
         #expect(changeBlock?.contains("\"before\":") == true && changeBlock?.contains("\"after\":\"orbit\"") == true)
     }
 
+    @Test func markedFrameReachesOnlyImageCapableSelectedConnector() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let selected = ScriptedConnector(replies: [reply("Blurred. The blur holds still.", calls: [replay.call])])
+        let unchosen = ScriptedConnector(replies: [])
+        await selected.setImageSupport(true)
+        await unchosen.setImageSupport(true)
+        let session = try syntheticSession(selected)
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { aim in aim == replay.request.aim ? image : nil }
+        await session.send(replay.request)
+        let prompt = try #require(await selected.requests.first, "Chat stopped at \(session.status)")
+        #expect(prompt.instruction.contains("\"kind\":\"mark\""))
+        #expect(prompt.instruction.contains("\"shape\":{\"h\":0.25"))
+        #expect(prompt.images == [image])
+        #expect(await unchosen.requests.isEmpty)
+        #expect(session.project.clipEffects.first(where: { $0.kind == .blur })?.rect == replay.region)
+        let persisted = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(persisted.agentThread?.turns.last?.request.aim == replay.request.aim)
+
+        let fallback = ScriptedConnector(id: .ollama, replies: [reply("I see the coordinates.")])
+        let textSession = try syntheticSession(fallback)
+        textSession.markedFrame = { _ in Issue.record("Text-only connector should not read a marked frame"); return image }
+        await textSession.send(replay.request)
+        let text = try #require(await fallback.requests.first)
+        #expect(text.images.isEmpty)
+        #expect(text.instruction.contains("\"region\":"))
+    }
+
     @Test(arguments: [2, 3]) func refusesOutsideAimAndAppliesTheCorrection(_ requestIndex: Int) async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-proposals.json"))
         let requests = try JSONDecoder().decode([AgentTurn.Request].self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim.json"))

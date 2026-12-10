@@ -1,0 +1,45 @@
+{
+  "request": {
+    "text": "Blur this.",
+    "context": [],
+    "aim": {
+      "kind": "mark",
+      "clipId": "clip-2f1c",
+      "seconds": 0.5,
+      "shape": {
+        "kind": "box",
+        "x": 0.25,
+        "y": 0.125,
+        "w": 0.5,
+        "h": 0.25
+      }
+    }
+  },
+  "region": {
+    "x": 0.25,
+    "y": 0.125,
+    "width": 0.5,
+    "height": 0.25
+  },
+  "call": {
+    "tool": "propose_timeline",
+    "args": {
+      "clipId": "clip-2f1c",
+      "reason": "Hide the marked screen.",
+      "effects": [
+        {
+          "kind": "blur",
+          "startWord": 10,
+          "endWord": 11,
+          "reason": "Hide the marked screen.",
+          "region": {
+            "x": 0.25,
+            "y": 0.125,
+            "width": 0.5,
+            "height": 0.25
+          }
+        }
+      ]
+    }
+  }
+}

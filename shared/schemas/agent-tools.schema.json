@@ -717,6 +717,39 @@
                       }
                     }
                   },
+                  "region": {
+                    "description": "Optional region from the mark aim, in normalized top-left source coordinates. For blur it can replace rect.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ],
+                    "properties": {
+                      "x": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "y": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "width": {
+                        "type": "number",
+                        "minimum": 0.01,
+                        "maximum": 1
+                      },
+                      "height": {
+                        "type": "number",
+                        "minimum": 0.01,
+                        "maximum": 1
+                      }
+                    }
+                  },
                   "check": {
                     "type": "string",
                     "minLength": 1,
@@ -746,7 +779,8 @@
                           "startWord",
                           "endWord",
                           "reason",
-                          "scale"
+                          "scale",
+                          "region"
                         ]
                       }
                     }
@@ -775,7 +809,8 @@
                           "reason",
                           "text",
                           "fadeIn",
-                          "fadeOut"
+                          "fadeOut",
+                          "region"
                         ]
                       }
                     }
@@ -905,7 +940,8 @@
                           "reason",
                           "footage",
                           "fadeIn",
-                          "fadeOut"
+                          "fadeOut",
+                          "region"
                         ]
                       },
                       "properties": {
@@ -918,6 +954,39 @@
                           "type": "number",
                           "minimum": 0,
                           "maximum": 2
+                        },
+                        "region": {
+                          "description": "Optional region from the mark aim, in normalized top-left source coordinates. For blur it can replace rect.",
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "x",
+                            "y",
+                            "width",
+                            "height"
+                          ],
+                          "properties": {
+                            "x": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "y": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "width": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 1
+                            },
+                            "height": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 1
+                            }
+                          }
                         }
                       }
                     }
@@ -956,16 +1025,46 @@
                       }
                     },
                     "then": {
-                      "required": [
-                        "rect"
-                      ],
                       "propertyNames": {
                         "enum": [
                           "kind",
                           "startWord",
                           "endWord",
                           "reason",
-                          "rect"
+                          "rect",
+                          "region"
+                        ]
+                      },
+                      "anyOf": [
+                        {
+                          "required": [
+                            "rect"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "region"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "emojiPop",
+                            "screenshot",
+                            "videoStack"
+                          ]
+                        }
+                      }
+                    },
+                    "then": {
+                      "not": {
+                        "required": [
+                          "region"
                         ]
                       }
                     }
@@ -2590,6 +2689,39 @@
                             }
                           }
                         },
+                        "region": {
+                          "description": "Optional region from the mark aim, in normalized top-left source coordinates. For blur it can replace rect.",
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "x",
+                            "y",
+                            "width",
+                            "height"
+                          ],
+                          "properties": {
+                            "x": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "y": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "width": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 1
+                            },
+                            "height": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 1
+                            }
+                          }
+                        },
                         "check": {
                           "type": "string",
                           "minLength": 1,
@@ -2619,7 +2751,8 @@
                                 "startWord",
                                 "endWord",
                                 "reason",
-                                "scale"
+                                "scale",
+                                "region"
                               ]
                             }
                           }
@@ -2648,7 +2781,8 @@
                                 "reason",
                                 "text",
                                 "fadeIn",
-                                "fadeOut"
+                                "fadeOut",
+                                "region"
                               ]
                             }
                           }
@@ -2778,7 +2912,8 @@
                                 "reason",
                                 "footage",
                                 "fadeIn",
-                                "fadeOut"
+                                "fadeOut",
+                                "region"
                               ]
                             },
                             "properties": {
@@ -2791,6 +2926,39 @@
                                 "type": "number",
                                 "minimum": 0,
                                 "maximum": 2
+                              },
+                              "region": {
+                                "description": "Optional region from the mark aim, in normalized top-left source coordinates. For blur it can replace rect.",
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "x",
+                                  "y",
+                                  "width",
+                                  "height"
+                                ],
+                                "properties": {
+                                  "x": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1
+                                  },
+                                  "y": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1
+                                  },
+                                  "width": {
+                                    "type": "number",
+                                    "minimum": 0.01,
+                                    "maximum": 1
+                                  },
+                                  "height": {
+                                    "type": "number",
+                                    "minimum": 0.01,
+                                    "maximum": 1
+                                  }
+                                }
                               }
                             }
                           }
@@ -2829,16 +2997,46 @@
                             }
                           },
                           "then": {
-                            "required": [
-                              "rect"
-                            ],
                             "propertyNames": {
                               "enum": [
                                 "kind",
                                 "startWord",
                                 "endWord",
                                 "reason",
-                                "rect"
+                                "rect",
+                                "region"
+                              ]
+                            },
+                            "anyOf": [
+                              {
+                                "required": [
+                                  "rect"
+                                ]
+                              },
+                              {
+                                "required": [
+                                  "region"
+                                ]
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "if": {
+                            "properties": {
+                              "kind": {
+                                "enum": [
+                                  "emojiPop",
+                                  "screenshot",
+                                  "videoStack"
+                                ]
+                              }
+                            }
+                          },
+                          "then": {
+                            "not": {
+                              "required": [
+                                "region"
                               ]
                             }
                           }

@@ -79,6 +79,23 @@ public struct FrameMark: Codable, Sendable, Equatable {
         transformed(controls: controls, crop: crop, inverse: true)
     }
 
+    public static func renderedRegion(_ region: ClipEffect.Rect, controls: ProjectClipControls?, crop: ClipEffect.Rect,
+                                      motion: ClipEffect.Rect? = nil) -> ClipEffect.Rect? {
+        guard crop.width > 0, crop.height > 0 else { return nil }
+        var points = box(region).mapped(controls: controls, crop: crop).vertices
+        if let motion { points = points.map { .init(x: ($0.x - motion.x) / motion.width, y: ($0.y - motion.y) / motion.height) } }
+        guard let start = points.first, let end = points.last else { return nil }
+        let left = max(0, start.x), top = max(0, start.y), right = min(1, end.x), bottom = min(1, end.y)
+        guard left < right, top < bottom else { return nil }
+        return .init(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
+    public static func titlePosition(_ region: ClipEffect.Rect) -> ClipEffect.Position {
+        if region.midY < 1 / 3 { return region.midX < 1 / 3 ? .topLeft : region.midX > 2 / 3 ? .topRight : .top }
+        if region.midY > 2 / 3 { return region.midX < 1 / 3 ? .bottomLeft : region.midX > 2 / 3 ? .bottomRight : .bottom }
+        return .center
+    }
+
     private func transformed(controls: ProjectClipControls?, crop: ClipEffect.Rect, inverse: Bool) -> Self {
         guard crop.width > 0, crop.height > 0 else { return self }
         if kind == .box, let x, let y, let w, let h {

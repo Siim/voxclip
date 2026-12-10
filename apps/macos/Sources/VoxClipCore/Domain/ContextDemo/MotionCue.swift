@@ -59,11 +59,13 @@ public struct MotionCue: Codable, Sendable, Equatable, Identifiable {
     public let sourceStart: Double
     public let sourceEnd: Double
     public let keyframes: [MotionKeyframe]
+    public let region: ClipEffect.Rect?
     public var isValid: Bool {
-        !id.isEmpty && !clipID.isEmpty && sourceEnd - sourceStart + 1e-9 >= Self.minimumDuration
+        !id.isEmpty && !clipID.isEmpty && sourceEnd - sourceStart + 1e-9 >= Self.minimumDuration && region?.isValid != false
     }
 
-    public init(id: String, clipID: String, sourceStart: Double, sourceEnd: Double, keyframes: [MotionKeyframe] = []) {
+    public init(id: String, clipID: String, sourceStart: Double, sourceEnd: Double, keyframes: [MotionKeyframe] = [], region: ClipEffect.Rect? = nil) {
+        self.region = region
         self.id = id
         self.clipID = clipID
         self.sourceStart = sourceStart.isFinite ? max(0, sourceStart) : 0
@@ -80,7 +82,7 @@ public struct MotionCue: Codable, Sendable, Equatable, Identifiable {
             + [MotionKeyframe(progress: 1, scale: last.scale, anchorX: last.anchorX, anchorY: last.anchorY)]
     }
 
-    private enum CodingKeys: String, CodingKey { case id, clipID, sourceStart, sourceEnd, keyframes }
+    private enum CodingKeys: String, CodingKey { case id, clipID, sourceStart, sourceEnd, keyframes, region }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -88,7 +90,8 @@ public struct MotionCue: Codable, Sendable, Equatable, Identifiable {
                   clipID: try values.decode(String.self, forKey: .clipID),
                   sourceStart: try values.decode(Double.self, forKey: .sourceStart),
                   sourceEnd: try values.decode(Double.self, forKey: .sourceEnd),
-                  keyframes: try values.decode([MotionKeyframe].self, forKey: .keyframes))
+                  keyframes: try values.decode([MotionKeyframe].self, forKey: .keyframes),
+                  region: try values.decodeIfPresent(ClipEffect.Rect.self, forKey: .region))
     }
 
     public func transform(atSourceTime sourceTime: Double) -> MotionCropTransform {
@@ -104,13 +107,17 @@ public struct MotionCue: Codable, Sendable, Equatable, Identifiable {
                                    anchorY: first.anchorY + (last.anchorY - first.anchorY) * eased)
     }
 
-    public static func transform(atSourceTime sourceTime: Double, clipID: String?, cues: [MotionCue], reduceMotion: Bool = false) -> MotionCropTransform {
+    public static func transform(atSourceTime sourceTime: Double, clipID: String?, cues: [MotionCue], reduceMotion: Bool = false,
+                                 mapRegion: ((ClipEffect.Rect) -> ClipEffect.Rect?)? = nil) -> MotionCropTransform {
         guard !reduceMotion, let clipID, sourceTime.isFinite else { return .identity }
         let candidates = cues.lazy.filter { $0.clipID == clipID && $0.isValid }.prefix(maximumCuesPerClip)
         let cue = candidates.filter { sourceTime >= $0.sourceStart && sourceTime < $0.sourceEnd }.min {
             $0.sourceStart == $1.sourceStart ? $0.id < $1.id : $0.sourceStart < $1.sourceStart
         }
-        return cue?.transform(atSourceTime: sourceTime) ?? .identity
+        guard let cue else { return .identity }
+        let motion = cue.transform(atSourceTime: sourceTime)
+        guard motion.scale > 1, let region = cue.region, let shown = mapRegion?(region) else { return motion }
+        return .init(scale: motion.scale, anchorX: shown.midX, anchorY: shown.midY)
     }
 
     public func mappedIntervals(in pieces: TimelinePieces) -> [MotionCueInterval] {

@@ -71,6 +71,7 @@ import Foundation
 
     let shared: SharedResources
     let connector: any LLMConnector
+    public var markedFrame: (@MainActor (AgentAim) async -> LLMImage?)?
     private let model: String
     private let effort: Effort
     private let stepBudget: Int
@@ -283,7 +284,8 @@ import Foundation
                     let raw: RawCompletion
                     if harness { raw = try await completeHarness(&run) }
                     else {
-                        let request = await makeRequest(run)
+                        var request = await makeRequest(run)
+                        if index == 0, let image = await markImage(run.turn.request.aim) { request.images = [image] }
                         guard !stopping, !Task.isCancelled else { break }
                         raw = try await complete(request)
                     }
@@ -421,6 +423,7 @@ import Foundation
             timeout: .seconds(120), tag: "agent-chat-session-v1")
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         request.harnessConnection = host.connection
+        if let image = await markImage(run.turn.request.aim) { request.images = [image] }
         let finalRequest = request
         let task = Task { try await self.sendWithThoughts(finalRequest) }
         harnessTask = task
@@ -487,13 +490,14 @@ import Foundation
     private var threadID: String { project.agentThread?.id ?? "agent-\(project.id)" }
 
     private func preflight() async -> Status? {
-        guard [.claudeCode, .codex, .anthropic, .openai].contains(connector.id) else {
+        guard [.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains(connector.id) else {
             return .unavailable(.unavailable(reason: "This connector isn't available for agent chat."))
         }
         let availability = await connector.status()
         guard availability == .ready else { return .unavailable(availability) }
         let signIn: CLISignIn
         switch connector.id {
+        case .ollama, .lmstudio: return nil
         case .claudeCode, .codex:
             guard let billing = CLISignIn.agentChatBilling(await connector.knownCLIAuthMethod(), connector: connector.id) else {
                 return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in."))
@@ -603,6 +607,13 @@ import Foundation
     }
 
     public var reviewLevel: AgentReviewLevel = .balanced
+
+    private func markImage(_ aim: AgentAim?) async -> LLMImage? {
+        guard let aim, aim.kind == .mark, aim.shape?.region != nil, let markedFrame, await connector.supportsImages(),
+              !stopping, !Task.isCancelled, let image = await markedFrame(aim), !stopping, !Task.isCancelled,
+              image.mediaType == "image/jpeg", image.width > 0, image.height > 0, max(image.width, image.height) <= 320 else { return nil }
+        return image
+    }
 
     private func makeRequest(_ run: Run) async -> LLMRequest {
         let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),

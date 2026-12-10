@@ -442,6 +442,14 @@ write(replays / "spend-attempts.json", spend)
 
 live_harness = json.loads((replays / "harness-session.json").read_text(encoding="utf-8"))
 aim_requests = json.loads((replays / "aim.json").read_text(encoding="utf-8"))
+mark_aim = dict(aim_requests[1]["aim"], kind="mark", shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25))
+mark_region = dict(x=0.25, y=0.125, width=0.5, height=0.25)
+write(replays / "mark.json", dict(
+    request=dict(text="Blur this.", context=[], aim=mark_aim),
+    region=mark_region,
+    call=dict(tool="propose_timeline", args=dict(clipId=mark_aim["clipId"], reason="Hide the marked screen.",
+        effects=[dict(kind="blur", startWord=10, endWord=11, reason="Hide the marked screen.", region=mark_region)])),
+))
 range_request = next(request for request in aim_requests if request["aim"]["kind"] == "range")
 outside = next(deepcopy(tool) for tool in live_harness["calls"] if tool["tool"] == "propose_timeline")
 outside["ok"] = False

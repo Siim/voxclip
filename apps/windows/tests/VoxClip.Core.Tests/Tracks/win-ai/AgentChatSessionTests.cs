@@ -91,6 +91,33 @@ public sealed class AgentChatSessionTests
         Assert.Contains("\"after\":\"orbit\"", Block(4));
     }
 
+    [Fact]
+    public async Task MarkedFrameReachesOnlyImageCapableSelectedConnector()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var region = fixture["region"].Deserialize<ClipEffectRect>(JsonSerializerOptions.Web);
+        var selected = new ScriptedConnector([Reply("Blurred. The blur holds still.", true, fixture["call"]!.DeepClone())]) { SupportsImages = true };
+        var unchosen = new ScriptedConnector([Reply("Not selected.")]) { SupportsImages = true };
+        var session = SyntheticSession(selected);
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(aim == request.Aim ? image : null);
+        await session.SendAsync(request, TestContext.Current.CancellationToken);
+        Assert.Contains("\"kind\":\"mark\"", selected.Requests[0].Instruction);
+        Assert.Contains("\"shape\":", selected.Requests[0].Instruction);
+        Assert.Same(image, Assert.Single(selected.Requests[0].Images));
+        Assert.Empty(unchosen.Requests);
+        Assert.Equal(region, session.Project.ClipEffects.Select(ClipEffect.Parse).First(effect => effect.Kind == "blur").Rect);
+
+        var fallback = new ScriptedConnector([Reply("I see the coordinates.")], ConnectorId.Ollama);
+        var textSession = SyntheticSession(fallback);
+        textSession.MarkedFrame = (_, _) => throw new InvalidOperationException("Text-only connector should not read a marked frame");
+        await textSession.SendAsync(request, TestContext.Current.CancellationToken);
+        var text = Assert.Single(fallback.Requests);
+        Assert.Empty(text.Images);
+        Assert.Contains("\"region\":", text.Instruction);
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(3)]
