@@ -10,6 +10,38 @@ import Testing
 /// and bitrates, rendered lengths, the 1.25× bleep, silence, pop and title bounds, SRT cues and × masking. Windows replays
 /// the same file (ClipRenderVectorTests); a case that fails here is wrong in the generator, not in the renderer.
 @Suite(.serialized, .offlineFixtures) struct ClipRenderVectorReplayTests {
+    @Test func storyDissolveUsesHandlesInPreviewAndExport() async throws {
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
+        let clip = try #require(project.edits.clips.first)
+        project.edits.clips[0].parts?[1].transition = .dissolve
+        project.edits.clips[0].parts?[1].transitionSeconds = 1
+        let shared = try SharedResources.locate()
+        let source = shared.root.appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: clip.id)
+        let seam = try #require(plan.partSeams.first)
+        let time = CMTime(value: seam, timescale: Int32(plan.sampleRate))
+        let base = RenderRequest(sourceURL: source, plan: plan,
+            output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 500_000))
+        let request = try RenderCallerInputs.prepare(base, project: project, clipID: clip.id, dataRoot: source.deletingLastPathComponent())
+        func picture(_ request: RenderRequest) async throws -> [[Int]] {
+            let graph = try await CompositionBuilder().build(request, includesSourceAudio: false)
+            let generator = AVAssetImageGenerator(asset: graph.composition)
+            generator.videoComposition = graph.videoComposition
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            return Self.bytes(CIImage(cgImage: try await generator.image(at: time).image)).pixels
+        }
+        var preview = request
+        preview.forPreview = true
+        var plain = request
+        plain.storyPictureJoins = []
+        let exported = try await picture(request)
+        let previewed = try await picture(preview)
+        let cut = try await picture(plain)
+        #expect(exported == previewed)
+        #expect(exported != cut)
+    }
+
     static func cases() throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/clip-render/clip-render-cases.json"))
     }

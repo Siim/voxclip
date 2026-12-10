@@ -247,10 +247,11 @@ public struct CompositionBuilder: Sendable {
             }
             voiceTrack = track
         }
+        let storyLayers = try StoryPictureLayer.insert(request, spans: videoSpans, sources: sources, primaryKey: primaryKey, into: composition)
         let videoComposition = try makeVideoComposition(request, trackID: video.trackID, duration: duration,
             orientation: orientation, videoSpans: videoSpans, recordingOrientations: sources.mapValues(\.orientation),
             demoLayers: demos.layers, contextDemoLease: demos.lease, lipsyncLayers: lipsync, footageLayers: footage,
-            includeDisclosure: includeDisclosure, colorCorrection: colorCorrection, previewFailures: previewFailures)
+            includeDisclosure: includeDisclosure, colorCorrection: colorCorrection, previewFailures: previewFailures, storyLayers: storyLayers)
         let size = videoComposition.renderSize
         let frameDuration = videoComposition.frameDuration
         var musicTrack: AVMutableCompositionTrack?
@@ -299,7 +300,7 @@ public struct CompositionBuilder: Sendable {
                               contextDemoLease: ContextDemoCompositionLease? = nil,
                               lipsyncLayers: [LipsyncVideoLayer] = [], footageLayers: [FootageLayer] = [], includeDisclosure: Bool = true,
                               colorCorrection: (scale: Double, bias: Double)? = nil,
-                              previewFailures: PreviewFrameFailures? = nil) throws -> AVVideoComposition {
+                              previewFailures: PreviewFrameFailures? = nil, storyLayers: [StoryPictureLayer] = []) throws -> AVVideoComposition {
         let size = CGSize(width: request.output.size.width, height: request.output.size.height)
         guard size.width >= 2, size.height >= 2, max(size.width, size.height) <= 1920,
               request.output.fps.isFinite, request.output.fps >= 1, request.output.fps <= 60 else {
@@ -328,6 +329,7 @@ public struct CompositionBuilder: Sendable {
         boundaryTimes.append(contentsOf: demoLayers.flatMap { [$0.output.start, $0.output.end] })
         boundaryTimes.append(contentsOf: lipsyncLayers.flatMap { [$0.output.start, $0.output.end] })
         boundaryTimes.append(contentsOf: footageLayers.flatMap { [$0.output.start, $0.output.end] })
+        boundaryTimes.append(contentsOf: storyLayers.flatMap { [$0.output.start, $0.output.end] })
         boundaryTimes.sort()
         let boundaries: [CMTime] = boundaryTimes.reduce(into: []) { result, time in
             if result.last != time { result.append(time) }
@@ -359,7 +361,8 @@ public struct CompositionBuilder: Sendable {
                 partReframe: span?.partReframe,
                 lipsyncLayers: lipsyncLayers.filter { $0.output.start < end && $0.output.end > start }, colorCorrection: colorCorrection,
                 effects: effects, previewFailures: request.forPreview ? previewFailures : nil, captionDrawHook: captionDrawHook,
-                footage: footageLayers.first { $0.output.start <= start && $0.output.end > start })
+                footage: footageLayers.first { $0.output.start <= start && $0.output.end > start },
+                storyLayer: storyLayers.first { $0.output.start <= start && $0.output.end > start })
         }
         let config = AVVideoComposition.Configuration(colorPrimaries: AVVideoColorPrimaries_ITU_R_709_2,
             colorTransferFunction: AVVideoTransferFunction_ITU_R_709_2, colorYCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_709_2,

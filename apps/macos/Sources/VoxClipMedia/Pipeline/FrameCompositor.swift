@@ -142,6 +142,7 @@ public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sen
                 faceX: anchor.x, faceY: anchor.y)
         }
         image = CompositionFrameGeometry.fill(image, crop: crop, output: size)
+        if let joined = instruction.storyLayer?.picture(request, at: editedTime, controls: controls) { image = joined }
         if let correction = instruction.colorCorrection {
             image = image.applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: correction.scale, y: 0, z: 0, w: 0),
@@ -398,6 +399,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
         if let demoLayer { ids.append(demoLayer.trackID) }
         ids.append(contentsOf: lipsyncLayers.map(\.trackID))
         if let track = footage?.trackID { ids.append(track) }
+        if let storyLayer { ids += [storyLayer.outgoing.trackID, storyLayer.incoming.trackID] }
         return Array(Set(ids)).map { NSNumber(value: $0) }
     }
     public let passthroughTrackID: CMPersistentTrackID = kCMPersistentTrackID_Invalid
@@ -420,6 +422,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
     /// Tests only: replaces the caption layout's draw, to force a failure.
     let captionDrawHook: CaptionLayoutDraw?
     let footage: FootageLayer?
+    let storyLayer: StoryPictureLayer?
     /// A still's capture (`ClipStillFrame.capture`): the compositor keeps the decoded frames and draws nothing.
     let stillCapture: ClipStillCapture?
 
@@ -433,7 +436,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
          videoZoom: Double = 1, videoAnchorX: Double = 0.5, videoAnchorY: Double = 0.5, partReframe: ReframeSettings? = nil,
          lipsyncLayers: [LipsyncVideoLayer] = [], colorCorrection: (scale: Double, bias: Double)? = nil, effects: EffectFrames? = nil,
          previewFailures: PreviewFrameFailures? = nil, captionDrawHook: CaptionLayoutDraw? = nil, footage: FootageLayer? = nil,
-         stillCapture: ClipStillCapture? = nil) {
+         stillCapture: ClipStillCapture? = nil, storyLayer: StoryPictureLayer? = nil) {
         self.timeRange = timeRange; self.sourceTrackID = sourceTrackID; self.request = request
         self.orientation = orientation; self.rasterizer = rasterizer; self.legacyRasterizer = legacyRasterizer
         self.disclosure = disclosure; self.demoLayer = demoLayer; self.contextDemoLease = contextDemoLease
@@ -445,6 +448,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
         self.previewFailures = previewFailures
         self.captionDrawHook = captionDrawHook
         self.footage = footage
+        self.storyLayer = storyLayer
         self.stillCapture = stillCapture
         super.init()
     }
@@ -456,7 +460,7 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
             rasterizer: rasterizer, legacyRasterizer: legacyRasterizer, disclosure: disclosure, demoLayer: demoLayer,
             contextDemoLease: contextDemoLease, videoZoom: videoZoom, videoAnchorX: videoAnchorX, videoAnchorY: videoAnchorY,
             partReframe: partReframe, lipsyncLayers: lipsyncLayers, colorCorrection: colorCorrection, effects: effects,
-            previewFailures: nil, captionDrawHook: captionDrawHook, footage: footage, stillCapture: capture)
+            previewFailures: nil, captionDrawHook: captionDrawHook, footage: footage, stillCapture: capture, storyLayer: storyLayer)
     }
 
     func captionBand(at time: Double, output: CGSize) -> ClipEffect.Rect? {
