@@ -142,7 +142,8 @@ public struct CompositionBuilder: Sendable {
         let composition = AVMutableComposition()
         guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw VoxClipError.exportFailed("Cannot create video track") }
         let audio = sources.values.contains { $0.audio != nil } ? composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) : nil
-        let normalizesRecordings = !synthetic && !request.recordings.isEmpty && audio != nil
+        let audioJoins = synthetic ? [] : request.storyAudioJoins.filter { $0.offset != 0 }
+        let normalizesRecordings = !synthetic && (!request.recordings.isEmpty || !audioJoins.isEmpty) && audio != nil
         let rate = Int32(synthetic ? voicePlan!.sampleRate : plan.sampleRate)
         for span in videoSpans {
             try Task.checkCancellation()
@@ -182,7 +183,9 @@ public struct CompositionBuilder: Sendable {
         let duration = CMTime(value: request.timeline.outputSamples, timescale: rate)
         var recordingVoice: ClipVoiceLease?
         if normalizesRecordings, let audio {
-            let staged = try await RecordingVoice.stage(videoSpans, sources: sources, scratchRoot: scratchRoot)
+            let staged = try await RecordingVoice.stage(videoSpans, sources: sources, primaryKey: primaryKey, joins: audioJoins,
+                gains: Dictionary(uniqueKeysWithValues: request.recordings.map { ($0.key, $0.region.gainDb) }),
+                rate: plan.sampleRate, scratchRoot: scratchRoot)
             let asset = AVURLAsset(url: staged.url)
             guard let track = try await MediaSupport.audioTrack(in: asset) else { throw VoxClipError.noAudioTrack }
             let length = CMTime(value: Int64(staged.frames), timescale: 48_000)
@@ -215,7 +218,8 @@ public struct CompositionBuilder: Sendable {
             // The synthetic voice mix has its joins baked in; it only needs the bleeps' silence.
             let tapPlan = synthetic ? EditPlan(sampleRate: Double(rate), totalSamples: request.timeline.outputSamples,
                                                kept: [MediaInterval(startSample: 0, endSample: request.timeline.outputSamples)]) : plan
-            parameters.audioTapProcessor = try FadeTap.make(plan: tapPlan, silenced: silenced, recordingGains: gains)
+            parameters.audioTapProcessor = try FadeTap.make(plan: tapPlan, silenced: silenced, recordingGains: gains,
+                                                           replacingSeams: Set(audioJoins.map(\.seam)))
             let audioMix = AVMutableAudioMix()
             audioMix.inputParameters = [parameters]
             mix = audioMix

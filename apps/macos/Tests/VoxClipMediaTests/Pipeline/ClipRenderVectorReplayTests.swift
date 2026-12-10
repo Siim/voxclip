@@ -10,6 +10,40 @@ import Testing
 /// and bitrates, rendered lengths, the 1.25× bleep, silence, pop and title bounds, SRT cues and × masking. Windows replays
 /// the same file (ClipRenderVectorTests); a case that fails here is wrong in the generator, not in the renderer.
 @Suite(.serialized, .offlineFixtures) struct ClipRenderVectorReplayTests {
+    @Test func storyAudioJoinsStageBothQuietHandles() async throws {
+        struct Vector: Decodable {
+            struct Case: Decodable { let request: Double; let offset: Int64; let handle: [Int64]; let sample: Int64 }
+            let rate: Double; let kept: [[Int64]]; let seam: Int64; let cases: [Case]
+        }
+        let vector = try JSONDecoder().decode(Vector.self, from: FixtureLoader.data("fixtures/clip-render/story-join-audio.json"))
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
+        let source = try SharedResources.locate().root.appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        let plan = EditPlan(sampleRate: vector.rate, totalSamples: 336_000,
+                            kept: vector.kept.map { .init(startSample: $0[0], endSample: $0[1]) }, partSeams: [vector.seam])
+        let base = RenderRequest(sourceURL: source, plan: plan,
+                                 output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 500_000))
+        for item in vector.cases {
+            project.edits.clips[0].parts?[1].audioOffsetSeconds = item.request
+            let story = project.edits.clips[0]
+            let joins = StoryJoins.audio(story, clock: ProjectClock.build(project), plan: plan, edits: project.edits)
+            let join = try #require(joins.first)
+            #expect(join.offset == item.offset)
+            #expect([join.handle.startSample, join.handle.endSample] == item.handle)
+            #expect(join.gains(at: item.sample, rate: vector.rate).handle == 1)
+            for preview in [true, false] {
+                var input = base
+                input.forPreview = preview
+                let request = try RenderCallerInputs.prepare(input, project: project, clipID: story.id, dataRoot: source.deletingLastPathComponent())
+                let graph = try await CompositionBuilder().build(request)
+                let voice = try #require(graph.clipVoiceLease)
+                #expect(voice.frames == plan.outputSamples)
+                let samples = EffectClipControlsTests.left(try MusicBedTests.readBed(voice.url))
+                let sample = Int(item.sample)
+                #expect(samples[sample..<sample + 128].contains { abs($0) > 0.0001 })
+            }
+        }
+    }
+
     @Test func storyJoinPictureVectorsUseTheSharedMotionAndPixelValues() throws {
         struct Vector: Decodable {
             struct Case: Decodable {

@@ -255,6 +255,7 @@ public struct RenderRequest: Sendable, Equatable {
     public var clipControls: ProjectClipControls?
     public var partReframes: [StoryPartReframe] = []
     public var storyPictureJoins: [StoryJoins.Picture] = []
+    public var storyAudioJoins: [StoryJoins.Audio] = []
     public var storyJoinAudioOffsets: [Int64: Double] = [:]
     public var recordings: [RenderRecording] = []
     public var spanSources: [String] = []
