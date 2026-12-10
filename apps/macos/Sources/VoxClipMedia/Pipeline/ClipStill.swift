@@ -88,6 +88,11 @@ public final class ClipStillFrame: @unchecked Sendable {
         catch let failure as FrameCompositor.FrameFailure { throw failure.error }
     }
 
+    /// The frame's picture mapping: the clip's controls and the visible source window a source-space mark is drawn through.
+    public func markFraming() throws -> (controls: ProjectClipControls?, crop: ClipEffect.Rect) {
+        (instruction.request.clipControls, try markGeometry())
+    }
+
     public func markAim(_ shown: FrameMark, clipId: String?, seconds: Double) throws -> AgentAim? {
         let geometry = try markGeometry()
         let source = shown.unmapped(controls: instruction.request.clipControls, crop: geometry)

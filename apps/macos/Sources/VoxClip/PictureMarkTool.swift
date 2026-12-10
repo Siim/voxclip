@@ -6,7 +6,6 @@ import VoxClipMedia
     struct Entry {
         let aim: AgentAim
         let previous: AgentAim?
-        let shown: FrameMark
         let capture: @MainActor () async throws -> ClipStillFrame
     }
 
@@ -24,9 +23,14 @@ import VoxClipMedia
         return entries.popLast()
     }
 
-    func shown(_ aim: AgentAim?, clip: String?, time: Double) -> FrameMark? {
-        guard let aim, aim.clipId == clip, let seconds = aim.seconds, abs(time - seconds) < 0.02 else { return nil }
-        return entries.last(where: { $0.aim.isSameMark(aim) })?.shown
+    typealias Framing = (controls: ProjectClipControls?, crop: ClipEffect.Rect)
+
+    /// The mark on the viewer: its stored source-space shape drawn through the viewer's current mapping (crop, flip, rotation
+    /// and reframing), so it stays on the marked content when that mapping changes.
+    static func shown(_ aim: AgentAim?, clip: String?, time: Double, framing: Framing?) -> FrameMark? {
+        guard let aim, aim.kind == .mark, aim.clipId == clip, let seconds = aim.seconds, abs(time - seconds) < 0.02,
+              let shape = aim.shape, let framing else { return nil }
+        return shape.mapped(controls: framing.controls, crop: framing.crop)
     }
 
     /// The marked picture: the drawn mark's own capture, or for a mark restored from a saved turn the same capture path
@@ -52,11 +56,12 @@ struct PictureMarkTool: View {
     @State private var drawing: FrameMark?
     @State private var points: [FrameMark.Point] = []
     @State private var revision = 0
+    @State private var framing: FrameMarkComposer.Framing?
     @FocusState private var focused: Bool
 
     var body: some View {
         GeometryReader { geometry in
-            let shown = drawing ?? editor.agentChat.frameMarks.shown(editor.agentChat.aim, clip: editor.renderedActiveClipID, time: editor.playhead)
+            let shown = drawing ?? FrameMarkComposer.shown(editor.agentChat.aim, clip: editor.renderedActiveClipID, time: editor.playhead, framing: framing)
             ZStack(alignment: .topLeading) {
                 if let shown {
                     let path = path(for: shown, size: geometry.size)
@@ -103,6 +108,23 @@ struct PictureMarkTool: View {
                 .accessibilityLabel("Picture mark tools")
             }
         }
+        .task(id: framingKey) { await readFraming() }
+    }
+
+    /// Whatever moves the picture mapping or the marked frame: a new preview render (crop, flip, rotation or reframing),
+    /// the playhead, the clip and the mark.
+    private var framingKey: String {
+        let aim = editor.agentChat.aim
+        guard aim?.kind == .mark else { return "" }
+        return "\(editor.previewInstalls)|\(editor.playhead)|\(editor.renderedActiveClipID ?? "")|\(aim?.recordingKey ?? "")|\(aim?.sourceSeconds ?? -1)"
+    }
+
+    private func readFraming() async {
+        guard let aim = editor.agentChat.aim, aim.kind == .mark, let seconds = aim.seconds, abs(editor.playhead - seconds) < 0.02,
+              let capture = editor.nativePreview?.stillCapture() else { framing = nil; return }
+        let read = try? await capture().markFraming()
+        guard !Task.isCancelled else { return }
+        framing = read
     }
 
     private func tool(_ shape: FrameMark.Kind, icon: String, name: String) -> some View {
@@ -168,7 +190,7 @@ struct PictureMarkTool: View {
                   ticket == revision, !editor.isPlaying, clip == editor.renderedActiveClipID, time == editor.playhead,
                   project == editor.projectRevision, editor.agentChat.aim == previous else { return }
             let chat = editor.agentChat
-            chat.frameMarks.remember(.init(aim: aim, previous: previous, shown: shape, capture: capture))
+            chat.frameMarks.remember(.init(aim: aim, previous: previous, capture: capture))
             chat.aim = aim
             if let label = chat.aimLabel(aim) { AccessibilityNotification.Announcement(label).post() }
             editor.app.shell.focusChat(for: editor, includeSelection: false)

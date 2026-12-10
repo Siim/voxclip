@@ -828,6 +828,8 @@ struct EditorRenderSnapshot {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var updateTask: Task<Void, Never>?
     @ObservationIgnored private var previewRevision: UInt64 = 0
+    /// Moves each time the preview installs a new render, so overlays that read its picture mapping read it again.
+    private(set) var previewInstalls = 0
     var stagedTimelineDucking: (revision: Int, contour: TimelineDuckingContour)?
     @ObservationIgnored var workTask: Task<Void, Never>?
     @ObservationIgnored var exportTask: Task<Void, Never>?
@@ -2323,6 +2325,7 @@ struct EditorRenderSnapshot {
                 }
                 previewRecordingRebinding = false
                 previewError = nil
+                previewInstalls &+= 1
                 return
             } catch is CancellationError { return } catch {
                 guard isCurrent() else { return }

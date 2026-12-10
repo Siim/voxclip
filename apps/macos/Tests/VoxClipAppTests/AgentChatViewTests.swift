@@ -28,7 +28,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(abs(source.width - 0.27) < 1e-9)
         let mark = AgentAim.mark(editor.renderedActiveClipID, seconds: 12, shape: resized)
         let previous = AgentAim.moment(editor.renderedActiveClipID, seconds: 12)
-        chat.frameMarks.remember(.init(aim: mark, previous: previous, shown: resized, capture: { throw CancellationError() }))
+        chat.frameMarks.remember(.init(aim: mark, previous: previous, capture: { throw CancellationError() }))
         chat.aim = mark
         #expect(chat.aimLabel(chat.currentAim)?.hasPrefix("Mark at 0:12 · ") == true)
         chat.undoMark()
@@ -36,6 +36,22 @@ private struct ChatTestKeys: ProviderKeyStore {
         chat.aim = mark
         chat.clearAim()
         #expect(chat.currentAim == .clip(editor.renderedActiveClipID))
+    }
+
+    @Test func markOverlayFollowsTheViewerMapping() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let clip = editor.renderedActiveClipID
+        let mark = try #require(AgentAim.mark(clip, seconds: 2, shape: .box(.init(x: 0.1, y: 0.4, width: 0.2, height: 0.2)), project: editor.project))
+        let time = try #require(mark.seconds)
+        let whole = ClipEffect.Rect(x: 0, y: 0, width: 1, height: 1)
+        let plain = FrameMarkComposer.shown(mark, clip: clip, time: time, framing: (nil, whole))?.region
+        #expect(abs((plain?.x ?? 0) - 0.1) < 1e-9)
+        var flipped = ProjectClipControls(clipId: clip ?? "")
+        flipped.flipHorizontal = true
+        let shown = FrameMarkComposer.shown(mark, clip: clip, time: time, framing: (flipped, whole))?.region
+        #expect(abs((shown?.x ?? 0) - 0.7) < 1e-9)
+        #expect(FrameMarkComposer.shown(mark, clip: clip, time: time + 1, framing: (flipped, whole)) == nil)
     }
 
     @Test func restoredMarkWithoutAPictureSendsItsPositionAndUndoes() async throws {
