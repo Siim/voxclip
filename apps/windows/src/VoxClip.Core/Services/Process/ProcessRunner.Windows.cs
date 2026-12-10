@@ -87,7 +87,7 @@ public sealed partial class ProcessRunner
                 if (environment is not null) block = Marshal.StringToHGlobalUni(environment);
                 if (!CreateProcessW(request.Executable, commandLine, 0, 0, true,
                     ExtendedStartupInfoPresent | CreateNoWindow | CreateUnicodeEnvironment, block, request.WorkingDirectory, ref startup, out var process))
-                    throw new IOException("Could not start the process in its job.");
+                    throw new IOException("Could not start the process.");
                 using var thread = new SafeFileHandle(process.Thread, ownsHandle: true);
                 return new SafeFileHandle(process.Process, ownsHandle: true);
             }
