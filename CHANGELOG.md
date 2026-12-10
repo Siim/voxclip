@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Live Claude Code chat checks your new aim as soon as you steer, and again before saving a change.
 - Chat checks a new aim before saving a change, won't edit an already-tightened pause from silence alone, and keeps **Try Again** and **Continue** visible on Windows.
 - Chat keeps a range anchored to the source during edits, follows a new aim when you steer, and restores the turn's aim when you choose Ask again.
 - Aim chat at a paused moment, a timeline range or selected transcript words, and Shift-click the ruler to insert a time in the message.

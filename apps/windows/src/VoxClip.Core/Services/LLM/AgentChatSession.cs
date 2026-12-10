@@ -300,7 +300,6 @@ public sealed partial class AgentChatSession
                 foreach (var call in reply.Calls)
                 {
                     if (stopping || ct.IsCancellationRequested) break;
-                    Retarget(run);
                     BeginActivityStep(call);
                     try { expectedProposalInputs = await PerformAsync(call, run, expectedProposalInputs, ct) ?? expectedProposalInputs; }
                     finally { FinishActivityStep(); }
@@ -612,12 +611,12 @@ public sealed partial class AgentChatSession
 
     private static void AppendCheck(Run run, string line) => run.Turn = run.Turn with { Check = new(false, [.. run.Turn.Check?.Lines ?? [], line]) };
 
-    private void Retarget(Run run)
+    private void Retarget(Run run, bool publish = true)
     {
         if (steering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } aim || aim == run.Turn.Request.Aim) return;
         run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
         run.Range = AgentAimBounds.ResolveRange(aim, Project);
-        Save(run.Turn);
+        if (publish) Save(run.Turn);
     }
 
     private JsonNode AimContext(Run run) =>

@@ -17,6 +17,7 @@ extension AgentChatSession {
 
     func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
                  advanceOnRead: Bool = false) async throws -> Project? {
+        try retarget(&run, publish: false)
         let start = ContinuousClock.now
         let snapshot = project
         var candidate = snapshot
@@ -43,7 +44,7 @@ extension AgentChatSession {
                                                      music: music, check: check, postableCap: context.capLeft)
             guard !stopping, !Task.isCancelled else { return nil }
             if timeline != nil {
-                try retarget(&run)
+                try retarget(&run, publish: false)
                 turn = run.turn
             }
             let live = project

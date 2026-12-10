@@ -29,9 +29,9 @@ server = servers['voxclip']
 client = build_opener(ProxyHandler({}))
 
 
-def finish():
+def finish(result=None):
     print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False,
-                      'structured_output': fixture['result'], 'usage': fixture['usage']}), flush=True)
+                      'structured_output': result or fixture['result'], 'usage': fixture['usage']}), flush=True)
 
 
 if fixture['noConnection']['message'] in prompt:
@@ -68,7 +68,11 @@ if stop:
     time.sleep(20)
     sys.exit(1)
 replay = fixture['staleRead'] if fixture['staleRead']['message'] in prompt else fixture
+range_aim = json.loads(Path(__file__).with_name('harness-range-aim.json').read_text())
+if range_aim['message'] in prompt:
+    replay = range_aim
 for call in replay['calls']:
     reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
-    assert (not reply.get('isError', False)) == call['ok']
-finish()
+    if replay is not range_aim:
+        assert (not reply.get('isError', False)) == call['ok']
+finish(range_aim['result'] if replay is range_aim else None)

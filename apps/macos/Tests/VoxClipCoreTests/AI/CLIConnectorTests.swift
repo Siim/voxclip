@@ -11,13 +11,22 @@ func printAgentChatBenchmark(_ metric: AgentChatSession.RequestMetrics) {
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
-    @Test(arguments: ["", "staleRead", "noConnection", "partial"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
+    @Test(arguments: ["", "staleRead", "noConnection", "partial", "rangeAim"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
         let catalog = try cliTestCatalog()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
-        let replay = scenario.isEmpty ? fixture : fixture[ai: scenario]
-        let calls = (scenario == "staleRead" ? replay : fixture)[ai: "calls"].aiArray
+        let replay = scenario == "rangeAim"
+            ? try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-range-aim.json"))
+            : scenario.isEmpty ? fixture : fixture[ai: scenario]
+        let calls = (["staleRead", "rangeAim"].contains(scenario) ? replay : fixture)[ai: "calls"].aiArray
+        let (entered, ready) = AsyncStream<Void>.makeStream()
+        let (released, proceed) = AsyncStream<Void>.makeStream()
         let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
         let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
+            if scenario == "rangeAim" {
+                ready.yield(())
+                ready.finish()
+                for await _ in released {}
+            }
             var scripted = request
             scripted.executable = executable
             return try await FoundationProcessRunner().run(scripted)
@@ -41,18 +50,39 @@ struct CLIConnectorTests {
                 session.updateProject(edited)
             }
         }
-        await session.send(.init(text: try #require(replay[ai: "message"].aiString)))
-        if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        let message = try #require(replay[ai: "message"].aiString)
+        let aim = scenario == "rangeAim" ? try JSONDecoder().decode(AgentAim.self, from: replay[ai: "aim"].aiEncoded()) : nil
+        let initialAim = aim == nil ? nil : try JSONDecoder().decode(AgentAim.self, from: replay[ai: "initialAim"].aiEncoded())
+        let sending = Task {
+            defer { ready.finish() }
+            await session.send(.init(text: message, aim: initialAim))
+            if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        }
+        if let aim {
+            for await _ in entered { await session.steer(.init(text: message, aim: aim)) }
+            proceed.finish()
+        }
+        await sending.value
         if scenario == "noConnection" {
             let error = try #require(replay[ai: "error"].aiString)
             #expect(session.status == .failed(error))
             #expect(session.project == project)
             return
         }
-        let turn = try #require(session.project.agentThread?.turns.last)
+        let turn = try #require(aim == nil ? session.project.agentThread?.turns.last : session.project.agentThread?.turns.first)
         #expect(session.status == .finished)
         #expect(turn.steps.map(\.tool) == calls.compactMap { $0[ai: "tool"].aiString })
         #expect(turn.steps.map(\.ok) == calls.compactMap { $0[ai: "ok"].aiBool })
+        if let aim {
+            let refusal = try #require(replay[ai: "refusal"].aiString)
+            let step = try #require(turn.steps.last)
+            let output = try JSONDecoder().decode(JSONValue.self, from: Data(step.digest.utf8))
+            #expect(turn.request.aim == aim)
+            #expect(output[ai: "refusal"].aiString == refusal)
+            #expect(turn.changes.isEmpty)
+            #expect(session.project.edits.clips.count == project.edits.clips.count)
+            return
+        }
         if scenario == "partial" {
             #expect(replay[ai: "visible"].aiArray.compactMap(\.aiString).allSatisfy(thoughts.contains))
             return

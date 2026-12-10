@@ -299,7 +299,6 @@ import Foundation
                 if !reply.done { setStatus(.running(reply.say, step: activeStep)) }
                 for call in reply.calls {
                     if stopping || Task.isCancelled { break }
-                    try retarget(&run)
                     beginActivityStep(call)
                     defer { finishActivityStep() }
                     if let applied = try await perform(call, run: &run, expectedProposalInputs: expectedProposalInputs) {
@@ -580,11 +579,11 @@ import Foundation
         return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
     }
 
-    func retarget(_ run: inout Run) throws {
+    func retarget(_ run: inout Run, publish: Bool = true) throws {
         guard let aim = steering.reversed().compactMap(\.aim).first, aim != run.turn.request.aim else { return }
         run.turn.request.aim = aim
         run.range = AgentAimBounds.resolveRange(aim, project: project)
-        try save(run.turn)
+        if publish { try save(run.turn) }
     }
 
     private func aimContext(_ run: Run) -> JSONValue {

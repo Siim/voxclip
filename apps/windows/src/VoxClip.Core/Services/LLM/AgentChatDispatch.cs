@@ -40,6 +40,7 @@ public sealed partial class AgentChatSession
     private async Task<ClipProject?> PerformAsync(AgentChatReply.Call call, Run run, ClipProject expectedProposalInputs,
         CancellationToken ct, bool advanceOnRead = false)
     {
+        Retarget(run, publish: false);
         var stopwatch = Stopwatch.StartNew();
         var snapshot = Project;
         var candidate = snapshot;
@@ -82,7 +83,7 @@ public sealed partial class AgentChatSession
             if (stopping || ct.IsCancellationRequested) return null;
             if (tool == HarnessTool.ProposeTimeline)
             {
-                Retarget(run);
+                Retarget(run, publish: false);
                 turn = run.Turn;
             }
             var live = Project;

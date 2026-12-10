@@ -267,3 +267,14 @@ spend = dict(project=paid, request="Show me what these changes would cost.", rep
 ], accepted=[True] * 6 + [False] * 5,
     offered=["generateMusic", "generateMusic", "illustration", "revoice", "lipSync", "makeItPostable"])
 write(replays / "spend-attempts.json", spend)
+
+live_harness = json.loads((replays / "harness-session.json").read_text())
+range_request = next(request for request in json.loads((replays / "aim.json").read_text())
+                     if request["aim"]["kind"] == "range")
+outside = next(deepcopy(tool) for tool in live_harness["calls"] if tool["tool"] == "propose_timeline")
+outside["ok"] = False
+write(replays / "harness-range-aim.json", dict(
+    message="Keep the opening edit inside the aim.", aim=range_request["aim"],
+    initialAim=dict(range_request["aim"], start=1.0, end=2.0), calls=[live_harness["calls"][0], outside],
+    refusal="Outside what the creator pointed at (0:00–0:00). Change only inside it, or ask.",
+    result=dict(say="No changes to review.", done=True, question=None, next=[])))
