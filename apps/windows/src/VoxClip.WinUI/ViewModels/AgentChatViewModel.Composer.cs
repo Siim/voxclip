@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Text.Json;
 using VoxClip.Core.Domain.Autopilot;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
 
 namespace VoxClip.App.ViewModels;
@@ -52,6 +54,32 @@ internal sealed partial class AgentChatViewModel
         }
     }
     internal ResolvedSkill? ChosenSkill { get; private set; }
+    internal StyleKit? ChosenStyleKit { get; private set; }
+    internal Func<StyleKitLibrary>? OpenStyleKits { get; init; }
+
+    internal IReadOnlyList<StyleKit> StyleKitMatches(string query)
+    {
+        try { return OpenStyleKits?.Invoke().List().Where(kit => kit.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+            kit.MentionName().Contains(query, StringComparison.OrdinalIgnoreCase)).Take(8).ToArray() ?? []; }
+        catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException or VoxClipException) { return []; }
+    }
+
+    internal string? CurrentStyleKitId
+    {
+        get
+        {
+            try { return project().StyleKit?.Id ?? OpenStyleKits?.Invoke().DefaultId; }
+            catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException or VoxClipException) { return null; }
+        }
+    }
+
+    internal void PickStyleKit(StyleKit kit)
+    {
+        ChosenStyleKit = kit;
+        if (Draft.LastIndexOf('@') is var at && at >= 0) Draft = Draft[..at];
+    }
+
+    internal void RemoveStyleKit() => ChosenStyleKit = null;
     private string? SkillQuery => Draft.StartsWith('/') && !Draft.Contains('\r') && !Draft.Contains('\n') ? Draft[1..] : null;
     internal bool SkillPickerOpen => SkillQuery is not null && !skillsDismissed;
     internal IReadOnlyList<SkillLibrary.Entry> SkillMatches => SkillPickerOpen ? skillLibrary.Matching(SkillQuery ?? "") : [];
@@ -82,7 +110,7 @@ internal sealed partial class AgentChatViewModel
     internal IReadOnlyList<AgentContext> Attachments => attachments;
     internal string Placeholder => IsRunning ? "Queue a follow-up…" : Turns.Count == 0 ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…";
     internal string? DraftReason => SendReason ?? (SkillPickerOpen ? "Choose a skill or enter a message." :
-        ChosenSkill is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
+        ChosenSkill is null && ChosenStyleKit is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
         dispatching ? "Stop the running turn to change this setting." : editReason();
     internal bool CanStop => IsRunning && !stopRequested;
@@ -228,9 +256,11 @@ internal sealed partial class AgentChatViewModel
     {
         if (DraftReason is not null) return null;
         var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :
+            string.IsNullOrWhiteSpace(Draft) && ChosenStyleKit is { } kit ? $"Apply @{kit.MentionName()}." :
             SkillQuery is not null ? Draft : Draft.Trim();
-        var request = new AgentRequest(text, attachments.ToArray(), ChosenSkill);
+        var request = new AgentRequest(text, attachments.ToArray(), ChosenSkill, ChosenStyleKit);
         ChosenSkill = null;
+        ChosenStyleKit = null;
         Draft = "";
         attachments.Clear();
         selectionAttachments.Clear();

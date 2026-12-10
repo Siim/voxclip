@@ -23,6 +23,22 @@ public sealed class ClipStyleViewModelTests
         throw new DirectoryNotFoundException("shared");
     }
 
+    [Fact]
+    public void UpdatingKitIsOnlyAvailableForANewerVersionAndUndoesTogether()
+    {
+        var (model, catalog, styles) = Open();
+        var baseKit = StyleKit.Create("workshop", "Workshop", catalog.Find("auto").Style);
+        Assert.True(model.ReplaceProject(baseKit.Applying(model.Project, styles), "Apply style kit"));
+        Assert.False(model.UpdateToLatestStyleKit(baseKit, styles));
+        var latest = baseKit with { Version = 2, ClipStyle = catalog.Find("calm").Style };
+        Assert.True(model.UpdateToLatestStyleKit(latest, styles));
+        Assert.Equal(2, model.Project.StyleKit?.Version);
+        Assert.Equal("calm", model.Project.ClipStyle?.Preset);
+        model.Undo();
+        Assert.Equal(1, model.Project.StyleKit?.Version);
+        Assert.Equal("auto", model.Project.ClipStyle?.Preset);
+    }
+
     private static (EditorViewModel Model, ClipStyleCatalog Catalog, IReadOnlySet<string> Library) Open()
     {
         var root = SharedRoot();

@@ -81,6 +81,13 @@ public sealed partial class AgentChatView
     private void ComposerKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (composingText || compositionJustEnded) return;
+        if (args.Key == VirtualKey.Enter && !InputState.Down(VirtualKey.Shift) && MentionQuery() is { } query &&
+            model.StyleKitMatches(query).FirstOrDefault() is { } kit)
+        {
+            args.Handled = true;
+            if (!args.KeyStatus.WasKeyDown) SelectStyleKit(kit);
+            return;
+        }
         if (model.SkillPickerOpen && !InputState.Down(VirtualKey.Shift) &&
             args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Enter or VirtualKey.Escape)
         {
@@ -107,7 +114,7 @@ public sealed partial class AgentChatView
     {
         if (model.TakeDraft() is { } request)
         {
-            _ = send(request, steer && request.Skill is null);
+            _ = send(request, steer && request.Skill is null && request.StyleKit is null);
             if (Composer.IsEnabled) FocusComposer();
         }
     }
@@ -192,6 +199,13 @@ public sealed partial class AgentChatView
         SkillsScroll.Visibility = model.SkillPickerOpen ? Visibility.Visible : Visibility.Collapsed;
         SkillOptions.Children.Clear();
         SkillTag.Children.Clear();
+        if (model.ChosenStyleKit is { } selectedKit)
+            SkillTag.Children.Add(ActionButton($"@{selectedKit.MentionName()} ✕", null, () =>
+            {
+                model.RemoveStyleKit();
+                RefreshDraftActions();
+                RefreshSkills();
+            }, $"Remove style kit {selectedKit.Name}"));
         if (model.ChosenSkill is { } chosen)
             SkillTag.Children.Add(ActionButton($"{chosen.Name} ✕", null, () =>
             {
@@ -234,8 +248,14 @@ public sealed partial class AgentChatView
         var draft = model.Draft;
         var at = draft.LastIndexOf('@');
         MentionOptions.Children.Clear();
-        if (!model.SkillPickerOpen && at >= 0 && (at == 0 || char.IsWhiteSpace(draft[at - 1])) && draft[(at + 1)..] is { } query && !query.Contains('\n') && !query.Contains('\r'))
+        if (MentionQuery() is { } query)
         {
+            var kits = model.StyleKitMatches(query);
+            if (kits.Count > 0) MentionOptions.Children.Add(new TextBlock { Text = "STYLE KITS", FontSize = 11 });
+            var current = kits.Count > 0 ? model.CurrentStyleKitId : null;
+            foreach (var kit in kits)
+                MentionOptions.Children.Add(ActionButton($"{(kit.Id == current ? "● " : "")}@{kit.MentionName()} · {kit.Summary()}", null,
+                    () => SelectStyleKit(kit), $"Use style kit {kit.Name}"));
             foreach (var item in model.Mentions().Where(item => item.Label.Contains(query, StringComparison.CurrentCultureIgnoreCase)).Take(8))
                 MentionOptions.Children.Add(ActionButton(item.Label, null, () =>
                 {
@@ -246,6 +266,24 @@ public sealed partial class AgentChatView
                 }, $"Attach {item.Label}"));
         }
         MentionsScroll.Visibility = MentionOptions.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private string? MentionQuery()
+    {
+        var draft = model.Draft;
+        var at = draft.LastIndexOf('@');
+        return !model.SkillPickerOpen && at >= 0 && (at == 0 || char.IsWhiteSpace(draft[at - 1])) && draft[(at + 1)..] is { } query &&
+            !query.Contains('\n') && !query.Contains('\r') ? query : null;
+    }
+
+    private void SelectStyleKit(VoxClip.Core.Domain.Clips.StyleKit kit)
+    {
+        model.PickStyleKit(kit);
+        Composer.Text = model.Draft;
+        Composer.SelectionStart = Composer.Text.Length;
+        RefreshDraftActions();
+        RefreshSkills();
+        FocusComposer();
     }
 
     private void ToggleModeOptions()

@@ -4,6 +4,7 @@ using VoxClip.App.Controls;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Services.Settings;
+using VoxClip.Core.Services.Project;
 
 namespace VoxClip.App;
 
@@ -40,6 +41,13 @@ public sealed partial class MainWindow
         catch (Exception) { return null; }
     }
 
+    internal static StyleKitLibrary OpenStyleKitLibrary()
+    {
+        var library = new StyleKitLibrary(DataLocations.Resolve().Root);
+        if (library.DefaultId is null) library.Migrate(ClipStyleCatalog.Load(SharedResources.ResolveRoot()).Initial(SavedClipStyle()));
+        return library;
+    }
+
     /// <summary>Called with every shell update: shows or folds the card and the status item. Each clip's caption pick applies
     /// where it renders (ClipCaptionStyles), never by rewriting the project's style.</summary>
     private void RefreshClipStyle()
@@ -67,9 +75,19 @@ public sealed partial class MainWindow
             clipStyleCard.CapChosen += cap => _ = ClaudeModeChangedAsync(model => model.SetClaudeSpendCapAsync(cap));
             ClipStyleHost.Content = clipStyleCard;
         }
-        clipStyleCard.Show(ClipStyleCard.Showing(model.Project, clipStyles!, SavedClipStyle()), clipStyles!, clipStyleLibrary, SavedClipStyle(),
+        StyleKit? latest = null;
+        var saved = SavedClipStyle();
+        try
+        {
+            var kits = OpenStyleKitLibrary();
+            if (kits.DefaultId is { } defaultId) saved = kits.Kit(defaultId)?.ClipStyle ?? saved;
+            if (model.Project.StyleKit is { } snapshot && kits.Kit(snapshot.Id) is { } libraryVersion && libraryVersion.IsNewerThan(snapshot)) latest = libraryVersion;
+        }
+        catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException) { }
+        clipStyleCard.Show(ClipStyleCard.Showing(model.Project, clipStyles!, saved), clipStyles!, clipStyleLibrary, saved,
             App.Services.Settings.GetClipsAutopilot(), rewriteTones is null ? null : rewriteTones.Tones.Concat(SavedRewriteTones()).ToArray(),
-            ClaudeTranscriptionChoice.ForWindows(App.Services.Get("transcription.engineMode", "local")).Label);
+            ClaudeTranscriptionChoice.ForWindows(App.Services.Get("transcription.engineMode", "local")).Label, model.Project.StyleKit,
+            latest is { } update && !model.Busy ? () => model.UpdateToLatestStyleKit(update, clipStyleLibrary.Select(item => item.Id).ToHashSet()) : null);
         ClipStyleHost.Visibility = Visibility.Visible;
     }
 
@@ -79,6 +97,13 @@ public sealed partial class MainWindow
         model.ChooseClipStyle(style, clipStyleLibrary.Select(caption => caption.Id).ToHashSet(StringComparer.Ordinal), collapse);
         // Settings keeps the style without its picks (settings schema clipStyle.default).
         var saved = style.SettingsDefault;
+        try
+        {
+            var kits = OpenStyleKitLibrary();
+            if (kits.DefaultId == StyleKit.MigrationId && kits.Kit(StyleKit.MigrationId) is { } kit && !saved.SameAs(kit.ClipStyle))
+                kits.Update(kit with { ClipStyle = saved });
+        }
+        catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException) { }
         var buffer = new System.Buffers.ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {

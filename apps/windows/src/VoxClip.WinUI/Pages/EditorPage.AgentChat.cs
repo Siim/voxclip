@@ -36,6 +36,7 @@ public sealed partial class EditorPage
             saveProposal: ViewModel.SaveChatProposal)
         {
             WorkspaceEditor = ViewModel,
+            OpenStyleKits = MainWindow.OpenStyleKitLibrary,
             WorkspaceJobReason = ChatWorkspaceJobReason,
             RunWorkspaceJob = RunChatWorkspaceJobAsync
         };

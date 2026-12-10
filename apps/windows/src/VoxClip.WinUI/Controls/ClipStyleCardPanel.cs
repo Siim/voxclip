@@ -37,7 +37,8 @@ internal sealed class ClipStyleCardPanel : Grid
 
     /// <summary>Lays the card out for <paramref name="style"/>.</summary>
     internal void Show(ClipStyle style, ClipStyleCatalog catalog, IReadOnlyList<CaptionStyle> library, ClipStyle? saved,
-        ClipsAutopilotSettings? autopilot = null, IReadOnlyList<RewriteTone>? tones = null, string? transcription = null)
+        ClipsAutopilotSettings? autopilot = null, IReadOnlyList<RewriteTone>? tones = null, string? transcription = null,
+        StyleKit? snapshot = null, Action? updateKit = null)
     {
         var stack = Ui.Stack(Token("VcSpacingGroupGap"));
         if (autopilot is not null) stack.Children.Add(Mode(autopilot));
@@ -122,6 +123,14 @@ internal sealed class ClipStyleCardPanel : Grid
         }
         stack.Children.Add(rows);
         Children.Clear();
+        if (snapshot is not null)
+        {
+            stack.Children.Add(Ui.Text($"{snapshot.Name} · Version {snapshot.Version}"));
+            var update = new HyperlinkButton { Content = "Update to latest kit", IsEnabled = updateKit is not null };
+            ToolTipService.SetToolTip(update, updateKit is null ? "No newer version of this kit is available." : "Apply the current kit values to this project.");
+            update.Click += (_, _) => updateKit?.Invoke();
+            stack.Children.Add(update);
+        }
         Children.Add(stack);
     }
 

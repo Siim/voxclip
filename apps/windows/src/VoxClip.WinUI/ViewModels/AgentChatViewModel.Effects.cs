@@ -3,11 +3,25 @@ using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
+using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.App.ViewModels;
 
 internal sealed partial class AgentChatViewModel
 {
+    internal string SaveToStyleKit(AgentEffectCard card)
+    {
+        try
+        {
+            if (card.ActionReason is { } reason) return reason;
+            var library = OpenStyleKits?.Invoke();
+            var id = project().StyleKit?.Id ?? library?.DefaultId;
+            if (library is null || id is null || library.Kit(id) is not { } kit) return "This style kit is no longer in the library.";
+            var changed = library.Update(kit.Saving(card));
+            return $"Saved to {changed.Name}";
+        }
+        catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException or VoxClipException) { return error.Message; }
+    }
     private AgentEffectCard? effectAdjustment;
     private IReadOnlyList<AskClaudeDetection> effectFaces = [];
     private CancellationTokenSource? effectDetectCts;

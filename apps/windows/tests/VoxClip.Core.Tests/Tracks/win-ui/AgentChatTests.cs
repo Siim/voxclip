@@ -27,6 +27,29 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void StyleKitMentionSelectsAndSendsTheSavedVersion()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false) { OpenStyleKits = () => library };
+            chat.Draft = "Edit @my";
+            var kit = Assert.Single(chat.StyleKitMatches("my"));
+            chat.PickStyleKit(kit);
+            Assert.Equal("Edit ", chat.Draft);
+            Assert.Equal(StyleKit.MigrationId, chat.ChosenStyleKit?.Id);
+            var request = Assert.IsType<AgentRequest>(chat.TakeDraft());
+            Assert.Equal("Edit", request.Text);
+            Assert.Equal(kit.Version, request.StyleKit?.Version);
+            Assert.Null(chat.ChosenStyleKit);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void SlashDraftSendsUnchangedAfterDismissingSkillPicker()
     {
         var (editor, _) = AskClaudeAppTests.Open();
@@ -1767,6 +1790,20 @@ public sealed class AgentChatTests
         Assert.Equal(["Overlay text", "Zoom"], cards.Select(card => card.Title).Order());
         Assert.All(cards, card => { Assert.Equal(AgentEffectCardState.Preview, card.State); Assert.True(card.Start < card.End); });
         Assert.Equal("Copper lantern", cards.Single(card => card.Title == "Overlay text").Effect?.Text);
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var projectBeforeSaving = editor.Project;
+            var saving = new AgentChatViewModel(() => editor.Project, (_, _) => false) { OpenStyleKits = () => library };
+            Assert.Equal("Saved to My style", saving.SaveToStyleKit(cards.Single(card => card.Title == "Overlay text")));
+            var saved = Assert.IsType<StyleKit>(library.Kit(StyleKit.MigrationId));
+            Assert.Equal(2, saved.Version);
+            Assert.Contains(saved.EffectTemplates!.Values, part => part.GetProperty("text").GetString() == "Copper lantern");
+            Assert.Same(projectBeforeSaving, editor.Project);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
     [Fact]

@@ -52,7 +52,7 @@
                 <StackPanel x:Name="SkillOptions" Spacing="4" />
             </ScrollViewer>
             <StackPanel x:Name="SkillTag" Orientation="Horizontal" />
-            <ScrollViewer x:Name="MentionsScroll" MaxHeight="100" HorizontalScrollMode="Disabled" Visibility="Collapsed"
+            <ScrollViewer x:Name="MentionsScroll" MaxHeight="160" HorizontalScrollMode="Disabled" Visibility="Collapsed"
                           AutomationProperties.Name="Chat attachments to choose from">
                 <StackPanel x:Name="MentionOptions" Spacing="4" />
             </ScrollViewer>

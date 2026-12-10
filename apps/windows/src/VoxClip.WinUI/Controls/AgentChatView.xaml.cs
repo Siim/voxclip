@@ -443,6 +443,13 @@ public sealed partial class AgentChatView : UserControl
         panel.Children.Add(Line($"{card.Title} · {card.State}", strong: true));
         panel.Children.Add(Line(range, small: true));
         panel.Children.Add(Line(EffectDetail(card, range), small: true));
+        if (StyleKit.EffectPart(card) is not null)
+        {
+            var feedback = Line("", small: true);
+            panel.Children.Add(ActionButton("Save this to my style", card.ActionReason,
+                () => feedback.Text = model.SaveToStyleKit(card), "Save this to my style"));
+            panel.Children.Add(feedback);
+        }
         var retargeted = row.RetargetedEffectPaths.Contains(card.Path);
         if (card.Effect is { Kind: "blur" or "pixelate" } tracked)
         {

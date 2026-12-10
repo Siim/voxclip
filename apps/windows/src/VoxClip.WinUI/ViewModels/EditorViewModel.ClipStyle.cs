@@ -32,6 +32,12 @@ public sealed partial class EditorViewModel
     /// <summary>The Captions panel's line: "This clip: Bold Pop · Claude's pick" or "Project default".</summary>
     public string CaptionStyleSource(Func<string, string> name) => ClipCaptionStyles.Source(project, project.Edits.ActiveClipId, name);
 
+    internal bool UpdateToLatestStyleKit(StyleKit kit, IReadOnlySet<string> styles)
+    {
+        if (isLeaving || IsReadOnly || Busy || !kit.IsNewerThan(project.StyleKit)) return false;
+        return ReplaceProject(kit.Applying(project, styles), "Update to latest kit");
+    }
+
     private void RecordClipStyle(Project next)
     {
         CaptionDrag.Cancel();
