@@ -3,7 +3,7 @@ import Foundation
 public enum AgentTurns {
     public enum Refusal: Error, Equatable {
         case wrongProject, unknownTurn, unknownChange, notPending, unavailable(String)
-        case invalidPatch(String), conflict(String), confirmationRequired, stalePlan, threadFull
+        case invalidPatch(String), conflict(String), confirmationRequired, stalePlan, threadFull, outsideAim
     }
 
     public static let prunedReason = "This turn is too old to undo from the chat. Undo its changes by hand, or use File › Revert To."
@@ -269,12 +269,25 @@ public enum AgentTurns {
         let basis = try Self.project(from: prepared.document, basedOn: project)
         var revised = try change(from: basis, to: proposed, id: replacingChangeID ?? changeId, label: label, undoName: undoName)
         let oldChange = selected.map { thread.turns[index].changes[$0] }
-        if let oldChange, let revised, revised.patch.contains(where: { replacement in
-            !oldChange.patch.contains { AgentPatchPath.sameChange($0, replacement) }
-        }) { throw Refusal.unavailable("That proposal changes more than the aimed edit.") }
+        if let oldChange, let revised {
+            let oldSpan = AgentChangeContext.build(oldChange, in: project).sourceSpan
+            let newSpan = AgentChangeContext.build(revised, in: proposed).sourceSpan
+            if let oldSpan, let newSpan,
+               !oldSpan.contains(newSpan.lowerBound) || !oldSpan.contains(newSpan.upperBound) { throw Refusal.outsideAim }
+            for replacement in revised.patch {
+                if let members = AgentPatchPath.cutDelta(replacement) {
+                    let original = oldChange.patch.filter { $0.path == replacement.path }
+                    let allowed = original.reduce(into: Set<JSONValue>()) { $0.formUnion(AgentPatchPath.cutDelta($1) ?? []) }
+                    guard members.isSubset(of: allowed) else { throw Refusal.outsideAim }
+                } else if !oldChange.patch.contains(where: { AgentPatchPath.sameChange($0, replacement) }) {
+                    throw Refusal.outsideAim
+                }
+            }
+        }
         let version = oldChange?.reviewVersion ?? thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
         revised?.version = min(version, Int(Int32.max) - 1) + 1
         revised?.previousLabel = oldChange?.label
+        revised?.clipId = oldChange?.clipId
         if revised != nil {
             let check = checkFromBasis?(basis)
             revised?.check = check

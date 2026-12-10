@@ -803,6 +803,15 @@ public sealed class ProcessAndCliTests
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
+    internal static FixtureProcessRunner RevisionScopeRunner()
+    {
+        var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
+        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", "fake-claude.py");
+        runner.Generate = (command, cancellation) => new ProcessRunner().RunAsync(command with
+            { Executable = PythonPath(), Arguments = [script, .. command.Arguments] }, null, cancellation);
+        return runner;
+    }
+
     private static string PythonPath()
     {
         var executable = OperatingSystem.IsWindows() ? "python.exe" : "python3";

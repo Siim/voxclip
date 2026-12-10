@@ -75,7 +75,8 @@ public sealed record AgentStep(string Tool, bool Ok, string Digest, int Ms);
 public sealed record AgentLink(string Panel, string Label,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Target = null);
 public sealed record AgentChange(string Id, string Label, string UndoName, AgentChangeState State, IReadOnlyList<AgentPatch> Patch,
-    string? Check = null, AgentReviewState? Review = null, int? Version = null, string? PreviousLabel = null)
+    string? Check = null, AgentReviewState? Review = null, int? Version = null, string? PreviousLabel = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ClipId = null)
 {
     [JsonIgnore]
     public int ReviewVersion => Version ?? 1;

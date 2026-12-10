@@ -98,7 +98,7 @@ internal static class AgentPatchPath
             ((left[^1] == Order && right[^1].Member) || (right[^1] == Order && left[^1].Member));
     }
 
-    private static HashSet<string>? CutDelta(AgentPatch patch)
+    internal static HashSet<string>? CutDelta(AgentPatch patch)
     {
         if (patch.Path is not ("/edits/cutWordIds" or "/edits/cutPauseIds") || patch.Before.ValueKind != JsonValueKind.Array || patch.After.ValueKind != JsonValueKind.Array) return null;
         var changed = IdSet(patch.Before);

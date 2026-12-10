@@ -89,7 +89,7 @@ enum AgentPatchPath {
         return orderTouchesMembership(left, right) || orderTouchesMembership(right, left)
     }
 
-    private static func cutDelta(_ patch: AgentPatch) -> Set<JSONValue>? {
+    static func cutDelta(_ patch: AgentPatch) -> Set<JSONValue>? {
         guard patch.path == "/edits/cutWordIds" || patch.path == "/edits/cutPauseIds",
               case .array(let before) = patch.before, case .array(let after) = patch.after else { return nil }
         return Set(before).symmetricDifference(after)

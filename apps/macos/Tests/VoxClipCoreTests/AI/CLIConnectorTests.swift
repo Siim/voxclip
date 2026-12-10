@@ -223,6 +223,12 @@ struct CLIConnectorTests {
         #expect(await process.generationCount == 2)
     }
 
+    static func revisionScopeConnector() async throws -> any LLMConnector {
+        let catalog = try cliTestCatalog()
+        let runner = try await Self().harnessRunner(.claudeCode, catalog: catalog)
+        return cliTestConnector(.claudeCode, runner: runner, catalog: catalog)
+    }
+
     private func harnessRunner(_ id: ConnectorID, catalog: LLMCatalog, timeoutExitCode: Int? = nil,
                                beforeRun: @escaping @Sendable () async -> Void = {}) async throws -> CLIFakeRunner {
         let name = id == .codex ? "fake-codex.py" : "fake-claude.py"

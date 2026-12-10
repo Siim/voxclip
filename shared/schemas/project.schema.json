@@ -6025,6 +6025,17 @@
               "type": "null"
             }
           ]
+        },
+        "clipId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

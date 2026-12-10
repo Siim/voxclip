@@ -28,19 +28,52 @@ public sealed class AgentChatReviewTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AimedRevisionCannotChangeAnotherClip(bool live)
+    {
+        var scope = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/revision-scope.json"))!;
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var wire = replay["project"]!;
+        wire["transcript"]!["words"]![scope["wordIndex"]!.GetValue<int>()]!["id"] = scope["wordId"]!.GetValue<string>();
+        wire["edits"]!["clips"]!.AsArray().Add(scope["clip"]!.DeepClone());
+        var project = ProjectSerialization.Deserialize(wire.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([scope["setup"], scope["reply"]]), "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
+        var turn = session.Project.AgentThread!.Turns.Last();
+        var change = Assert.Single(turn.Changes);
+        var edits = JsonSerializer.Serialize(session.Project.Edits);
+        using var runner = live ? ProcessAndCliTests.RevisionScopeRunner() : null;
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        if (runner is not null)
+        {
+            var connector = new LlmConnector(ConnectorId.ClaudeCode, AiTestSupport.Catalog(), http,
+                new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
+            session = new AgentChatSession(session.Project, FixtureLoader.SharedRoot, connector, "default");
+        }
+        await session.SendAsync(new(scope["message"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, change.Id)), cancellation);
+        var refused = session.Project.AgentThread!.Turns.Last().Steps.First();
+        Assert.False(refused.Ok, refused.Digest);
+        Assert.Contains(scope["refusal"]!.GetValue<string>(), refused.Digest);
+        Assert.Equal(edits, JsonSerializer.Serialize(session.Project.Edits));
+        Assert.Equal(turn.Changes, session.Project.AgentThread!.Turns.First().Changes);
+    }
+
     [Fact]
     public async Task AimedRevisionReplacesOnlyTheSelectedChange()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
         var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
-            new ScriptedConnector(replay["replies"]!.AsArray().Concat([replay["revisionReply"]])), "fixture");
+            new ScriptedConnector(replay["replies"]!.AsArray().Concat([replay["aimedRevisionReply"]])), "fixture");
         var cancellation = TestContext.Current.CancellationToken;
         await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
         var original = session.Project.AgentThread!.Turns.Last();
         var selected = original.Changes.Last();
         var basis = AgentTurns.Undo(session.Project, AgentTurns.PlanUndo(session.Project, original.Id, selected.Id));
-        await session.SendAsync(new("Try the adjacent word instead.", [], Aim: AgentAim.Change(original.Id, selected.Id)), cancellation);
+        await session.SendAsync(new("Reconsider this word.", [], Aim: AgentAim.Change(original.Id, selected.Id)), cancellation);
         var revised = session.Project.AgentThread!.Turns.Single(turn => turn.Id == original.Id);
         Assert.Equal(original.Changes.SkipLast(1), revised.Changes.SkipLast(1));
         var replacement = revised.Changes.Last();

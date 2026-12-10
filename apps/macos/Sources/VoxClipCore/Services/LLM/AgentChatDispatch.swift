@@ -113,7 +113,8 @@ extension AgentChatSession {
             guard !stopping, !Task.isCancelled else { return nil }
             candidate = project
             turn = run.turn
-            let refusal = (error as? LocalizedError)?.errorDescription ?? "The change was refused."
+            let refusal = (error as? AgentTurns.Refusal) == .outsideAim ? AgentAimBounds.changeRefusal
+                : ((error as? LocalizedError)?.errorDescription ?? "The change was refused.")
             run.refusal = refusal
             run.refusedTool = call.tool
             output = .object(["refusal": .string(refusal)])
@@ -233,6 +234,7 @@ extension AgentChatSession {
         let firstChange = turn.changes.count
         let labels = result.fields["labels"]?.aiArray ?? []
         for (index, timeline) in proposal.timelines.enumerated() where !refused.contains(index) {
+            let previousChangeCount = turn.changes.count
             let pinned = try proposal.pin(to: edited)
             let transcript = timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: DataLocations().cache) }
             let target = try pinned.clipID(at: index)
@@ -262,6 +264,7 @@ extension AgentChatSession {
             }
             if revision == nil {
                 try appendReviewChange(from: previous, to: review.project, label: label, check: nil, turn: &turn)
+                for changeIndex in previousChangeCount..<turn.changes.count { turn.changes[changeIndex].clipId = target }
             }
             clipIDs.append(target)
             var rewrites = review.pending.filter { $0.decision == .rewrite }.makeIterator()

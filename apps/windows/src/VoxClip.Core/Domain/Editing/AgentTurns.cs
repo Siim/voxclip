@@ -7,7 +7,7 @@ using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Core.Domain.Editing;
 
-public enum AgentTurnError { WrongProject, UnknownTurn, UnknownChange, NotPending, Unavailable, InvalidPatch, Conflict, ConfirmationRequired, StalePlan, ThreadFull }
+public enum AgentTurnError { WrongProject, UnknownTurn, UnknownChange, NotPending, Unavailable, InvalidPatch, Conflict, ConfirmationRequired, StalePlan, ThreadFull, OutsideAim }
 public sealed class AgentTurnException(AgentTurnError error, string? detail = null) : InvalidOperationException(detail ?? error.ToString())
 {
     public AgentTurnError Error { get; } = error;
@@ -279,13 +279,25 @@ public static class AgentTurns
         if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
         var basis = ProjectFrom(prepared.Document);
         var revised = Change(basis, proposed, replacingChangeId ?? changeId, label, undoName);
-        if (oldChange is not null && revised is not null && revised.Patch.Any(replacement =>
-            !oldChange.Patch.Any(previous => AgentPatchPath.SameChange(previous, replacement))))
-            throw new AgentTurnException(AgentTurnError.Unavailable, "That proposal changes more than the aimed edit.");
+        if (oldChange is not null && revised is not null)
+        {
+            if (AgentChangeContext.Build(oldChange, project).SourceSpan is { } originalSpan &&
+                AgentChangeContext.Build(revised, proposed).SourceSpan is { } replacementSpan &&
+                (replacementSpan.Start < originalSpan.Start || replacementSpan.End > originalSpan.End))
+                throw new AgentTurnException(AgentTurnError.OutsideAim);
+            foreach (var replacement in revised.Patch)
+            {
+                var allowed = AgentPatchPath.CutDelta(replacement) is { } members
+                    ? members.IsSubsetOf(oldChange.Patch.Where(previous => previous.Path == replacement.Path)
+                        .SelectMany(previous => AgentPatchPath.CutDelta(previous) ?? []))
+                    : oldChange.Patch.Any(previous => AgentPatchPath.SameChange(previous, replacement));
+                if (!allowed) throw new AgentTurnException(AgentTurnError.OutsideAim);
+            }
+        }
         var version = oldChange?.ReviewVersion ?? turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
         if (revised is not null)
         {
-            revised = revised with { PreviousLabel = oldChange?.Label };
+            revised = revised with { PreviousLabel = oldChange?.Label, ClipId = oldChange?.ClipId };
             var check = checkFromBasis?.Invoke(basis);
             revised = revised with { Version = Math.Min(version, int.MaxValue - 1) + 1, Check = check,
                 Review = check is null ? AgentReviewState.Applied : reviewIfChecked };

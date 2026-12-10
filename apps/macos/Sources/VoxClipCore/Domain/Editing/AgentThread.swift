@@ -158,6 +158,7 @@ public struct AgentChange: Codable, Sendable, Equatable {
     public var review: Review?
     public var version: Int?
     public var previousLabel: String?
+    public var clipId: String? = nil
     public var reviewVersion: Int { version ?? 1 }
 
     public init(id: String, label: String, undoName: String, state: State = .applied, patch: [AgentPatch],

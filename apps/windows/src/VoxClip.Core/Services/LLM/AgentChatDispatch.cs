@@ -145,7 +145,12 @@ public sealed partial class AgentChatSession
             if (stopping || ct.IsCancellationRequested) return null;
             candidate = Project;
             turn = run.Turn;
-            var refusal = error is HarnessException ? error.Message : "The change was refused.";
+            var refusal = error switch
+            {
+                HarnessException => error.Message,
+                AgentTurnException { Error: AgentTurnError.OutsideAim } => AgentAimBounds.ChangeRefusal,
+                _ => "The change was refused.",
+            };
             run.Refusal = refusal;
             run.RefusedTool = call.Tool;
             output = new() { ["refusal"] = refusal };
@@ -271,6 +276,7 @@ public sealed partial class AgentChatSession
         for (var index = 0; index < intents.Count; index++)
         {
             if (refused.Contains(index)) continue;
+            var previousChangeCount = turn.Changes.Count;
             var single = proposal.PinTimeline(index, edited);
             var transcript = proposal.RecordingKeyAt(index) is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
             var target = proposal.ClipIdAt(index);
@@ -298,7 +304,12 @@ public sealed partial class AgentChatSession
                     : AppendReviewChange(previous, snapshot, changeLabel, checks?.GetValueOrDefault(reviewKey), turn);
                 previous = snapshot;
             }
-            if (revision is null) turn = AppendReviewChange(previous, review.Project, label, null, turn);
+            if (revision is null)
+            {
+                turn = AppendReviewChange(previous, review.Project, label, null, turn);
+                if (turn.Changes.Count > previousChangeCount)
+                    turn = turn with { Changes = turn.Changes.Select((change, row) => row < previousChangeCount ? change : change with { ClipId = target }).ToArray() };
+            }
             targets.Add(target);
             using var rewrites = review.Pending.Select(operation => operation.Action).OfType<ClipAutopilotAction.Rewrite>().GetEnumerator();
             foreach (var action in fields["pricedActions"] as JsonArray ?? [])

@@ -80,6 +80,7 @@ def populate(schema):
         'review': choice('needsYou', 'applied', 'kept', 'undone', 'revising'),
         'version': positive,
         'previousLabel': nullable(text),
+        'clipId': nullable(identifier),
     })
     defs['agentPatch'] = obj({'path': path, 'before': {}, 'after': {}}, {
         'beforeMissing': nullable({'const': True}), 'afterMissing': nullable({'const': True}),

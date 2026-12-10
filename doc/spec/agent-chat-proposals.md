@@ -22,7 +22,7 @@ Each proposal in a chat reply checks for edits made outside the reply before it 
 
 A proposal that revises a pending turn increments the replacement row's version. A checked range is compared with the checkpoint the replacement undoes to, even if the range has not changed since the pending turn. A story part's check also applies when it changes order relative to surviving parts, even if the part itself is unchanged. If the revised edit carries a check, the replacement waits for review in Propose mode and keeps the reason for later in Claude mode.
 
-A proposal aimed at a change starts from that change's exact temporary inverse, leaving the other rows in place. It replaces only the aimed row, retaining its ID and recording the prior label for the version tooltip. If the inverse would take back another edit, or the proposal changes unrelated fields, the proposal is refused without saving it. The optional prior label is stored on the row in project v8.
+A proposal aimed at a change starts from that change's exact temporary inverse, leaving the other rows in place. It replaces only the aimed row, retaining its ID and recording the prior label for the version tooltip. A revision stays in the original clip and source span and may only touch the original members of a word or pause cut. If the inverse would take back another edit, or the proposal goes outside the aim, the proposal is refused without saving it. The prior label and target clip are optional fields on the row in project v8.
 
 Opening a speech-change row seeks to its cut, correction or pause on the current timeline and reveals the affected words in the transcript. A cut on the Edited axis seeks to the join, not the clip's start or the current playhead.
 

@@ -11,6 +11,7 @@ import VoxClipTestSupport
         let replies: [JSONValue]
         let questionReplies: [JSONValue]
         let revisionReply: JSONValue
+        let aimedRevisionReply: JSONValue
         let revisionRangeReply: JSONValue
         let revisionCreatedRangeSetup: JSONValue
         let keepClipReplies: [JSONValue]
@@ -146,16 +147,43 @@ import VoxClipTestSupport
         }
     }
 
+    @Test(arguments: [false, true]) func aimedRevisionCannotChangeAnotherClip(live: Bool) async throws {
+        let scope = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/revision-scope.json")
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        var project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let wordIndex = try #require(scope[ai: "wordIndex"].aiInt)
+        project.transcript?.words[wordIndex].id = try #require(scope[ai: "wordId"].aiString)
+        project.edits.clips.append(try JSONDecoder().decode(ClipRange.self, from: scope[ai: "clip"].aiEncoded()))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: [scope[ai: "setup"], scope[ai: "reply"]]), model: "fixture")
+        await session.send(.init(text: replay.request))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        let change = try #require(turn.changes.last)
+        let edits = session.project.edits
+        let revision = if live {
+            try AgentChatSession(project: session.project, shared: SharedResources.locate(),
+                connector: await CLIConnectorTests.revisionScopeConnector(), model: "default")
+        } else { session }
+        await revision.send(.init(text: try #require(scope[ai: "message"].aiString), aim: .change(turn.id, change: change.id)))
+        if case .approvalRequired(let approval) = revision.status { await revision.respond(to: approval, allow: true) }
+        try #require(revision.project.agentThread?.turns.count == 2, "\(revision.status)")
+        let refused = try #require(revision.project.agentThread?.turns.last?.steps.last)
+        let refusal = try #require(scope[ai: "refusal"].aiString)
+        #expect(!refused.ok && refused.digest.contains(refusal), "\(refused.tool): \(refused.digest)")
+        #expect(revision.project.edits == edits)
+        #expect(revision.project.agentThread?.turns.first?.changes == turn.changes)
+    }
+
     @Test func aimedRevisionReplacesOnlyTheSelectedChange() async throws {
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
-            connector: ScriptedConnector(replies: replay.replies + [replay.revisionReply]), model: "fixture")
+            connector: ScriptedConnector(replies: replay.replies + [replay.aimedRevisionReply]), model: "fixture")
         await session.send(.init(text: replay.request))
         let original = try #require(session.project.agentThread?.turns.last)
         let selected = try #require(original.changes.last)
         let basis = try AgentTurns.undo(session.project, plan: AgentTurns.planUndo(session.project, turnId: original.id, changeId: selected.id))
-        await session.send(.init(text: "Try the adjacent word instead.", aim: .change(original.id, change: selected.id)))
+        await session.send(.init(text: "Reconsider this word.", aim: .change(original.id, change: selected.id)))
         let revised = try #require(session.project.agentThread?.turns.first { $0.id == original.id })
         #expect(revised.changes.dropLast() == original.changes.dropLast())
         let replacement = try #require(revised.changes.last)
