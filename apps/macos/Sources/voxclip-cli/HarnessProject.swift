@@ -31,7 +31,9 @@ struct HarnessProject {
         let project = try Self.read(url)
         guard project.id == id else { throw HarnessError.invalid("The selected project changed. Restart the connection.") }
         let result = try await HarnessTools.call(tool, arguments: arguments, project: project, shared: nil, projectURL: url,
-                                               decodeFrames: HarnessFrameDecoder.decode, chat: false)
+                                               decodeFrames: HarnessFrameDecoder.decode, check: { project, clipID, names in
+                                                   await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: nil, projectURL: url)
+                                               }, chat: false)
         if let proposal = result.proposal { try HarnessInbox.stage(proposal, for: url) }
         return result
     }

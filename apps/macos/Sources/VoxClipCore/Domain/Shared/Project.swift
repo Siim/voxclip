@@ -296,19 +296,30 @@ public struct SpokenSource: Codable, Sendable, Equatable {
 /// doc/architecture.md §3; shared/schemas/project.schema.json
 public enum StoryClipKind: String, Codable, Sendable { case story, showreel }
 
+public enum JoinTransition: String, Codable, Sendable, CaseIterable {
+    case cut, dissolve, dipBlack, dipWhite, push, whip
+}
+
 public struct ClipPart: Codable, Sendable, Equatable {
     public var id: String
     public var startWordId: String
     public var endWordId: String
     public var reframe: ReframeSettings?
     public var takeReason: String?
+    public var transition: JoinTransition?
+    public var transitionSeconds: Double?
+    public var audioOffsetSeconds: Double?
 
-    public init(id: String, startWordId: String, endWordId: String, reframe: ReframeSettings? = nil, takeReason: String? = nil) {
+    public init(id: String, startWordId: String, endWordId: String, reframe: ReframeSettings? = nil, takeReason: String? = nil,
+                transition: JoinTransition? = nil, transitionSeconds: Double? = nil, audioOffsetSeconds: Double? = nil) {
         self.id = id
         self.startWordId = startWordId
         self.endWordId = endWordId
         self.reframe = reframe
         self.takeReason = takeReason
+        self.transition = transition == .cut ? nil : transition
+        self.transitionSeconds = transition == .cut ? nil : transitionSeconds
+        self.audioOffsetSeconds = audioOffsetSeconds
     }
 }
 

@@ -28,6 +28,7 @@ public sealed partial class AgentChatView
         composerFixes = fixes;
         chooseMode = mode;
         chooseAgent = agent;
+        AimTag.Click += (_, _) => { model.SetAim(null); FocusComposer(); };
         Composer.TextCompositionStarted += (_, _) => { composingText = true; compositionJustEnded = false; };
         Composer.TextCompositionEnded += (_, _) => { composingText = false; compositionJustEnded = true; };
         Composer.KeyUp += (_, _) => compositionJustEnded = false;
@@ -64,6 +65,16 @@ public sealed partial class AgentChatView
     }
 
     internal Control WorkspaceFocusTarget => Composer.IsEnabled ? Composer : KeyApproval.Visibility == Visibility.Visible ? DeclineKey : ChatSteps;
+
+    internal void InsertTime(double seconds)
+    {
+        if (!Composer.IsEnabled) return;
+        var index = Composer.SelectionStart;
+        var time = AgentAim.Time(seconds);
+        Composer.SelectedText = time;
+        Composer.Select(index + time.Length, 0);
+        FocusComposer();
+    }
 
     internal void FocusComposer() => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
     {
@@ -146,6 +157,14 @@ public sealed partial class AgentChatView
         var wasFocused = Composer.FocusState != FocusState.Unfocused || SendButton.FocusState != FocusState.Unfocused;
         var showApproval = KeyApproval.Visibility != Visibility.Visible && approval is not null;
         Composer.PlaceholderText = model.Placeholder;
+        var aim = model.CurrentAim;
+        var label = model.AimLabel(aim);
+        AimTag.Visibility = label is null ? Visibility.Collapsed : Visibility.Visible;
+        if (label is not null)
+        {
+            var icon = aim.Kind switch { AgentAimKind.Moment => "◷", AgentAimKind.Range => "⟷", AgentAimKind.Words => "❝", _ => "⊙" };
+            SetButtonText(AimTag, $"{icon} {label} ×", $"Clear aim: {label}");
+        }
         SetAvailable(Composer, blocked);
         RefreshDraftActions();
         RefreshSkills();

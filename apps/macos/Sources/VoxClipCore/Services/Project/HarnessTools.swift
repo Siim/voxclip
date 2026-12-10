@@ -33,10 +33,10 @@ public enum HarnessTools {
                             projectURL: URL? = nil, cache: URL? = nil,
                             decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
                             music: HarnessMusicLibrary? = nil,
-                            check: (@Sendable (Project, String, [String]) throws -> JSONValue)? = nil,
+                            check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                             postableCap: Decimal? = nil, chat: Bool = true, styleKit: StyleKit? = nil) async throws -> HarnessResult {
-        let input = chat && tool == .proposeTimeline ? try HarnessChatTools.timeline(arguments) : (arguments, nil, [])
-        let (arguments, revises, labels) = input
+        let input = chat && tool == .proposeTimeline ? try HarnessChatTools.timeline(arguments) : (arguments, nil, [], [])
+        let (arguments, revises, labels, reviewChecks) = input
         let fields = try HarnessTimeline.requireObject(arguments, keys: tool.keys)
         switch tool {
         case .readTranscript:
@@ -169,11 +169,11 @@ public enum HarnessTools {
             if !refusals.isEmpty { response["refusals"] = .array(refusals) }
             if let revises { response["revises"] = .string(revises) }
             if labels.contains(where: { $0 != .null }) { response["labels"] = .array(labels) }
-            return .init(response, proposal: proposal, preparedMusic: imported)
+            return .init(response, proposal: proposal, preparedMusic: imported, reviewChecks: reviewChecks)
         case .check:
             let clipID = try HarnessChatTools.text(fields["clipId"], max: 200)
             let targets = try HarnessChatTools.strings(fields["targets"], maxCount: 8, maxLength: 32)
-            let result = try check?(project, clipID, targets)
+            let result = try await check?(project, clipID, targets)
                 ?? timelineCheck(project: project, clipID: clipID, names: targets, shared: shared, projectURL: projectURL)
             return .init(["checks": result])
         case .findMusic:
@@ -194,7 +194,7 @@ public enum HarnessTools {
         }
     }
 
-    static func timelineCheck(project: Project, clipID: String, names: [String], shared: SharedResources?, projectURL: URL?) -> JSONValue {
+    public static func timelineCheck(project: Project, clipID: String, names: [String], shared: SharedResources?, projectURL: URL?, pictureBounds: [String: MediaInterval] = [:]) -> JSONValue {
         let styleID = project.captionSettings(forClip: clipID).styleId
         let style = shared.flatMap { try? CaptionStyleLibrary(shared: $0).style(id: styleID) }
         let missing: Set<String>
@@ -214,7 +214,7 @@ public enum HarnessTools {
         } else {
             missing = []
         }
-        let lines = TimelineCheck.run(project: project, clipId: clipID, targets: .init(names: names, captionStyle: style, missingMediaKeys: missing))
+        let lines = TimelineCheck.run(project: project, clipId: clipID, targets: .init(names: names, captionStyle: style, missingMediaKeys: missing, pictureBounds: pictureBounds))
         return .object(["ok": .bool(!lines.contains { $0.severity == .blocker }), "lines": .array(lines.map { line in
             var value: [String: JSONValue] = ["rule": .string(line.rule), "severity": .string(line.severity.rawValue), "text": .string(line.text)]
             if let fix = line.fix { value["fix"] = .string(fix) }
@@ -281,7 +281,7 @@ public enum HarnessTools {
         return .init(["frames": try json(images.map { ["requested": $0.requested, "actual": $0.actual] })], images: images)
     }
 
-    private static func sourceURL(_ media: MediaReference, projectURL: URL?) throws -> URL {
+    public static func sourceURL(_ media: MediaReference, projectURL: URL?) throws -> URL {
         var candidates = [URL(fileURLWithPath: media.absolutePath)]
         if let relative = media.relativePath, let projectURL { candidates.append(projectURL.deletingLastPathComponent().appendingPathComponent(relative).standardizedFileURL) }
         guard let source = candidates.first(where: { candidate in
@@ -325,12 +325,15 @@ public struct HarnessResult: Sendable {
     public let images: [Frame]
     public let proposal: HarnessProposal?
     public let preparedMusic: [ProjectMusic]
+    let reviewChecks: [[String: String]]
 
-    init(_ fields: [String: JSONValue], images: [Frame] = [], proposal: HarnessProposal? = nil, preparedMusic: [ProjectMusic] = []) {
+    init(_ fields: [String: JSONValue], images: [Frame] = [], proposal: HarnessProposal? = nil, preparedMusic: [ProjectMusic] = [],
+         reviewChecks: [[String: String]] = []) {
         self.fields = fields
         self.images = images
         self.proposal = proposal
         self.preparedMusic = preparedMusic
+        self.reviewChecks = reviewChecks
     }
 
 }

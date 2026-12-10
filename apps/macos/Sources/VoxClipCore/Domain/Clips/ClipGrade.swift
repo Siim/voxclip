@@ -212,6 +212,7 @@ public struct ClipGradeRecipe: Sendable, Equatable {
     public let primary: Primary?
     /// Stage L: the base look, or a timed `colourLook` in its place.
     public let look: ClipLookRecipe
+    public let importedLUTID: String?
     /// Stage A, or nil when neutral.
     public let adjustments: ClipLookRecipe?
     /// Stage T, or nil when every T control is neutral.
@@ -228,6 +229,7 @@ public struct ClipGradeRecipe: Sendable, Equatable {
         let a = Double(grade?.amount ?? 100) / 100
         primary = fix == .neutral ? nil : Primary(fix: fix)
         self.look = ClipLookRecipe(look)
+        importedLUTID = ImportedLUTLibrary.isID(grade?.preset) ? grade?.preset : nil
         self.adjustments = adjustments.flatMap { $0 == .neutral ? nil : ClipLookRecipe(adjustments: $0) }
         tone = grade.flatMap(Tone.init)
         amount = a
@@ -237,11 +239,13 @@ public struct ClipGradeRecipe: Sendable, Equatable {
 
     /// The recipe a clip's controls render with; a timed Ask Claude `colourLook` replaces only the base look.
     public init(controls: ProjectClipControls, override: ClipLook? = nil) {
-        self.init(look: override ?? controls.look, adjustments: controls.colorAdjustments, grade: controls.colorGrade)
+        var grade = controls.colorGrade
+        if override != nil, ImportedLUTLibrary.isID(grade?.preset) { grade?.preset = nil }
+        self.init(look: override ?? controls.look, adjustments: controls.colorAdjustments, grade: grade)
     }
 
     /// The picture's colour changes: a Fix at any amount, or a look, an adjustment or a T control above amount 0.
-    public var changesColor: Bool { primary != nil || (amount > 0 && (!look.isIdentity || adjustments != nil || tone != nil)) }
+    public var changesColor: Bool { primary != nil || (amount > 0 && (importedLUTID != nil || !look.isIdentity || adjustments != nil || tone != nil)) }
 
     /// Stage F runs: vignette or grain above amount 0.
     public var hasFinish: Bool { vignette > 0 || grain > 0 }

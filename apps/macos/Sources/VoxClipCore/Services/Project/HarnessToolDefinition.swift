@@ -18,6 +18,24 @@ extension HarnessTool {
         }
     }
 
+    /// The agent definitions as MCP tools. An MCP input schema must be one root object: Claude Code drops a server's whole
+    /// tool list when one schema's root is a bare `oneOf`. A root `oneOf` becomes one object holding every branch's
+    /// properties; each call is still validated against the full schema when it is dispatched.
+    package static func mcpDefinitions(shared: SharedResources) throws -> [JSONValue] {
+        try agentDefinitions(shared: shared).map { definition in
+            guard case .object(var tool) = definition, case .object(let schema) = tool["inputSchema"], schema["type"] == nil,
+                  case .array(let branches) = schema["oneOf"] else { return definition }
+            var properties: [String: JSONValue] = [:]
+            for case .object(let branch) in branches {
+                guard case .object(let fields) = branch["properties"] else { continue }
+                properties.merge(fields) { first, _ in first }
+            }
+            tool["inputSchema"] = .object(["type": .string("object"), "additionalProperties": .bool(false),
+                                           "properties": .object(properties)])
+            return .object(tool)
+        }
+    }
+
     package func definition(shared: SharedResources) throws -> JSONValue {
         let description: String
         let schema: JSONValue

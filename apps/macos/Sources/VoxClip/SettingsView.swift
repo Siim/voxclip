@@ -150,6 +150,7 @@ extension AppModel {
     var body: some View {
         let falKeyRevision = falKeyLookupRevision
         Form {
+            Section("Agent chat") { AgentReviewLevelPicker(app: app) }
             Section("Providers & Keys") {
                 ConnectorConfirmationView(confirmation: app.settingsSendConfirmation, compact: false)
                 ConnectorPicker(app: app)

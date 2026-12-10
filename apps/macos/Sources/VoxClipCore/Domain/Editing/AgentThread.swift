@@ -1,5 +1,7 @@
 import Foundation
 
+public enum AgentReviewLevel: String, Codable, Sendable, CaseIterable { case less, balanced, more }
+
 public struct AgentThread: Codable, Sendable, Equatable {
     public enum Mode: String, Codable, Sendable { case propose, claude, askFirst }
     public var id: String
@@ -45,14 +47,22 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         state == .pending || ((state == .partial || state == .stopped) && wasKept != true && changes.contains { $0.state == .applied })
     }
 
+    public func reviewState(for change: AgentChange) -> AgentChange.Review {
+        if change.state == .undone || state == .undone { return .undone }
+        if state == .kept || wasKept == true || isIndividuallyKept(change) { return .kept }
+        return change.review ?? .applied
+    }
+
     public struct Request: Codable, Sendable, Equatable {
         public var text: String
         public var context: [Context]
+        public var aim: AgentAim?
         public var skill: ResolvedSkill?
         public var styleKit: StyleKit?
-        public init(text: String, context: [Context] = [], skill: ResolvedSkill? = nil, styleKit: StyleKit? = nil) {
+        public init(text: String, context: [Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil, styleKit: StyleKit? = nil) {
             self.text = text
             self.context = context
+            self.aim = aim
             self.skill = skill
             self.styleKit = styleKit
         }
@@ -140,13 +150,26 @@ public struct AgentTurn: Codable, Sendable, Equatable {
 
 public struct AgentChange: Codable, Sendable, Equatable {
     public enum State: String, Codable, Sendable { case applied, undone }
+    public enum Review: String, Codable, Sendable { case needsYou, applied, kept, undone, revising }
     public var id: String
     public var label: String
     public var undoName: String
     public var state: State
     public var patch: [AgentPatch]
-    public init(id: String, label: String, undoName: String, state: State = .applied, patch: [AgentPatch]) {
+    public var check: String?
+    public var review: Review?
+    public var version: Int?
+    public var reviewVersion: Int { version ?? 1 }
+
+    public init(id: String, label: String, undoName: String, state: State = .applied, patch: [AgentPatch],
+                check: String? = nil, review: Review? = nil, version: Int? = nil) {
         self.id = id; self.label = label; self.undoName = undoName; self.state = state; self.patch = patch
+        self.check = check; self.review = review; self.version = version
+    }
+
+    static func isValidCheck(_ reason: String) -> Bool {
+        !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && reason.unicodeScalars.count <= 140 &&
+            !reason.unicodeScalars.contains { $0.value < 32 || [0x85, 0x2028, 0x2029].contains($0.value) }
     }
 }
 

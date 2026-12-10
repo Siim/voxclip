@@ -9,20 +9,24 @@ import CoreImage
 @testable import VoxClip
 
 /// ✦ Ask Claude entry points, timeline FX controls, and viewer adjust box geometry (design.md §6.8).
-/// All ✦ Ask Claude entries focus Agent Chat with the selection, clip, or timeline range attached; the legacy panel is retired.
+/// All ✦ Ask Claude entries focus Agent Chat and set its aim; the legacy panel is retired.
 @Suite("Ask Claude", .serialized, .offlineFixtures)
 @MainActor struct AskClaudeAppTests {
-    private func open() async throws -> (WorkspaceShell, EditorModel, UndoManager) {
+    private func open(project seed: Project? = nil, selection: SidebarItem = .fullTake) async throws -> (WorkspaceShell, EditorModel, UndoManager) {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
         app.set("llm.connector", .string("claude-code"))
-        let shared = try SharedResources.locate()
-        let base = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
-        var project = try DebugExplorer.fiveQuestions(from: base)
+        var project: Project
+        if let seed { project = seed }
+        else {
+            let shared = try SharedResources.locate()
+            let base = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+            project = try DebugExplorer.fiveQuestions(from: base)
+        }
         project.id = "0d6f3a52-8a59-4c0e-9d1b-2f8e7c4a6b31"
         let shell = WorkspaceShell(app: app)
-        await shell.attachForTesting(VoxClipDocument(project: project, demo: true), selection: .fullTake)
+        await shell.attachForTesting(VoxClipDocument(project: project, demo: true), selection: selection)
         let editor = try #require(shell.editor)
         editor.mediaResolved = true
         editor.refresh()
@@ -32,6 +36,72 @@ import CoreImage
 
     private func select(_ editor: EditorModel, _ range: ClosedRange<Int>) {
         editor.selectedWordIDs = Set(editor.words[range].map(\.id))
+    }
+
+    private func aimProject() throws -> Project {
+        let file = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/aim-range.json")
+        let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        return try JSONProjectStore.decode(JSONSerialization.data(withJSONObject: #require(fixture?["project"])))
+    }
+
+    @Test func askClaudeKeepsAnExactStoryTranscriptSelection() async throws {
+        var project = try aimProject()
+        let clip = ClipRange(id: "story-aim", startWordId: "w1", endWordId: "w4", parts: [
+            .init(id: "first", startWordId: "w1", endWordId: "w1"),
+            .init(id: "second", startWordId: "w3", endWordId: "w4")
+        ])
+        project.edits.clips.append(clip)
+        let (shell, editor, _) = try await open(project: project, selection: .clip(clip.id))
+        defer { editor.close() }
+        editor.selectedWordIDs = ["w1", "w3"]
+        editor.openAskClaudeOnSelection()
+        #expect(shell.editor?.agentChat.currentAim.wordIds == ["w1", "w3"])
+    }
+
+    @Test func removingTheAimedWordsReturnsTheComposerToTheClip() async throws {
+        let (_, editor, _) = try await open(project: aimProject(), selection: .clip("clip-aim"))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.aim = try #require(editor.chatWordAim(["w2"]))
+        var next = editor.project
+        next.transcript?.words.removeAll { $0.id == "w2" }
+        _ = try #require(editor.replace(next, name: "Remove the word"))
+        #expect(chat.currentAim == .clip("clip-aim"))
+        #expect(chat.notice == "The words you pointed at are gone. Aiming at the clip.")
+    }
+
+    @Test func crossRecordingWordsKeepAskClaudeVisibleWithAReason() async throws {
+        let file = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
+        let project = try JSONProjectStore.decode(Data(contentsOf: file))
+        let (_, editor, _) = try await open(project: project)
+        defer { editor.close() }
+        editor.selectedWordIDs = ["w2", "r2.w1"]
+        let focus = editor.agentChat.focusRevision
+        #expect(editor.askClaudeWordSelection != nil)
+        #expect(editor.timelineAskClaudeReason == "Select words from one recording")
+        editor.openAskClaudeOnSelection()
+        #expect(editor.agentChat.focusRevision == focus)
+    }
+
+    @Test func askAgainRestoresTheSavedAimWithoutOldAttachments() async throws {
+        let (shell, editor, _) = try await open(project: aimProject(), selection: .clip("clip-aim"))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let current = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.attach(current)
+        let words = try #require(editor.chatWordAim(["w2"]))
+        let aims: [AgentAim] = [.range("clip-aim", start: 42, end: 51), words, .moment("clip-aim", seconds: 47), .change("t1", change: "t1-c1")]
+        for aim in aims {
+            chat.aim = nil
+            let focus = chat.focusRevision
+            let turn = AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 0),
+                                 request: .init(text: "Edit this", context: [.init(kind: .clip, clipId: "clip-aim")], aim: aim),
+                                 connector: "claude-code", model: "fixture")
+            chat.askAgain(for: turn, in: shell)
+            #expect(chat.currentAim == aim)
+            #expect(chat.attachments == [current])
+            #expect(chat.focusRevision == focus + 1)
+        }
     }
 
     @Test func doubleClickOpensTheTimelineEffectAdjustRow() async throws {
@@ -61,13 +131,13 @@ import CoreImage
         let words = editor.words
         editor.askClaudeTimeRange = words[1].start...words[6].end
         editor.openAskClaudeOnTimeRange()
-        #expect(editor.agentChat.attachments.last?.kind == .timeRange)
-        #expect(editor.agentChat.attachments.last?.startSeconds == words[1].start)
+        #expect(editor.agentChat.currentAim.kind == .range)
+        #expect(editor.agentChat.placeholder == "Ask about this range…")
         #expect(editor.agentChat.focusRevision == 1)
         let clip = try #require(editor.project.edits.clips.first)
         shell.choose(.clip(clip.id), byClick: false)
         editor.openAskClaude(clip: clip.id)
-        #expect(editor.agentChat.attachments.last == .init(kind: .clip, clipId: clip.id))
+        #expect(editor.agentChat.currentAim == .clip(clip.id))
         #expect(editor.agentChat.focusRevision == 2)
         #expect(!PanelJob.allCases.map(\.rawValue).contains("askClaude"))
     }
@@ -81,8 +151,7 @@ import CoreImage
         #expect(editor.timelineRange == nil && editor.askClaudeWordSelection == nil)
         #expect(editor.timelineAskClaudeTimeRange == pause.start...pause.end && editor.timelineAskClaudeReason == nil)
         editor.askClaudeOnTimelineRange()
-        let attached = try #require(editor.agentChat.attachments.last)
-        #expect(attached.kind == .timeRange && attached.startSeconds == pause.start && attached.endSeconds == pause.end)
+        #expect(editor.agentChat.currentAim == editor.chatRangeAim(pause.start...pause.end, clipID: editor.activeClip?.id))
         // Words are asked about as words, not as time.
         select(editor, 2...5)
         #expect(editor.timelineAskClaudeTimeRange == nil && editor.timelineAskClaudeReason == nil)
@@ -94,8 +163,9 @@ import CoreImage
         editor.app.set("llm.connector", .string(""))
         select(editor, 2...5)
         #expect(editor.canAskClaude)
+        #expect(editor.agentChat.placeholder == "Say this more simply…")
         editor.openAskClaudeOnSelection()
-        #expect(editor.agentChat.attachments.last?.kind == .words)
+        #expect(editor.agentChat.attachments.isEmpty)
         #expect(editor.agentChat.focusRevision == 1)
         #expect(editor.agentChat.disabledReason != nil)
         // Read-only projects also route ✦ Ask Claude to Chat so the inline read-only gate shows.
@@ -103,6 +173,25 @@ import CoreImage
         #expect(!editor.capabilities.edit && editor.canAskClaude)
         editor.openAskClaudeOnSelection()
         #expect(editor.agentChat.focusRevision == 2)
+    }
+
+    @Test func pauseAndTimelineTimeInsertionPreserveAnExplicitAim() async throws {
+        let (_, editor, _) = try await open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        editor.isPlaying = true; editor.isPlaying = false
+        #expect(chat.currentAim.kind == .moment)
+        select(editor, 2...5)
+        let words = chat.currentAim
+        editor.isPlaying = true; editor.isPlaying = false
+        #expect(chat.currentAim == words)
+        chat.draft = "at  please"
+        chat.draftSelection = NSRange(location: 3, length: 0)
+        chat.insertTimelineTime(47.8)
+        #expect(chat.draft == "at 0:47 please")
+        #expect(chat.currentAim == words)
+        chat.aim = nil
+        #expect(chat.currentAim.kind == .clip)
     }
 
     @Test func mainWindowRedoPreservesTranscriptDocumentRedoAndFieldEditorRedo() async throws {

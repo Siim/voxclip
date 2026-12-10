@@ -89,7 +89,9 @@ public sealed class HarnessTimeline
             }
         }
         if (create is not null && edits.Count != 0) throw InvalidTimeline();
-        var parts = ReadItems(wire, "parts", 12, ["startWord", "endWord"], part => new ClipProposal.Part(Anchor(part, "startWord"), Anchor(part, "endWord")));
+        var parts = ReadItems(wire, "parts", 12, ["startWord", "endWord", "transition", "transitionSeconds", "audioOffsetSeconds"], ReadPart);
+        if (parts?.FirstOrDefault() is { } first && (first.Transition is not null || first.TransitionSeconds is not null || first.AudioOffsetSeconds is not null))
+            throw InvalidTimeline();
         if (create is not null && (create.Kind == "stretch" ? parts?.Count != 1 : (parts?.Count ?? 0) < 2)) throw InvalidTimeline();
         var track = Text(wire, "musicTrackId");
         var brief = Text(wire, "generateMusic", 500);
@@ -173,6 +175,30 @@ public sealed class HarnessTimeline
 
     private static IReadOnlyList<T>? ReadItems<T>(JsonElement wire, string key, int maximum, string[] keys, Func<JsonElement, T> read) =>
         wire.TryGetProperty(key, out _) ? Items(wire, key, maximum).Select(item => { RequireObject(item, keys); return read(item); }).ToArray() : null;
+
+    private static ClipProposal.Part ReadPart(JsonElement part)
+    {
+        JoinTransition? transition = Text(part, "transition") switch
+        {
+            null => null,
+            "cut" => JoinTransition.Cut,
+            "dissolve" => JoinTransition.Dissolve,
+            "dipBlack" => JoinTransition.DipBlack,
+            "dipWhite" => JoinTransition.DipWhite,
+            "push" => JoinTransition.Push,
+            "whip" => JoinTransition.Whip,
+            _ => throw InvalidTimeline()
+        };
+        double? Seconds(string key, double minimum, double maximum)
+        {
+            if (!part.TryGetProperty(key, out var value)) return null;
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var seconds) || !double.IsFinite(seconds) || seconds < minimum || seconds > maximum)
+                throw InvalidTimeline();
+            return seconds;
+        }
+        return new(Anchor(part, "startWord"), Anchor(part, "endWord"), Transition: transition,
+            TransitionSeconds: Seconds("transitionSeconds", 0.2, 1), AudioOffsetSeconds: Seconds("audioOffsetSeconds", -1, 1));
+    }
 
     /// <summary>Accept only a JSON object with named, non-null, non-duplicate arguments.</summary>
     public static void RequireObject(JsonElement value, IReadOnlyCollection<string> keys)
@@ -346,7 +372,7 @@ public sealed class HarnessProposal
     /// <summary>Validate the revision and map a single timeline through the shared operation apply path.</summary>
     public (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
         Review(Domain.Shared.Project snapshot, string sharedRoot, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
-            IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null)
+            IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null)
     {
         ValidateRevision(snapshot);
         var original = snapshot;
@@ -377,7 +403,7 @@ public sealed class HarnessProposal
             ? snapshot.ClipStyle ?? ClipStyleCatalog.Load(sharedRoot).Initial(null) : null;
         var looks = proposal.Look is null ? null : ClipLookLibrary.Load(sharedRoot);
         var result = ClipAutopilotMapping.Apply(operations, snapshot, clipStyle is null ? null : (clipId, clipStyle),
-            savedTracks: preparedMusic, looks: looks);
+            savedTracks: preparedMusic, looks: looks, checkpoint: checkpoint);
         if (!result.Project.Edits.Clips.Any(clip => clip.Id == clipId))
             throw new HarnessException("The proposed clip duplicates an existing clip or doesn't have valid parts.");
         if (result.Pending.Any(operation => operation.Action is not (ClipAutopilotAction.Asset or ClipAutopilotAction.Music or ClipAutopilotAction.Rewrite)))

@@ -3,6 +3,31 @@ import Testing
 @testable import VoxClipCore
 
 @Suite struct FCPXMLTests {
+    @Test(arguments: ["dissolve", "dipBlack"])
+    func exportsStoryJoinAndAudioNote(_ kind: String) throws {
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
+        let clip = try #require(project.edits.clips.first)
+        project.edits.clips[0].parts?[1].transition = try #require(JoinTransition(rawValue: kind))
+        project.edits.clips[0].parts?[1].transitionSeconds = 1
+        project.edits.clips[0].parts?[1].audioOffsetSeconds = -0.2
+        let url = URL(fileURLWithPath: "/Media/take.mov")
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: clip.id)
+        let request = try RenderCallerInputs.prepare(.init(sourceURL: url, plan: plan,
+            output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 0)),
+            project: project, clipID: clip.id, dataRoot: URL(fileURLWithPath: "/Media"))
+        let source = MediaProbeResult(durationSeconds: 7, video: .init(width: 320, height: 180, frameRate: 30),
+                                      audio: .init(sampleRate: 48_000, channels: 2), isPlayable: true)
+        let xml = try XMLDocument(data: FCPXML.document(name: "Two moments", render: request, source: source))
+        if kind == "dissolve" {
+            #expect(try xml.nodes(forXPath: "//resources/effect[@name='Cross Dissolve']").count == 1)
+            #expect(try xml.nodes(forXPath: "//spine/transition/filter-video").count == 1)
+        } else {
+            #expect(try xml.nodes(forXPath: "//marker[starts-with(@value, 'Dip to black')]").count == 1)
+        }
+        #expect(try xml.nodes(forXPath: "//marker[starts-with(@value, 'J cut')]").count == 1)
+        try validateWithAppleDTD(xml)
+    }
+
     @Test func recordingsHaveLocalStartsAndSeparateFormats() throws {
         struct Vector: Decodable { let name: String; let parts: [[Int]]; let expected: [String: [String]] }
         let vector = try JSONDecoder().decode(Vector.self, from: FixtureLoader.data("fixtures/fcpxml/two-recordings.json"))

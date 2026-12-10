@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Core.Domain.Autopilot;
@@ -7,7 +8,10 @@ namespace VoxClip.Core.Domain.Autopilot;
 public sealed record ClipProposal(ClipProposal.TargetChoice Target, string Reason)
 {
     public sealed record Part(int StartWord, int EndWord,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TakeReason = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TakeReason = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JoinTransition? Transition = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? TransitionSeconds = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? AudioOffsetSeconds = null);
     public sealed record NewClip(string Kind, string Title);
     public sealed record TargetChoice(string? ClipId = null, NewClip? New = null);
     public sealed record MusicChoice(string? TrackId = null, string? Brief = null)

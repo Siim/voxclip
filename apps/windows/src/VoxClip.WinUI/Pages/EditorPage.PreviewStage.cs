@@ -51,6 +51,7 @@ public sealed partial class EditorPage
         Transcript.RecordingPlaybackHold = reason;
         PreviewPlay.IsEnabled = PlayFromHereCommand.IsEnabled = !ViewModel.IsReadOnly && reason is null;
         ToolTipService.SetToolTip(PreviewPlay, reason ?? PlaybackPresentation.Hint(preview?.Position.IsPlaying == true));
+        UpdateViewerChat(preview?.Position.IsPlaying);
         foreach (var button in new FrameworkElement[] { PreviewPlay, PlayFromHereCommand, PreviewCutCommand })
             AutomationProperties.SetHelpText(button, reason ?? "");
         ToolTipService.SetToolTip(PlayFromHereCommand, reason ?? "Play from here (Shift+Space)");

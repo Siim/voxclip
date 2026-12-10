@@ -5420,6 +5420,27 @@
         "takeReason": {
           "type": "string",
           "maxLength": 160
+        },
+        "transition": {
+          "enum": [
+            "dissolve",
+            "dipBlack",
+            "dipWhite",
+            "push",
+            "whip"
+          ]
+        },
+        "transitionSeconds": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 1.0,
+          "default": 0.4
+        },
+        "audioOffsetSeconds": {
+          "type": "number",
+          "minimum": -1.0,
+          "maximum": 1.0,
+          "default": 0
         }
       }
     },
@@ -5617,6 +5638,9 @@
                 "$ref": "#/$defs/agentContext"
               }
             },
+            "aim": {
+              "$ref": "#/$defs/agentAim"
+            },
             "skill": {
               "type": "object",
               "additionalProperties": false,
@@ -5773,7 +5797,8 @@
               },
               "number": {
                 "type": "integer",
-                "minimum": 1
+                "minimum": 1,
+                "maximum": 2147483647
               },
               "title": {
                 "type": "string"
@@ -5977,6 +6002,25 @@
           "items": {
             "$ref": "#/$defs/agentPatch"
           }
+        },
+        "check": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "review": {
+          "enum": [
+            "needsYou",
+            "applied",
+            "kept",
+            "undone",
+            "revising"
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
         }
       }
     },
@@ -6403,6 +6447,129 @@
           ]
         }
       }
+    },
+    "agentAim": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "clip"
+              ]
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "seconds"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "moment"
+              ]
+            },
+            "seconds": {
+              "type": "number"
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "range"
+              ]
+            },
+            "start": {
+              "type": "number"
+            },
+            "end": {
+              "type": "number"
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "recordingKey",
+            "wordIds"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "words"
+              ]
+            },
+            "recordingKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "wordIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "turnId",
+            "changeId"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "change"
+              ]
+            },
+            "turnId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "changeId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
     },
     "styleKit": {
       "type": "object",

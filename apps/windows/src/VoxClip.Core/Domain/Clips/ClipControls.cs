@@ -90,7 +90,7 @@ public sealed record ProjectClipControls(string ClipId, double Speed, ClipShape?
     /// grade is not stored. Twin of the Mac <c>applyLook</c>.</summary>
     public ProjectClipControls WithLook(ClipLookPreset look, int amount = 100, ClipColorFix? fix = null)
     {
-        var blendless = look.Base == ClipLook.Original && look.Adjustments is null && look.Grade == ClipColorGrade.Neutral;
+        var blendless = !ImportedLutLibrary.IsId(look.Id) && look.Base == ClipLook.Original && look.Adjustments is null && look.Grade == ClipColorGrade.Neutral;
         var grade = look.Grade.WithFix(fix ?? ColorGrade?.Fix ?? default) with
         {
             Amount = blendless ? 100 : Math.Clamp(amount, 0, 100),

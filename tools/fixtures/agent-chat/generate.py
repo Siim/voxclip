@@ -24,6 +24,14 @@ take_cases = {case["id"]: case["recordings"] for case in
 thread = json.loads((ROOT / "agent-chat/pending-turn.voxclip").read_text())["agentThread"]
 track = json.loads((ROOT / "music/music-project.voxclip").read_text())["music"][0]
 
+write(ROOT / "agent-chat/review-wire-cases.json", [
+    dict(name="legacy pending", state="pending", fields={}, review="applied"),
+    dict(name="legacy kept", state="kept", fields={}, review="kept"),
+    dict(name="flagged", state="pending", fields=dict(
+        check="Listen to whether the join still makes sense.", review="needsYou", version=1), review="needsYou"),
+    dict(name="revising", state="pending", fields=dict(review="revising", version=2), review="revising"),
+])
+
 
 def project_from(recordings, **options):
     project = deepcopy(reference)
@@ -213,8 +221,52 @@ conflict = project_from(three[:1], clip=True, captions=False, turn="pending")
 empty = deepcopy(clean)
 empty["edits"]["cutWordIds"] = [word["id"] for word in empty["transcript"]["words"]]
 empty["media"]["source"]["durationSeconds"] = empty["transcript"]["durationSeconds"] = empty["transcript"]["words"][-1]["end"]
+def join_word(text, start, end):
+    return dict(text=text, kind="word", start=start, end=end, rawStart=None, rawEnd=None,
+                conf=None, speaker=None, timing="native")
+
+
+surviving_join = project_from([dict(key="seams", duration=10, words=[
+    join_word("Discard", 0, 1), join_word("Continue", 1, 2), join_word("Keep", 9.4, 10),
+])], clip=True, captions=False, cut_first=True)
+surviving_join["edits"]["clips"][0]["parts"] = [
+    dict(id="discard", startWordId="w1", endWordId="w1"),
+    dict(id="tail", startWordId="w3", endWordId="w3"),
+    dict(id="head", startWordId="w2", endWordId="w2", transition="dissolve", audioOffsetSeconds=0.2),
+]
+surviving_check = check_case("join-after-empty-part", surviving_join, "shortened_transition",
+    "Not enough footage for a dissolve at 0:00; used 0 s", "Shorten the transition", severity="note")
+surviving_check["lines"].append(dict(rule="shortened_audio_join", severity="note",
+    text="Not enough quiet audio for a L cut at 0:00; used 0.00 s", fix="Shorten the audio offset"))
+short_middle = project_from([dict(key="short-middle", duration=4, words=[
+    join_word("First", 0.6, 1.2), join_word("Unused", 1.7, 2), join_word("Middle", 2, 2.3),
+    join_word("Unused", 2.3, 2.7), join_word("Last", 3.2, 3.8),
+])], clip=True, captions=False)
+short_middle["edits"]["clips"][0]["parts"] = [
+    dict(id="first", startWordId="w1", endWordId="w1"),
+    dict(id="middle", startWordId="w3", endWordId="w3", transition="dissolve"),
+    dict(id="last", startWordId="w5", endWordId="w5", transition="dissolve"),
+]
+short_middle_check = check_case("dissolves-with-short-middle", short_middle)
+short_middle_check["lines"] = [dict(rule="shortened_transition", severity="note", fix="Shorten the transition",
+    text=f"Not enough footage for a dissolve at 0:0{second}; used 0.3 s") for second in (0, 1)]
+cut_before_dissolve = project_from([
+    dict(key="short-picture", duration=4, words=[join_word("First", 3.26, 3.96)]),
+    dict(key="next-picture", duration=12, words=[join_word("Middle", 0.6, 0.9), join_word("Last", 2, 2.6)]),
+], clip=True, captions=False)
+cut_before_dissolve["edits"]["clips"][0]["endWordId"] = "r2.w2"
+cut_before_dissolve["edits"]["clips"][0]["parts"] = [
+    dict(id="first", startWordId="w1", endWordId="w1"),
+    dict(id="middle", startWordId="r2.w1", endWordId="r2.w1", transition="dissolve"),
+    dict(id="last", startWordId="r2.w2", endWordId="r2.w2", transition="dissolve"),
+]
+cut_before_dissolve_check = check_case("cut-before-dissolve", cut_before_dissolve, "shortened_transition",
+    "Not enough footage for a dissolve at 0:00; used 0 s", "Shorten the transition", severity="note")
 write(ROOT / "agent-chat/check-cases.json", dict(cases=[
     check_case("clean", clean),
+    surviving_check,
+    short_middle_check,
+    cut_before_dissolve_check,
     check_case("portrait-caption", caption, "caption_band", "Captions reach into the 9:16 bottom band.",
                "Centre captions", targets=["9:16"]),
     check_case("portrait-title", title, "title_band", "A title reaches into the 9:16 bottom band.",
@@ -247,6 +299,98 @@ def step(say, *calls, done=True):
     return dict(say=say, calls=calls, done=done)
 
 
+review_reason = "Listen to whether the opening still makes sense."
+write(replays / "harness-review.json", dict(
+    message="Make an opening cut and flag anything I should listen to.",
+    guidance=["only when a doubt remains", "Check with me — More:"],
+    check=review_reason,
+    version=1,
+    calls=[dict(call("propose_timeline", newClip=dict(kind="stretch", title="Opening cut"),
+                     parts=[dict(startWord=14, endWord=15)], reason="Use the opening."), ok=True)],
+))
+review_step = step("Named the story and cut a word.", call(
+    "propose_timeline", clipId="clip-main", reason="Tighten the opening.", title="The paper desk",
+    cuts=[dict(startWord=2, endWord=2, kind="other", reason="Shorten the opening.", check=review_reason)]))
+checked_range = call("propose_timeline", clipId="clip-main", reason="Check this ending.",
+                     parts=[dict(startWord=0, endWord=11, check=review_reason)])
+shorter_range = call("propose_timeline", clipId="clip-main", reason="Shorten the ending.",
+                     parts=[dict(startWord=0, endWord=9)])
+write(replays / "review-decisions.json", dict(
+    project=clean,
+    request="Name the story and tighten the opening.",
+    reason=review_reason,
+    replies=[review_step],
+    questionReplies=[dict(review_step, question=dict(text="Music under the whole clip?", answers=["Yes", "No"]))],
+    revisionReply=step("Adjusted the opening.", call(
+        "propose_timeline", clipId="clip-main", reason="Try the adjacent word instead.", cuts=[
+            dict(startWord=3, endWord=3, kind="other", reason="Try a later join.", check="Listen to the new join."),
+        ])),
+    revisionRangeReply=step("Named the new ending.", call(
+        "propose_timeline", clipId="clip-main", reason="Name the new ending.", title="The paper desk",
+        parts=[dict(startWord=0, endWord=11, check="Does the current ending work?")])),
+    revisionCreatedRangeSetup=step("Made a shorter stretch.", call(
+        "propose_timeline", newClip=dict(kind="stretch", title="Short stretch"), reason="Make a shorter clip.",
+        parts=[dict(startWord=0, endWord=11, check=review_reason)])),
+    keepClipReplies=[step("Made a short stretch and cut an aside.", call(
+        "propose_timeline", newClip=dict(kind="stretch", title="Short stretch"), reason="Make a shorter clip.",
+        parts=[dict(startWord=0, endWord=9)], cuts=[
+            dict(startWord=2, endWord=2, kind="other", reason="Shorten the opening.", check=review_reason),
+        ]))],
+    undoKeptReplies=[step("Tightened two places.", call(
+        "propose_timeline", clipId="clip-main", reason="Tighten two places.", cuts=[
+            dict(startWord=2, endWord=2, kind="other", reason="Check this word.", check=review_reason),
+            dict(startWord=4, endWord=4, kind="other", reason="Shorten the aside."),
+        ]))],
+    undoKeptRangeReplies=[step("Trimmed the clip twice.", checked_range, shorter_range)],
+    undoLaterKeptRangeReplies=[step("Check this ending.", checked_range), step("Shortened it further.", shorter_range)],
+))
+
+def review_parts(*checks):
+    parts = [dict(startWord=start, endWord=start + 1) for start in (0, 4, 8, 12)]
+    for part, check in zip(parts[1:], checks):
+        part["check"] = check
+    return dict(checks=[None, *checks], replies=[step("Chose the story parts.", call(
+        "propose_timeline", clipId="clip-main", reason="Choose the story parts.", parts=parts))])
+
+
+def story_parts(*ranges):
+    return [dict(startWord=start, endWord=end, **({"check": check[0]} if check else {}))
+            for start, end, *check in ranges]
+
+
+def story_edit(reason, parts):
+    return step(reason, call("propose_timeline", clipId="clip-main", reason=reason, parts=parts))
+
+
+reorder_check = "Does the new opening work?"
+write(replays / "review-parts.json", dict(project=clean, request="Choose the story parts.",
+    storyReply=story_edit("Set up the story.", story_parts((0, 1), (4, 5), (12, 13))),
+    reorderedRevision=dict(
+        setup=[story_edit("Set up two parts.", story_parts((0, 1), (8, 9))),
+               step("Named the story.", call("propose_timeline", clipId="clip-main",
+                                             reason="Name the story.", title="A paper desk"))],
+        reply=story_edit("Switch the order.", story_parts((8, 9, reorder_check), (0, 1))),
+        check=reorder_check, version=2, starts=["w9", "w1"]),
+    checkedStoryReply=step("Chose a new story.", call(
+        "propose_timeline", newClip=dict(kind="story", title="A paper desk", check="Does this story belong?"),
+        reason="Choose a new story.", parts=story_parts((0, 1, "Check the opening."), (8, 9, "Check the ending.")))),
+    doubleCheckedStretchReply=step("Chose a new stretch.", call(
+        "propose_timeline", newClip=dict(kind="stretch", title="A paper desk", check="Does this clip belong?"),
+        reason="Choose a new stretch.", parts=story_parts((0, 1, "Check the opening.")))), cases=[
+    review_parts("Does this detail belong?"),
+    review_parts("Does this detail belong?", "Check this aside."),
+    dict(setupStory=True, checks=["Does the shorter detail work?"], restoredStarts=["w1", "w5", "w13"],
+         replies=[story_edit("Shorten the detail.", story_parts((0, 1), (5, 5, "Does the shorter detail work?"), (12, 13)))]),
+    dict(setupStory=True, checks=[None], restoredStarts=["w1", "w5", "w14"],
+         replies=[story_edit("Shorten the ending.", story_parts((0, 1), (4, 5, "Does this detail belong?"), (13, 13)))]),
+    dict(setupStory=True, checks=[None, "Does the new tail belong?"], restoredStarts=["w1", "w13"],
+         replies=[story_edit("Move on to a new tail.", story_parts((0, 1), (12, 13), (14, 14, "Does the new tail belong?")))]),
+    dict(setupStory=True, checks=["Does the ending work first?"], restoredStarts=["w1", "w5", "w13"],
+         replies=[story_edit("Flip the story.", story_parts(
+             (11, 13, "Does the ending work first?"), (3, 5), (1, 1, "Does the short opening work last?")))]),
+]))
+
+
 paid = "fixtures/projects/clip-from-long-take.voxclip"
 paid_clip = json.loads((ROOT.parent / paid).read_text())["edits"]["clips"][0]
 target = paid_clip["id"]
@@ -267,3 +411,45 @@ spend = dict(project=paid, request="Show me what these changes would cost.", rep
 ], accepted=[True] * 6 + [False] * 5,
     offered=["generateMusic", "generateMusic", "illustration", "revoice", "lipSync", "makeItPostable"])
 write(replays / "spend-attempts.json", spend)
+
+live_harness = json.loads((replays / "harness-session.json").read_text(encoding="utf-8"))
+aim_requests = json.loads((replays / "aim.json").read_text(encoding="utf-8"))
+range_request = next(request for request in aim_requests if request["aim"]["kind"] == "range")
+outside = next(deepcopy(tool) for tool in live_harness["calls"] if tool["tool"] == "propose_timeline")
+outside["ok"] = False
+write(replays / "harness-range-aim.json", dict(
+    message="Keep the opening edit inside the aim.", aim=range_request["aim"],
+    initialAim=dict(range_request["aim"], start=1.0, end=2.0), calls=[live_harness["calls"][0], outside],
+    refusal="Outside what the creator pointed at (0:00–0:00). Change only inside it, or ask.",
+    result=dict(say="No changes to review.", done=True, question=None, next=[])))
+
+words_request = next(request for request in aim_requests if request["aim"]["kind"] == "words")
+write(replays / "harness-aim-review.json", dict(
+    message="Trim only the words I selected and flag the cut for review.",
+    initialAim=words_request["aim"],
+    guidance=["The creator is pointing at:", "only when a doubt remains", "Check with me — More:"],
+    refusal="Outside what the creator pointed at",
+    check="Listen to whether the line still makes sense without that word.",
+    version=1,
+    calls=[
+        dict(call("propose_timeline", clipId="clip-2f1c", reason="Trim the end.",
+                  cuts=[dict(startWord=16, endWord=16, kind="other", reason="Shorten the line.")]), ok=False),
+        dict(call("read_clips"), ok=True),
+        dict(call("propose_timeline", clipId="clip-2f1c", reason="Trim just the selected word.",
+                  cuts=[dict(startWord=10, endWord=10, kind="other", reason="Tighten the line.")]), ok=True),
+    ],
+    result=dict(say="Check the cut on the selected word.", done=True, question=None, next=[])))
+
+join_clip = "clip-main"
+write(replays / "story-join.json", dict(
+    request="Add a dissolve where these two moments meet, then check it.",
+    clipId=join_clip,
+    replies=[step("Added the join and checked it.",
+        call("propose_timeline", clipId=join_clip, parts=[
+            dict(startWord=5, endWord=6),
+            dict(startWord=0, endWord=1, transition="dissolve", transitionSeconds=1, audioOffsetSeconds=-0.2),
+        ], reason="The story moves to a different moment."),
+        call("check", clipId=join_clip, targets=[]))],
+    warning="Not enough footage for a dissolve at 0:00; used ",
+    audioWarning="Not enough quiet audio for a J cut at 0:00; used ",
+))

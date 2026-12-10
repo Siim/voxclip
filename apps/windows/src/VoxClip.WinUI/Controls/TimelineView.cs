@@ -82,6 +82,15 @@ public sealed partial class TimelineView : UserControl
     /// sample ends one part and starts another (<see cref="TimelineStory.Playhead"/>).</summary>
     private double? ShowCutsPlayhead => model?.ShowCutsPlayhead;
     public event EventHandler? PlayRequested;
+    internal event EventHandler<double>? ChatTimeRequested;
+    private AgentAim? chatAim;
+
+    internal void SetChatAim(AgentAim aim)
+    {
+        if (chatAim == aim) return;
+        chatAim = aim;
+        Draw();
+    }
     private bool edited = true;
     private bool Edited => edited;
     private TimelineStory? story;
@@ -334,6 +343,7 @@ public sealed partial class TimelineView : UserControl
         track.Children.Add(canvas); track.Children.Add(slider); track.Children.Add(overview); track.Children.Add(scrollRange); track.Children.Add(handles); track.Children.Add(stateMessage);
         handles.Children.Add(startHandle); handles.Children.Add(endHandle);
         InitializeItemEditing(layout);
+        InitializeStoryJoinControls(layout);
         Content = layout;
         for (var index = 0; index < headerNames.Length; index++)
         {
@@ -678,6 +688,14 @@ public sealed partial class TimelineView : UserControl
         if (!args.GetCurrentPoint(slider).Properties.IsLeftButtonPressed) return;
         if (model is null || renderingBlocked || model.IsReadOnly) return;
         var point = args.GetCurrentPoint(track).Position;
+        if (point.Y >= TimelineLayout.OverviewHeight && point.Y < TimelineLayout.OverviewHeight + TimelineLayout.RulerHeight &&
+            InputState.Down(VirtualKey.Shift) && !InputState.Down(VirtualKey.Control) && ChatTimeRequested is { } insert)
+        {
+            var origin = Edited && ClipBounds() is { } clip ? ToDisplay(clip.Start) : 0;
+            insert(this, Math.Max(0, view.Time(point.X, track.ActualWidth) - origin));
+            args.Handled = true;
+            return;
+        }
         if (ItemPressed(point, args)) return;
         ClearItemSelection();
         scrubOrigin = CaptureDragPosition();
@@ -1081,9 +1099,14 @@ public sealed partial class TimelineView : UserControl
     private void DrawStory(double width)
     {
         storyLane.Children.Clear(); storyOverview.Children.Clear(); recordingOverview.Children.Clear();
+        joinMarkers.Width = width;
+        joinMarkers.Height = metrics.Height;
+        var visibleJoins = new HashSet<int>();
+        RefreshStoryJoinRow();
         recordingOverview.Height = RecordingOverviewHeight;
         if (story is null || model is null)
         {
+            foreach (var button in joinButtons.Values) button.Visibility = Visibility.Collapsed;
             AutomationProperties.SetHelpText(slider, GestureHelp);
             DrawRecordingSource(width);
             return;
@@ -1127,7 +1150,14 @@ public sealed partial class TimelineView : UserControl
             var label = StoryLabel(seam.Label, left + 3, metrics.AudioTop + height - 15, Math.Max(0, width - left - 3));
             AutomationProperties.SetName(label, seam.Description);
             storyLane.Children.Add(label);
+            visibleJoins.Add(seam.PartNumber);
+            var button = StoryJoinButton(seam.PartNumber);
+            AutomationProperties.SetName(button, $"Join into part {seam.PartNumber}");
+            ToolTipService.SetToolTip(button, seam.Description);
+            Canvas.SetLeft(button, Math.Clamp(left - 12, 0, Math.Max(0, width - 24)));
+            Canvas.SetTop(button, metrics.AudioTop + 2);
         }
+        foreach (var (number, button) in joinButtons) button.Visibility = visibleJoins.Contains(number) ? Visibility.Visible : Visibility.Collapsed;
         foreach (var position in story.RecordingOverview.Count == 0 ? story.Overview : [])
             Paint(storyOverview, StoryPartStyle.Brush(this, position.Part.Number), position.Range.Start / take * width, 7,
                 Math.Max(1, (position.Range.End - position.Range.Start) / take * width), 10, .9);
@@ -1293,7 +1323,18 @@ public sealed partial class TimelineView : UserControl
     {
         // The exact range draws its own band and carries ✦ Ask Claude in the edit bar (issue #41).
         var exact = model?.ExactRange is not null;
-        if (model?.AskClaudeTimeRange is { } range && !exact)
+        (double Start, double End)? aimed = null;
+        if (model is not null && chatAim is { Kind: AgentAimKind.Range, Start: { } start, End: { } end } &&
+            chatAim.ClipId == model.Project.Edits.ActiveClipId)
+        {
+            try
+            {
+                var axis = RenderCallerInputs.Timeline(model.Project, chatAim.ClipId);
+                aimed = (axis.SourceTime(start), axis.SourceTime(end));
+            }
+            catch (VoxClipException) { }
+        }
+        if ((aimed ?? (exact ? null : model?.AskClaudeTimeRange)) is { } range)
         {
             var left = Math.Clamp(rendered.X(ToDisplay(range.Start), width), 0, width);
             var right = Math.Clamp(rendered.X(ToDisplay(range.End), width), 0, width);

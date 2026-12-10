@@ -1,8 +1,11 @@
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
 using VoxClip.Media.Ffmpeg;
+using FFmpeg.AutoGen;
 
 namespace VoxClip.Media.Pipeline;
 
@@ -24,6 +27,13 @@ public sealed class RecordingSourceMissingException(string sourceKey, string lab
 /// <summary>Bind a planned story to verified files for both preview and export.</summary>
 public static class RecordingRendering
 {
+    /// <summary>Read the same recorded profile that the video decoder uses.</summary>
+    public static string? DetectCameraLog(string localPath)
+    {
+        using var session = new DecodeSession(localPath, AVMediaType.AVMEDIA_TYPE_VIDEO);
+        return VideoDecoder.DetectCameraLog(session, localPath);
+    }
+
     /// <summary>Verified local files for clock-addressed caches; a missing file has no cache input.</summary>
     public static Task<IReadOnlyDictionary<string, MediaReference>> AvailableAsync(Project project, IProjectStore store,
         string projectPath, CancellationToken ct, string? primaryPath = null) => Task.Run<IReadOnlyDictionary<string, MediaReference>>(async () =>
@@ -47,6 +57,12 @@ public static class RecordingRendering
     public static async Task<ComposeSnapshot> BindAsync(Project project, ComposeSnapshot snapshot, IProjectStore store,
         string projectPath, CancellationToken ct, IReadOnlyDictionary<MediaReference, RecordingMediaResolution>? recordingMedia = null)
     {
+        snapshot = snapshot with
+        {
+            PrimaryRecordingKey = project.Media.Source.ContentKey,
+            RecordingLogChoices = RecordingLogChoice.Read(project.Extensions),
+            DLogMLut = new ImportedLutLibrary().DLogMDefault,
+        };
         if (project.Media.SpokenSources is not { Count: > 0 }) return snapshot;
         var clock = ProjectClock.Build(project);
         var primary = project.Media.Source;
@@ -112,14 +128,36 @@ public static class RecordingRendering
 
 internal sealed class RecordingVideo(string primaryPath, bool hardware = true) : IDisposable
 {
-    private readonly Dictionary<string, VideoDecoder> decoders = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Key, int Stream), VideoDecoder> decoders = [];
 
-    internal PixelBuffer Read(RecordingRenderSource? source, double localTime, CancellationToken ct)
+    internal PixelBuffer Read(RecordingRenderSource? source, double localTime, CancellationToken ct, int stream = 0)
     {
-        var key = source?.ContentKey ?? "";
+        var key = (source?.ContentKey ?? "", stream);
         if (!decoders.TryGetValue(key, out var decoder))
             decoders.Add(key, decoder = new(source is null ? primaryPath : RecordingRendering.RequirePath(source), hardware));
         return decoder.ReadAt(localTime, false, ct);
+    }
+
+    internal StoryPictureFrames? ReadStory(ComposeSnapshot snapshot, double editedTime, CancellationToken ct)
+    {
+        if (snapshot.Clip is not { StoryPictureJoins.Count: > 0 } clip || snapshot.Timeline is not RenderTimeline.Legacy) return null;
+        var rate = snapshot.Plan.SampleRate;
+        foreach (var join in clip.StoryPictureJoins)
+        {
+            if (join.HalfLength == 0) continue;
+            var delta = editedTime * rate - join.Seam;
+            if (delta < -join.HalfLength || delta >= join.HalfLength) continue;
+            var before = snapshot.RecordingAt(join.Outgoing.EndSample - 1);
+            var after = snapshot.RecordingAt(join.Incoming.StartSample);
+            var beforeTime = (join.Outgoing.EndSample + delta) / rate;
+            var afterTime = (join.Incoming.StartSample + delta) / rate;
+            return new(join.Kind, (delta + join.HalfLength) / (2 * join.HalfLength),
+                new(Read(before, before?.LocalTime(beforeTime, rate) ?? beforeTime, ct, 1), before?.ContentKey, before?.RotationDegrees,
+                    clip.PartReframeAt((join.Outgoing.StartSample + join.Outgoing.EndSample) / (2 * rate))),
+                new(Read(after, after?.LocalTime(afterTime, rate) ?? afterTime, ct, 2), after?.ContentKey, after?.RotationDegrees,
+                    clip.PartReframeAt((join.Incoming.StartSample + join.Incoming.EndSample) / (2 * rate))));
+        }
+        return null;
     }
 
     public void Dispose()

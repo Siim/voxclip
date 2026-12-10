@@ -16,6 +16,17 @@ import Testing
     /// The editor holds its undo manager weakly: the suite keeps it.
     private let undo = UndoManager()
 
+    @Test func recordingLogPickerPersistsTheChoiceAndUndoesInOneStep() async throws {
+        let (shell, editor) = try await openShell()
+        defer { withExtendedLifetime(shell) {} }
+        let key = editor.project.media.source.contentKey
+        step(editor) { editor.setRecordingLog("apple-log", for: key) }
+        #expect(editor.recordingLogChoice(for: key) == "apple-log")
+        #expect(undo.undoActionName == "Change recording color")
+        undo.undo()
+        #expect(editor.recordingLogChoice(for: key) == nil)
+    }
+
     private func openShell() async throws -> (WorkspaceShell, EditorModel) {
         _ = NSApplication.shared
         let shared = try SharedResources.locate()

@@ -37,6 +37,11 @@ def generate():
     template.pop("$id", None)
     effect["properties"]["template"] = template
     timeline["properties"]["effects"]["items"] = effect
+    check = text(140, "A doubt the creator must settle by watching or listening, not a description of the edit.")
+    for key in ("parts", "cuts", "pauseCuts", "effects"):
+        timeline["properties"][key]["items"]["properties"]["check"] = check
+    for key in ("newClip", "music"):
+        timeline["properties"][key]["properties"]["check"] = check
     metadata = {key: timeline.pop(key) for key in ("$schema", "$id")}
     timeline["properties"]["label"] = text(120, "Short label for this timeline's changes on the turn card.")
     revises = text(200, "ID of a pending turn to replace in the live project.")

@@ -7,28 +7,10 @@ import VoxClipCore
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
-                        if index == chat.turns.count - 1 || turn.isPending || turn.proposedClips?.isEmpty == false || !chat.effectCards(for: turn).isEmpty || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
-                            AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
-                        } else {
-                            DisclosureGroup("Turn \(index + 1) · \(title(turn)) · \(state(turn))") {
-                                AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
-                            }.font(.callout).padding(.leading, 12)
-                        }
-                    }
-                    AgentWorkingActivity(chat: chat)
-                    if case .question(let question) = chat.status { questionView(question) }
-                    if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-                }
-                .padding(12)
-            }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
-            .scrollBounceBehavior(.basedOnSize)
-            .accessibilityLabel("Chat thread")
-            .padding(.horizontal, 1)
+            AgentReviewHeader(chat: chat)
+            Divider()
+            if chat.reviewTab == .changes { AgentReviewInbox(chat: chat) }
+            else { thread }
             Divider()
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 8) { suggestions }
@@ -43,6 +25,33 @@ import VoxClipCore
         .task(id: chat.turns.flatMap(\.offers).map(\.id)) { await chat.refreshOfferPrerequisites() }
     }
 
+    private var thread: some View {
+        Group {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
+                        if index == chat.turns.count - 1 || turn.isPending || turn.proposedClips?.isEmpty == false || !chat.effectCards(for: turn).isEmpty || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
+                            AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
+                        } else {
+                            DisclosureGroup("Turn \(index + 1) · \(title(turn)) · \(state(turn))") {
+                                AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
+                            }.font(.callout).padding(.leading, 12)
+                        }
+                    }
+                    AgentWorkingActivity(chat: chat)
+                    if let question = chat.reviewQuestion { AgentChatQuestion(chat: chat, question: question) }
+                    if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                }
+                .padding(12)
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            .scrollBounceBehavior(.basedOnSize)
+            .accessibilityLabel("Chat thread")
+            .padding(.horizontal, 1)
+        }
+    }
+
     private var suggestions: some View {
         ForEach(chat.chips, id: \.id) { chip in
             ChatAction(title: chat.chipTitle(chip), reason: chat.chipReason(chip)) {
@@ -52,16 +61,6 @@ import VoxClipCore
         }
     }
 
-    private func questionView(_ question: AgentChatSession.Question) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(question.text).font(.callout.weight(.medium))
-            ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
-                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.disabledReason) {
-                    Task { await chat.send(answer) }
-                }
-            }
-        }
-    }
 }
 
 @MainActor private struct AgentWorkingActivity: View {
@@ -173,6 +172,9 @@ import VoxClipCore
     private var message: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(turn.request.text).textSelection(.enabled)
+            if let aim = turn.request.aim, let label = chat.aimLabel(aim) {
+                Text("about \(label)").font(.caption).foregroundStyle(.secondary)
+            }
             ForEach(Array(turn.request.context.enumerated()), id: \.offset) { _, context in
                 Text(chat.attachmentLabel(context)).font(.caption).foregroundStyle(.secondary)
             }

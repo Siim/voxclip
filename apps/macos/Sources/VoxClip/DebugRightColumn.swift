@@ -346,6 +346,10 @@ import VoxClipMedia
         let hours = measurements.filter { $0.variant == "ai-rate-hours" }
         results.append(.init(name: "the hour-long 1.5× time fits the hover transport inside the viewer at every width",
             passed: hours.count == 6 && hours.allSatisfy { measurement in measurement.markers["viewer.transport"].map { measurement.box.insetBy(dx: -0.5, dy: -0.5).contains($0) } == true }))
+        results.append(.init(name: "Ask Claude stays inside the viewer at every width",
+            passed: !measurements.isEmpty && measurements.allSatisfy { measurement in
+                measurement.markers["viewer.askClaude"].map { measurement.box.insetBy(dx: -0.5, dy: -0.5).contains($0) } == true
+            }))
         for measurement in measurements where !measurement.variant.hasPrefix("rewrite") {
             let heading = measurement.markers["header.captions.heading"], toggle = measurement.markers["header.captions.switch"]
             results.append(.init(name: "Captions switch at \(measurement.width) (\(measurement.variant)) is centred on the STYLE row at its trailing inset, 20 under the panel header",

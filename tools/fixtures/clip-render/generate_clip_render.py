@@ -141,6 +141,18 @@ def generated():
 def main():
     DESTINATION.parent.mkdir(parents=True, exist_ok=True)
     DESTINATION.write_text(json.dumps(generated(), indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    joins = dict(outgoing=[16, 32, 48, 64], incoming=[144, 160, 176, 192], cases=[
+        dict(kind='dissolve', progress=0.25, pixels=[48, 64, 80, 96]),
+        dict(kind='dipBlack', progress=0.25, pixels=[8, 16, 24, 32]),
+        dict(kind='dipWhite', progress=0.25, pixels=[136, 144, 152, 160]),
+        dict(kind='push', progress=0.25, offsetFraction=0.15625, pixels=[32, 48, 64, 144]),
+        dict(kind='whip', progress=0.25, offsetFraction=0.103515625, pixels=[16, 32, 48, 64]),
+        dict(kind='push', progress=0.5, offsetFraction=0.5, pixels=[48, 64, 144, 160]),
+        dict(kind='whip', progress=0.5, offsetFraction=0.5, pixels=[48, 64, 144, 160]),
+        dict(kind='push', progress=0.75, offsetFraction=0.84375, pixels=[64, 144, 160, 176]),
+        dict(kind='whip', progress=0.75, offsetFraction=0.896484375, pixels=[144, 160, 176, 192]),
+    ])
+    DESTINATION.with_name('story-join-pictures.json').write_text(json.dumps(joins, indent=2) + '\n', encoding='utf-8')
 
 
 if __name__ == '__main__':

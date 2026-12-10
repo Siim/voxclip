@@ -71,3 +71,19 @@ vectors = [
     vector('voice-patch-in-part-two', 'voice-lab/passage-render-v3.voxclip', [('w9', 'w9'), ('w3', 'w7'), ('w1', 'w1')], [], voice=True),
 ]
 (SHARED / 'story-clips/plan-vectors.json').write_text(json.dumps(vectors, indent=2) + '\n')
+
+joins = [
+    dict(fields={}, valid=True),
+    dict(fields={'transition': 'dissolve'}, valid=True),
+    dict(fields={'transition': 'dipBlack', 'transitionSeconds': 0.2, 'audioOffsetSeconds': -1}, valid=True),
+    dict(fields={'transition': 'dipWhite', 'transitionSeconds': 1, 'audioOffsetSeconds': 1}, valid=True),
+    dict(fields={'transition': 'push', 'transitionSeconds': 0.4}, valid=True),
+    dict(fields={'transition': 'whip'}, valid=True),
+    dict(fields={'audioOffsetSeconds': -0.5}, valid=True),
+    dict(fields={'transition': 'fade'}, valid=False),
+    dict(fields={'transition': 'dissolve', 'transitionSeconds': 0.19}, valid=False),
+    dict(fields={'transition': 'whip', 'transitionSeconds': 1.01}, valid=False),
+    dict(fields={'audioOffsetSeconds': -1.01}, valid=False),
+    dict(fields={'audioOffsetSeconds': 1.01}, valid=False),
+]
+(SHARED / 'story-clips/join-wire.json').write_text(json.dumps(joins, indent=2) + '\n')

@@ -1,21 +1,159 @@
+using System.Numerics;
+using System.Text.Json;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.ContextDemo;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
+using VoxClip.Media.Ffmpeg;
 using VoxClip.Media.Pipeline;
 using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Media.Tests;
 
+public sealed class CameraLogFileTests
+{
+    [Fact]
+    public void ReadsNativeAppleLogWhenDemuxerOmitsTransfer()
+    {
+        var fixture = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "clip-render", "apple-log-gradient.mov");
+        Assert.Equal("apple-log", VideoDecoder.DetectCameraLog(fixture, 1, "unknown", "bt2020", null));
+        Assert.Null(VideoDecoder.DetectCameraLog(fixture, 2, "unknown", "bt2020", null));
+    }
+}
+
 /// <summary>The colour grade in the one compose path preview and export share (looks spec 2026-11-28, sections 5.2, 5.7, 5.8 and
 /// 11.2): FrameComposer grades with the clip's whole grade, gates on what changes the picture, finishes after the motion crop
 /// with the rendered frame's grain, and leaves grain out of a context demo. These run on synthetic frames without FFmpeg.</summary>
 public sealed class ClipGradeComposeTests
 {
+    [Fact]
+    public void ImportedLookInterpolatesExtendedSamplesBeforeAmount()
+    {
+        var fixture = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "clip-render", "camera-lut-renders.json");
+        using var vectors = JsonDocument.Parse(File.ReadAllText(fixture));
+        var vector = vectors.RootElement.GetProperty("extendedLook");
+        var input = vector.GetProperty("input");
+        var expected = vector.GetProperty("expected");
+        var directory = Directory.CreateTempSubdirectory("voxclip-extended-lut-");
+        try
+        {
+            var source = Path.Combine(directory.FullName, "extended.cube");
+            File.WriteAllText(source, vector.GetProperty("cube").GetString());
+            var id = new ImportedLutLibrary(directory.FullName).ImportFile(source).Id;
+            var frame = new PixelBuffer(new byte[] { input[2].GetByte(), input[1].GetByte(), input[0].GetByte(), 255 }, 1, 1, 4);
+            var controls = ClipGradeMediaTests.Basis with
+            { ColorGrade = new() { Preset = id, Amount = vector.GetProperty("amount").GetInt32() } };
+            var snapshot = Snapshot(new(controls, null), new PixelSize(1, 1)) with { LutDataRoot = directory.FullName };
+            var finished = Finished(frame, snapshot, 0);
+            for (var channel = 0; channel < 3; channel++)
+                Assert.InRange(Math.Abs(finished.Pixels.Span[2 - channel] - expected[channel].GetInt32()), 0, 1);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void NormalizesTaggedPixelsBeforeFinishingTheFrame()
+    {
+        var source = Grey(12, 4, 177);
+        var encoded = source.Pixels.ToArray();
+        ClipPicture.NormalizeCameraLog(source, null, CancellationToken.None);
+        Assert.Equal(encoded, source.Pixels.ToArray());
+        ClipPicture.NormalizeCameraLog(source, "apple-log", CancellationToken.None);
+        var expected = CameraLog.AppleLogToDisplay(new Vector3(177 / 255f)).X * 255;
+        Assert.InRange(Math.Abs(source.Pixels.Span[0] - expected), 0, 1);
+        Assert.Equal(255, source.Pixels.Span[3]);
+    }
+
+    [Fact, Trait("Category", "RequiresFFmpeg")]
+    public async Task TaggedAppleLogNormalizesTheSameWayInPreviewAndExport()
+    {
+        await NativeTest.RequireAsync();
+        var source = Grey(320, 180) with { CameraLogProfile = "apple-log" };
+        byte[] shades = [38, 53, 124, 177];
+        for (var row = 0; row < source.Height; row++)
+        for (var column = 0; column < source.Width; column++)
+        {
+            var shade = shades[column * shades.Length / source.Width];
+            source.Pixels.Span.Slice(row * source.Stride + column * 4, 3).Fill(shade);
+        }
+        var preview = Copy(source);
+        var export = Copy(source);
+        var snapshot = Snapshot(null);
+        var composer = new FrameComposer(new TestRasterizer(), FixtureLoader.SharedRoot);
+        composer.Compose(source, preview, snapshot, 0, true, CancellationToken.None);
+        composer.Compose(source, export, snapshot, 0, false, CancellationToken.None);
+        Assert.Equal(preview.Pixels.ToArray(), export.Pixels.ToArray());
+        for (var index = 0; index < shades.Length; index++)
+        {
+            var expected = CameraLog.AppleLogToDisplay(new Vector3(shades[index] / 255f)).X * 255;
+            var column = (index * 2 + 1) * source.Width / (shades.Length * 2);
+            var offset = source.Height / 2 * source.Stride + column * 4;
+            Assert.InRange(Math.Abs(export.Pixels.Span[offset] - expected), 0, 3);
+        }
+    }
+
+    [Fact, Trait("Category", "RequiresFFmpeg")]
+    public async Task DissolveConvertsEachRecordingBeforeBlending()
+    {
+        await NativeTest.RequireAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var fixtures = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "clip-render");
+        var source = Path.Combine(fixtures, "apple-log-gradient.mov");
+        var plain = Path.Combine(fixtures, "untagged-log-gradient.mov");
+        var media = await new FfmpegMediaProbe().ProbeAsync(source, ct);
+        using var vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixtures, "camera-lut-renders.json")));
+        var directory = Directory.CreateTempSubdirectory("voxclip-story-log-");
+        try
+        {
+            var cube = Path.Combine(directory.FullName, "conversion.cube");
+            File.WriteAllText(cube, vectors.RootElement.GetProperty("stacked").GetProperty("conversion").GetString());
+            var outgoing = new MediaInterval(4_800, 14_400);
+            var incoming = new MediaInterval(24_000, 33_600);
+            var plan = TestPlan.FromKept(Rate, 38_400, [outgoing, incoming]);
+            var cut = new ComposeSnapshot(media, plan, null, new(new(512, 64), 30, 4_000_000))
+            {
+                PrimaryRecordingKey = "log-take",
+                SpanSources = [new("log-take", "Log", source, 0, 19_200, 0, 0),
+                    new("plain-take", "Plain", plain, 19_200, 19_200, 0, 0)],
+                RecordingLogChoices = new Dictionary<string, string> { ["log-take"] = "d-log-m", ["plain-take"] = "none" },
+                DLogMLut = new ImportedLutLibrary(directory.FullName).ImportFile(cube).Id,
+                LutDataRoot = directory.FullName,
+            };
+            var dissolve = cut with { Clip = new(null, null) {
+                StoryPictureJoins = [new(JoinTransition.Dissolve, 9_600, 4_800, 4_800, outgoing, incoming)]
+            } };
+            async Task<PixelBuffer> Picture(ComposeSnapshot snapshot, int index)
+            {
+                await using var preview = new PreviewEngine();
+                await preview.LoadAsync(snapshot, null, ct);
+                await preview.SeekAsync(index / 30d, true, ct);
+                return await preview.StillBeforeGradeAsync(ct);
+            }
+            var left = await Picture(cut, 5);
+            var right = await Picture(cut, 6);
+            var largestError = 0d;
+            foreach (var index in new[] { 5, 6, 7 })
+            {
+                var frame = await Picture(dissolve, index);
+                var progress = (index - 3) / 6d;
+                foreach (var column in new[] { 64, 192, 320, 448 })
+                for (var channel = 0; channel < 3; channel++)
+                {
+                    var offset = frame.Height / 2 * frame.Stride + column * 4 + channel;
+                    var expected = left.Pixels.Span[offset] * (1 - progress) + right.Pixels.Span[offset] * progress;
+                    largestError = Math.Max(largestError, Math.Abs(frame.Pixels.Span[offset] - expected));
+                }
+            }
+            Assert.InRange(largestError, 0, 3);
+        }
+        finally { directory.Delete(true); }
+    }
+
     private const int Rate = 48_000;
 
     private static ProjectClipControls Controls(ClipLook look = ClipLook.Original, ClipColorAdjustments? adjustments = null, ClipColorGrade? grade = null,

@@ -39,10 +39,19 @@ internal static class EditingPlanner
         var plans = SinglePartClips(clip).Select(part => EditingEngine.BuildPlan(state with { Clips = [part], ActiveClipId = part.Id }, duration, rate)).ToArray();
         var kept = new List<MediaInterval>();
         var seams = new List<long>();
+        var joinPartIds = new List<string?>();
+        var previousIndex = -1;
         long output = 0;
-        foreach (var plan in plans.Where(plan => plan.Kept.Count > 0))
+        for (var index = 0; index < plans.Length; index++)
         {
-            if (output > 0) seams.Add(output);
+            var plan = plans[index];
+            if (plan.Kept.Count == 0) continue;
+            if (previousIndex >= 0)
+            {
+                seams.Add(output);
+                joinPartIds.Add(index == previousIndex + 1 ? clip.Parts[index].Id : null);
+            }
+            previousIndex = index;
             kept.AddRange(plan.Kept);
             output += plan.OutputSamples;
         }
@@ -50,7 +59,7 @@ internal static class EditingPlanner
         if (sorted.Zip(sorted.Skip(1)).Any(pair => pair.First.EndSample > pair.Second.StartSample))
             throw new VoxClipException(VoxClipErrorCode.ProjectUnreadable, "Story parts overlap on the source sample grid.");
         return new EditPlan(plans[0].SampleRate, plans[0].TotalSamples, Complement(sorted, plans[0].TotalSamples), kept, output, [])
-            { PartSeams = seams, RecordingRegions = plans[0].RecordingRegions };
+            { PartSeams = seams, RecordingRegions = plans[0].RecordingRegions, JoinPartIds = joinPartIds };
     }
 
     internal static TimeRange ScopedClipTimes(EditState state, int start, int end, double? leadIn)

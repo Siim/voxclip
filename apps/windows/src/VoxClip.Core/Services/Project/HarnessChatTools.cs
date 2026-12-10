@@ -35,7 +35,8 @@ internal static class HarnessChatTools
         return value.EnumerateArray().Select(item => Text(item, maxLength)).ToArray();
     }
 
-    internal static (JsonElement Arguments, string? Revises, IReadOnlyList<string?> Labels) Timeline(JsonElement arguments)
+    internal static (JsonElement Arguments, string? Revises, IReadOnlyList<string?> Labels,
+        IReadOnlyList<IReadOnlyDictionary<string, string>> ReviewChecks) Timeline(JsonElement arguments)
     {
         if (arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("timelines", out var series))
         {
@@ -44,16 +45,43 @@ internal static class HarnessChatTools
                 throw new HarnessException("Propose one to six timelines.");
             var timelines = new JsonArray();
             var labels = new List<string?>();
+            var checks = new List<IReadOnlyDictionary<string, string>>();
             foreach (var timeline in series.EnumerateArray())
             {
                 HarnessTimeline.RequireObject(timeline, [.. HarnessTimeline.Keys, "label"]);
                 labels.Add(Text(timeline, "label", 120));
-                timelines.Add((JsonNode)EditFields(timeline));
+                var fields = EditFields(timeline);
+                checks.Add(TakeChecks(fields));
+                timelines.Add((JsonNode)fields);
             }
-            return (JsonElement.Parse(new JsonObject { ["timelines"] = timelines }.ToJsonString()), Text(arguments, "revises", 200), labels);
+            return (JsonElement.Parse(new JsonObject { ["timelines"] = timelines }.ToJsonString()), Text(arguments, "revises", 200), labels, checks);
         }
         HarnessTimeline.RequireObject(arguments, [.. HarnessTimeline.Keys, "label", "revises"]);
-        return (JsonElement.Parse(EditFields(arguments).ToJsonString()), Text(arguments, "revises", 200), [Text(arguments, "label", 120)]);
+        var single = EditFields(arguments);
+        var singleChecks = TakeChecks(single);
+        return (JsonElement.Parse(single.ToJsonString()), Text(arguments, "revises", 200), [Text(arguments, "label", 120)], [singleChecks]);
+    }
+
+    private static IReadOnlyDictionary<string, string> TakeChecks(JsonObject timeline)
+    {
+        var checks = new Dictionary<string, string>(StringComparer.Ordinal);
+        void Strip(JsonNode? item, string key)
+        {
+            if (item is not JsonObject fields || !fields.TryGetPropertyValue("check", out var check)) return;
+            if (check is not JsonValue value || !value.TryGetValue<string>(out var reason) || !AgentChange.IsValidCheck(reason))
+                throw new HarnessException("Use a single-line check of at most 140 characters.");
+            checks.Add(key, reason);
+            fields.Remove("check");
+        }
+        foreach (var (field, prefix) in new[] { ("parts", "part"), ("cuts", "cut"), ("pauseCuts", "pause"), ("effects", "effect") })
+            if (timeline[field] is JsonArray items)
+                for (var index = 0; index < items.Count; index++)
+                    Strip(items[index], $"{prefix}-{index.ToString(CultureInfo.InvariantCulture)}");
+        Strip(timeline["music"], "music");
+        Strip(timeline["newClip"], "clip");
+        if (checks.ContainsKey("clip") && checks.ContainsKey("part-0") && timeline["parts"] is JsonArray { Count: 1 })
+            throw new HarnessException("A stretch and its only part are the same change. Put the check on one of them.");
+        return checks;
     }
 
     private static JsonObject EditFields(JsonElement arguments)

@@ -1,0 +1,33 @@
+[
+  {
+    "name": "legacy pending",
+    "state": "pending",
+    "fields": {},
+    "review": "applied"
+  },
+  {
+    "name": "legacy kept",
+    "state": "kept",
+    "fields": {},
+    "review": "kept"
+  },
+  {
+    "name": "flagged",
+    "state": "pending",
+    "fields": {
+      "check": "Listen to whether the join still makes sense.",
+      "review": "needsYou",
+      "version": 1
+    },
+    "review": "needsYou"
+  },
+  {
+    "name": "revising",
+    "state": "pending",
+    "fields": {
+      "review": "revising",
+      "version": 2
+    },
+    "review": "revising"
+  }
+]

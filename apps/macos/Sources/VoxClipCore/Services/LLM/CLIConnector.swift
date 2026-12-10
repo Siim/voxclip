@@ -188,16 +188,29 @@ public actor CLIConnector: LLMConnector {
                 throw LLMError.unavailable(reason: "Confirm how this connector is billed before sending an agent chat request.")
             }
         }
+        if request.harnessConnection != nil {
+            let required = ["--mcp-config", "--allowedTools", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--verbose"]
+            let missing = required.filter { !detected.flags.contains($0) }
+            guard missing.isEmpty else { throw LLMError.cliTooOld(version: detected.version, missing: missing) }
+        }
         let images = sendableImages(request, detected: detected)
         return try await workspace { directories in
             let schema = try aiCompactCanonicalSchema(id == .codex ? CanonicalResponseParser.strictSchema(request.schema) : request.schema)
             let arguments: [String]
             let text = (request.cachedBlock.map { $0 + "\n\n" } ?? "") + request.instruction
             var stdin = Data(text.utf8)
-            let streamsThought = request.thoughtObserver != nil && (id == .codex || detected.flags.contains("--verbose"))
+            let streamsThought = request.harnessConnection != nil || request.thoughtObserver != nil && (id == .codex || detected.flags.contains("--verbose"))
             if id == .claudeCode {
-                arguments = claudeArguments(request, model: model, schema: schema, detected: detected,
-                                            configuration: configuration, streamsImages: !images.isEmpty, streamsThought: streamsThought)
+                var claude = claudeArguments(request, model: model, schema: schema, detected: detected,
+                                             configuration: configuration, streamsImages: !images.isEmpty, streamsThought: streamsThought)
+                if let connection = request.harnessConnection {
+                    let config = directories.io.appendingPathComponent("mcp.json")
+                    try JSONEncoder().encode(connection.config).write(to: config, options: .atomic)
+                    let allowed = HarnessTool.allCases.map { "mcp__voxclip__\($0.rawValue)" }.joined(separator: ",")
+                    claude += ["--setting-sources", "", "--mcp-config", config.path, "--allowedTools", allowed]
+                    if detected.flags.contains("--include-partial-messages") { claude.append("--include-partial-messages") }
+                }
+                arguments = claude
                 if !images.isEmpty { stdin = try claudeImageMessage(text: text, images: images) }
             } else {
                 do { try Data(schema.utf8).write(to: directories.io.appendingPathComponent("schema.json"), options: .atomic) }
@@ -210,12 +223,24 @@ public actor CLIConnector: LLMConnector {
             let started = ContinuousClock.now
             var exitCode: Int32 = -1
             do {
+                var environment = try await resolvedEnvironment()
+                if request.harnessConnection != nil {
+                    let bypass = [environment["no_proxy"] ?? environment["NO_PROXY"], "127.0.0.1"].compactMap { $0 }.joined(separator: ",")
+                    environment["NO_PROXY"] = bypass
+                    environment["no_proxy"] = bypass
+                    // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
+                    environment["CLAUDE_CODE_PLUGIN_DIRS"] = nil
+                    environment["CLAUDE_CODE_USE_COWORK_PLUGINS"] = nil
+                    // Memory paths from the environment are honoured even with empty setting sources.
+                    environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+                }
                 var processRequest = ProcessRequest(
                 executable: detected.fingerprint.url, arguments: arguments, workingDirectory: directories.cwd,
-                environment: try await resolvedEnvironment(),
+                    environment: environment,
                 stdin: stdin,
                 timeout: request.timeout)
                 processRequest.cliCapturesTimeoutOutput = true
+                processRequest.interactiveCancellation = request.harnessConnection != nil
                 var result = try await execute(processRequest, observing: streamsThought ? request.thoughtObserver : nil)
                 if id == .claudeCode, !images.isEmpty || streamsThought { result = claudeStreamResult(result) }
                 exitCode = result.exitCode
@@ -506,7 +531,7 @@ public actor CLIConnector: LLMConnector {
                 let connector = id
                 process.stdoutObserver = ProcessOutputObserver(lines: continuation)
                 drain = Task {
-                    let stream = CLIThoughtStream(connector: connector)
+                    var stream = CLIThoughtStream(connector: connector)
                     for await line in lines {
                         if let text = stream.consume(line) { await observer.publish(text) }
                     }
@@ -599,7 +624,9 @@ public actor CLIConnector: LLMConnector {
         }
         if detected.flags.contains("--effort"),
            let effort = Effort.resolved(request.effort, supported: catalog.effortLevels(for: id)) { arguments += ["--effort", effort.rawValue] }
-        arguments.append("--safe-mode")
+        // Safe mode also disables --mcp-config servers, so a live session relies on empty setting sources and the
+        // strict MCP config instead (ADR-R58).
+        if request.harnessConnection == nil { arguments.append("--safe-mode") }
         for flag in ["--strict-mcp-config", "--disable-slash-commands"] where detected.flags.contains(flag) {
             arguments.append(flag)
         }

@@ -23,6 +23,9 @@ import VoxClipCore
                     if model.timelineItemSelection.isEmpty, !compactEdits { TimelineEditBar(model: model) }
                     AgentProposalBar(chat: model.agentChat, compact: shell.compactChat)
                     TimelineCanvas(model: model, shell: shell, zoom: zoom)
+                    if let part = model.selectedStoryJoin {
+                        StoryJoinInlineRow(model: model, part: part).id(part.id)
+                    }
                     if !model.timelineItemSelection.isEmpty {
                         TimelineItemBar(model: model, zoom: zoom)
                     }
@@ -53,6 +56,75 @@ import VoxClipCore
                 ?? TimelineInteraction.handleKey(code, shift: press.modifiers.contains(.shift), model: model)
             return handled ? .handled : .ignored
         }
+    }
+}
+
+@MainActor private struct StoryJoinInlineRow: View {
+    let model: EditorModel
+    let part: ClipPart
+    @State private var duration = ""
+    @State private var offset = ""
+    @FocusState private var focus: Field?
+    private enum Field { case duration, offset }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Picker("Join", selection: Binding(get: { part.transition ?? .cut }, set: { kind in
+                var change = part
+                change.transition = kind == .cut ? nil : kind
+                if kind == .cut { change.transitionSeconds = nil }
+                model.updateStoryJoin(change)
+            })) {
+                Text("Cut").tag(JoinTransition.cut)
+                Text("Dissolve").tag(JoinTransition.dissolve)
+                Text("Dip to black").tag(JoinTransition.dipBlack)
+                Text("Dip to white").tag(JoinTransition.dipWhite)
+                Text("Push").tag(JoinTransition.push)
+                Text("Whip").tag(JoinTransition.whip)
+            }.fixedSize()
+            HStack(spacing: 4) {
+                Text("Duration (s)")
+                TextField("Duration in seconds", text: $duration).labelsHidden().frame(width: 50)
+                    .focused($focus, equals: .duration).onSubmit { commit(.duration) }
+            }
+            .disabled(part.transition == nil || part.transition == .cut)
+            .help("Choose a transition to set its duration.")
+            HStack(spacing: 4) {
+                Text("Audio offset (s)")
+                TextField("Audio offset in seconds", text: $offset).labelsHidden().frame(width: 52)
+                    .focused($focus, equals: .offset).onSubmit { commit(.offset) }
+            }.help("Negative starts the next part's audio early. Positive keeps the previous part's audio longer.")
+            Spacer(minLength: 0)
+            Button("Done") { if let focus { commit(focus) }; model.storyJoinPartID = nil }
+        }
+        .controlSize(.small).padding(.horizontal, 10).padding(.vertical, 4)
+        .disabled(!model.capabilities.edit)
+        .help(model.capabilities.edit ? "Edit the join between these parts." : EditorModel.timelineNotReadyReason)
+        .accessibilityIdentifier("voxclip.timeline.join.row")
+        .onAppear { reset(part) }
+        .onChange(of: part) { _, next in reset(next) }
+        .onChange(of: focus) { previous, _ in if let previous { commit(previous) } }
+    }
+
+    private func reset(_ value: ClipPart) {
+        duration = (value.transitionSeconds ?? 0.4).formatted()
+        offset = (value.audioOffsetSeconds ?? 0).formatted()
+    }
+
+    private func commit(_ field: Field) {
+        guard var change = model.selectedStoryJoin, change.id == part.id else { return }
+        if field == .duration {
+            guard let kind = change.transition, kind != .cut,
+                  let value = try? Double(duration, format: .number), value.isFinite else { reset(change); return }
+            let bounded = min(1, max(0.2, value))
+            change.transitionSeconds = bounded == 0.4 ? nil : bounded
+        } else {
+            guard let value = try? Double(offset, format: .number), value.isFinite else { reset(change); return }
+            let bounded = min(1, max(-1, value))
+            change.audioOffsetSeconds = bounded == 0 ? nil : bounded
+        }
+        model.updateStoryJoin(change)
+        reset(change)
     }
 }
 
@@ -351,6 +423,7 @@ import VoxClipCore
     }
     func updateNSView(_ view: TimelineCanvasView, context: Context) {
         view.compactChat = shell?.compactChat == true
+        view.setChatAim(model.agentChat.currentAim)
         view.overview.reduceWorkerMotion = reduceWorkerMotion
     }
     static func dismantleNSView(_ view: TimelineCanvasView, coordinator: ()) { view.tearDown() }

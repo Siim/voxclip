@@ -1,0 +1,17 @@
+{
+  "detection": [
+    {"transfer":"com.apple.rec2020.apple-log","primaries":"ITU_R_2020","profile":null,"expected":"apple-log"},
+    {"transfer":"log","primaries":"bt2020","profile":"Apple Log","expected":"apple-log"},
+    {"transfer":"bt709","primaries":"bt709","profile":"DJI D-Log M","expected":"d-log-m"},
+    {"transfer":"bt709","primaries":"bt709","profile":"DJI","expected":null},
+    {"transfer":"bt709","primaries":"bt709","profile":null,"expected":null},
+    {"transfer":"log","primaries":"bt2020","profile":null,"expected":null},
+    {"transfer":"com.apple.rec2020.apple-log2","primaries":"bt2020","profile":"Apple Log 2","expected":null}
+  ],
+  "conversion": [
+    {"encoded":[0.15,0.15,0.15],"display":[0,0,0]},
+    {"encoded":[0.2085553187,0.2085553187,0.2085553187],"display":[0.146779927,0.146779927,0.146779927]},
+    {"encoded":[0.488272459,0.408884442,0.322933802],"display":[0.554711486,0.347659235,0.239640781]},
+    {"encoded":[0.694552983,0.694552983,0.694552983],"display":[0.945881407,0.945881407,0.945881407]}
+  ]
+}

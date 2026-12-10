@@ -7,6 +7,26 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
 - A style kit's caption choice affects only the clip you apply it to.
 - Name a clip style, pick it with `@` in chat, and save effects you like back to the kit.
+- Checked edits inside your chat aim appear under **Needs you**; refused edits leave no change row.
+- Live Claude Code chat checks your new aim as soon as you steer, and again before saving a change.
+- Chat checks a new aim before saving a change, won't edit an already-tightened pause from silence alone, and keeps **Try Again** and **Continue** visible on Windows.
+- Chat keeps a range anchored to the source during edits, follows a new aim when you steer, and restores the turn's aim when you choose Ask again.
+- Aim chat at a paused moment, a timeline range or selected transcript words, and Shift-click the ruler to insert a time in the message.
+- Transitions keep each recording's camera color instead of flashing flat Log footage.
+- A dissolve that falls back to a cut no longer shortens the next dissolve.
+- Stopping an agent turn during its final media check leaves it stopped and keeps any edits already made.
+- Story joins stay in place when cuts remove an unrelated part.
+- Edit picture transitions and J/L cuts right on the story timeline. Agent chat can propose joins and check where they're shortened.
+- Edits that Claude Code asks you to check appear under Needs you in Changes.
+- Revising the order of a story keeps the moved part's check in Needs you.
+- Undoing a checked story replacement restores the previous part only if it occupied the same playback slot; undoing a new part just removes it.
+- Each story part Claude asks you to check appears on its own row in Changes.
+- Chat's Changes tab separates decisions that need you from safe edits you can keep together.
+- Preserve smoother gradients on Mac when applying a Log conversion to untagged 10-bit footage in preview and export.
+- Normalize Apple Log and set recording color inline, use a conversion LUT for D-Log M, and import `.cube` files as Looks with Amount.
+- Recognize native Apple Log in QuickTime recordings on Windows even when the decoder reports no transfer curve.
+- Claude Code keeps one session open per chat request and reads or edits the open project without reloading it on every step.
+- Claude Code can reread your word edits and retry a proposal without restarting the chat.
 - On Mac, the transcript selection bar no longer disappears on a narrow Stage: when even its compact form doesn't fit, Ask Claude and the selection edits move into its ••• menu.
 - Type `/` in agent chat to choose an editing skill and send it as a new request, even when chat is waiting for an answer.
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.

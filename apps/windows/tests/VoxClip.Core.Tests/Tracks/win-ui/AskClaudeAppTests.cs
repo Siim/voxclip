@@ -8,13 +8,14 @@ using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.VoiceLab;
+using VoxClip.Core.Tests.Tracks.WinAi;
 using Xunit;
 using static VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests;
 
 namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 /// <summary>✦ Ask Claude entry points, face detection/tracking, timeline FX requests and viewer adjust box geometry (design §6.8),
-/// twin of the Mac <c>AskClaudeAppTests</c>. All ✦ Ask Claude entries focus Agent Chat with context attached; the legacy panel is retired.</summary>
+/// twin of the Mac <c>AskClaudeAppTests</c>. All ✦ Ask Claude entries focus Agent Chat and set its aim; the legacy panel is retired.</summary>
 public sealed class AskClaudeAppTests
 {
     /// <summary>A Claude Code fake on a plan that answers scripted chat requests.</summary>
@@ -55,6 +56,103 @@ public sealed class AskClaudeAppTests
 
     private static void Select(EditorViewModel editor, int first, int last) { editor.Select(first); editor.Select(last, extend: true); }
 
+    private static Project AimProject() => ProjectSerialization.Deserialize(
+        JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "fixtures/agent-chat/replays/aim-range.json")))!["project"]!.ToJsonString());
+
+    [Fact]
+    public void RemovingTheAimedWordsReturnsTheComposerToTheClip()
+    {
+        var project = AimProject();
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        chat.SetAim(Assert.IsType<AgentAim>(chat.WordAim(["w2"])));
+        var transcript = project.Transcript!;
+        project = project with { Transcript = transcript with { Words = transcript.Words.Where(word => word.Id != "w2").ToArray() } };
+        chat.UpdateProject();
+        Assert.Equal(AgentAim.Clip("clip-aim"), chat.CurrentAim);
+        Assert.Equal("The words you pointed at are gone. Aiming at the clip.", chat.Notice?.Text);
+    }
+
+    [Theory]
+    [InlineData(true, "Continue")]
+    [InlineData(false, "Try Again")]
+    public async Task AimResetDoesNotHideTheSessionActionAndClearsOnSend(bool budget, string action)
+    {
+        var project = AimProject();
+        var done = new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
+        JsonNode?[] replies = budget
+            ? [new JsonObject { ["say"] = "Working.", ["done"] = false, ["calls"] = new JsonArray() }, done]
+            : [null, null, done];
+        var session = new AgentChatSession(project, Root, new ScriptedConnector(replies), "fixture", stepBudget: 1);
+        var chat = new AgentChatViewModel(() => project, (after, _) => { project = after; return true; });
+        chat.AttachSession(session);
+        var staleAim = Assert.IsType<AgentAim>(chat.WordAim(["w2"]));
+        chat.SetAim(staleAim);
+        var transcript = project.Transcript!;
+        project = project with { Transcript = transcript with { Words = transcript.Words.Where(word => word.Id != "w2").ToArray() } };
+        chat.UpdateProject();
+        await chat.SendAsync("Review the clip.", TestContext.Current.CancellationToken);
+        var actionAfterSend = chat.Notice?.Action;
+        chat.SetAim(staleAim);
+        var actionAfterReset = chat.Notice?.Action;
+        await chat.SendAsync("Review it now.", TestContext.Current.CancellationToken);
+        Assert.Multiple(
+            () => Assert.Equal(action, actionAfterSend),
+            () => Assert.Equal(action, actionAfterReset),
+            () => Assert.Null(chat.Notice));
+    }
+
+    [Fact]
+    public void CrossRecordingWordsKeepAskClaudeVisibleWithAReason()
+    {
+        var path = Path.Combine(Root, "fixtures/recordings/two-recordings.voxclip");
+        var editor = new EditorViewModel(ProjectSerialization.Deserialize(File.ReadAllText(path)));
+        editor.SetScope(null);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.OpenAskClaudeInChat = chat.PointAt;
+        var ids = editor.Words.Select(word => word.Id).ToList();
+        Select(editor, ids.IndexOf("w2"), ids.IndexOf("r2.w1"));
+        Assert.True(editor.CanAskClaude);
+        Assert.NotNull(editor.AskClaudeWordSelection);
+        Assert.Equal("Select words from one recording", editor.TimelineAskClaudeReason);
+        Assert.False(editor.OpenAskClaudeOnSelection());
+    }
+
+    [Fact]
+    public void AskAgainRestoresTheSavedAimWithoutOldAttachments()
+    {
+        var seed = AimProject();
+        var project = seed;
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        var current = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+        chat.Attach(current);
+        var words = Assert.IsType<AgentAim>(chat.WordAim(["w2"]));
+        var aims = new[] { AgentAim.Range("clip-aim", 42, 51), words, AgentAim.Moment("clip-aim", 47), AgentAim.Change("t1", "t1-c1") };
+        AgentAim? focusedAim = null;
+        chat.ComposerFocusRequested += () => focusedAim = chat.CurrentAim;
+        foreach (var aim in aims)
+        {
+            chat.SetAim(null);
+            var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch,
+                new("Edit this", [new(AgentContextKind.Clip, "clip-aim")], aim),
+                "claude-code", "fixture", "Changed the edit", [], AgentTurnState.Pending, [], [], []);
+            project = AgentTurns.Record(turn, seed, "thread");
+            chat.AskAgainForTurn(turn.Id);
+            Assert.Equal(aim, focusedAim);
+            Assert.Equal(current, Assert.Single(chat.Attachments));
+        }
+    }
+
+    [Fact]
+    public void AskAboutSelectedWordsChangesTheComposerPlaceholder()
+    {
+        var (editor, _) = Open();
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.OpenAskClaudeInChat = chat.PointAt;
+        Select(editor, 2, 5);
+        Assert.True(editor.OpenAskClaudeOnSelection());
+        Assert.Equal("Say this more simply…", chat.Placeholder);
+    }
+
     [Fact]
     public void ATimelineRangeAndAClipRowOpenChatWithContext()
     {
@@ -68,7 +166,7 @@ public sealed class AskClaudeAppTests
         var time = Assert.IsType<AskClaudeSelection.Scope.Time>(routed[^1].Kind);
         Assert.Equal((words[1].Start, words[6].End), (time.Start, time.End));
         // A short drag marks no range; a click anywhere clears it.
-        editor.SetAskClaudeTimeRange((1, 1.05));
+        editor.SetAskClaudeTimeRange((1, 1.01));
         Assert.Null(editor.AskClaudeTimeRangeTitle);
         editor.SetAskClaudeTimeRange(null);
         Assert.Null(editor.AskClaudeTimeRange);
