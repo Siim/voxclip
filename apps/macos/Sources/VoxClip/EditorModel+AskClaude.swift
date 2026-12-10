@@ -22,6 +22,10 @@ extension EditorModel {
 
     func openAskClaude(_ selection: AskClaudeSelection) {
         guard let aim = chatAim(for: selection) else { return }
+        openAskClaude(aim: aim)
+    }
+
+    private func openAskClaude(aim: AgentAim) {
         agentChat.aim = aim
         app.shell.focusChat(for: self, includeSelection: false)
     }
@@ -30,7 +34,10 @@ extension EditorModel {
         switch selection.scope {
         case .clip(let id): return project.edits.clips.contains { $0.id == id } ? .clip(id) : nil
         case .time(let range): return chatRangeAim(range, clipID: selection.clipID)
-        case .words: return chatWordAim(selectedIDs)
+        case .words(let span):
+            let words = ProjectClock.build(project).words
+            guard words.indices.contains(span.lowerBound), words.indices.contains(span.upperBound) else { return nil }
+            return chatWordAim(words[span].map(\.id))
         }
     }
 
@@ -50,7 +57,8 @@ extension EditorModel {
     }
 
     func openAskClaudeOnSelection() {
-        if askClaudeWordSelectionReason == nil, let selection = askClaudeWordSelection { openAskClaude(selection) }
+        guard askClaudeWordSelectionReason == nil, let aim = chatWordAim(selectedIDs) else { return }
+        openAskClaude(aim: aim)
     }
 
     func openAskClaudeAtViewer() {
