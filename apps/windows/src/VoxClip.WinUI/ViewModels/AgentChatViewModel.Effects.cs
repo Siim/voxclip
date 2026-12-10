@@ -10,6 +10,7 @@ namespace VoxClip.App.ViewModels;
 internal sealed partial class AgentChatViewModel
 {
     private const string DeletedStyleKitReason = "Your style kit was deleted. Pick a kit to save to.";
+    internal Action? StyleKitSaved { get; init; }
 
     internal string? StyleKitSaveReason(AgentEffectCard card)
     {
@@ -21,6 +22,7 @@ internal sealed partial class AgentChatViewModel
 
     internal string SaveToStyleKit(AgentEffectCard card)
     {
+        StyleKit changed;
         try
         {
             if (card.ActionReason is { } reason) return reason;
@@ -29,10 +31,11 @@ internal sealed partial class AgentChatViewModel
             var id = snapshot?.Id ?? library?.DefaultId;
             if (library is null || id is null || library.Kit(id) is not { } kit)
                 return snapshot is null ? "This style kit is no longer in the library." : DeletedStyleKitReason;
-            var changed = library.Update(kit.Saving(card));
-            return $"Saved to {changed.Name}";
+            changed = library.Update(kit.Saving(card));
         }
         catch (Exception error) when (error is IOException or FormatException or UnauthorizedAccessException or VoxClipException) { return error.Message; }
+        StyleKitSaved?.Invoke();
+        return $"Saved to {changed.Name}";
     }
     private AgentEffectCard? effectAdjustment;
     private IReadOnlyList<AskClaudeDetection> effectFaces = [];

@@ -1833,6 +1833,36 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task SavingEffectRefreshesAppliedKitImmediately()
+    {
+        var (editor, chat) = await OpenEffectChatAsync([EffectProposal("motionTitle", "text", "Copper lantern")]);
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var snapshot = Assert.IsType<StyleKit>(library.Kit(StyleKit.MigrationId));
+            var project = editor.Project with { StyleKit = snapshot };
+            StyleKit? update = null;
+            var saving = new AgentChatViewModel(() => project, (_, _) => false)
+            {
+                OpenStyleKits = () => library,
+                StyleKitSaved = () =>
+                {
+                    var stored = library.Kit(snapshot.Id);
+                    update = stored?.IsNewerThan(snapshot) == true ? stored : null;
+                }
+            };
+            Assert.False(library.Kit(snapshot.Id)!.IsNewerThan(snapshot));
+            var overlay = Assert.Single(Assert.Single(chat.Turns).EffectCards);
+            Assert.Equal("Saved to My style", saving.SaveToStyleKit(overlay));
+            Assert.Equal(snapshot.Version + 1, update?.Version);
+            Assert.Equal(snapshot.Version, project.StyleKit?.Version);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public async Task EffectCardsFollowScriptedTimelineProposals()
     {
         var (editor, chat) = await OpenEffectChatAsync([

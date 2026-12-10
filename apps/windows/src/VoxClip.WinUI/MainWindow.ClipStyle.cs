@@ -51,7 +51,7 @@ public sealed partial class MainWindow
 
     /// <summary>Called with every shell update: shows or folds the card and the status item. Each clip's caption pick applies
     /// where it renders (ClipCaptionStyles), never by rewriting the project's style.</summary>
-    private void RefreshClipStyle()
+    internal void RefreshClipStyle()
     {
         var model = !ShowingHome ? editor?.ViewModel : null;
         if (model is null || !LoadClipStyles())
