@@ -28,14 +28,14 @@ def nullable(value):
 
 
 def populate(schema):
-    versions = sorted(set(schema['properties']['schemaVersion']['enum']) | {8})
+    versions = sorted(set(schema['properties']['schemaVersion']['enum']) | {8, 9})
     schema['properties']['schemaVersion']['enum'] = versions
     populate_spoken_sources(schema)
     for rule in schema['allOf']:
         voice = rule.get('then', {}).get('properties', {}).get('voiceLab', {})
         if voice.get('$ref') == '#/$defs/voiceLabV3':
             supported = rule['if']['properties']['schemaVersion']['enum']
-            rule['if']['properties']['schemaVersion']['enum'] = sorted(set(supported) | {8})
+            rule['if']['properties']['schemaVersion']['enum'] = sorted(set(supported) | {8, 9})
 
     text = {'type': 'string'}
     boolean = {'type': 'boolean'}
@@ -43,7 +43,7 @@ def populate(schema):
     integer = {'type': 'integer', 'minimum': 0, 'maximum': 2147483647}
     positive = {**integer, 'minimum': 1}
     patch = arr(ref('agentPatch'))
-    roots = 'edits|captions|clipStyle|clipControls|clipEffects|music|motionCues|captionTranslations|voiceLab|export'
+    roots = 'edits|captions|clipStyle|styleKit|clipControls|clipEffects|music|motionCues|captionTranslations|voiceLab|export'
     token = r'(?:[^/~\[\]]|~[0-3])+'
     selector = rf'(?:\[id={token}\])?'
     path = {'type': 'string', 'pattern': rf'^/(?:{roots}){selector}(?:/{token}{selector})*$'}
@@ -53,7 +53,7 @@ def populate(schema):
     defs['agentTurn'] = obj({
         'id': identifier, 'kind': choice('agent', 'run', 'outside'), 'createdAt': ref('timestamp'),
         'request': obj({'text': text, 'context': arr(ref('agentContext'))},
-                       {'aim': ref('agentAim'), 'skill': obj({'name': text, 'text': text})}),
+                       {'aim': ref('agentAim'), 'skill': obj({'name': text, 'text': text}), 'styleKit': ref('styleKit')}),
         'connector': text, 'model': text, 'summary': {**text, 'maxLength': 600},
         'steps': arr(obj({'tool': text, 'ok': boolean, 'digest': text, 'ms': integer}), maxItems=24),
         'state': choice('running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),
@@ -94,19 +94,28 @@ def populate(schema):
     })
     defs['agentEvent'] = obj({'kind': choice('hand', 'keep', 'undo', 'redo', 'bought'), 'undoName': text,
                               'target': text, 'at': ref('timestamp')}, {'patch': nullable(patch)})
-    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Schema v8 only, and optional there. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
+    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Optional in schema v8 and later. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
+    seconds = {'type': 'number', 'minimum': 0}
+    defs['recordingNote'] = obj({'id': identifier, 'recordingKey': identifier, 'seconds': seconds,
+                                 'text': identifier, 'spoken': boolean, 'createdAt': ref('timestamp')},
+                                {'endSeconds': seconds})
+    schema['properties']['notes'] = {**arr(ref('recordingNote')), 'description': 'Creator notes on raw recordings, written in schema v9 when nonempty.'}
 
     legacy_parts = {'items': {'not': {'required': ['takeReason']}}}
     without_spoken = {'properties': {'edits': {'properties': {'clips': {'items': {
         'not': {'required': ['displacedVersions']}, 'properties': {'parts': legacy_parts}}}}}}}
     rule = {
-        'if': {'properties': {'schemaVersion': {'const': 8}}},
+        'if': {'properties': {'schemaVersion': {'minimum': 8}}},
         'then': {'if': {'properties': {'media': {'required': ['spokenSources']}}},
                  'then': {'properties': {'media': {'required': ['additionalSources']}, 'transcript': ref('transcript')}},
                  'else': without_spoken},
         'else': {'not': {'required': ['agentThread']}},
     }
-    schema['allOf'] = [existing for existing in schema['allOf'] if existing.get('if') != rule['if']] + [rule]
+    legacy_rule = {'properties': {'schemaVersion': {'const': 8}}}
+    notes_rule = {'if': {'properties': {'schemaVersion': {'maximum': 8}}},
+                  'then': {'not': {'required': ['notes']}}}
+    schema['allOf'] = [existing for existing in schema['allOf']
+                       if existing.get('if') not in (legacy_rule, rule['if']) and existing != notes_rule] + [rule, notes_rule]
 
 
 if __name__ == '__main__':

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
 @testable import VoxClipCore
 @testable import VoxClipMedia
@@ -794,6 +795,30 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(Set(cards.map(\.title)) == ["Overlay text", "Zoom"])
         #expect(cards.allSatisfy { $0.state == .preview && $0.start < $0.end })
         #expect(cards.first { $0.title == "Overlay text" }?.effect?.text == "Copper lantern")
+        let overlay = try #require(cards.first { $0.title == "Overlay text" })
+        let library = try editor.app.openStyleKitLibrary()
+        let before = try library.kit(id: StyleKit.migrationID)
+        let projectBeforeSaving = editor.project
+        #expect(chat.saveToStyleKit(overlay) == "Saved to My style")
+        let saved = try library.kit(id: StyleKit.migrationID)
+        #expect(saved?.version == (before?.version ?? 0) + 1)
+        #expect(saved?.effectTemplates?.values.contains { $0[ai: "text"] == .string("Copper lantern") } == true)
+        #expect(editor.project == projectBeforeSaving)
+        var secondary = try #require(saved)
+        secondary.id = "evening"
+        try library.save(secondary)
+        var useKit = editor.project
+        useKit.styleKit = secondary
+        editor.replace(useKit, name: "Use style kit")
+        #expect(chat.styleKitSaveReason(overlay) == nil)
+        let invalidated = Mutex(false)
+        withObservationTracking { _ = chat.styleKitSaveReason(overlay) } onChange: { invalidated.withLock { $0 = true } }
+        try library.remove(id: secondary.id)
+        editor.app.styleKitRevision += 1
+        #expect(invalidated.withLock { $0 })
+        #expect(StyleKit.effectPart(overlay) != nil)
+        #expect(chat.styleKitSaveReason(overlay) == "Your style kit was deleted. Pick a kit to save to.")
+        #expect(chat.saveToStyleKit(overlay) == chat.styleKitSaveReason(overlay))
     }
 
     private func effectProposal(_ effects: [(String, String, JSONValue)]) -> JSONValue {
@@ -1587,6 +1612,182 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.agentChat.capLeft == Decimal(string: "1.99"))
     }
 
+    @Test func acceptingDefaultKitRecordsItsSnapshotInOneUndo() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let style = try #require(editor.cardClipStyle)
+        var kit = StyleKit(id: "weekend", name: "Weekend", clipStyle: style)
+        try library.save(kit)
+        try library.setDefault(id: kit.id)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        editor.collapseClipStyleCard()
+        undo.endUndoGrouping()
+        #expect(editor.project.styleKit == kit)
+        kit.name = "Weekend notes"
+        let latest = try library.update(kit)
+        #expect(editor.latestStyleKit == latest)
+        undo.undo()
+        #expect(editor.project.styleKit == nil && editor.project.clipStyle == nil)
+    }
+
+    @Test func styleKitCaptionUpdatesAndUndoFollowTheSharedVector() throws {
+        struct Vector: Decodable {
+            let before: String
+            let after: String
+            let beforePin: String?
+            let afterPin: String?
+        }
+        let fixture = try SharedResources.locate().root.appending(path: "fixtures/agent-chat/style-kit-caption-updates.json")
+        let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: fixture))
+        for vector in vectors {
+            let editor = try open(syntheticWords: true)
+            defer { editor.close() }
+            let clipID = try #require(editor.project.edits.activeClipId)
+            let library = try editor.app.openStyleKitLibrary()
+            var style = try #require(editor.cardClipStyle)
+            style.captions = ClipCaptionChoice(raw: vector.before)
+            let kit = StyleKit(id: "workshop", name: "Workshop", clipStyle: style)
+            try library.save(kit)
+            editor.replace(try kit.applying(to: editor.project, captionStyles: []), name: "Apply style kit")
+            #expect(editor.project.clipStyle?.captionPicks[clipID]?.styleId == vector.beforePin)
+            var edited = kit
+            edited.clipStyle.captions = ClipCaptionChoice(raw: vector.after)
+            let latest = try library.update(edited)
+            let undo = UndoManager()
+            undo.groupsByEvent = false
+            editor.undoManager = undo
+            undo.beginUndoGrouping()
+            editor.updateToLatestStyleKit()
+            undo.endUndoGrouping()
+            #expect(editor.project.styleKit == latest)
+            #expect(editor.project.clipStyle?.captionPicks[clipID]?.styleId == vector.afterPin)
+            undo.undo()
+            #expect(editor.project.styleKit == kit)
+            #expect(editor.project.clipStyle?.captionPicks[clipID]?.styleId == vector.beforePin)
+        }
+    }
+
+    @Test func styleKitPickerAndUpdateUseTheSavedVersion() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        let kit = try #require(migrated)
+        let chat = editor.agentChat
+        chat.draft = "Edit @my"
+        #expect(chat.styleKitMatches("my").map(\.id) == [kit.id])
+        chat.pickStyleKit(kit)
+        #expect(chat.chosenStyleKit?.id == kit.id && chat.draft == "Edit ")
+        chat.removeStyleKit()
+        #expect(chat.chosenStyleKit == nil)
+        editor.replace(try kit.applying(to: editor.project, captionStyles: []), name: "Apply style kit")
+        #expect(editor.latestStyleKit == nil)
+        var renamed = kit
+        renamed.name = "Studio notes"
+        renamed.clipStyle.captions = .off
+        renamed.look = "softSkin"
+        renamed.titleTemplateId = "title"
+        let latest = try library.update(renamed)
+        #expect(editor.latestStyleKit?.version == latest.version && editor.project.styleKit?.name == kit.name)
+        let before = editor.project
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        editor.updateToLatestStyleKit()
+        undo.endUndoGrouping()
+        #expect(editor.project.styleKit?.name == latest.name)
+        #expect(editor.clipStyleState.kitNotice == "Updated captions and look. New title template applies to the next title.")
+        #expect(editor.project.captionSettings(forClip: editor.project.edits.activeClipId).styleId == "off")
+        #expect(ClipControlsProject.controls(for: editor.project.edits.activeClipId, in: editor.project)?.colorGrade?.preset == "softSkin")
+        #expect(editor.project.clipEffects == before.clipEffects)
+        undo.undo()
+        #expect(editor.project.styleKit?.name == kit.name)
+        #expect(editor.project.clipControls == before.clipControls && editor.project.clipStyle == before.clipStyle)
+    }
+
+    @Test func styleKitLookUpdateWaitsForAnActiveClip() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        let kit = try #require(migrated)
+        editor.replace(try kit.applying(to: editor.project, captionStyles: []), name: "Apply style kit")
+        let clipID = try #require(editor.project.edits.activeClipId)
+        var changed = kit
+        changed.look = "bw"
+        let latest = try library.update(changed)
+        #expect(editor.setScope(nil))
+        #expect(editor.styleKitUpdateBlockReason(editor.latestStyleKit) == "Select a clip to update it")
+        editor.updateToLatestStyleKit()
+        #expect(editor.project.styleKit == kit)
+        #expect(editor.latestStyleKit == latest)
+        #expect(editor.setScope(clipID))
+        editor.updateToLatestStyleKit()
+        #expect(editor.project.styleKit == latest)
+    }
+
+    @Test func styleKitPickerMovesSelectsAndDismisses() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        var other = try #require(migrated)
+        other.id = "weekend"
+        other.name = "Weekend"
+        _ = try library.importing(other.data())
+        let chat = editor.agentChat
+        chat.draft = "Edit @"
+        let kits = chat.styleKitMatches("")
+        #expect(kits.count == 2)
+        chat.moveStyleKitHighlight(1)
+        #expect(chat.highlightedStyleKit?.id == kits.last?.id)
+        #expect(chat.styleKitAccessibilityName(other) == "Weekend, Not current, \(other.summary)")
+        #if DEBUG
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(other))
+        #endif
+        chat.moveStyleKitHighlight(-1)
+        #expect(chat.highlightedStyleKit?.id == kits.first?.id)
+        let current = try #require(kits.first)
+        #expect(chat.styleKitAccessibilityName(current) == "\(current.name), Current kit, \(current.summary)")
+        #if DEBUG
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(current))
+        #endif
+        #if DEBUG
+        let announcementCount = editor.announcements.count
+        #endif
+        chat.draft = "Edit @Week"
+        #expect(chat.highlightedStyleKit?.id == other.id)
+        #if DEBUG
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(other))
+        #expect(editor.announcements.count == announcementCount + 1)
+        #endif
+        chat.draft = "Edit @Weeke"
+        #if DEBUG
+        #expect(editor.announcements.count == announcementCount + 1)
+        #endif
+        // The list appearing right after a draft edit doesn't read the kit twice; reopening it does read it.
+        chat.styleKitListAppeared()
+        #if DEBUG
+        #expect(editor.announcements.count == announcementCount + 1)
+        #endif
+        chat.styleKitListDisappeared()
+        chat.styleKitListAppeared()
+        #if DEBUG
+        #expect(editor.announcements.count == announcementCount + 2)
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(other))
+        #endif
+        #expect(chat.pickHighlightedStyleKit())
+        #expect(chat.chosenStyleKit?.id == kits.last?.id && chat.draft == "Edit ")
+        chat.draft = "Edit @"
+        #expect(chat.dismissMentions())
+        #expect(chat.mentionQuery == nil && chat.draft == "Edit @")
+    }
+
     @Test func skillPickerFiltersPicksRemovesAndClosesInline() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }
@@ -1622,26 +1823,45 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.last?.request.text == text)
     }
 
+    @Test func skillAndKitTagsFitInOneComposerRow() async throws {
+        let editor = try open(ScriptedConnector(replies: []), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.draft = "/stakes"
+        chat.pickHighlightedSkill()
+        try #require(chat.chosenSkill != nil)
+        let library = try editor.app.openStyleKitLibrary()
+        let stored = try library.kit(id: StyleKit.migrationID)
+        let kit = try #require(stored)
+
+        let skillOnly = await mountedComposerHeight(chat)
+        chat.pickStyleKit(kit)
+        let bothTags = await mountedComposerHeight(chat)
+        chat.removeSkill()
+        let kitOnly = await mountedComposerHeight(chat)
+        #expect(bothTags <= max(skillOnly, kitOnly) + 1)
+    }
+
     @Test func modeShortcutDoesNotReopenMenuOnComposerRemount() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }
         let chat = editor.agentChat
 
-        func mountedHeight() async -> CGFloat {
-            let host = NSHostingView(rootView: AgentChatComposer(chat: chat).frame(width: 420))
-            host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
-            for _ in 0..<20 {
-                host.layoutSubtreeIfNeeded()
-                await Task.yield()
-            }
-            return host.fittingSize.height
-        }
-
-        let closedHeight = await mountedHeight()
+        let closedHeight = await mountedComposerHeight(chat)
         chat.toggleModeMenu()
-        let openHeight = await mountedHeight()
+        let openHeight = await mountedComposerHeight(chat)
         try #require(openHeight > closedHeight)
-        #expect(await mountedHeight() == closedHeight)
+        #expect(await mountedComposerHeight(chat) == closedHeight)
+    }
+
+    private func mountedComposerHeight(_ chat: AgentChatViewModel) async -> CGFloat {
+        let host = NSHostingView(rootView: AgentChatComposer(chat: chat).frame(width: 420))
+        host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+        }
+        return host.fittingSize.height
     }
 
     @Test func keyApprovalGatesSuggestionSendsWithTheComposerReason() async throws {

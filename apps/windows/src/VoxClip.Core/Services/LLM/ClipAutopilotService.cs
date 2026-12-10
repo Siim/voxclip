@@ -225,7 +225,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
         var (prompt, promptText) = loaded;
         var block = ClipAutopilotRequestBuilder.TranscriptBlock(context.Words, context.Scope.Indices.Where(context.IsListed).ToArray(),
-            context.Corrections, context.Pauses.Where(pause => !context.CutPauseIds.Contains(pause.Id)).ToArray(), context.Prompt);
+            context.Corrections, context.Pauses.Where(pause => !context.CutPauseIds.Contains(pause.Id)).ToArray(), context.Prompt) + prepared.Input.NotesBlock(new(context.Scope.Start, context.Scope.End));
         static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
         var key = Hash($"{prompt.PromptVersion}\n{Hash(promptText)}\n{prepared.Request.Language}\n{block}");
         var schema = prompt.Schema;
@@ -388,11 +388,11 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 index => !context.IsListed(index) || (!context.Words[index].IsUnclearSpeech &&
                     candidate.Cuts.Any(cut => cut.StartWord <= index && index <= cut.EndWord)), context.Text, prepared.Input.VoiceSegments);
         }
-        Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts) => check.CheckAsync(parts, LlmFeature.ClipAutopilot,
-            runner, connector, model, prepared.Request.Timeout, prepared.Request.Language, ct);
+        Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts, ClipAutopilotPlan candidate) => check.CheckAsync(parts, LlmFeature.ClipAutopilot,
+            runner, connector, model, prepared.Request.Timeout, prepared.Request.Language, ct, prepared.Input.NotesBlock(candidate.Span));
 
         var playback = Heard(plan, prepared.Context);
-        plan = plan with { ListenThrough = await Verdict(playback).ConfigureAwait(false) };
+        plan = plan with { ListenThrough = await Verdict(playback, plan).ConfigureAwait(false) };
         if (plan.ListenThrough is not { HasProblems: true } failure || ClipListenThrough.Skipped(connector) is not null) return plan;
         try
         {
@@ -408,7 +408,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             var request = repair.Request with { Instruction = repair.Request.Instruction + check.Feedback(playback, failure) };
             var reply = await runner.RunAsync(request, connector, model, ct).ConfigureAwait(false);
             if (ClipAutopilotValidator.Plan(reply.Object, context, out _) is not { } revised) return plan;
-            var result = await Verdict(Heard(revised, context)).ConfigureAwait(false);
+            var result = await Verdict(Heard(revised, context), revised).ConfigureAwait(false);
             return result is not { NotChecked: null } ? plan : revised with { ListenThrough = result };
         }
         catch (LlmException error) when (error.Error.Kind != LlmErrorKind.Cancelled && !ct.IsCancellationRequested) { return plan; }
@@ -476,7 +476,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         var moments = input.IsSeries;
         var takes = moments && input.Recordings?.CanCompare == true && prompt.TakesSystem.Length > 0;
         var system = moments ? prompt.MomentsSystem + (takes ? "\n\n" + prompt.TakesSystem : "") : prompt.System;
-        var block = rendered.CachedBlock + (takes ? "\n\n" + input.Recordings!.Block("words", range => range, new(rendered.Scope.Start, rendered.Scope.End)) : "");
+        var block = rendered.CachedBlock + (takes ? "\n\n" + input.Recordings!.Block("words", range => range, new(rendered.Scope.Start, rendered.Scope.End)) : "") + input.NotesBlock(new(rendered.Scope.Start, rendered.Scope.End));
         var offered = moments ? [] : input.FootageSources.Where(source => source.Video is not null).Take(32).ToArray();
         var tracks = new SortedDictionary<string, string>(StringComparer.Ordinal);
         if (!moments)

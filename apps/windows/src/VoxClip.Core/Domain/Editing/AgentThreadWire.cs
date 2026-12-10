@@ -32,6 +32,7 @@ internal static class AgentThreadWire
                 turn.Steps.All(step => step is not null && step.Ms >= 0), "Invalid summary or steps.");
             Require(turn.Changes.All(change => change is not null) && Ids(turn.Changes.Select(change => change.Id)) &&
                 turn.Offers.All(offer => offer is not null) && Ids(turn.Offers.Select(offer => offer.Id)), "Invalid change or offer id.");
+            turn.Request.StyleKit?.Validate();
             Require(turn.Changes.All(change => (change.Version ?? 1) > 0 && (change.Check is null || AgentChange.IsValidCheck(change.Check))),
                 "Invalid change review metadata.");
             Require(turn.Request.Context.All(item => item is not null && (item.Part ?? 1) > 0 && (item.Line ?? 1) > 0 &&

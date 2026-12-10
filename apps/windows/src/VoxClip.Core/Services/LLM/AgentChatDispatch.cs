@@ -7,6 +7,7 @@ using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
 
 namespace VoxClip.Core.Services.LLM;
@@ -20,7 +21,7 @@ public sealed partial class AgentChatSession
         snapshot.Id == current.Id && SameValue(snapshot.Transcript, current.Transcript) &&
         SameValue(Unordered(snapshot.Edits with { ActiveClipId = current.Edits.ActiveClipId }), Unordered(current.Edits)) &&
         SameValue(snapshot.Media, current.Media) && SameValue(snapshot.Captions, current.Captions) &&
-        SameValue(snapshot.ClipStyle, current.ClipStyle) && SameValue(snapshot.ClipControls, current.ClipControls) &&
+        SameValue(snapshot.ClipStyle, current.ClipStyle) && SameValue(snapshot.StyleKit, current.StyleKit) && SameValue(snapshot.ClipControls, current.ClipControls) &&
         SameValue(snapshot.MotionCues, current.MotionCues) && SameValue(snapshot.ClipEffects, current.ClipEffects) &&
         SameValue(snapshot.Music, current.Music) && SameValue(snapshot.Share.Captions, current.Share.Captions) &&
         SameValue(snapshot.VoiceLab, current.VoiceLab);
@@ -56,7 +57,8 @@ public sealed partial class AgentChatSession
             if (tool == HarnessTool.ProposeTimeline && Mode == AgentMode.AskFirst) throw new HarnessException("Waiting for Go.");
             var arguments = JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject);
             var timeline = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments) : default;
-            if (tool == HarnessTool.ProposeTimeline) AgentAimBounds.Require(run.Turn.Request.Aim, run.Range, snapshot, timeline.Arguments, timeline.Revises);
+            if (tool == HarnessTool.ProposeTimeline)
+                AgentAimBounds.Require(turn.Request.Aim, run.Range, snapshot, timeline.Arguments, timeline.Revises, turn.Request.StyleKit is not null);
             var aim = tool == HarnessTool.ProposeTimeline && turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
             var revision = aim?.TurnId ?? timeline.Revises;
             var basis = snapshot;
@@ -83,7 +85,7 @@ public sealed partial class AgentChatSession
                 var restored = removed.Where(clip => targets.Contains(clip.Id)).ToArray();
                 if (restored.Length > 0) basis = basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, .. restored] } };
             }
-            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct);
+            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct, styleKit: turn.Request.StyleKit);
             if (stopping || ct.IsCancellationRequested) return null;
             if (tool == HarnessTool.ProposeTimeline)
             {
@@ -97,7 +99,7 @@ public sealed partial class AgentChatSession
             {
                 var currentAim = turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
                 if (currentAim != aim) throw new HarnessException("The aimed change moved. Try the proposal again.");
-                AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision);
+                AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision, turn.Request.StyleKit is not null);
             }
             candidate = live;
             output = result.Fields;
@@ -285,7 +287,7 @@ public sealed partial class AgentChatSession
             var checkpoints = new List<(ClipAutopilotOperation Operation, ClipProject Project)>();
             Action<ClipAutopilotOperation, ClipProject>? capture = checks is { Count: > 0 }
                 ? (operation, project) => checkpoints.Add((operation, project)) : null;
-            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic, checkpoint: capture);
+            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic, styleKit: turn.Request.StyleKit, checkpoint: capture);
             var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
             var previous = edited;
             var effectPrefix = $"{target[..Math.Min(48, target.Length)]}-plan-fx-";

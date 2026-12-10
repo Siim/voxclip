@@ -18,13 +18,15 @@ import VoxClipMedia
     project.media.source.absolutePath = clipSource.path
     project.media.source.sizeBytes = Int64(try #require(try clipSource.resourceValues(forKeys: [.fileSizeKey]).fileSize))
     project.media.source.contentKey = try JSONProjectStore.contentKey(for: clipSource)
-    try await JSONProjectStore().save(project, to: path)
+    let store = JSONProjectStore()
+    try await store.save(project, to: path)
+    let liveProject = try await store.load(from: path)
     let saved = try HarnessProject(path: path.path)
     var calls = try #require(vector[ai: "savedCalls"].aiObject)
     calls["read_frames"] = .object(["times": .array([.number(0.2)])])
     for (name, arguments) in calls.sorted(by: { $0.key < $1.key }) {
         let tool = try #require(HarnessTool(rawValue: name))
-        let live = try await HarnessTools.call(tool, arguments: arguments, project: project, shared: shared,
+        let live = try await HarnessTools.call(tool, arguments: arguments, project: liveProject, shared: shared,
                                                projectURL: path, decodeFrames: HarnessFrameDecoder.decode)
         let cli = try await saved.call(tool, arguments: arguments)
         #expect(try comparable(cli.fields) == comparable(live.fields))

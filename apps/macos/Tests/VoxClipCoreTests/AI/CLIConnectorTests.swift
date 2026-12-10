@@ -44,7 +44,14 @@ struct CLIConnectorTests {
             for await _ in released {}
         }
         let connector = cliTestConnector(id, runner: process, catalog: catalog)
-        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        if let key = replay[ai: "initialAim"][ai: "recordingKey"].aiString {
+            project.notes = try replay[ai: "notes"].aiArray.map { note in
+                RecordingNote(id: try #require(note[ai: "id"].aiString), recordingKey: key,
+                              seconds: try #require(note[ai: "seconds"].aiDouble), text: try #require(note[ai: "text"].aiString),
+                              spoken: false, createdAt: Date(timeIntervalSince1970: 0))
+            }
+        }
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
         if replay[ai: "check"].aiString != nil { session.reviewLevel = .more }
         var thoughts: [String] = []

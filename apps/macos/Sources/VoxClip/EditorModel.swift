@@ -230,6 +230,7 @@ struct EditorRenderSnapshot {
     /// One undo step over several project changes (Make it postable's run): `replace` registers nothing while a group
     /// owns the edits, and the group registers one step back to where it began.
     @ObservationIgnored var undoGroup: EditorUndoGroup?
+    @ObservationIgnored var noteUndoEventName: String?
     @ObservationIgnored var pendingRewriteFinish: RewriteFinishUndo?
     @ObservationIgnored var seriesLookHistory: MakeItSeriesLookHistory?
     var voiceChange: VoiceChangeSession?
@@ -905,6 +906,7 @@ struct EditorRenderSnapshot {
     var project: Project { document.project }
     private(set) var recordingClock: ProjectClock?
     var recordingTranscriptChoice: RecordingTranscriptChoice?
+    var recordingNotesMode: RecordingNotesMode?
     var recordingOpenLineID: String?
     var recordingSelectedVersionKey: String?
     var partPickKey: String?
@@ -1340,8 +1342,13 @@ struct EditorRenderSnapshot {
     @discardableResult
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
                  joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil) -> Project? {
+        var noteEdit = project
+        noteEdit.notes = newProject.notes
+        noteEdit.modifiedAt = newProject.modifiedAt
+        noteEdit.title = newProject.title
+        let notesOnly = project.notes != newProject.notes && noteEdit == newProject
         // A Versions-browser version is read-only.
-        guard capabilities.writable, capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return nil }
+        guard capabilities.writable, notesOnly || capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return nil }
         // The title follows the document's name, not the edit history (design §2), so
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
@@ -1351,19 +1358,19 @@ struct EditorRenderSnapshot {
         if restoringSnapshot, !restoresRecordingScope { newProject.edits.activeClipId = scopeKept(in: newProject) }
         // A new cut's edges move into the quiet in this same step (editing §5.10); Undo and Redo restore snapshots as
         // they were.
-        if !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
-        if !restoringSnapshot { newProject.clearListenThroughAfterVoiceEdit(from: project) }
+        if !notesOnly, !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
+        if !notesOnly, !restoringSnapshot { newProject.clearListenThroughAfterVoiceEdit(from: project) }
         if !restoringSnapshot, name == "Find clips" || name == "Make it postable" {
             newProject.recordClipProposal(addedSince: project, title: name == "Find clips" ? "Find Clips" : name, mode: agentChat.mode)
         }
-        if !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
+        if !notesOnly, !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
            newProject.agentThread == project.agentThread, newProject != project {
             let target = trimmedPart.flatMap { trimmedPartTarget($0, in: newProject) } ?? scopeName(renderedActiveClipID)
             newProject = (try? AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
                 target: target, at: Date(), openClipID: renderedActiveClipID)) ?? newProject
         }
         guard newProject != project else { return project }
-        preview.pause(); isPlaying = false
+        if !notesOnly { preview.pause(); isPlaying = false }
         let previous = project
         let mediaChanged = previous.media.source != newProject.media.source
         if restoringSnapshot, let group = undoGroup {
@@ -1371,7 +1378,7 @@ struct EditorRenderSnapshot {
             group.interrupted = true; group.base = nil
         }
         if !joinsEarlierUndo {
-            if !restoringSnapshot, let group = undoGroup, group.ownsEdits {
+            if !notesOnly, !restoringSnapshot, let group = undoGroup, group.ownsEdits {
                 if group.base == nil {
                     group.base = EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish)
                     if let look = group.deferredLook, !look.hasUndoStep {
@@ -1381,8 +1388,12 @@ struct EditorRenderSnapshot {
                 }
             } else {
                 if !restoringSnapshot, let group = undoGroup { flush(group) }
-                registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish),
-                             name: name, restoresRecordingScope: restoresRecordingScope)
+                let snapshot = EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish)
+                if notesOnly && !restoringSnapshot {
+                    registerNoteUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope)
+                } else {
+                    registerUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope)
+                }
                 #if DEBUG
                 undoSteps += 1
                 #endif
@@ -1400,15 +1411,17 @@ struct EditorRenderSnapshot {
         #endif
         }
         document.replaceProject(changed)
+        if let mode = recordingNotesMode, let saved = mode.saved,
+           !changed.notes.contains(where: { $0.id == saved.id }) { mode.saved = nil }
         agentChat.clearEffectEditRedo()
         // The open Rewrite session follows: an edit outside its scope moves it on, one inside shows R3 (design.md R3).
-        openRewrite?.follow(changed, name: name)
+        if !notesOnly { openRewrite?.follow(changed, name: name) }
         // A relink, or its undo or redo, may change the content key: the lease moves with the project.
         if mediaChanged { holdCacheEntry() }
         if let onCardProjectChange { onCardProjectChange(changed) } else { recordDocumentChange() }
         error = nil
         refresh()
-        schedulePreviewUpdate(mediaChanged: mediaChanged)
+        if !notesOnly { schedulePreviewUpdate(mediaChanged: mediaChanged) }
         return changed
     }
     /// Updates the preview a moment after a project change, after checking a changed video first.
@@ -1627,6 +1640,7 @@ struct EditorRenderSnapshot {
         return fallback
     }
     func cutSelection(restore: Bool = false) {
+        guard recordingNotesMode == nil else { return }
         // An exact range cuts nothing yet: the words under it are only its highlight (issue #41).
         if timelineRange != nil { announce(Self.timelineCutRangeReason); return }
         let selected = selectedIDs + selectedPauseIDs.sorted()
@@ -1637,6 +1651,7 @@ struct EditorRenderSnapshot {
         apply(restore ? .restoreSelection(ids: ids) : .cutSelection(ids: ids), name: restore ? "Restore selection" : "Cut selection")
     }
     func toggleSelectionCut() {
+        guard recordingNotesMode == nil else { return }
         let ids = selectedIDs + selectedPauseIDs.sorted()
         let restore: Bool = !ids.isEmpty && ids.allSatisfy { (id: String) -> Bool in cutWordIDs.contains(id) || transcriptCutPauseIDs.contains(id) }
         cutSelection(restore: restore)
@@ -1664,6 +1679,7 @@ struct EditorRenderSnapshot {
         apply(.updateClip(id: clip.id, startIndex: start ? min(upper, max(0, lower + offset)) : lower, endIndex: start ? upper : max(lower, min(words.count - 1, upper + offset))), name: "Nudge clip edge")
     }
     func setClipEdge(start: Bool) {
+        guard recordingNotesMode == nil else { return }
         if activeClip?.parts != nil {
             if let id = selectedIDs.first, let caret = index(id) { trimStoryPart(start: start, at: caret) }
             return
@@ -2069,7 +2085,15 @@ struct EditorRenderSnapshot {
         previewStopArmed = armed
         return previewStop
     }
+    func pauseForRecordingNotes() {
+        if recordingAuditionTask != nil { stopRecordingAudition() }
+        seekIntent &+= 1
+        preview.pause()
+        isPlaying = false
+    }
+
     func transport(_ key: String, shift: Bool = false) {
+        guard recordingNotesMode == nil else { return }
         if recordingAuditionTask != nil { stopRecordingAudition(); return }
         let startsPlayback = [" ", "l", "p"].contains(key.lowercased())
         if startsPlayback, playbackRecordingHold != nil { return }
@@ -2598,7 +2622,8 @@ extension EditorModel {
                     let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
                     let presets = try await finder.presets()
                     guard let preset = presets.first(where: { $0.id == selectedPreset }) else { throw ClipFinderGateError.needInstructions(message: "Choose a clip preset.") }
-                    let found = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison), connector: connector, model: selectedModel)
+                    let notes = project.notes.isEmpty ? nil : RecordingNotes.RequestContext(project)
+                    let found = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison, recordingNotes: notes), connector: connector, model: selectedModel)
                     var result = found.result
                     if let draft {
                         claudeMode.clock?.end(.find)
@@ -2613,10 +2638,10 @@ extension EditorModel {
                         if result.clips.isEmpty {
                             guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
                             claudeMode.clock?.begin(.find)
-                            result = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions), connector: connector, model: selectedModel, deadline: found.deadline).result
+                            result = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions, recordingNotes: notes), connector: connector, model: selectedModel, deadline: found.deadline).result
                         } else {
                             let confirmedRequest = ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts,
-                                preset: preset, instruction: instructions, snap: false)
+                                preset: preset, instruction: instructions, snap: false, recordingNotes: notes)
                             result = try await finder.checkRemapped(result, request: confirmedRequest,
                                 connector: connector, model: selectedModel, allowed: canSearchClaudeDraft(provider), deadline: found.deadline,
                                 contextTokens: found.contextTokens)

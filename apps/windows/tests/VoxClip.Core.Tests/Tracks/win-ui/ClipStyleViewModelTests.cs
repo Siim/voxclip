@@ -1,9 +1,12 @@
 #if WIN_UI_TESTS
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Settings;
+using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Ui.Tests;
@@ -21,6 +24,109 @@ public sealed class ClipStyleViewModelTests
             if (File.Exists(Path.Combine(path, "data", "clip-styles.json"))) return path;
         }
         throw new DirectoryNotFoundException("shared");
+    }
+
+    [Fact]
+    public void AcceptingDefaultKitRecordsItsSnapshotInOneUndo()
+    {
+        var (model, catalog, styles) = Open();
+        var kit = StyleKit.Create("workshop", "Workshop", catalog.Find("auto").Style);
+        model.ChooseClipStyle(kit.ClipStyle, styles, collapse: true, defaultKit: kit);
+        Assert.Equal(kit, model.Project.StyleKit);
+        Assert.True((kit with { Version = 2 }).IsNewerThan(model.Project.StyleKit));
+        model.Undo();
+        Assert.Null(model.Project.StyleKit);
+        Assert.Null(model.Project.ClipStyle);
+    }
+
+    [Fact]
+    public void DoneKeepsTheFallbackForAMalformedMigratedDefault()
+    {
+        var (model, catalog, styles) = Open();
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var fallback = catalog.Find("auto").Style;
+            var library = new StyleKitLibrary(directory.FullName);
+            library.Migrate(fallback);
+            var file = Path.Combine(directory.FullName, "kits", $"{StyleKit.MigrationId}.json");
+            var invalid = JsonNode.Parse(File.ReadAllText(file))!;
+            invalid["clipStyle"]!["maxLengthSec"] = 4;
+            var malformed = invalid.ToJsonString();
+            File.WriteAllText(file, malformed);
+            var shown = model.ReadStyleKitsForCard(() => library);
+            Assert.Equal("Couldn't read the style kit: clipStyle.maxLengthSec.", shown.Error);
+            model.ChooseClipStyle(fallback, styles, collapse: true, defaultKit: shown.Default);
+            var reopened = false;
+            model.SaveMigratedStyleKitForCard(shown.Default, fallback.SettingsDefault, () => { reopened = true; return library; });
+            Assert.False(reopened);
+            Assert.True(fallback.SameAs(Assert.IsType<ClipStyle>(model.Project.ClipStyle)));
+            Assert.Null(model.Project.StyleKit);
+            Assert.Equal(malformed, File.ReadAllText(file));
+            Assert.Equal(shown.Error, model.ReadStyleKitsForCard(() => library).Error);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void StyleKitCaptionUpdatesAndUndoFollowTheSharedVector()
+    {
+        using var vectors = JsonDocument.Parse(FixtureLoader.ReadText("fixtures/agent-chat/style-kit-caption-updates.json"));
+        foreach (var vector in vectors.RootElement.EnumerateArray())
+        {
+            var (model, catalog, styles) = Open();
+            var clipId = Assert.IsType<string>(model.Project.Edits.ActiveClipId);
+            var kit = StyleKit.Create("workshop", "Workshop", catalog.Find("auto").Style with { Captions = vector.GetProperty("before").GetString()! });
+            Assert.True(model.ReplaceProject(kit.Applying(model.Project, styles), "Apply style kit"));
+            Assert.Equal(vector.GetProperty("beforePin").GetString(), model.Project.ClipStyle?.CaptionPicks.GetValueOrDefault(clipId)?.StyleId);
+            var latest = kit with { Version = 2, ClipStyle = kit.ClipStyle with { Captions = vector.GetProperty("after").GetString()! } };
+            Assert.True(model.UpdateToLatestStyleKit(latest, styles));
+            Assert.Equal(latest, model.Project.StyleKit);
+            Assert.Equal(vector.GetProperty("afterPin").GetString(), model.Project.ClipStyle?.CaptionPicks.GetValueOrDefault(clipId)?.StyleId);
+            model.Undo();
+            Assert.Equal(kit, model.Project.StyleKit);
+            Assert.Equal(vector.GetProperty("beforePin").GetString(), model.Project.ClipStyle?.CaptionPicks.GetValueOrDefault(clipId)?.StyleId);
+        }
+    }
+
+    [Fact]
+    public void UpdatingKitIsOnlyAvailableForANewerVersionAndUndoesTogether()
+    {
+        var (model, catalog, styles) = Open();
+        var baseKit = StyleKit.Create("workshop", "Workshop", catalog.Find("auto").Style);
+        Assert.True(model.ReplaceProject(baseKit.Applying(model.Project, styles), "Apply style kit"));
+        Assert.False(model.UpdateToLatestStyleKit(baseKit, styles));
+        var before = model.Project;
+        var latest = baseKit with { Version = 2, ClipStyle = baseKit.ClipStyle with { Captions = "off" }, Look = "softSkin", TitleTemplateId = "title" };
+        Assert.True(model.UpdateToLatestStyleKit(latest, styles));
+        Assert.Equal("Updated captions and look. New title template applies to the next title.", model.StyleKitNotice);
+        Assert.Equal("off", model.CaptionStyleId);
+        Assert.Equal("softSkin", ClipControlsProject.Controls(model.Project.Edits.ActiveClipId, model.Project)?.ColorGrade?.Preset);
+        Assert.Equal(before.ClipEffects, model.Project.ClipEffects);
+        Assert.Equal(2, model.Project.StyleKit?.Version);
+        Assert.Equal("auto", model.Project.ClipStyle?.Preset);
+        model.Undo();
+        Assert.Equal(1, model.Project.StyleKit?.Version);
+        Assert.Equal(before.ClipControls, model.Project.ClipControls);
+        Assert.Equal("auto", model.Project.ClipStyle?.Preset);
+    }
+
+    [Fact]
+    public void KitLookUpdateWaitsForAnActiveClip()
+    {
+        var (model, catalog, styles) = Open();
+        var kit = StyleKit.Create("workshop", "Workshop", catalog.Find("auto").Style);
+        Assert.True(model.ReplaceProject(kit.Applying(model.Project, styles), "Apply style kit"));
+        var latest = kit with { Version = 2, Look = "bw" };
+        var clipId = model.Project.Edits.ActiveClipId;
+        Assert.True(model.SetScope(null));
+        Assert.Equal("Select a clip to update it", model.StyleKitUpdateBlockReason(latest));
+        Assert.False(model.UpdateToLatestStyleKit(latest, styles));
+        Assert.Equal(kit, model.Project.StyleKit);
+        Assert.True(latest.IsNewerThan(model.Project.StyleKit));
+        Assert.True(model.SetScope(clipId));
+        Assert.True(model.UpdateToLatestStyleKit(latest, styles));
+        Assert.Equal(latest, model.Project.StyleKit);
     }
 
     private static (EditorViewModel Model, ClipStyleCatalog Catalog, IReadOnlySet<string> Library) Open()

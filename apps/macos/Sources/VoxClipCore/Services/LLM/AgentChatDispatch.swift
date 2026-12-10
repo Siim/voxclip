@@ -9,7 +9,7 @@ extension AgentChatSession {
         snapshotEdits.cutPauseIds.sort(); currentEdits.cutPauseIds.sort()
         return snapshot.id == current.id && snapshot.transcript == current.transcript
             && snapshotEdits == currentEdits && snapshot.media == current.media
-            && snapshot.captions == current.captions && snapshot.clipStyle == current.clipStyle
+            && snapshot.captions == current.captions && snapshot.clipStyle == current.clipStyle && snapshot.styleKit == current.styleKit
             && snapshot.clipControls == current.clipControls && snapshot.motionCues == current.motionCues
             && snapshot.clipEffects == current.clipEffects && snapshot.music == current.music
             && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
@@ -32,7 +32,10 @@ extension AgentChatSession {
             }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
             let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
-            if let timeline { try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0, revision: timeline.1) }
+            if let timeline {
+                try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0,
+                                           revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
+            }
             let aim = turn.request.aim.flatMap { $0.kind == .change && timeline != nil ? $0 : nil }
             let revision = aim?.turnId ?? timeline?.1
             var basis = snapshot
@@ -49,7 +52,7 @@ extension AgentChatSession {
             }
             let result = try await HarnessTools.call(tool, arguments: call.args, project: basis, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
-                                                     music: music, check: check, postableCap: context.capLeft)
+                                                     music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit)
             guard !stopping, !Task.isCancelled else { return nil }
             if timeline != nil {
                 try retarget(&run, publish: false)
@@ -61,7 +64,10 @@ extension AgentChatSession {
             guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
-            if let timeline { try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0, revision: revision) }
+            if let timeline {
+                try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0,
+                                           revision: revision, appliesStyleKit: turn.request.styleKit != nil)
+            }
             candidate = live
             let firstOffer = turn.offers.count
             var fields = result.fields
@@ -245,7 +251,7 @@ extension AgentChatSession {
                 checkpoints.append(($0, $1))
             }
             let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript,
-                                           preparedMusic: result.preparedMusic, checkpoint: capture)
+                                           preparedMusic: result.preparedMusic, styleKit: turn.request.styleKit, checkpoint: capture)
             let label = labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason
             var previous = edited
             let effectPrefix = "\(target.prefix(48))-plan-fx-"

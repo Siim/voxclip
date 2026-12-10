@@ -357,7 +357,16 @@ public sealed partial class TranscriptView
             if (line.Change is { } hunk) glyphs.Add((line.Bounds.Top, hunk.Priority == 3 ? "\u223f" : hunk.Priority == 2 ? "\u270e" : "\u2702", "VcTextTertiaryBrush"));
             else if (line.Ai) glyphs.Add((line.Bounds.Top, "\u223f", "VcAiWaveBrush"));
         }
-        var signature = string.Join(";", glyphs.Select(glyph => $"{glyph.Top.ToString(CultureInfo.InvariantCulture)}:{glyph.Text}:{glyph.Brush}"));
+        var hasNote = model is { } editor && editor.NotesMode is null && editor.Project.Notes is { } notes && notes.Any(note =>
+        {
+            var time = editor.RecordingClock?.ClockTime(note.RecordingKey, note.Seconds)
+                ?? (note.RecordingKey == editor.Project.Media.Source.ContentKey ? note.Seconds : -1);
+            var start = editor.Words[visual.Item.StartIndex].Start;
+            var next = visual.Item.StartIndex + visual.Item.Count;
+            var end = next < editor.Words.Count ? editor.Words[next].Start : double.PositiveInfinity;
+            return time >= start && time < end;
+        });
+        var signature = hasNote + ";" + string.Join(";", glyphs.Select(glyph => $"{glyph.Top.ToString(CultureInfo.InvariantCulture)}:{glyph.Text}:{glyph.Brush}"));
         if (Equals(visual.Glyphs.Tag, signature)) return;
         visual.Glyphs.Tag = signature;
         visual.Glyphs.Children.Clear();
@@ -366,6 +375,12 @@ public sealed partial class TranscriptView
             var text = new TextBlock { Text = glyph.Text, FontSize = 13, Foreground = Brush(glyph.Brush) };
             Canvas.SetLeft(text, visual.Text.FlowDirection == FlowDirection.RightToLeft ? 17 : 49); Canvas.SetTop(text, glyph.Top);
             visual.Glyphs.Children.Add(text);
+        }
+        if (hasNote)
+        {
+            var mark = new TextBlock { Text = "●", FontSize = 9, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 167, 112, 245)) };
+            Canvas.SetLeft(mark, visual.Text.FlowDirection == FlowDirection.RightToLeft ? 4 : 72);
+            visual.Glyphs.Children.Add(mark);
         }
     }
 

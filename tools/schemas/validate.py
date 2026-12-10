@@ -50,6 +50,8 @@ def load_registry():
 def schema_for(path, document, by_name):
     if path.suffix == ".voxclip":
         return by_name["project.schema.json"]
+    if path.suffix == ".voxclipkit":
+        return by_name["style-kit.schema.json"]
     if path.name.endswith(".transcript.json"):
         project = by_name["project.schema.json"]
         return {"$ref": project["$id"] + "#/$defs/transcript"}

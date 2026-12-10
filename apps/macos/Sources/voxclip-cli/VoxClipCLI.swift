@@ -425,7 +425,7 @@ struct FindClips: AsyncParsableCommand {
             guard let transcript = clock?.transcript ?? project.transcript else { throw VoxClipError.noSpeech }
             let clipRequest = ClipFinderRequest(transcript: transcript, corrections: project.edits.corrections,
                 cutWordIds: Set(project.edits.cutWordIds), preset: chosen, instruction: instruction, snap: !noSnap,
-                recordings: clock.flatMap(RecordingProposalContext.init(clock:)))
+                recordings: clock.flatMap(RecordingProposalContext.init(clock:)), recordingNotes: project.notes.isEmpty ? nil : RecordingNotes.RequestContext(project))
             let id = try CLIExecution.connector(connector)
             let selectedModel = model ?? catalog.curatedModels(for: id).first?.id ?? ""
             if dryRun {
@@ -434,11 +434,11 @@ struct FindClips: AsyncParsableCommand {
                 let words = builder.clipWords(clipRequest.transcript, corrections: clipRequest.corrections)
                 let context = try catalog.resolvedContextTokens(for: id, model: selectedModel)
                 let windows = try builder.windows(words: words, preset: clipRequest.preset, instruction: clipRequest.instruction, contextTokens: context,
-                    localServer: id == .ollama || id == .lmstudio, recordings: clipRequest.recordings)
+                    localServer: id == .ollama || id == .lmstudio, recordings: clipRequest.recordings, recordingNotes: clipRequest.recordingNotes)
                 let requests: [JSONValue] = windows.enumerated().map { index, window in
                     let request = builder.request(words: words, window: window, preset: clipRequest.preset, instruction: clipRequest.instruction,
                         windowIndex: index, windowCount: windows.count, timeout: catalog.timeout(for: id, feature: .clipFinder),
-                        language: clipRequest.transcript.language, recordings: clipRequest.recordings)
+                        language: clipRequest.transcript.language, recordings: clipRequest.recordings, notesBlock: clipRequest.notesBlock(for: window))
                     return .object(["system": .string(request.system), "cachedBlock": .string(request.cachedBlock ?? ""), "instruction": .string(request.instruction)])
                 }
                 return CLIWorkflow.success("find-clips", fields: ["prompts": .array(requests)])

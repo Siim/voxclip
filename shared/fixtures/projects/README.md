@@ -13,6 +13,10 @@ Both test suites SHOULD also load each file, save it, reload it, and check that 
 
 Validate them with `python3 tools/schemas/validate.py` (CI runs it). After any change to these files, run `npm --prefix tools/fixtures/editing run generate` so `shared/fixtures/editing/projects/*.json` stays in step.
 
+## Writer bytes
+
+`writer/pending-turn.{macos,windows}.voxclip` pins the same synthetic v8 project without recording notes in each native writer's JSON layout. Compare saved bytes directly to these files, including the final newline. Do not refresh them for a serializer change unless the rewrite is intentional and reviewed.
+
 ## Relink decisions
 
 `five-questions.voxclip` is the generated redesign fixture: four kept clips, one AI suggestion, eight word cuts and four fillers. Media metadata is fictional; scene audits use the demo preview. Regenerate with `python3 tools/fixtures/projects/generate_five_questions.py`, then regenerate its expected editing plan with the editing generator above. Both outputs must be byte-identical on a second run.

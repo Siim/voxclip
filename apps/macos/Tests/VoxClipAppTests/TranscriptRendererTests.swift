@@ -12,6 +12,26 @@ import Testing
 /// 10,000 words in the profile build.
 @Suite("Incremental transcript renderer", .serialized, .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR for app-model tests; no windows are opened."), .offlineFixtures)
 @MainActor struct TranscriptRendererTests {
+    @Test func noteGutterDoesNotMarkAnotherRecording() throws {
+        let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
+        var project = try JSONProjectStore.decode(Data(contentsOf: fixture))
+        let companion = try #require(project.media.additionalSources.first)
+        project.notes = [.init(id: "note-lantern", recordingKey: companion.contentKey, seconds: 0.75,
+                               text: "Use the lantern payoff.", spoken: false, createdAt: Date(timeIntervalSince1970: 0))]
+        let model = EditorModel(document: VoxClipDocument(project: project, demo: true),
+                                app: AppModel(settingsStore: RegressionSettingsStore()), preview: DemoPreviewEngine())
+        let (text, renderer, coordinator) = try pane(model)
+        _ = coordinator
+        model.chooseRecordingShortcut(1)
+        render(model, renderer)
+        try #require(text.map.span(id: "w1") != nil)
+        #expect(!renderer.paragraphs.indices.contains { renderer.paragraphHasRecordingNote($0, model: model) })
+        model.chooseRecordingShortcut(2)
+        render(model, renderer)
+        try #require(text.map.span(id: "r2.w1") != nil)
+        #expect(renderer.paragraphs.indices.contains { renderer.paragraphHasRecordingNote($0, model: model) })
+    }
+
     @Test func recordingSwitcherUsesPlayOrderAndRecordingBands() throws {
         let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
         let project = try JSONProjectStore.decode(Data(contentsOf: fixture))

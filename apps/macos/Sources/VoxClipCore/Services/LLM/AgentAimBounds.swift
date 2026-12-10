@@ -31,7 +31,7 @@ enum AgentAimBounds {
 
     static let changeRefusal = "Outside what the creator pointed at (this change). Change only inside it, or ask."
 
-    static func require(_ aim: AgentAim?, range: Range?, project: Project, arguments: JSONValue, revision: String?) throws {
+    static func require(_ aim: AgentAim?, range: Range?, project: Project, arguments: JSONValue, revision: String?, appliesStyleKit: Bool) throws {
         if let aim, aim.kind == .change {
             let change = project.agentThread?.turns.first { $0.id == aim.turnId }?.changes.first { $0.id == aim.changeId }
             let clipIDs = Set((change?.patch ?? []).compactMap { patch -> String? in
@@ -43,7 +43,7 @@ enum AgentAimBounds {
             let clips = project.edits.clips
             let target = change?.clipId ?? (clipIDs.count == 1 ? clipIDs.first : (clips.count == 1 ? clips.first?.id : nil))
             let proposals = arguments[ai: "timelines"].aiArray.isEmpty ? [arguments] : arguments[ai: "timelines"].aiArray
-            guard let target, proposals.count == 1, proposals.first?[ai: "clipId"].aiString == target else {
+            guard !appliesStyleKit, let target, proposals.count == 1, proposals.first?[ai: "clipId"].aiString == target else {
                 throw HarnessError.invalid(changeRefusal)
             }
             return
@@ -78,7 +78,7 @@ enum AgentAimBounds {
                     caption = AgentAim.span(timeline.mapTime(words[first].start), timeline.mapEndTime(words[last].end))
                 }
             }
-            guard revision == nil, let timeline, let target, aim.clipId == nil || target == aim.clipId,
+            guard !appliesStyleKit, revision == nil, let timeline, let target, aim.clipId == nil || target == aim.clipId,
                   !allowed.isEmpty || allowedPauses?.isEmpty == false, let fields = proposal.aiObject,
                   fields.allSatisfy({ fits($0.key, $0.value, allowed: allowed, allowedPauses: allowedPauses) }) else {
                 throw HarnessError.invalid("Outside what the creator pointed at (\(caption)). Change only inside it, or ask.")

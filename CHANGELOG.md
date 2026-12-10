@@ -6,6 +6,11 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 - Open a chat change above the timeline to hear it before and after, then keep, revise, or undo just that change.
 - Keep a revised chat change and still see its version in Changes.
+- Take timestamped notes while watching a raw recording. Claude reads them when you ask for an edit, spoken notes stay on your device, and **Edit now instead** starts a separate request at the saved moment.
+- Clip requests keep recording names and notes separate from instructions, even when a name or note contains a line break.
+- Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
+- A style kit's caption choice affects only the clip you apply it to.
+- Name a clip style, pick it with `@` in chat, and save effects you like back to the kit.
 - Codex keeps one session open per chat request, with live steps and thoughts as it works on the open project.
 - On Windows, Stop no longer waits for an unrelated process to close a Codex session’s output pipes.
 - Keep Codex's live project connection working even when a personal Codex environment file defines an older connection variable.

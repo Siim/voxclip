@@ -3,6 +3,31 @@ import VoxClipCore
 import VoxClipMedia
 
 extension AgentChatViewModel {
+    private static let deletedStyleKitReason = "Your style kit was deleted. Pick a kit to save to."
+
+    func styleKitSaveReason(_ card: AgentEffectCard) -> String? {
+        if let reason = card.actionReason { return reason }
+        guard let snapshot = editor.project.styleKit else { return nil }
+        do {
+            let library = try editor.app.openStyleKitLibrary()
+            return try library.kit(id: snapshot.id) == nil ? Self.deletedStyleKitReason : nil
+        } catch { return error.localizedDescription }
+    }
+
+    func saveToStyleKit(_ card: AgentEffectCard) -> String {
+        if let reason = card.actionReason { return reason }
+        do {
+            let library = try editor.app.openStyleKitLibrary()
+            let snapshot = editor.project.styleKit
+            guard let id = snapshot?.id ?? library.defaultID, let kit = try library.kit(id: id) else {
+                return snapshot == nil ? "This style kit is no longer in the library." : Self.deletedStyleKitReason
+            }
+            let saved = try library.update(kit.saving(card))
+            editor.app.styleKitRevision += 1
+            return "Saved to \(saved.name)"
+        } catch { return error.localizedDescription }
+    }
+
     func effectCards(for turn: AgentTurn) -> [AgentEffectCard] {
         _ = editor.projectRevision
         return AgentEffectCard.cards(for: turns.first { $0.id == turn.id } ?? turn, in: editor.project)
@@ -140,8 +165,11 @@ extension AgentChatViewModel {
     let card: AgentEffectCard
     let chat: AgentChatViewModel
     let shell: WorkspaceShell
+    @State private var styleKitNotice: String?
 
     var body: some View {
+        let canSaveToStyleKit = StyleKit.effectPart(card) != nil
+        let saveReason = canSaveToStyleKit ? chat.styleKitSaveReason(card) : nil
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Label(card.title, systemImage: icon).font(.callout.weight(.semibold))
@@ -170,6 +198,13 @@ extension AgentChatViewModel {
             }
             if isAdjusting && !chat.isRunning && chat.editor.capabilities.edit { inlineControls }
             else if card.motion != nil { motionLink }
+            if canSaveToStyleKit {
+                Button("Save this to my style") {
+                    styleKitNotice = chat.saveToStyleKit(card)
+                }.buttonStyle(.link).font(.caption).disabled(saveReason != nil)
+                    .help(saveReason ?? "Save the settings of this effect to the current kit.")
+                if let notice = saveReason ?? styleKitNotice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
@@ -269,6 +304,7 @@ extension AgentChatViewModel {
     private var detail: String {
         if card.state == .undone { return "Removed from this turn. Use Edit › Redo to bring it back." }
         if let reason = card.actionReason { return reason }
+        if let look = card.catalogueLook { return "\(look.id) · \(look.amount)%" }
         if let effect = card.effect {
             if effect.kind.isTracked {
                 switch effect.tracking ?? .none {

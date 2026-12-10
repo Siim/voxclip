@@ -333,6 +333,9 @@ import VoxClipCore
         }
         let shell = model.shell
         switch item.tag {
+        case 129:
+            keyEditor?.openRecordingNotes()
+            return
         case 120...122:
             shell.selectWorkspaceVariant(WorkspaceVariant.allCases[item.tag - 120])
             return
@@ -483,7 +486,7 @@ import VoxClipCore
     }
     /// True when `event` was the backslash key's press or release and went to Compare.
     func handleCompareKey(_ event: NSEvent) -> Bool {
-        if let editor = keyEditor, editor.agentChat.openChange != nil,
+        if let editor = keyEditor, editor.agentChat.openChange != nil, editor.recordingNotesMode == nil,
            editor.correctionID == nil, Self.compareKeyAllowed(NSApp.keyWindow?.firstResponder),
            event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
            let key = event.charactersIgnoringModifiers {
@@ -549,6 +552,7 @@ import VoxClipCore
             return NSApp.keyWindow != nil
         }
         if item.action == #selector(performEditorCommand(_:)) {
+            if item.tag == 129 { return keyEditor?.capabilities.writable == true }
             if (120...122).contains(item.tag) {
                 item.state = model.shell.layout.variant == WorkspaceVariant.allCases[item.tag - 120] ? .on : .off
                 return true
@@ -807,6 +811,7 @@ import VoxClipCore
         }
         command(view, "Show Cuts", 60, "c", [.command, .option])
         command(view, "Show Pauses", 11)
+        command(view, "Take notes on this recording", 129)
         command(view, "Hide Viewer", 12, "i", [.command, .option])
         let chatItem = NSMenuItem(title: "Chat", action: nil, keyEquivalent: "")
         let chat = NSMenu(title: "Chat")
