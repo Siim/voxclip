@@ -21,21 +21,20 @@ public sealed class ProcessAndCliTests
         var root = Directory.CreateTempSubdirectory();
         try
         {
-            var marker = Path.Combine(root.FullName, "started.txt");
+            // where.exe parses its quoted arguments normally; cmd.exe would not treat a quoted "/c" as a switch.
             var refused = new AgentSkillDraft.Dispatch();
-            var request = new ProcessRequest(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
-                ["/d", "/c", "echo started>started.txt"], root.FullName, null, TimeSpan.FromSeconds(10)) { SkillDraftDispatch = refused };
+            var request = new ProcessRequest(Path.Combine(Environment.SystemDirectory, "where.exe"),
+                ["cmd"], root.FullName, null, TimeSpan.FromSeconds(10)) { SkillDraftDispatch = refused };
             var runner = new ProcessRunner();
             var missing = request with { Executable = Path.Combine(root.FullName, "missing.exe") };
             await Assert.ThrowsAsync<IOException>(() => runner.RunAsync(missing, null, CancellationToken.None));
             Assert.False(refused.WasSent);
-            Assert.False(File.Exists(marker));
 
             var started = new AgentSkillDraft.Dispatch();
             var result = await runner.RunAsync(request with { SkillDraftDispatch = started }, null, CancellationToken.None);
             Assert.Equal(0, result.ExitCode);
             Assert.True(started.WasSent);
-            Assert.Equal("started", File.ReadAllText(marker).Trim());
+            Assert.Contains("cmd.exe", result.StandardOutput, StringComparison.OrdinalIgnoreCase);
         }
         finally { root.Delete(recursive: true); }
     }

@@ -75,7 +75,9 @@ public sealed class SkillLibraryTests
             if (OperatingSystem.IsWindows())
             {
                 using var locked = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read);
-                Assert.ThrowsAny<IOException>(() => store.Save(proposed, editing: name));
+                // Replacing a file another reader holds fails as either an I/O or an access error on Windows.
+                var failure = Record.Exception(() => store.Save(proposed, editing: name));
+                Assert.True(failure is IOException or UnauthorizedAccessException or SkillEditorStore.EditException, failure?.ToString());
             }
             else if (OperatingSystem.IsMacOS())
             {
@@ -274,7 +276,12 @@ public sealed class SkillLibraryTests
             Assert.Throws<SkillEditorStore.EditException>(() => store.Save(vector["own"]!.GetValue<string>(), creating: true));
             Assert.Empty(actualData.EnumerateFileSystemInfos());
         }
-        finally { root.Delete(recursive: true); }
+        finally
+        {
+            // Remove the link itself first: a recursive delete refuses to walk into a Windows junction.
+            if (Directory.Exists(alias)) new DirectoryInfo(alias).Delete();
+            root.Delete(recursive: true);
+        }
     }
 
     [Fact]
