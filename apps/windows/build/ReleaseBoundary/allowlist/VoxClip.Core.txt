@@ -20363,7 +20363,7 @@ member VoxClip.Core.Services.LLM.AgentSkillDraft :: method public CanDraft(VoxCl
 member VoxClip.Core.Services.LLM.AgentSkillDraft :: method public PrepareAsync(VoxClip.Core.Domain.Editing.AgentTurn,string,VoxClip.Core.Services.LLM.ILlmConnector,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: field private sent
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: method internal MarkSent()
-member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: method public .ctor()
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: method public .ctor(System.Action)
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: method public get_WasSent()
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private connector
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private model
@@ -22154,6 +22154,8 @@ member VoxClip.Core.Services.Process.ProcessResult :: method public set_OutputTr
 member VoxClip.Core.Services.Process.ProcessResult :: method public set_StandardError(string)
 member VoxClip.Core.Services.Process.ProcessResult :: method public set_StandardOutput(string)
 member VoxClip.Core.Services.Process.ProcessRunner :: field private ProtectedEnvironment
+member VoxClip.Core.Services.Process.ProcessRunner :: field private attachPaidWindowsJob
+member VoxClip.Core.Services.Process.ProcessRunner :: method internal .ctor(System.Action`2<Microsoft.Win32.SafeHandles.SafeFileHandle,nint>)
 member VoxClip.Core.Services.Process.ProcessRunner :: method private .cctor()
 member VoxClip.Core.Services.Process.ProcessRunner :: method private ReadAsync(System.IO.Stream,int,System.Action`1<long>,System.Threading.CancellationToken,System.Func`2<System.ReadOnlyMemory`1<byte>,System.Threading.Tasks.ValueTask>)
 member VoxClip.Core.Services.Process.ProcessRunner :: method private RunCoreAsync(VoxClip.Core.Services.Process.ProcessRequest,System.IProgress`1<VoxClip.Core.Services.Process.ProcessProgress>,System.Threading.CancellationToken)
@@ -22165,7 +22167,7 @@ member VoxClip.Core.Services.Process.ProcessRunner :: method public RunAsync(Vox
 member VoxClip.Core.Services.Process.ProcessRunner+Child :: field private stopGate
 member VoxClip.Core.Services.Process.ProcessRunner+Child :: field private stopping
 member VoxClip.Core.Services.Process.ProcessRunner+Child :: method internal StartMac(VoxClip.Core.Services.Process.ProcessRequest)
-member VoxClip.Core.Services.Process.ProcessRunner+Child :: method internal StartManaged(VoxClip.Core.Services.Process.ProcessRequest)
+member VoxClip.Core.Services.Process.ProcessRunner+Child :: method internal StartManaged(VoxClip.Core.Services.Process.ProcessRequest,System.Threading.CancellationToken,System.Action`2<Microsoft.Win32.SafeHandles.SafeFileHandle,nint>)
 member VoxClip.Core.Services.Process.ProcessRunner+Child :: method internal StopAsync()
 member VoxClip.Core.Services.Process.ProcessRunner+Child :: method internal WaitAsync()
 member VoxClip.Core.Services.Process.ProcessRunner+Child :: method internal get_Error()
@@ -22236,6 +22238,56 @@ member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: f
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: field internal ReadOperations
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: field internal WriteBytes
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: field internal WriteOperations
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: field private ExtendedStartup
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: field private HandleList
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: field private NoWindow
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: field private Suspended
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: field private UnicodeEnvironment
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: field private UseStdHandles
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method internal Start(System.Diagnostics.ProcessStartInfo,System.Action`2<Microsoft.Win32.SafeHandles.SafeFileHandle,nint>,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method private CreatePipe(Microsoft.Win32.SafeHandles.SafeFileHandle&,Microsoft.Win32.SafeHandles.SafeFileHandle&,VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+SecurityAttributes&,uint)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method private CreateProcessW(string,System.Text.StringBuilder,nint,nint,bool,uint,nint,string,VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfoEx&,VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+ProcessInformation&)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method private DeleteProcThreadAttributeList(nint)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method private InitializeProcThreadAttributeList(nint,int,int,nuint&)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method private Quote(string)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method private ResumeThread(Microsoft.Win32.SafeHandles.SafeFileHandle)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method private SetHandleInformation(Microsoft.Win32.SafeHandles.SafeFileHandle,uint,uint)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method private StartError()
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method private TerminateProcess(Microsoft.Win32.SafeHandles.SafeFileHandle,uint)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch :: method private UpdateProcThreadAttribute(nint,uint,nint,nint,nuint,nint,nint)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+ProcessInformation :: field internal Process
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+ProcessInformation :: field internal ProcessId
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+ProcessInformation :: field internal Thread
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+ProcessInformation :: field internal ThreadId
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+RedirectedPipe :: method internal .ctor(bool)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+RedirectedPipe :: method internal get_Child()
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+RedirectedPipe :: method internal get_Parent()
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+RedirectedPipe :: method internal get_Transferred()
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+RedirectedPipe :: method internal set_Transferred(bool)
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+RedirectedPipe :: method public Dispose()
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+SecurityAttributes :: field internal Descriptor
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+SecurityAttributes :: field internal Inherit
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+SecurityAttributes :: field internal Size
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal Desktop
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal Error
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal Fill
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal Flags
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal Input
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal Output
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal Reserved
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal ReservedBytes
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal ReservedSize
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal ShowWindow
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal Size
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal Title
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal X
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal XCount
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal XSize
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal Y
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal YCount
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo :: field internal YSize
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfoEx :: field internal Attributes
+member VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfoEx :: field internal Info
 member VoxClip.Core.Services.Project.AtomicFile :: method internal ReadAllTextAsync(string,System.Text.Encoding,System.Threading.CancellationToken,VoxClip.Core.Services.Project.AtomicFileOperations)
 member VoxClip.Core.Services.Project.AtomicFile :: method internal WriteAsync(string,string,System.Threading.CancellationToken,VoxClip.Core.Services.Project.AtomicFileOperations,System.Nullable`1<System.IO.UnixFileMode>,bool)
 member VoxClip.Core.Services.Project.AtomicFileOperations :: method internal DelayAsync(int,System.Threading.CancellationToken)
@@ -22946,12 +22998,12 @@ member VoxClip.Core.Services.Settings.SkillEditorStore :: field private Retained
 member VoxClip.Core.Services.Settings.SkillEditorStore :: field public Template
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method internal ReadPreferences(string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private CheckLinks(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private DeleteRetiredVersion(string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private FinalPath(string,int)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Folder(string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Modified(string)
-member VoxClip.Core.Services.Settings.SkillEditorStore :: method private RemoveVersion(string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private TryDelete(string)
-member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Update(string,string,System.Nullable`1<System.DateTime>,System.Action)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Update(string,string,string,System.Nullable`1<System.DateTime>,System.Action)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private VersionFiles(string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Write(string,string)
 member VoxClip.Core.Services.Settings.SkillEditorStore :: method private get_Root()
@@ -25612,6 +25664,12 @@ type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows
 type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+BasicLimits
 type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ExtendedLimits
 type VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters
+type VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch
+type VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+ProcessInformation
+type VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+RedirectedPipe
+type VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+SecurityAttributes
+type VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfo
+type VoxClip.Core.Services.Process.ProcessRunner+WindowsLaunch+StartupInfoEx
 type VoxClip.Core.Services.Project.AtomicFile
 type VoxClip.Core.Services.Project.AtomicFileOperations
 type VoxClip.Core.Services.Project.CacheEntry

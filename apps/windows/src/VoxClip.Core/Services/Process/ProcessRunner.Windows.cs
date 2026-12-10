@@ -76,6 +76,7 @@ public sealed partial class ProcessRunner
 
         private static string Quote(string argument)
         {
+            if (argument.Length != 0 && !argument.Contains(' ') && !argument.Contains('\t') && !argument.Contains('"')) return argument;
             var result = new StringBuilder("\"");
             var backslashes = 0;
             foreach (var character in argument)
