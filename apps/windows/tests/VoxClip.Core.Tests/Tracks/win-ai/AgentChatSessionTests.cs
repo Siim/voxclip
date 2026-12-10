@@ -54,7 +54,8 @@ public sealed class AgentChatSessionTests
         Assert.True(quote.MaximumUsd > 0);
         await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => quote.SendAsync(false, Cancellation));
         Assert.Empty(billed.Requests);
-        Assert.Equal(Text("recipe"), await quote.SendAsync(true, Cancellation));
+        await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => quote.SendAsync(true, Cancellation));
+        Assert.Equal(Text("recipe"), await quote.SendAsync(true, Cancellation, keyApproved: true));
 
         var codex = new ScriptedConnector(Array.Empty<ScriptedConnector.Reply>(), ConnectorId.Codex, "api_key");
         var uncapped = await Assert.ThrowsAsync<SkillEditorStore.EditException>(() =>
@@ -85,10 +86,10 @@ public sealed class AgentChatSessionTests
                     new StopKind.Complete(), null, null));
             } }, id, "api_key");
             var preparedPaid = await AgentSkillDraft.PrepareAsync(turn with { Connector = wireId }, FixtureLoader.SharedRoot, paid, Cancellation);
-            await Assert.ThrowsAsync<OperationCanceledException>(() => preparedPaid.SendAsync(true, Cancellation, refused));
+            await Assert.ThrowsAsync<OperationCanceledException>(() => preparedPaid.SendAsync(true, Cancellation, refused, keyApproved: true));
             Assert.False(refused.WasSent);
             Assert.Equal(0, charges);
-            Assert.Equal(Text("recipe"), await preparedPaid.SendAsync(true, Cancellation, started));
+            Assert.Equal(Text("recipe"), await preparedPaid.SendAsync(true, Cancellation, started, keyApproved: true));
         }
     }
 

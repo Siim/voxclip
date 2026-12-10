@@ -209,7 +209,7 @@ public sealed partial class EditorPage
         };
         string? Hint(string key) => provider.Metadata.TryGetProperty("cli", out var cli) && cli.TryGetProperty(key, out var hint) ? hint.GetString() : null;
         var name = provider.Id switch { ConnectorId.Anthropic => "Anthropic key", ConnectorId.OpenAI => "OpenAI key", _ => provider.ShortName };
-        return new(provider.Id, name, billing, Hint("installHint"), Hint("signInHint"));
+        return new(provider.Id, name, billing, Hint("installHint"), Hint("signInHint"), AgentChatApproval.UsesKey(connector?.KnownCliAuthMethod, provider.Id));
     }
 
     private Task SendChatAsync(AgentRequest request, bool steer)

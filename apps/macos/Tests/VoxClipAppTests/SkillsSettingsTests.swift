@@ -14,6 +14,7 @@ import VoxClipCore
         let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: shared.root.appending(path: "fixtures/agent-chat/replays/save-as-skill.json")))
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
         app.connectorOverride = { _ in SkillDraftReplayConnector(markdown: replay.recipe) }
+        app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
         let project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appending(path: "fixtures/projects/clip-from-long-take.voxclip")))
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         defer { editor.close() }

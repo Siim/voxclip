@@ -20044,7 +20044,6 @@ member VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState :: field public P
 member VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState :: field public WaitingForRateLimit
 member VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState :: field public value__
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method internal .ctor(VoxClip.Core.Services.LLM.ConnectorId,string,System.Nullable`1<System.ValueTuple`2<System.Decimal,System.Decimal>>,string)
-member VoxClip.Core.Services.LLM.AgentChatApproval :: method internal UsesKey(string,VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method internal get_ThreadId()
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatApproval)
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method private PrintMembers(System.Text.StringBuilder)
@@ -20054,6 +20053,7 @@ member VoxClip.Core.Services.LLM.AgentChatApproval :: method public Equals(VoxCl
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public Equals(object)
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public GetHashCode()
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public ToString()
+member VoxClip.Core.Services.LLM.AgentChatApproval :: method public UsesKey(string,VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public get_Action()
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public get_Billing()
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public get_Connector()
@@ -20197,6 +20197,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_Project(
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_Status(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public .ctor(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.Effort,int,VoxClip.Core.Domain.Editing.AgentMode,System.Nullable`1<System.ValueTuple`2<System.Decimal,System.Decimal>>,VoxClip.Core.Services.LLM.AgentChatSession+Context,string,string,System.Func`4<string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessFrame>>,VoxClip.Core.Services.Project.HarnessMusicLibrary,System.Func`4<VoxClip.Core.Domain.Shared.Project,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Text.Json.JsonElement>,System.Func`1<System.DateTimeOffset>,System.Func`3<System.TimeSpan,System.Threading.CancellationToken,System.Threading.Tasks.Task>,VoxClip.Core.Services.LLM.AgentChatWorkers)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public GetActivity(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatActivity+Worker>)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public HasKeyApproval(VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public RespondAsync(VoxClip.Core.Services.LLM.AgentChatApproval,bool,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public ResumeAsync(VoxClip.Core.Domain.Editing.AgentRequest,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public SendAsync(VoxClip.Core.Domain.Editing.AgentRequest,System.Threading.CancellationToken)
@@ -20578,6 +20579,7 @@ member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public
 member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public ToString()
 member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public op_Equality(VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable,VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable)
 member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable,VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable)
+member VoxClip.Core.Services.LLM.AgentSkillDraft :: field public KeyApprovalReason
 member VoxClip.Core.Services.LLM.AgentSkillDraft :: method public CanDraft(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentSkillDraft :: method public PrepareAsync(VoxClip.Core.Domain.Editing.AgentTurn,string,VoxClip.Core.Services.LLM.ILlmConnector,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: field private sent
@@ -20588,7 +20590,8 @@ member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private conne
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private model
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private request
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method internal .ctor(VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.LlmRequest,System.Nullable`1<System.Decimal>)
-member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public SendAsync(bool,System.Threading.CancellationToken,VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch)
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public SendAsync(bool,System.Threading.CancellationToken,VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch,bool)
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public get_ConnectorId()
 member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public get_MaximumUsd()
 member VoxClip.Core.Services.LLM.AskClaudeResult :: method private .ctor(VoxClip.Core.Services.LLM.AskClaudeResult)
 member VoxClip.Core.Services.LLM.AskClaudeResult :: method private PrintMembers(System.Text.StringBuilder)

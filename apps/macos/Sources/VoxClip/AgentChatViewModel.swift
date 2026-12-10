@@ -207,13 +207,23 @@ import VoxClipMedia
 
     func skillDraftReason(for turn: AgentTurn) -> String? {
         guard AgentSkillDraft.canDraft(turn) else { return "Only finished turns can be saved as a skill." }
-        if case .approvalRequired(let approval) = status, approval.connector.rawValue == turn.connector {
-            return "Approve this key for the thread to draft a skill."
+        guard let connector = ConnectorID(rawValue: turn.connector) else { return "The connector that ran this turn is unavailable." }
+        switch connector {
+        case .claudeCode, .codex:
+            if case .approvalRequired(let approval) = status, approval.connector == connector { return AgentSkillDraft.keyApprovalReason }
+            guard let signIn = editor.app.cliSignIn(connector) else { return "Select this agent to check how it’s signed in." }
+            if signIn == .apiKey && session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
+        case .ollama, .lmstudio, .appleFoundation: break
+        default:
+            if session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
         }
         return skillDraftReason
     }
 
     var skillDraftPriceReason: String? {
+        if let prepared = skillDraftQuote, session?.hasKeyApproval(for: prepared.connectorID) != true {
+            return AgentSkillDraft.keyApprovalReason
+        }
         guard let amount = skillDraftQuote?.maximumUSD, let left = capLeft, left >= amount else {
             return "This request would exceed the video's cap."
         }
@@ -234,8 +244,13 @@ import VoxClipMedia
             do {
                 let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: editor.app.connector(turn.connector))
                 try Task.checkCancellation()
-                if prepared.maximumUSD != nil { skillDraftQuote = prepared }
-                else { try await openSkillDraft(prepared, approved: false) }
+                if prepared.maximumUSD != nil {
+                    guard session?.hasKeyApproval(for: prepared.connectorID) == true else {
+                        skillDraftError = AgentSkillDraft.keyApprovalReason
+                        return
+                    }
+                    skillDraftQuote = prepared
+                } else { try await openSkillDraft(prepared, approved: false) }
             } catch { showSkillDraftError(error) }
         }
         skillDraftTask = task
@@ -272,7 +287,8 @@ import VoxClipMedia
     func cancelSkillDraftQuote() { skillDraftQuote = nil }
 
     private func openSkillDraft(_ prepared: AgentSkillDraft.Prepared, approved: Bool, dispatch: AgentSkillDraft.Dispatch? = nil) async throws {
-        let markdown = try await prepared.send(approved: approved, dispatch: dispatch)
+        let markdown = try await prepared.send(approved: approved, keyApproved: session?.hasKeyApproval(for: prepared.connectorID) == true,
+                                               dispatch: dispatch)
         try Task.checkCancellation()
         guard !closed, let shared = editor.app.shared else { return }
         let store = SkillEditorStore(shared: shared.root, data: editor.app.locations.root)

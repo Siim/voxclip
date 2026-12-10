@@ -32,10 +32,13 @@ public enum AgentSkillDraft {
         let model: String
         let request: LLMRequest
 
-        public func send(approved: Bool, dispatch: Dispatch? = nil) async throws -> String {
+        public var connectorID: ConnectorID { connector.id }
+
+        public func send(approved: Bool, keyApproved: Bool = false, dispatch: Dispatch? = nil) async throws -> String {
             if maximumUSD != nil && !approved { throw SkillEditorStore.EditError(message: "Confirm the price before drafting this skill.") }
+            if maximumUSD != nil && !keyApproved { throw SkillEditorStore.EditError(message: AgentSkillDraft.keyApprovalReason) }
             var request = request
-            request.agentChatKeyApproved = approved && maximumUSD != nil
+            request.agentChatKeyApproved = keyApproved && maximumUSD != nil
             if connector.id == .claudeCode { request.claudeBudgetUSD = maximumUSD }
             request.skillDraftDispatch = maximumUSD != nil ? dispatch : nil
             let response: RawCompletion
@@ -52,6 +55,8 @@ public enum AgentSkillDraft {
             return markdown
         }
     }
+
+    public static let keyApprovalReason = "Approve this key for the thread to draft a skill."
 
     public static func canDraft(_ turn: AgentTurn) -> Bool {
         turn.kind == .agent && turn.completedAt != nil && ![.running, .failed, .stopped].contains(turn.state)

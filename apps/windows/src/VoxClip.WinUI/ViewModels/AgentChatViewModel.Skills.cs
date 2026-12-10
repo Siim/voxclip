@@ -21,6 +21,7 @@ internal sealed partial class AgentChatViewModel
         skillDraftQuote is not null ? "Answer the skill price first." : null;
 
     private string? SkillPriceReason => IsRunning ? "Wait until the running turn finishes." :
+        skillDraftQuote is { } prepared && session?.HasKeyApproval(prepared.ConnectorId) != true ? AgentSkillDraft.KeyApprovalReason :
         skillDraftQuote?.MaximumUsd is { } amount && cap()?.Remaining >= amount ? null : "This request would exceed the video's cap.";
 
     private AgentSkillDraftRow? SkillDraftRow(AgentTurn turn)
@@ -35,8 +36,17 @@ internal sealed partial class AgentChatViewModel
     private string? SkillReasonFor(AgentTurn turn)
     {
         if (!AgentSkillDraft.CanDraft(turn)) return "Only finished turns can be saved as a skill.";
-        if (Approval is { } approval && Enum.TryParse<ConnectorId>(turn.Connector.Replace("-", ""), true, out var connector) && approval.Connector == connector)
-            return "Approve this key for the thread to draft a skill.";
+        if (!Enum.TryParse<ConnectorId>(turn.Connector.Replace("-", ""), true, out var connector))
+            return "The connector that ran this turn is unavailable.";
+        if (Approval?.Connector == connector) return AgentSkillDraft.KeyApprovalReason;
+        bool? usesKey = connector switch
+        {
+            ConnectorId.ClaudeCode or ConnectorId.Codex => Provider?.Id == connector ? Provider.UsesApiKey : null,
+            ConnectorId.Ollama or ConnectorId.LmStudio or ConnectorId.AppleFoundation => false,
+            _ => true,
+        };
+        if (usesKey is null) return "Select this agent to check how it’s signed in.";
+        if (usesKey == true && session?.HasKeyApproval(connector) != true) return AgentSkillDraft.KeyApprovalReason;
         return SkillReason;
     }
 
@@ -49,7 +59,11 @@ internal sealed partial class AgentChatViewModel
         {
             var prepared = await prepare(turn, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if (prepared.MaximumUsd is not null) skillDraftQuote = prepared;
+            if (prepared.MaximumUsd is not null)
+            {
+                if (session?.HasKeyApproval(prepared.ConnectorId) != true) throw new SkillEditorStore.EditException(AgentSkillDraft.KeyApprovalReason);
+                skillDraftQuote = prepared;
+            }
             else await OpenDraftAsync(prepared, false, cancellationToken);
         }, cancellationToken);
     }
@@ -105,7 +119,7 @@ internal sealed partial class AgentChatViewModel
     private async Task OpenDraftAsync(AgentSkillDraft.Prepared prepared, bool approved, CancellationToken cancellationToken,
         AgentSkillDraft.Dispatch? dispatch = null)
     {
-        var markdown = await prepared.SendAsync(approved, cancellationToken, dispatch);
+        var markdown = await prepared.SendAsync(approved, cancellationToken, dispatch, keyApproved: session?.HasKeyApproval(prepared.ConnectorId) == true);
         cancellationToken.ThrowIfCancellationRequested();
         OpenSkill?.Invoke(markdown);
         skillDraftTurn = null;

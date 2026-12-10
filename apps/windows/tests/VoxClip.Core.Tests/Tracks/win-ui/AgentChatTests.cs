@@ -38,6 +38,7 @@ public sealed class AgentChatTests
             settings.Load(store);
             var chat = new AgentChatViewModel(() => project, (_, _) => false)
             {
+                Provider = new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false),
                 PrepareSkill = (turn, ct) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, ct),
                 OpenSkill = settings.OpenDraft,
             };
@@ -66,7 +67,7 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task SaveAsSkillIsDisabledWhileTheFinishedTurnsKeyNeedsApproval()
+    public async Task DeclinedKeyKeepsTheReopenedSkillDraftDisabled()
     {
         var connector = new ScriptedConnector(new JsonNode?[]
         {
@@ -74,7 +75,8 @@ public sealed class AgentChatTests
         }, ConnectorId.Anthropic);
         var finished = Turn() with { Connector = "anthropic", CompletedAt = DateTimeOffset.UnixEpoch };
         var project = Basis() with { AgentThread = new("thread", AgentMode.Propose, [finished]) };
-        var chat = new AgentChatViewModel(() => project, (_, _) => false)
+        var budget = new MakeItBudget(2m);
+        var chat = new AgentChatViewModel(() => project, (_, _) => false, cap: () => budget)
         {
             PrepareSkill = (turn, ct) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, ct),
             OpenSkill = _ => throw new InvalidOperationException("No skill request should start."),
@@ -87,7 +89,16 @@ public sealed class AgentChatTests
         Assert.NotNull(Row().Reason);
         await chat.PrepareSkillAsync(finished, cancellation);
         Assert.Empty(connector.Requests);
-        await chat.RespondAsync(approval, true, cancellation);
+        await chat.RespondAsync(approval, false, cancellation);
+        var reason = Row().Reason;
+        await chat.PrepareSkillAsync(finished, cancellation);
+        var quote = Row().Price;
+        await chat.ConfirmSkillAsync(cancellation);
+        Assert.Equal("Approve this key for the thread to draft a skill.", reason);
+        Assert.Null(quote);
+        Assert.Empty(connector.Requests);
+        await chat.SendAsync("Keep the next invented beat.", cancellation);
+        await chat.RespondAsync(Assert.IsType<AgentChatApproval>(chat.Approval), true, cancellation);
         Assert.Null(Row().Reason);
         Assert.Single(connector.Requests);
     }

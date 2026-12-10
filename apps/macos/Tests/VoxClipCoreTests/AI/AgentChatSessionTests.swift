@@ -42,7 +42,8 @@ import VoxClipTestSupport
         #expect((quote.maximumUSD ?? 0) > 0)
         await #expect(throws: SkillEditorStore.EditError.self) { _ = try await quote.send(approved: false) }
         #expect(await billed.requests.isEmpty)
-        #expect(try await quote.send(approved: true) == replay.recipe)
+        await #expect(throws: SkillEditorStore.EditError.self) { _ = try await quote.send(approved: true) }
+        #expect(try await quote.send(approved: true, keyApproved: true) == replay.recipe)
 
         var codexTurn = turn
         codexTurn.connector = ConnectorID.codex.rawValue
@@ -72,10 +73,10 @@ import VoxClipTestSupport
             var paidTurn = turn
             paidTurn.connector = id.rawValue
             let prepared = try await AgentSkillDraft.prepare(paidTurn, shared: shared, connector: paid)
-            await #expect(throws: LLMError.self) { _ = try await prepared.send(approved: true, dispatch: refused) }
+            await #expect(throws: LLMError.self) { _ = try await prepared.send(approved: true, keyApproved: true, dispatch: refused) }
             #expect(!refused.wasSent)
             #expect(charges.withLock { $0 } == 0)
-            #expect(try await prepared.send(approved: true, dispatch: started) == replay.recipe)
+            #expect(try await prepared.send(approved: true, keyApproved: true, dispatch: started) == replay.recipe)
         }
     }
 

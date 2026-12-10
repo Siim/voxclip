@@ -20,6 +20,8 @@ public static class AgentSkillDraft
         }
     }
 
+    public const string KeyApprovalReason = "Approve this key for the thread to draft a skill.";
+
     public static bool CanDraft(AgentTurn turn) => turn.Kind == AgentTurnKind.Agent && turn.CompletedAt is not null &&
         turn.State is not (AgentTurnState.Running or AgentTurnState.Failed or AgentTurnState.Stopped);
 
@@ -29,6 +31,7 @@ public static class AgentSkillDraft
         private readonly string model;
         private readonly LlmRequest request;
         public decimal? MaximumUsd { get; }
+        public ConnectorId ConnectorId => connector.Id;
 
         internal Prepared(ILlmConnector connector, string model, LlmRequest request, decimal? maximumUsd)
         {
@@ -38,15 +41,16 @@ public static class AgentSkillDraft
             MaximumUsd = maximumUsd;
         }
 
-        public async Task<string> SendAsync(bool approved, CancellationToken cancellationToken, Dispatch? dispatch = null)
+        public async Task<string> SendAsync(bool approved, CancellationToken cancellationToken, Dispatch? dispatch = null, bool keyApproved = false)
         {
             if (MaximumUsd is not null && !approved) throw new SkillEditorStore.EditException("Confirm the price before drafting this skill.");
+            if (MaximumUsd is not null && !keyApproved) throw new SkillEditorStore.EditException(KeyApprovalReason);
             RawCompletion response;
             try
             {
                 response = await connector.SendAsync(request with
                 {
-                    AgentChatKeyApproved = approved && MaximumUsd is not null,
+                    AgentChatKeyApproved = keyApproved && MaximumUsd is not null,
                     ClaudeBudgetUsd = connector.Id == ConnectorId.ClaudeCode ? MaximumUsd : null,
                     SkillDraftDispatch = MaximumUsd is not null ? dispatch : null
                 }, model, cancellationToken);

@@ -9,7 +9,7 @@ using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
 
 namespace VoxClip.App.ViewModels;
 
-internal sealed record AgentChatAgent(ConnectorId Id, string Name, string Billing, string? InstallHint = null, string? SignInHint = null);
+internal sealed record AgentChatAgent(ConnectorId Id, string Name, string Billing, string? InstallHint = null, string? SignInHint = null, bool? UsesApiKey = null);
 internal sealed record AgentChatAnnouncement(string Text, string Activity, bool Queue = false);
 internal enum AgentChatKey { None, Send, Steer, Stop }
 

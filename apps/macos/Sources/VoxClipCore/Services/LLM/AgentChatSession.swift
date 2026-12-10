@@ -486,6 +486,10 @@ import Foundation
 
     private var threadID: String { project.agentThread?.id ?? "agent-\(project.id)" }
 
+    public func hasKeyApproval(for id: ConnectorID) -> Bool {
+        connector.id == id && keyApprovedThreads.contains(threadID)
+    }
+
     private func preflight() async -> Status? {
         guard [.claudeCode, .codex, .anthropic, .openai].contains(connector.id) else {
             return .unavailable(.unavailable(reason: "This connector isn't available for agent chat."))
