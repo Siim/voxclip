@@ -1051,6 +1051,8 @@ Adding, editing, and deleting notes each have their own Undo step, separate from
 
 A transcript gutter mark belongs to the paragraph on the same recording. A hidden recording's notes do not mark a visible paragraph.
 
+**Take notes on this recording** uses the selected transcript recording when there is one, otherwise the recording under the playhead.
+
 ## 11. Conformance
 
 ### 11.1 What must pass

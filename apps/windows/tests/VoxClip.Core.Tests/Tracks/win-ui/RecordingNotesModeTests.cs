@@ -12,6 +12,20 @@ public sealed class RecordingNotesModeTests
         "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.RecordingNotes.cs"));
 
     [Fact]
+    public void NotesCommandUsesTheSelectedTranscriptRecording()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var editor = new EditorViewModel(project);
+        var companion = project.Media.AdditionalSources![0].ContentKey;
+        var playhead = editor.SourceTime;
+        Assert.True(editor.ChooseRecordingShortcut(2));
+        Assert.Equal(playhead, editor.SourceTime);
+        Assert.True(editor.OpenNotesMode());
+        Assert.Equal(companion, editor.NotesMode!.Source.ContentKey);
+        Assert.Equal(companion, editor.SaveRecordingNote("Keep the lantern.")?.RecordingKey);
+    }
+
+    [Fact]
     public void NoteChangesUndoSeparatelyFromAnOwningRun()
     {
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));

@@ -24,6 +24,8 @@ public sealed partial class EditorViewModel
     {
         if (NotesEntryReason is not null) return false;
         var local = RecordingClock?.LocalTime(SourceTime);
+        if (key is null && recordingView is { Kind: RecordingViewKind.Recording, Key: { } selected } && RecordingReference(selected) is not null)
+            key = selected;
         key ??= local?.Key ?? Project.Media.Source.ContentKey;
         if (RecordingReference(key) is not { } source) return false;
         NotesMode = new(source, local is { } position && position.Key == key ? position.LocalSeconds : local is null && key == Project.Media.Source.ContentKey ? SourceTime : 0);
