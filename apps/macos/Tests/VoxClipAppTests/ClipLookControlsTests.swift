@@ -106,6 +106,25 @@ private final class LookHeard: @unchecked Sendable { var value = false }
     private var library: ClipLookLibrary { get throws { try #require(ClipLookLibrary.app) } }
     private func panel(_ editor: EditorModel) throws -> ClipLookPanel { try #require(editor.lookPanel) }
 
+    @Test func importedLookShowsInThePickerAndUsesAmountAndUndo() async throws {
+        let fixture = try fixture()
+        defer { close(fixture) }
+        let editor = fixture.editor
+        let source = fixture.root.appendingPathComponent("synthetic.cube")
+        let library = ImportedLUTLibrary(dataDirectory: fixture.root)
+        try Data("TITLE \"Synthetic look\"\nLUT_1D_SIZE 2\n0 0 0\n0 1 1\n".utf8).write(to: source)
+
+        let imported = await editor.importLook(at: source, library: library)
+        #expect(imported)
+        let tile = try #require(try panel(editor).looks(in: "imported").first { $0.label == "Synthetic look" })
+        #expect(step(fixture) { editor.chooseLook(tile.id) } == .changed)
+        #expect(try panel(editor).lookName == "Synthetic look")
+        #expect(step(fixture) { editor.setLookAmount(50) })
+        #expect(try panel(editor).amount == 50)
+        fixture.undo.undo()
+        #expect(try panel(editor).amount == 100)
+    }
+
     // MARK: The reference task (spec section 3.0)
 
     /// Warm Print, then 70%, +20 vibrance and −15 highlights: four undo steps with the spec's names, the Look row reads

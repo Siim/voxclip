@@ -49,6 +49,16 @@ public struct ClipLookLibrary: Sendable, Equatable {
     public static let path = "looks/clip-looks.json"
     public static let format = "voxclip-clip-looks/1"
 
+    public func includingImported(_ entries: [ImportedLUTLibrary.Entry]) -> Self {
+        guard !entries.isEmpty else { return self }
+        let imported = entries.map { entry in
+            ClipLookPreset(id: entry.id, label: entry.label, category: "imported", strength: .medium,
+                           line: "Imported lookup table", pickWhen: "", plannerAmount: 100, classic: false, hidden: false,
+                           base: .original, adjustments: nil, grade: .neutral)
+        }
+        return Self(categories: categories + [ClipLookCategory(id: "imported", label: "Imported")], looks: looks + imported, measure: measure)
+    }
+
     public let categories: [ClipLookCategory]
     /// Every look in display order, hidden ones included.
     public let looks: [ClipLookPreset]

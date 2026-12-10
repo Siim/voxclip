@@ -32,8 +32,17 @@ public sealed partial class AgentChatSession
     public ClipProject Project { get; private set; }
     public SessionStatus Status { get; private set; } = new SessionStatus.Idle();
     public AgentChatActivity Activity => GetActivity(agentWorkers.Snapshot);
-    public AgentChatActivity GetActivity(IReadOnlyList<AgentChatActivity.Worker> workers) => new(Status,
-        activityTurnId, activityStartedAt, activityEndedAt, activeStep, finishedSteps, workers) { ThoughtSummary = thoughtSummary };
+    public AgentChatActivity GetActivity(IReadOnlyList<AgentChatActivity.Worker> workers)
+    {
+        if (activeHarness is not null && activeStep is { TargetClipId: { } target } step)
+        {
+            var number = Array.FindIndex(Project.Edits.Clips.ToArray(), clip => clip.Id == target) + 1;
+            if (number > 0 && !workers.Any(worker => worker.ClipNumber == number))
+                workers = [.. workers, new($"harness-{step.Ordinal}", number,
+                    step.Kind == HarnessTool.ProposeTimeline ? AgentChatActivity.WorkerState.Applying : AgentChatActivity.WorkerState.Checking, step.StartedAt)];
+        }
+        return new(Status, activityTurnId, activityStartedAt, activityEndedAt, activeStep, finishedSteps, workers) { ThoughtSummary = thoughtSummary };
+    }
     private readonly AgentChatWorkers agentWorkers;
     private string? activityTurnId;
     private DateTimeOffset? activityStartedAt;
@@ -41,6 +50,14 @@ public sealed partial class AgentChatSession
     private AgentChatActivity.Step? activeStep;
     private string thoughtSummary = "";
     private object? thoughtAttempt;
+    private HarnessHttp? activeHarness;
+    private CancellationTokenSource? harnessCancellation;
+    internal sealed record RequestMetrics(string Loop, long ElapsedMs, int Replies, long? InputTokens, long? OutputTokens,
+        long? CacheReadTokens, long? CacheWriteTokens)
+    {
+        internal long? TotalTokens => InputTokens + OutputTokens + CacheReadTokens + CacheWriteTokens;
+    }
+    internal RequestMetrics? LastRequestMetrics { get; private set; }
     private ImmutableArray<AgentChatActivity.FinishedStep> finishedSteps = [];
     public IReadOnlyList<string> Next { get; private set; } = [];
     public Context LiveContext { get; set; }
@@ -69,8 +86,9 @@ public sealed partial class AgentChatSession
     private bool stopping;
     private Run? suspended;
 
-    private sealed class Run(AgentTurn turn)
+    private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range)
     {
+        public AgentAimBounds.Range? Range { get; set; } = range;
         internal AgentTurn Turn = turn;
         internal (ClipProject Project, string ClipId, IReadOnlyList<string> Targets)? Checked;
         internal JsonArray Results { get; } = [];
@@ -148,7 +166,13 @@ public sealed partial class AgentChatSession
         return Task.CompletedTask;
     }
 
-    public void Stop() { if (active) stopping = true; }
+    public void Stop()
+    {
+        if (!active) return;
+        stopping = true;
+        activeHarness?.Dispose();
+        harnessCancellation?.Cancel();
+    }
 
     public async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
     {
@@ -217,10 +241,11 @@ public sealed partial class AgentChatSession
                 }
                 if (ct.IsCancellationRequested) break;
                 var request = queue.Dequeue().Request;
+                request = request with { Aim = request.Aim ?? AgentAim.Clip(OpenClipId) };
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
-                await ExecuteAsync(new(turn), ct);
+                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)), ct);
             }
         }
         finally { active = false; }
@@ -228,6 +253,10 @@ public sealed partial class AgentChatSession
 
     private async Task ExecuteAsync(Run run, CancellationToken ct)
     {
+        var harness = connector.Id == ConnectorId.ClaudeCode && connector is LlmConnector;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var usage = new List<LlmUsage?>();
+        LastRequestMetrics = null;
         Next = [];
         if (activityTurnId != run.Turn.Id)
         {
@@ -238,28 +267,36 @@ public sealed partial class AgentChatSession
         }
         try
         {
-            Save(run.Turn);
+            if (!harness) Save(run.Turn);
             var index = 0;
             var badReply = false;
             while (index < stepBudget || run.Feedback is not null && run.DidMatchRetry)
             {
                 if (stopping || ct.IsCancellationRequested) break;
                 if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
+                Retarget(run);
                 foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
                 steering.Clear();
                 SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
                 var expectedProposalInputs = Project;
-                var request = await MakeRequestAsync(run, ct);
                 if (stopping || ct.IsCancellationRequested) break;
                 AgentChatReply reply;
                 try
                 {
-                    var raw = await CompleteAsync(request, ct);
+                    RawCompletion raw;
+                    if (harness) raw = await CompleteHarnessAsync(run, ct);
+                    else
+                    {
+                        var request = await MakeRequestAsync(run, ct);
+                        if (stopping || ct.IsCancellationRequested) break;
+                        raw = await CompleteAsync(request, ct);
+                    }
+                    usage.Add(raw.Usage);
                     if (stopping || ct.IsCancellationRequested) break;
-                    reply = AgentChatReply.Read(raw);
+                    reply = AgentChatReply.Read(raw, harness);
                     badReply = false;
                 }
-                catch (LlmException error) when (error.Error.Kind == LlmErrorKind.InvalidOutput && !badReply)
+                catch (LlmException error) when (!harness && error.Error.Kind == LlmErrorKind.InvalidOutput && !badReply)
                 {
                     if (stopping || ct.IsCancellationRequested) break;
                     badReply = true;
@@ -278,15 +315,21 @@ public sealed partial class AgentChatSession
                     finally { FinishActivityStep(); }
                 }
                 if (stopping || ct.IsCancellationRequested) break;
+                Retarget(run);
                 if (reply.Question is { } question && !run.Asked && Mode != AgentMode.Claude)
                 {
                     run.Asked = true;
                     Finish(run, new SessionStatus.Waiting(question), resumable: true);
                     return;
                 }
-                if (!reply.Done || (steering.Count > 0 && index < stepBudget)) continue;
+                if (!reply.Done)
+                {
+                    if (harness) throw AgentChatPrompt.Invalid("The Claude Code session did not finish its turn.");
+                    continue;
+                }
+                if (!harness && steering.Count > 0 && index < stepBudget) continue;
                 var mismatch = AgentChatMatch.Missing(reply.Say, run.Turn.Changes, run.Claims);
-                if (mismatch is not null && !run.DidMatchRetry)
+                if (mismatch is not null && !harness && !run.DidMatchRetry)
                 {
                     run.DidMatchRetry = true;
                     run.Feedback = $"Your summary mentions {mismatch}, but no {mismatch} change was made. Fix it or correct the summary.";
@@ -318,6 +361,10 @@ public sealed partial class AgentChatSession
             if (stopping || ct.IsCancellationRequested) Finish(run, new SessionStatus.Stopped());
             else Finish(run, new SessionStatus.Budget(stepBudget), resumable: true);
         }
+        catch (HarnessToolDiscoveryException) when (!stopping && !ct.IsCancellationRequested)
+        {
+            SetStatus(new SessionStatus.Failed("Claude Code couldn't connect to VoxClip's tools. Try again."));
+        }
         catch (Exception error)
         {
             var outcome = stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error);
@@ -326,8 +373,95 @@ public sealed partial class AgentChatSession
         }
         finally
         {
+            long? Total(Func<LlmUsage, long?> field, bool missingAsZero = false)
+            {
+                var values = usage.Select(item => item is null ? null : field(item) ?? (missingAsZero ? 0L : (long?)null)).ToArray();
+                return values.Length > 0 && values.All(value => value.HasValue) ? values.Sum() : null;
+            }
+            LastRequestMetrics = new(harness ? "session" : "step", stopwatch.ElapsedMilliseconds, usage.Count,
+                Total(item => item.Input), Total(item => item.Output),
+                Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true));
             if (steering.Count > 0) queue = new(steering.Select(request => (request, false)).Concat(queue));
             steering.Clear();
+        }
+    }
+
+    private sealed class HarnessToolDiscoveryException : Exception { }
+
+    private async Task<RawCompletion> CompleteHarnessAsync(Run run, CancellationToken ct)
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var turnToken = cancellation.Token;
+        var context = SynchronizationContext.Current;
+        var snapshot = Project;
+        var projectId = snapshot.Id;
+        var tools = HarnessToolDefinition.AgentTools;
+        var names = tools.ToDictionary(pair => pair.Value, pair => pair.Key);
+        var rpc = new HarnessRpc(tools, HarnessToolDefinition.McpDefinitions(sharedRoot),
+            "Read the open VoxClip project. Only the creator can spend, export, or post.", Dispatch);
+        using var host = new HarnessHttp(rpc);
+        activeHarness = host;
+        harnessCancellation = cancellation;
+        try
+        {
+            var aim = AimContext(run);
+            var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id), aim, run.Steering,
+                ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim));
+            var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
+                prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
+                { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
+            var answer = await SendWithThoughtsAsync(request, turnToken);
+            if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
+            return answer;
+        }
+        finally
+        {
+            host.Dispose();
+            cancellation.Cancel();
+            activeHarness = null;
+            harnessCancellation = null;
+        }
+
+        Task<HarnessResult> Dispatch(HarnessTool tool, JsonElement arguments, CancellationToken callToken)
+        {
+            if (context is null || context == SynchronizationContext.Current) return InvokeAsync(tool, arguments, callToken);
+            var posted = new TaskCompletionSource<HarnessResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            context.Post(async _ =>
+            {
+                try { posted.SetResult(await InvokeAsync(tool, arguments, callToken)); }
+                catch (Exception error) { posted.SetException(error); }
+            }, null);
+            return posted.Task;
+        }
+
+        async Task<HarnessResult> InvokeAsync(HarnessTool tool, JsonElement arguments, CancellationToken callToken)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(turnToken, callToken);
+            if (stopping || linked.IsCancellationRequested || Project.Id != projectId)
+                throw new HarnessException("This chat request is no longer open.");
+            var args = arguments.ValueKind switch
+            {
+                JsonValueKind.Undefined => new JsonObject(),
+                JsonValueKind.Object => JsonNode.Parse(arguments.GetRawText())!.AsObject(),
+                _ => throw new HarnessException("The tool expects object arguments.")
+            };
+            var call = new AgentChatReply.Call(names[tool], args);
+            BeginActivityStep(call);
+            SetStatus(new SessionStatus.Running(run.Turn.Summary, finishedSteps.Length + 1));
+            try
+            {
+                var count = run.Results.Count;
+                snapshot = await PerformAsync(call, run, snapshot, linked.Token, advanceOnRead: true) ?? snapshot;
+                linked.Token.ThrowIfCancellationRequested();
+                if (run.Results.Count == count) throw new HarnessException("This chat request is no longer open.");
+                var result = run.Results[^1]!;
+                var output = result["result"]!.AsObject();
+                if (result["ok"]?.GetValue<bool>() != true)
+                    throw new HarnessException(AgentChatPrompt.String(output["refusal"]) ?? AgentChatPrompt.Text(output));
+                var frames = tool == HarnessTool.ReadFrames ? run.Images.Select(image => new HarnessFrame(0, 0, Convert.ToBase64String(image.Data))).ToArray() : null;
+                return new HarnessResult(output.DeepClone().AsObject(), frames);
+            }
+            finally { FinishActivityStep(); }
         }
     }
 
@@ -439,7 +573,7 @@ public sealed partial class AgentChatSession
         var saved = appliedProposal && SaveProposal is { } saveProposal ? saveProposal(checkpoint) : checkpoint;
         if (ReferenceEquals(Project, checkpoint)) Project = saved ?? previous;
         OnChange?.Invoke();
-        return appliedProposal ? saved : null;
+        return saved;
     }
 
     private AgentMode Mode => Project.AgentThread?.Mode ?? defaultMode;
@@ -489,13 +623,44 @@ public sealed partial class AgentChatSession
 
     private static void AppendCheck(Run run, string line) => run.Turn = run.Turn with { Check = new(false, [.. run.Turn.Check?.Lines ?? [], line]) };
 
+    private void Retarget(Run run, bool publish = true)
+    {
+        if (steering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } aim || aim == run.Turn.Request.Aim) return;
+        run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
+        run.Range = AgentAimBounds.ResolveRange(aim, Project);
+        if (publish) Save(run.Turn);
+    }
+
+    private JsonNode AimContext(Run run) =>
+        run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(OpenClipId), Project);
+
+    public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
+
+    private string NotesBlock(AgentRequest request, JsonNode aim)
+    {
+        if (Project.Notes is not { Count: > 0 }) return "";
+        if (request.Aim?.Kind == AgentAimKind.Words && aim["words"] is JsonArray { Count: > 0 } words)
+            return RecordingNotes.RequestBlock(Project, (words.Min(word => word!["start"]!.GetValue<double>()),
+                words.Max(word => word!["end"]!.GetValue<double>())));
+        var aimStart = aim["start"]?.GetValue<double>() ?? aim["seconds"]?.GetValue<double>();
+        if (aimStart is { } edited && request.Aim is { } target && AgentAimContext.Timeline(Project, target.ClipId) is { } timeline)
+        {
+            var first = timeline.SourceTime(edited);
+            var last = timeline.SourceTime(aim["end"]?.GetValue<double>() ?? edited);
+            return RecordingNotes.RequestBlock(Project, (Math.Min(first, last), Math.Max(first, last)));
+        }
+        var attached = request.Context.FirstOrDefault(context => context.Kind == AgentContextKind.TimeRange);
+        (double, double)? range = (attached?.StartSeconds ?? LiveContext.Playhead) is { } start && double.IsFinite(start)
+            ? (start, Math.Max(start, attached?.EndSeconds is { } end && double.IsFinite(end) ? end : start)) : null;
+        return RecordingNotes.RequestBlock(Project, range);
+    }
+
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var aim = run.Turn.Request.Context.FirstOrDefault(context => context.Kind == AgentContextKind.TimeRange);
-        (double, double)? range = (aim?.StartSeconds ?? LiveContext.Playhead) is { } start && double.IsFinite(start)
-            ? (start, Math.Max(start, aim?.EndSeconds ?? start)) : null;
-        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), run.Turn.Request, run.Results, run.Steering, run.Feedback)
-            + RecordingNotes.RequestBlock(Project, range);
+        var digest = await DigestAsync(ct);
+        var aim = AimContext(run);
+        var instruction = prompt.Instruction(digest, History(run.Turn.Id), run.Turn.Request,
+            aim, run.Results, run.Steering, run.Feedback, ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim));
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }

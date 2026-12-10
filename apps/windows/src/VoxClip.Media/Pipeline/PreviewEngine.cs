@@ -27,6 +27,7 @@ public sealed class PreviewEngine : IPreviewEngine
     private PreviewFramePool? framePool;
     private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly IFrameComposer composer;
+    private RecordingVideo? storyVideo;
     private readonly Action<CancellationToken> initialize;
     private readonly Func<string, string, IPreviewVideoWorker> createWorker;
     private readonly Func<IPreviewAudioOutput> createAudio;
@@ -412,7 +413,7 @@ public sealed class PreviewEngine : IPreviewEngine
         var synced = voiceSession?.Lipsync?.Read(edited, ct);
         if (composer is FrameComposer concrete)
             concrete.Compose(synced ?? decoded, pixels, local, edited, false, null, ct, renderedVoicePicture: synced is not null,
-                sourceRotation: recording?.RotationDegrees, still: request);
+                sourceRotation: recording?.RotationDegrees, still: request, story: synced is null ? ReadStory(local, edited, ct) : null);
         else if (request.BeforeGrade) throw new NotSupportedException("Only the shared frame composer stops before the grade.");
         else
         {
@@ -429,9 +430,13 @@ public sealed class PreviewEngine : IPreviewEngine
         var synced = voiceSession?.Lipsync?.Read(edited, ct);
         if (composer is FrameComposer concrete)
             concrete.Compose(synced ?? decoded, output, local, edited, true, failures, ct, renderedVoicePicture: synced is not null,
-                sourceRotation: sourceRotation);
+                sourceRotation: sourceRotation, story: synced is null ? ReadStory(local, edited, ct) : null);
         else composer.Compose(decoded, output, local, edited, true, ct);
     }
+
+    private StoryPictureFrames? ReadStory(ComposeSnapshot local, double editedTime, CancellationToken ct) =>
+        local.Clip?.StoryPictureJoins is { Count: > 0 }
+            ? (storyVideo ??= new RecordingVideo(local.Media.Path)).ReadStory(local, editedTime, ct) : null;
 
     /// <summary>Stop at the clock. A device loss or fault seen here is handled exactly as on the owner tick, with the one reopen
     /// or RecoverPlayback, so Pause never throws.</summary>
@@ -609,6 +614,7 @@ public sealed class PreviewEngine : IPreviewEngine
                     current = null; lookAhead = null; prepared = null;
                     foreach (var entry in recordingWorkers.Values) entry.Worker.DisposeAsync().AsTask().GetAwaiter().GetResult();
                     recordingWorkers.Clear();
+                    storyVideo?.Dispose(); storyVideo = null;
                     if (composer is FrameComposer concrete) concrete.ReleaseSnapshot(snapshot);
                     voiceSession?.Dispose(); voiceSession = null;
                 }

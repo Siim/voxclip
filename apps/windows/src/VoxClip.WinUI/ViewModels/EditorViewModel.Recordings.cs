@@ -1,4 +1,5 @@
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
@@ -57,6 +58,17 @@ public sealed partial class EditorViewModel
         return time;
     }
     internal IReadOnlyList<ProjectClock.Region> RecordingRegions => RecordingClock?.Regions ?? [];
+    internal MediaReference? ColorRecording => TranscriptRecordingView.Key is { } key && key != Project.Media.Source.ContentKey
+        ? Project.Media.AdditionalSources?.FirstOrDefault(source => source.ContentKey == key) : Project.Media.Source;
+
+    internal string? RecordingLogFor(string key) => RecordingLogChoice.Read(Project.Extensions).GetValueOrDefault(key);
+
+    internal bool SetRecordingLog(string key, string? choice)
+    {
+        if (RecordingLogFor(key) == choice) return false;
+        var extensions = RecordingLogChoice.Setting(choice, key, Project.Extensions);
+        return ReplaceProject(Project with { Extensions = extensions.Count == 0 ? null : extensions }, "Change recording color", allowsUntranscribed: true);
+    }
     internal bool HasSeveralRecordings => RecordingRegions.Count > 1;
     internal ProjectClock.Region? RecordingOf(int index) => index >= 0 && index < Words.Count ? RecordingClock?.RegionOf(Words[index].Id) : null;
     internal string? RecordingGapReason(double sourceTime) => HasSeveralRecordings && RecordingClock is { } clock &&

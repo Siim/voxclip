@@ -138,6 +138,7 @@ internal sealed class FixtureProcessRunner : IProcessRunner, IDisposable
     internal Dictionary<string, string> GenerationFiles { get; } = [];
     internal Dictionary<string, byte[]> GenerationBytes { get; } = [];
     internal Func<ProcessRequest, ProcessResult?>? Override { get; set; }
+    internal Func<ProcessRequest, CancellationToken, Task<ProcessResult>>? ClaudeTurn { get; set; }
     internal FixtureProcessRunner(ConnectorId id, LlmCatalog catalog, JsonObject options)
     {
         this.id = id; this.catalog = catalog; this.options = options;
@@ -150,6 +151,7 @@ internal sealed class FixtureProcessRunner : IProcessRunner, IDisposable
         ct.ThrowIfCancellationRequested(); Requests.Add(request);
         Assert.Empty(Directory.EnumerateFileSystemEntries(request.WorkingDirectory!));
         if (Override?.Invoke(request) is { } replacement) return Task.FromResult(replacement);
+        if (ClaudeTurn is { } turn && request.Arguments.Contains("-p")) return turn(request, ct);
         var args = request.Arguments;
         string output;
         if (request.Executable == "/bin/zsh") output = "/usr/bin:/bin";

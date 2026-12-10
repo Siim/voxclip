@@ -30,6 +30,12 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 120
+                },
+                "check": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 140,
+                  "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                 }
               },
               "required": [
@@ -57,13 +63,61 @@
                   "endWord": {
                     "type": "integer",
                     "minimum": 0
+                  },
+                  "transition": {
+                    "enum": [
+                      "cut",
+                      "dissolve",
+                      "dipBlack",
+                      "dipWhite",
+                      "push",
+                      "whip"
+                    ]
+                  },
+                  "transitionSeconds": {
+                    "type": "number",
+                    "minimum": 0.2,
+                    "maximum": 1,
+                    "default": 0.4
+                  },
+                  "audioOffsetSeconds": {
+                    "type": "number",
+                    "minimum": -1,
+                    "maximum": 1,
+                    "default": 0
+                  },
+                  "check": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 140,
+                    "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                   }
                 },
                 "required": [
                   "startWord",
                   "endWord"
                 ]
-              }
+              },
+              "prefixItems": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "startWord": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "endWord": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "startWord",
+                    "endWord"
+                  ]
+                }
+              ]
             },
             "cuts": {
               "type": "array",
@@ -95,6 +149,12 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 240
+                  },
+                  "check": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 140,
+                    "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                   }
                 },
                 "required": [
@@ -121,6 +181,12 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 240
+                  },
+                  "check": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 140,
+                    "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                   }
                 },
                 "required": [
@@ -337,6 +403,12 @@
                       "endWord"
                     ]
                   }
+                },
+                "check": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 140,
+                  "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                 }
               },
               "oneOf": [
@@ -644,6 +716,12 @@
                         }
                       }
                     }
+                  },
+                  "check": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 140,
+                    "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                   }
                 },
                 "allOf": [
@@ -1825,6 +1903,12 @@
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 120
+                      },
+                      "check": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 140,
+                        "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                       }
                     },
                     "required": [
@@ -1852,13 +1936,61 @@
                         "endWord": {
                           "type": "integer",
                           "minimum": 0
+                        },
+                        "transition": {
+                          "enum": [
+                            "cut",
+                            "dissolve",
+                            "dipBlack",
+                            "dipWhite",
+                            "push",
+                            "whip"
+                          ]
+                        },
+                        "transitionSeconds": {
+                          "type": "number",
+                          "minimum": 0.2,
+                          "maximum": 1,
+                          "default": 0.4
+                        },
+                        "audioOffsetSeconds": {
+                          "type": "number",
+                          "minimum": -1,
+                          "maximum": 1,
+                          "default": 0
+                        },
+                        "check": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 140,
+                          "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                         }
                       },
                       "required": [
                         "startWord",
                         "endWord"
                       ]
-                    }
+                    },
+                    "prefixItems": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "startWord": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "endWord": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "startWord",
+                          "endWord"
+                        ]
+                      }
+                    ]
                   },
                   "cuts": {
                     "type": "array",
@@ -1890,6 +2022,12 @@
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 240
+                        },
+                        "check": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 140,
+                          "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                         }
                       },
                       "required": [
@@ -1916,6 +2054,12 @@
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 240
+                        },
+                        "check": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 140,
+                          "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                         }
                       },
                       "required": [
@@ -2132,6 +2276,12 @@
                             "endWord"
                           ]
                         }
+                      },
+                      "check": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 140,
+                        "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                       }
                     },
                     "oneOf": [
@@ -2439,6 +2589,12 @@
                               }
                             }
                           }
+                        },
+                        "check": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 140,
+                          "description": "A doubt the creator must settle by watching or listening, not a description of the edit."
                         }
                       },
                       "allOf": [

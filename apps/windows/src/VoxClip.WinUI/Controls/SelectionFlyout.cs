@@ -27,9 +27,11 @@ internal sealed class SelectionFlyout
     private readonly AppBarButton addRecordingPartReason = new() { IsEnabled = false, Visibility = Visibility.Collapsed };
     internal Action? AddRecordingPart { get; set; }
     private readonly AppBarButton askClaude;
+    private readonly AppBarButton askClaudeReason = new() { IsEnabled = false, Visibility = Visibility.Collapsed };
     private readonly AppBarSeparator askSeparator = new();
     /// <summary>Whether ✦ Ask Claude can attach the selection to Agent Chat (design §6.8).</summary>
     internal Func<bool>? CanAskClaude { get; set; }
+    internal Func<string?>? AskClaudeReason { get; set; }
     /// <summary>✦ Ask Claude: focuses Agent Chat with the selected words attached (design §6.8).</summary>
     internal Action? AskClaude { get; set; }
     private readonly MenuFlyout tones = new() { Placement = FlyoutPlacementMode.Bottom };
@@ -61,7 +63,6 @@ internal sealed class SelectionFlyout
         AutomationProperties.SetName(rewriteAs, "Rewrite as");
         askClaude = Button("✦ Ask Claude", Symbol.Message, () => AskClaude?.Invoke(), true);
         AutomationProperties.SetAutomationId(askClaude, "Selection.AskClaude");
-        ToolTipService.SetToolTip(askClaude, "Ask Claude to edit these words: bleep, blur, a title, a rewrite…");
         AutomationProperties.SetAutomationId(rewriteAs, "Selection.RewriteAs");
         ToolTipService.SetToolTip(cut, "Cut (Delete)");
         ToolTipService.SetToolTip(rewrite, "Rewrite… (Ctrl+R)");
@@ -77,6 +78,7 @@ internal sealed class SelectionFlyout
         flyout.PrimaryCommands.Add(rewrite);
         flyout.PrimaryCommands.Add(rewriteAs);
         flyout.SecondaryCommands.Add(rewriteReason);
+        flyout.SecondaryCommands.Add(askClaudeReason);
         flyout.SecondaryCommands.Add(addRecordingPartReason);
         flyout.SecondaryCommands.Add(makePart);
         makePart.Click += (_, _) => { Hide(); MakePart?.Invoke(); };
@@ -84,7 +86,7 @@ internal sealed class SelectionFlyout
         flyout.Opened += (_, _) =>
         {
             ApplyEffects();
-            if (flyout.ShowMode == FlyoutShowMode.Standard) (askClaude.Visibility == Visibility.Visible ? askClaude : make).Focus(FocusState.Keyboard);
+            if (flyout.ShowMode == FlyoutShowMode.Standard) (askClaude.Visibility == Visibility.Visible && askClaude.IsEnabled ? askClaude : make).Focus(FocusState.Keyboard);
         };
         flyout.Closing += (_, _) =>
         {
@@ -183,6 +185,12 @@ internal sealed class SelectionFlyout
         AutomationProperties.SetHelpText(addRecordingPart, recordingPartReason ?? "");
         // Every ✦ Ask Claude entry opens Chat, which shows any AI setup or read-only gate inline (design §6.8).
         askClaude.Visibility = askSeparator.Visibility = CanAskClaude?.Invoke() == true ? Visibility.Visible : Visibility.Collapsed;
+        var reason = AskClaudeReason?.Invoke();
+        askClaude.IsEnabled = reason is null;
+        ToolTipService.SetToolTip(askClaude, reason ?? "Ask Claude to edit these words: bleep, blur, a title, a rewrite…");
+        AutomationProperties.SetHelpText(askClaude, reason ?? "");
+        askClaudeReason.Label = reason ?? "";
+        askClaudeReason.Visibility = reason is not null && askClaude.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         UpdateEditButton(fillers, AgentSuggestions.CutFillers, editReason);
         UpdateEditButton(pauses, AgentSuggestions.TightenPauses, editReason);
         UpdateEditButton(restore, AgentSuggestions.RestoreCuts, editReason);

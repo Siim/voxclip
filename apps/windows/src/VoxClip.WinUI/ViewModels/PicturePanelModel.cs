@@ -30,6 +30,8 @@ public enum PictureStillState { Ready, Offline, Unreadable }
 /// <param name="Looks">shared/looks/clip-looks.json.</param>
 public sealed record PicturePanelServices(ClipLookLibrary Looks)
 {
+    /// <summary>The creator's local Cube library.</summary>
+    public ImportedLutLibrary? ImportedLuts { get; init; }
     /// <summary>Auto's Fix measured on the clip's frames (<see cref="ClipColorFix.Measure"/>); null when they can't be read. Null uses
     /// the editor's frame pass.</summary>
     public Func<string, CancellationToken, Task<ClipColorFix?>>? Measure { get; init; }
@@ -92,6 +94,43 @@ public sealed record PictureTimedLook(string Id, string Text, double Start);
 /// reason of §10. Each change is one undo step through the editor's replace; hover, Compare, the chip and the fold are view state.</summary>
 public sealed class PicturePanelModel(EditorViewModel editor)
 {
+    /// <summary>Copies a Cube file into the creator's library and adds it to Looks.</summary>
+    public async Task<bool> ImportLutAsync(string path, ImportedLutLibrary? library = null)
+    {
+        library ??= services?.ImportedLuts;
+        if (Blocked is not null || services is null || library is null ||
+            !Path.GetExtension(path).Equals(".cube", StringComparison.OrdinalIgnoreCase)) return false;
+        ImportError = null;
+        var current = services;
+        try
+        {
+            var entries = await Task.Run(() =>
+            {
+                library.ImportFile(path);
+                return library.Entries();
+            }).ConfigureAwait(true);
+            if (services != current) return false;
+            Looks = current.Looks.IncludingImported(entries);
+            Category = "imported";
+            Notify();
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or CubeLut.ParseException)
+        {
+            RefuseImport(error.Message);
+            return false;
+        }
+    }
+
+    internal void RefuseImport(string message)
+    {
+        ImportError = message;
+        Notify();
+    }
+
+    /// <summary>A declined Cube file's inline error.</summary>
+    public string? ImportError { get; private set; }
+
     /// <summary>The Suggested chip.</summary>
     public const string Suggested = "suggested";
     /// <summary>The All chip.</summary>
@@ -135,7 +174,14 @@ public sealed class PicturePanelModel(EditorViewModel editor)
     public PicturePanelServices? Services
     {
         get => services;
-        set { services = value; fineTuneRemembered = value?.FineTuneOpen ?? false; Notify(); }
+        set
+        {
+            services = value;
+            Looks = value?.Looks.IncludingImported(value.ImportedLuts?.Entries() ?? []);
+            fineTuneRemembered = value?.FineTuneOpen ?? false;
+            if (!Chips.Any(chip => chip.Id == Category)) Category = Suggested;
+            Notify();
+        }
     }
 
     /// <summary>The chip shown, remembered for the window (view state).</summary>
@@ -160,7 +206,7 @@ public sealed class PicturePanelModel(EditorViewModel editor)
     /// <summary>▶ on a timed look: the page plays from this source second.</summary>
     public event EventHandler<double>? PlayRequested;
 
-    private ClipLookLibrary? Looks => services?.Looks;
+    private ClipLookLibrary? Looks { get; set; }
 
     /// <summary>The open clip; null on Full Take.</summary>
     public string? ClipId => editor.Project.Edits.ActiveClipId;
@@ -187,7 +233,7 @@ public sealed class PicturePanelModel(EditorViewModel editor)
     private static int AmountOf(ProjectClipControls controls) => controls.ColorGrade?.Amount ?? 100;
 
     private static bool LookNeutral(ProjectClipControls controls) => controls.Look == ClipLook.Original && controls.ColorAdjustments is null &&
-        (controls.ColorGrade?.LookValues ?? ClipColorGrade.Neutral) == ClipColorGrade.Neutral;
+        (controls.ColorGrade?.LookValues ?? ClipColorGrade.Neutral) == ClipColorGrade.Neutral && !ImportedLutLibrary.IsId(controls.ColorGrade?.Preset);
 
     private static bool ColourNeutral(ProjectClipControls controls) =>
         controls.Look == ClipLook.Original && controls.ColorAdjustments is null && controls.ColorGrade is null;

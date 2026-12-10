@@ -6,16 +6,21 @@ struct AgentChatPrompt {
     let schema: JSONValue
     let headings: [String: JSONValue]
     let tools: String
+    let harnessSystem: String
+    let harnessSchema: JSONValue
+    private let pendingHeading: String
 
     init(shared: SharedResources) throws {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
         let prompt = try JSONDecoder().decode(JSONValue.self, from: data)
-        guard prompt[ai: "promptVersion"].aiInt == 3,
+        guard prompt[ai: "promptVersion"].aiInt == 6,
               let system = prompt[ai: "system"].aiString, let headings = prompt[ai: "request"].aiObject,
               let schemaName = prompt[ai: "output"][ai: "name"].aiString else {
             throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
         }
         self.system = system; self.headings = headings; self.schemaName = schemaName
+        harnessSystem = system + "\n\n" + (prompt[ai: "harnessSession"][ai: "system"].aiString ?? "")
+        pendingHeading = prompt[ai: "harnessSession"][ai: "pending"].aiString ?? "Pending turn (data)"
         let wire = prompt[ai: "output"][ai: "schema"]
         guard var schema = wire.aiObject, var properties = schema["properties"]?.aiObject,
               var calls = properties["calls"]?.aiObject, var items = calls["items"]?.aiObject,
@@ -28,15 +33,36 @@ struct AgentChatPrompt {
         properties["calls"] = .object(calls)
         schema["properties"] = .object(properties)
         self.schema = CanonicalResponseParser.strictSchema(.object(schema))
+        properties["calls"] = nil
+        schema["properties"] = .object(properties)
+        schema["required"] = .array((schema["required"]?.aiArray ?? []).filter { $0 != .string("calls") })
+        harnessSchema = CanonicalResponseParser.strictSchema(.object(schema))
         tools = Self.text(.array(try HarnessTool.agentDefinitions(shared: shared)))
     }
 
-    func instruction(digest: JSONValue, thread: [JSONValue], message: AgentTurn.Request, results: [JSONValue],
-                     steering: [JSONValue], feedback: String?) -> String {
+    func harnessInstruction(turn: AgentTurn, thread: [JSONValue], aim: JSONValue, steering: [JSONValue],
+                            reviewLevel: AgentReviewLevel, claude: Bool, recordingNotes: String = "") -> String {
+        let message = AgentTurn.Request(text: turn.request.text, context: turn.request.context)
+        var sections = [(headings["thread"]?.aiString ?? "Thread", Self.text(.array(thread))),
+                        (headings["message"]?.aiString ?? "Message", Self.text(Self.json(message))),
+                        (headings["aim"]?.aiString ?? "Aim", Self.text(aim) + recordingNotes)]
+        if let skill = turn.request.skill, let heading = headings["skill"]?.aiString { sections.append((heading + " " + skill.name, skill.text)) }
+        if !turn.changes.isEmpty {
+            let pending = JSONValue.object(["id": .string(turn.id), "summary": .string(turn.summary),
+                "changes": .array(turn.changes.map { .object(["id": .string($0.id), "label": .string($0.label)]) })])
+            sections.append((pendingHeading, Self.text(pending)))
+        }
+        if !steering.isEmpty { sections.append((headings["steer"]?.aiString ?? "Steer", Self.text(.array(steering)))) }
+        return (sections.map { "\($0.0)\n\($0.1)" } + reviewGuidance(reviewLevel, claude: claude)).joined(separator: "\n\n")
+    }
+
+    func instruction(digest: JSONValue, thread: [JSONValue], message: AgentTurn.Request, aim: JSONValue, results: [JSONValue],
+                     steering: [JSONValue], feedback: String?, reviewLevel: AgentReviewLevel, claude: Bool, recordingNotes: String) -> String {
         let current = AgentTurn.Request(text: message.text, context: message.context)
         let sections = [("tools", tools), ("project", Self.text(digest)), ("thread", Self.text(.array(thread))),
-                        ("message", Self.text(Self.json(current))), ("results", Self.text(.array(results)))]
+                        ("message", Self.text(Self.json(current))), ("aim", Self.text(aim) + recordingNotes), ("results", Self.text(.array(results)))]
         var blocks = sections.map { key, value in "\(headings[key]?.aiString ?? key)\n\(value)" }
+        blocks.append(contentsOf: reviewGuidance(reviewLevel, claude: claude))
         if let skill = message.skill, let heading = headings["skill"]?.aiString {
             blocks.append("\(heading) \(skill.name)\n\(skill.text)")
         }
@@ -44,6 +70,12 @@ struct AgentChatPrompt {
         if !steering.isEmpty { blocks.append("\(headings["steer"]?.aiString ?? "Steer:")\n\(Self.text(.array(steering)))") }
         if let feedback { blocks.append(feedback) }
         return blocks.joined(separator: "\n\n")
+    }
+
+    private func reviewGuidance(_ reviewLevel: AgentReviewLevel, claude: Bool) -> [String] {
+        let level = claude ? AgentReviewLevel.less : reviewLevel
+        let keys = ["reviewRule", "review\(level.rawValue.capitalized)"] + (claude ? ["reviewClaude"] : [])
+        return keys.compactMap { headings[$0]?.aiString }
     }
 
     static func text(_ value: JSONValue) -> String {
@@ -61,14 +93,14 @@ struct AgentChatReply {
     let question: AgentChatSession.Question?
     let next: [String]
 
-    init(_ raw: RawCompletion) throws {
+    init(_ raw: RawCompletion, harness: Bool = false) throws {
         let error = LLMError.invalidOutput(reason: "Expected an agent_step with say, calls and done, and valid optional question and next fields.")
         guard raw.stop == .complete else { throw error }
         let root = try raw.object ?? CanonicalResponseParser.extract(raw.text ?? "")
-        guard let fields = root.aiObject, Set(fields.keys).isSubset(of: ["say", "calls", "done", "question", "next"]),
+        guard let fields = root.aiObject, Set(fields.keys).isSubset(of: harness ? ["say", "done", "question", "next"] : ["say", "calls", "done", "question", "next"]),
               !StrictJSON.nests(root, deeperThan: StrictJSON.maxDepth),
               let say = fields["say"]?.aiString, say.unicodeScalars.count <= 600,
-              case .array(let calls) = fields["calls"], calls.count <= 6,
+              case .array(let calls) = harness ? .array([]) : fields["calls"], calls.count <= 6,
               let done = fields["done"]?.aiBool else { throw error }
         self.say = say; self.done = done
         self.calls = try calls.map { call in

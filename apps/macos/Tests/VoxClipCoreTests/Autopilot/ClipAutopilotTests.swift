@@ -128,7 +128,7 @@ import Testing
 
     @Test func promptFileFillsItsLimitsAndKeepsBothStagesInStep() throws {
         let prompt = try ClipAutopilotPrompt(shared: Self.shared())
-        #expect(prompt.promptVersion == 21)
+        #expect(prompt.promptVersion == 22)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(!system.contains("{") && !system.contains("}"))
             #expect(system.contains("Length: 20 to 45 seconds after cuts. Up to 60 s only when the idea cannot land in less"))
@@ -366,7 +366,8 @@ import Testing
         var reply = try #require(try Self.sendable(Self.reply("valid-clip")).aiObject)
         reply["kind"] = .string("story")
         reply["parts"] = .array([.object(["startWord": .number(18), "endWord": .number(24)]),
-                                 .object(["startWord": .number(2), "endWord": .number(7)])])
+                                 .object(["startWord": .number(2), "endWord": .number(7), "transition": .string("dipBlack"),
+                                          "transitionSeconds": .number(0.6), "audioOffsetSeconds": .number(-0.2)])])
         let stub = AutopilotStub(replies: [try JSONValue.object(reply).aiCompact()])
         let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared())
         let result = try await service.plan(request, connector: stub, model: "fixture")
@@ -377,6 +378,7 @@ import Testing
         #expect(sent.schema[ai: "required"].aiArray.contains(.string("kind")))
         #expect(plan.kind == .story)
         #expect(plan.parts.count == 2 && plan.parts[0].startWord > plan.parts[1].endWord)
+        #expect(plan.parts[1].transition == .dipBlack && plan.parts[1].transitionSeconds == 0.6 && plan.parts[1].audioOffsetSeconds == -0.2)
     }
 
     @Test func missingMusicDoesNotDiscardOrResendAnOtherwiseValidPlan() async throws {
@@ -398,7 +400,7 @@ import Testing
                                                                  mode: .clip(0...29)), connector: stub, model: "fixture")
         let plan = try #require(result.plan)
         #expect(plan.rewrites.count == 1 && plan.cuts.count == 2)
-        #expect(result.promptVersion == 21 && result.promptSHA256.count == 64)
+        #expect(result.promptVersion == 22 && result.promptSHA256.count == 64)
         let sent = await stub.requests.filter { $0.schemaName == "clip_autopilot_plan" }
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.effort == .xhigh && $0.feature == .clipAutopilot })
@@ -576,14 +578,18 @@ import Testing
         let placementRule = "Leave template.position empty for face-safe placement of counters, kinetic captions and logo stings, or set it to top, center or bottom to override. Leave it empty for titleCard. With any other effect use empty name, text and position and zero from/to."
         let legacyTemplateRule = "With any other effect use empty name and text and zero from/to."
         let hookLimit = "hook: the on-screen text for the first 2 seconds, at most "
+        let joinRule = "\n- On the later part, use transition and transitionSeconds only when time or place changes, use audioOffsetSeconds only to smooth a join (negative for a J cut, positive for an L cut), and leave a plain cut between parts from the same moment."
         let version12 = current.components(separatedBy: "\n").filter { line in
             !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":") && !line.hasPrefix("  \"outlineThreshold\":")
                 && !line.hasPrefix("    \"graphics\":") && line != "      \"graphics\","
-        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 21", with: "\"promptVersion\": 12")
+        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 22", with: "\"promptVersion\": 12")
             .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
             .replacingOccurrences(of: storyFirstRules.replacingOccurrences(of: "\n", with: "\\n"), with: "")
             .replacingOccurrences(of: pacingRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
             .replacingOccurrences(of: partMinimumRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
+            .replacingOccurrences(of: joinRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
+            .replacingOccurrences(of: #",\n +"transition": [^\n]+\n +"transitionSeconds": [^\n]+\n +"audioOffsetSeconds": [^\n]+"#,
+                                  with: "", options: .regularExpression)
             .replacingOccurrences(of: placementRule, with: legacyTemplateRule)
             .replacingOccurrences(of: "[\"name\", \"text\", \"from\", \"to\", \"position\"]", with: "[\"name\", \"text\", \"from\", \"to\"]")
             .replacingOccurrences(of: ",\n              \"position\": {\"type\": \"string\", \"enum\": [\"\", \"top\", \"center\", \"bottom\"]}", with: "")
@@ -602,26 +608,30 @@ import Testing
             after.system = after.system.replacingOccurrences(of: storyFirstRules, with: "")
                 .replacingOccurrences(of: pacingRule, with: "")
                 .replacingOccurrences(of: partMinimumRule, with: "")
+                .replacingOccurrences(of: joinRule, with: "")
                 .replacingOccurrences(of: graphics + "\n\n", with: "")
                 .replacingOccurrences(of: placementRule, with: legacyTemplateRule)
                 .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
             if after.schema[ai: "properties"][ai: "effects"] != .null {
-                after.schema = try withoutTemplatePosition(after.schema, at: ["properties", "effects", "items", "properties", "template"])
+                after.schema = try withoutSchemaFields(["position"], in: after.schema, at: ["properties", "effects", "items", "properties", "template"])
             }
+            let prefix: [String] = after.schema[ai: "properties"][ai: "clips"] == .null ? [] : ["properties", "clips", "items"]
+            after.schema = try withoutSchemaFields(["transition", "transitionSeconds", "audioOffsetSeconds"],
+                                                   in: after.schema, at: ArraySlice(prefix + ["properties", "parts", "items"]))
             #expect(before == after)
             #expect(try before.schema.aiEncoded() == after.schema.aiEncoded())
         }
     }
 
-    private func withoutTemplatePosition(_ value: JSONValue, at path: ArraySlice<String>) throws -> JSONValue {
+    private func withoutSchemaFields(_ keys: Set<String>, in value: JSONValue, at path: ArraySlice<String>) throws -> JSONValue {
         var fields = try #require(value.aiObject)
         if let key = path.first {
-            fields[key] = try withoutTemplatePosition(value[ai: key], at: path.dropFirst())
+            fields[key] = try withoutSchemaFields(keys, in: value[ai: key], at: path.dropFirst())
         } else {
             var properties = try #require(fields["properties"]?.aiObject)
-            properties.removeValue(forKey: "position")
+            for key in keys { properties.removeValue(forKey: key) }
             fields["properties"] = .object(properties)
-            fields["required"] = .array(value[ai: "required"].aiArray.filter { $0.aiString != "position" })
+            fields["required"] = .array(value[ai: "required"].aiArray.filter { !keys.contains($0.aiString ?? "") })
         }
         return .object(fields)
     }

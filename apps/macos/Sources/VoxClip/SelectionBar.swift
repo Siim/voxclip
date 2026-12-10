@@ -84,7 +84,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
                 addRecordingPartButton
                 Menu {
                     if model.askClaudeWordSelection != nil {
-                        Button("Ask Claude") { askClaude() }
+                        askClaudeButton { Text("Ask Claude") }
                     }
                     Button("Make Clip") { makeClip() }.disabled(!model.capabilities.edit)
                     Button("Cut") { cut() }.disabled(!model.capabilities.edit)
@@ -109,13 +109,13 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
             Button { cut() } label: { label("Cut", "") }
                 .disabled(!model.capabilities.edit)
             if model.askClaudeWordSelection != nil, !tight {
-                Button { askClaude() } label: { label("Ask Claude", "") }
+                askClaudeButton { label("Ask Claude", "") }
                     .accessibilityIdentifier("voxclip.selectionBar.askClaude")
             }
         }
         Menu {
             if tight {
-                if editWord == nil, model.askClaudeWordSelection != nil { Button("Ask Claude") { askClaude() } }
+                if editWord == nil, model.askClaudeWordSelection != nil { askClaudeButton { Text("Ask Claude") } }
                 ForEach(AgentSuggestions.WorkspaceAction.allCases.filter { $0.edit != nil }, id: \.self) { action in
                     let reason = model.workspaceEditReason(action, selection: true)
                     Button(action.label) { model.runWorkspaceEdit(action, selection: true); dismiss() }
@@ -134,7 +134,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
                     .accessibilityHint(model.addStoryPartReason ?? "")
             }
             if editWord != nil {
-                if model.askClaudeWordSelection != nil { Button("Ask Claude") { askClaude() } }
+                if model.askClaudeWordSelection != nil { askClaudeButton { Text("Ask Claude") } }
                 Button("Make Clip") { makeClip() }.disabled(!model.capabilities.edit)
                 Button("Cut") { cut() }.disabled(!model.capabilities.edit)
             }
@@ -144,12 +144,18 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
         .frame(height: 36)
     }
     private func askClaude() { model.openAskClaudeOnSelection(); dismiss() }
+    private func askClaudeButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        let reason = model.askClaudeWordSelectionReason
+        return Button(action: askClaude, label: label)
+            .disabled(reason != nil)
+            .help(reason ?? "Open Chat with these words attached")
+            .accessibilityHint(reason ?? "")
+    }
     private func makeClip() { model.makeClip(); dismiss() }
     private func cut() { model.cutSelection(); dismiss() }
     @ViewBuilder private var rangeActions: some View {
         if model.askClaudeWordSelection != nil {
-            Button { askClaude() } label: { label("\u{2726} Ask Claude", "") }
-                .help("Open Chat with these words attached")
+            askClaudeButton { label("\u{2726} Ask Claude", "") }
                 .accessibilityLabel("Ask Claude")
                 .accessibilityIdentifier("voxclip.selectionBar.askClaude")
             Divider().frame(height: 18)

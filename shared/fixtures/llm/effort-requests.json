@@ -5,7 +5,7 @@
   "sources": {
     "shared/prompts/clip-finder.json": "61ef3a8ff418314298f255eb0af4614776f238b3571d00d986abd58a2e7312a6",
     "shared/prompts/ai-tighten.json": "1cb479c404416b426bedfbbc937c8fa9614a7ae6511d3aeae0335375e88e0f79",
-    "shared/catalog/llm-providers.json": "b19c861b1bd5d9b7b5ff5f24eece6f1caf178a470d66d83e785e6b6f22e4446c"
+    "shared/catalog/llm-providers.json": "23bfa04becec3aa4fb79f1202c98d83382dc50f2a47fc6cd8a881f3f07bb71e7"
   },
   "cases": [
     {
@@ -3091,7 +3091,11 @@
             "--effort",
             "--fallback-model",
             "--input-format",
-            "--verbose"
+            "--verbose",
+            "--mcp-config",
+            "--allowedTools",
+            "--setting-sources",
+            "--include-partial-messages"
           ]
         }
       },
@@ -3174,7 +3178,11 @@
             "--effort",
             "--fallback-model",
             "--input-format",
-            "--verbose"
+            "--verbose",
+            "--mcp-config",
+            "--allowedTools",
+            "--setting-sources",
+            "--include-partial-messages"
           ]
         }
       },
@@ -3257,7 +3265,11 @@
             "--effort",
             "--fallback-model",
             "--input-format",
-            "--verbose"
+            "--verbose",
+            "--mcp-config",
+            "--allowedTools",
+            "--setting-sources",
+            "--include-partial-messages"
           ]
         }
       },
@@ -3340,7 +3352,11 @@
             "--effort",
             "--fallback-model",
             "--input-format",
-            "--verbose"
+            "--verbose",
+            "--mcp-config",
+            "--allowedTools",
+            "--setting-sources",
+            "--include-partial-messages"
           ]
         }
       },
@@ -3423,7 +3439,11 @@
             "--effort",
             "--fallback-model",
             "--input-format",
-            "--verbose"
+            "--verbose",
+            "--mcp-config",
+            "--allowedTools",
+            "--setting-sources",
+            "--include-partial-messages"
           ]
         }
       },

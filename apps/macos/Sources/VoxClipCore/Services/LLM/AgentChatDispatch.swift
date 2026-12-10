@@ -15,7 +15,9 @@ extension AgentChatSession {
             && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
     }
 
-    func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project) async throws -> Project? {
+    func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
+                 advanceOnRead: Bool = false) async throws -> Project? {
+        try retarget(&run, publish: false)
         let start = ContinuousClock.now
         let snapshot = project
         var candidate = snapshot
@@ -29,7 +31,9 @@ extension AgentChatSession {
                 throw HarnessError.invalid("stale: the words changed")
             }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
-            let revision = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args).1 : nil
+            let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
+            if let timeline { try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0, revision: timeline.1) }
+            let revision = timeline?.1
             if let revision {
                 guard snapshot.agentThread?.turns.first(where: { $0.id == revision })?.isPending == true else {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
@@ -39,10 +43,15 @@ extension AgentChatSession {
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
                                                      music: music, check: check, postableCap: context.capLeft)
             guard !stopping, !Task.isCancelled else { return nil }
+            if timeline != nil {
+                try retarget(&run, publish: false)
+                turn = run.turn
+            }
             let live = project
             guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
+            if let timeline { try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0, revision: revision) }
             candidate = live
             let firstOffer = turn.offers.count
             var fields = result.fields
@@ -103,9 +112,103 @@ extension AgentChatSession {
         let linkLabel = ok && call.tool == HarnessTool.pointTo.rawValue ? output[ai: "label"].aiString : nil
         turn.steps.append(.init(tool: call.tool, ok: ok, digest: linkLabel ?? String(AgentChatPrompt.text(output).prefix(240)), ms: duration))
         run.results.append(.object(["tool": .string(call.tool), "args": call.args, "result": output, "ok": .bool(ok)]))
-        let savedProposal = try save(turn, in: candidate, appliedProposal: appliedProposal)
+        let saved = try save(turn, in: candidate, appliedProposal: appliedProposal)
         run.turn = turn
-        return savedProposal
+        if advanceOnRead, ok, call.tool.hasPrefix("read_") {
+            return Self.proposalInputsMatch(snapshot, candidate) ? saved : snapshot
+        }
+        return appliedProposal ? saved : nil
+    }
+
+    private func appendReviewChange(from before: Project, to after: Project, label: String, check: String?, turn: inout AgentTurn) throws {
+        guard var change = try AgentTurns.change(from: before, to: after, id: "\(turn.id)-c\(turn.changes.count + 1)",
+                                                 label: label, undoName: "Agent edit") else { return }
+        change.check = check
+        change.review = check != nil && mode != .claude ? .needsYou : .applied
+        change.version = 1
+        turn.changes.append(change)
+    }
+
+    private func appendPartReviewChanges(from before: Project, to after: Project, clipID: String, label: String,
+                                         checks: [String: String], turn: inout AgentTurn) throws {
+        guard let clipIndex = after.edits.clips.firstIndex(where: { $0.id == clipID }) else { return }
+        let clip = after.edits.clips[clipIndex]
+        let parts = clip.playParts
+        let pending = parts.indices.filter { checks["part-\($0)"] != nil }
+        let priorParts = before.edits.clips.first { $0.id == clipID }?.parts ?? []
+        let proposedIDs = Set(parts.map(\.id))
+        let survivingIDs = proposedIDs.intersection(priorParts.map(\.id))
+        func slot(_ arrangement: [ClipPart], at index: Int) -> (String?, String?) {
+            (arrangement.prefix(index).last { survivingIDs.contains($0.id) }?.id,
+             arrangement.dropFirst(index + 1).first { survivingIDs.contains($0.id) }?.id)
+        }
+        let priorSlots = priorParts.enumerated().map { (part: $0.element, slot: slot(priorParts, at: $0.offset)) }
+        let unmatched = priorSlots.filter { !survivingIDs.contains($0.part.id) }
+        let words = ProjectClock.build(after).words
+        let order = Dictionary(uniqueKeysWithValues: words.enumerated().map { ($0.element.id, $0.offset) })
+        var staged = parts.map(Optional.some)
+        var checkpoints: [(Project, String?)] = []
+
+        func appendCombined() throws {
+            let check = checks["clip"] ?? pending.first.flatMap { checks["part-\($0)"] }
+            try appendReviewChange(from: before, to: after, label: label, check: check, turn: &turn)
+        }
+
+        for index in pending {
+            let part = parts[index]
+            let proposedSlot = slot(parts, at: index)
+            if let prior = priorSlots.first(where: { $0.part.id == part.id }) {
+                staged[index] = prior.part == part || prior.slot == proposedSlot ? prior.part : nil
+                continue
+            }
+            let candidates = unmatched.filter { $0.slot == proposedSlot }.map(\.part)
+            let overlapping = candidates.filter {
+                order[$0.startWordId, default: 0] <= order[part.endWordId, default: 0] &&
+                order[part.startWordId, default: 0] <= order[$0.endWordId, default: 0]
+            }
+            guard overlapping.count <= 1 else { try appendCombined(); return }
+            staged[index] = overlapping.first ??
+                (priorParts.count == parts.count && unmatched.count == 1 ? candidates.first : nil)
+        }
+        // Replacements sharing a slot must keep the old parts' order; otherwise Undo could restore one at the wrong end.
+        var lastInSlot: [[String]: Int] = [:]
+        for index in pending {
+            guard let prior = staged[index], prior.id != parts[index].id,
+                  let priorIndex = priorParts.firstIndex(where: { $0.id == prior.id }) else { continue }
+            let (lead, trail) = slot(parts, at: index)
+            let key = [lead ?? "", trail ?? ""]
+            if let last = lastInSlot[key], last >= priorIndex { try appendCombined(); return }
+            lastInSlot[key] = priorIndex
+        }
+
+        func capture(_ check: String?) -> Bool {
+            let subset = staged.compactMap { $0 }
+            if subset.isEmpty && check == nil { return true }
+            var snapshot = after
+            if subset != parts {
+                var range = clip
+                range.startWordId = subset.min { order[$0.startWordId, default: 0] < order[$1.startWordId, default: 0] }?.startWordId ?? clip.startWordId
+                range.endWordId = subset.max { order[$0.endWordId, default: 0] < order[$1.endWordId, default: 0] }?.endWordId ?? clip.endWordId
+                range.parts = subset.count > 1 ? subset : nil
+                range.kind = subset.count > 1 ? clip.kind : nil
+                if subset.first?.startWordId != parts.first?.startWordId { range.leadInSeconds = nil }
+                guard StoryClips.valid(range, words: words) else { return false }
+                snapshot.edits.clips[clipIndex] = range
+            }
+            checkpoints.append((snapshot, check))
+            return true
+        }
+
+        guard capture(checks["clip"]) else { try appendCombined(); return }
+        for index in pending {
+            staged[index] = parts[index]
+            guard capture(checks["part-\(index)"]) else { try appendCombined(); return }
+        }
+        var previous = before
+        for (snapshot, check) in checkpoints {
+            try appendReviewChange(from: previous, to: snapshot, label: label, check: check, turn: &turn)
+            previous = snapshot
+        }
     }
 
     private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,
@@ -113,16 +216,41 @@ extension AgentChatSession {
         let refused = Set(result.fields["refusals"]?.aiArray.compactMap { $0[ai: "timelineIndex"].aiInt } ?? [])
         var edited = live
         var clipIDs: [String] = []
+        var revisionCheck: String?
+        var revisionRanges: [(clipID: String, checks: [String: String])] = []
         let firstChange = turn.changes.count
         let labels = result.fields["labels"]?.aiArray ?? []
         for (index, timeline) in proposal.timelines.enumerated() where !refused.contains(index) {
             let pinned = try proposal.pin(to: edited)
             let transcript = timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: DataLocations().cache) }
-            let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript, preparedMusic: result.preparedMusic)
-            if revision == nil, let change = try AgentTurns.change(from: edited, to: review.project,
-                id: "\(turn.id)-c\(turn.changes.count + 1)", label: labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason,
-                undoName: "Agent edit") { turn.changes.append(change) }
             let target = try pinned.clipID(at: index)
+            let checks = result.reviewChecks.indices.contains(index) ? result.reviewChecks[index] : [:]
+            if revision != nil, !checks.isEmpty { revisionRanges.append((target, checks)) }
+            var checkpoints: [(ClipAutopilotOperation, Project)] = []
+            let capture: ((ClipAutopilotOperation, Project) -> Void)? = checks.isEmpty ? nil : {
+                checkpoints.append(($0, $1))
+            }
+            let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript,
+                                           preparedMusic: result.preparedMusic, checkpoint: capture)
+            let label = labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason
+            var previous = edited
+            let effectPrefix = "\(target.prefix(48))-plan-fx-"
+            for (operation, project) in checkpoints {
+                let key = operation.id.hasPrefix(effectPrefix) ? "effect-" + operation.id.dropFirst(effectPrefix.count) : operation.id
+                let changeLabel = operation.reason.isEmpty ? label : operation.reason
+                let firstPartCheck = key == "clip" ? checks.keys.sorted().first(where: { $0.hasPrefix("part-") }) : nil
+                if revision != nil {
+                    if key != "clip", revisionCheck == nil, previous != project { revisionCheck = checks[key] }
+                } else if firstPartCheck != nil {
+                    try appendPartReviewChanges(from: previous, to: project, clipID: target, label: changeLabel, checks: checks, turn: &turn)
+                } else {
+                    try appendReviewChange(from: previous, to: project, label: changeLabel, check: checks[key], turn: &turn)
+                }
+                previous = project
+            }
+            if revision == nil {
+                try appendReviewChange(from: previous, to: review.project, label: label, check: nil, turn: &turn)
+            }
             clipIDs.append(target)
             var rewrites = review.pending.filter { $0.decision == .rewrite }.makeIterator()
             for action in result.fields["pricedActions"]?.aiArray ?? [] where action[ai: "timelineIndex"].aiInt == index {
@@ -151,7 +279,24 @@ extension AgentChatSession {
         guard edited != live else { return (live, clipIDs, []) }
         let revised = try AgentTurns.revise(live, proposed: edited, turnId: revision, revisionId: turn.id,
                                             changeId: "\(revision)-\(turn.id)", label: labels.first?.aiString ?? proposal.timeline.reason,
-                                            undoName: "Revise agent edit")
+                                            undoName: "Revise agent edit", checkFromBasis: { basis in
+            for (clipID, checks) in revisionRanges {
+                guard let clip = edited.edits.clips.first(where: { $0.id == clipID }) else { continue }
+                let prior = basis.edits.clips.first { $0.id == clipID }
+                if prior == nil, let check = checks["clip"] { return check }
+                let priorParts = prior?.playParts ?? []
+                let parts = clip.playParts
+                let survivingIDs = Set(priorParts.map(\.id)).intersection(parts.map(\.id))
+                for (index, part) in parts.enumerated() {
+                    guard let check = checks["part-\(index)"] else { continue }
+                    guard let priorIndex = priorParts.firstIndex(of: part) else { return check }
+                    let priorPredecessors = survivingIDs.intersection(priorParts.prefix(priorIndex).map(\.id))
+                    let newPredecessors = survivingIDs.intersection(parts.prefix(index).map(\.id))
+                    if priorPredecessors != newPredecessors { return check }
+                }
+            }
+            return revisionCheck
+        }, reviewIfChecked: mode == .claude ? .applied : .needsYou)
         let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
         return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision) : revised, clipIDs, changes)
     }

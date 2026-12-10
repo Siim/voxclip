@@ -236,6 +236,9 @@ public struct RenderRequest: Sendable, Equatable {
     public var captionLayout: CaptionLayoutResult?
     /// Current source identity supplied by the Project/media binding.
     public var sourceContentKey: String?
+    public var recordingLogChoices: [String: String] = [:]
+    public var dLogMLUT: String?
+    public var cameraLUTLibrary: ImportedLUTLibrary?
     /// Immutable, scoped silent demo placement plan; never resolved from a path alone.
     public var contextDemo: ContextDemoRenderInput?
     /// Canonical data root containing context-demo/<projectId>/<assetId>.mp4.
@@ -254,6 +257,9 @@ public struct RenderRequest: Sendable, Equatable {
     /// exactly as before.
     public var clipControls: ProjectClipControls?
     public var partReframes: [StoryPartReframe] = []
+    public var storyPictureJoins: [StoryJoins.Picture] = []
+    public var storyAudioJoins: [StoryJoins.Audio] = []
+    public var storyJoinAudioOffsets: [Int64: Double] = [:]
     public var recordings: [RenderRecording] = []
     public var spanSources: [String] = []
     public init(sourceURL: URL, plan: EditPlan, captions: CaptionTrack = CaptionTrack(), style: CaptionStyle? = nil, placement: CaptionPosition? = nil, output: OutputSpec, forPreview: Bool = false, captionLayout: CaptionLayoutResult? = nil, voiceLab: VoiceLabRenderInput? = nil, contextDemo: ContextDemoRenderInput? = nil, contextDemoRoot: URL? = nil, motionCues: [MotionCue] = [], motionClipID: String? = nil, reduceMotion: Bool = false, sourceContentKey: String? = nil) {

@@ -148,7 +148,19 @@ enum ProjectValidation {
             if let parts = fields["parts"] {
                 for (partIndex, part) in try array(parts, at: "\(path)/parts").enumerated() {
                     let partPath = "\(path)/parts/\(partIndex)"
-                    let fields = try object(part, required: "id startWordId endWordId", optional: hasSpokenSources ? "reframe takeReason" : "reframe", at: partPath)
+                    let joins = "reframe transition transitionSeconds audioOffsetSeconds"
+                    let fields = try object(part, required: "id startWordId endWordId", optional: hasSpokenSources ? joins + " takeReason" : joins, at: partPath)
+                    if let transition = fields["transition"] {
+                        guard let raw = transition.aiString, let kind = JoinTransition(rawValue: raw), kind != .cut else {
+                            try fail("invalid transition", at: "\(partPath)/transition")
+                        }
+                    }
+                    for (key, minimum) in [("transitionSeconds", 0.2), ("audioOffsetSeconds", -1.0)] {
+                        if let value = fields[key] {
+                            guard case .number(let seconds) = value else { try fail("expected a number", at: "\(partPath)/\(key)") }
+                            try number(seconds, min: minimum, max: 1, at: "\(partPath)/\(key)")
+                        }
+                    }
                     if let reframe = fields["reframe"] { _ = try object(reframe, required: "mode zoom centerX centerY", at: "\(partPath)/reframe") }
                     if let reason = fields["takeReason"] {
                         guard let value = reason.aiString else { try fail("expected a string", at: "\(partPath)/takeReason") }

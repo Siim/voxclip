@@ -140,7 +140,8 @@ final class LeasedPlayerItem: AVPlayerItem {
             // them would fall back to the clip's crop for every part.
             item.videoComposition = try builder.makeVideoComposition(preview, trackID: instruction.sourceTrackID,
                 duration: CMTime(value: request.timeline.outputSamples, timescale: Int32(request.timeline.sampleRate)),
-                orientation: instruction.orientation, videoSpans: try CompositionVideoSpan.build(preview), previewFailures: failures)
+                orientation: instruction.orientation, videoSpans: try CompositionVideoSpan.build(preview),
+                recordingLogProfiles: instruction.recordingLogProfiles, previewFailures: failures)
             self.request = preview
             lastCaptionUpdate = .now
             return

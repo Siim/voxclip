@@ -1,0 +1,112 @@
+{
+  "outgoing": [
+    16,
+    32,
+    48,
+    64
+  ],
+  "incoming": [
+    144,
+    160,
+    176,
+    192
+  ],
+  "cases": [
+    {
+      "kind": "dissolve",
+      "progress": 0.25,
+      "pixels": [
+        48,
+        64,
+        80,
+        96
+      ]
+    },
+    {
+      "kind": "dipBlack",
+      "progress": 0.25,
+      "pixels": [
+        8,
+        16,
+        24,
+        32
+      ]
+    },
+    {
+      "kind": "dipWhite",
+      "progress": 0.25,
+      "pixels": [
+        136,
+        144,
+        152,
+        160
+      ]
+    },
+    {
+      "kind": "push",
+      "progress": 0.25,
+      "offsetFraction": 0.15625,
+      "pixels": [
+        32,
+        48,
+        64,
+        144
+      ]
+    },
+    {
+      "kind": "whip",
+      "progress": 0.25,
+      "offsetFraction": 0.103515625,
+      "pixels": [
+        16,
+        32,
+        48,
+        64
+      ]
+    },
+    {
+      "kind": "push",
+      "progress": 0.5,
+      "offsetFraction": 0.5,
+      "pixels": [
+        48,
+        64,
+        144,
+        160
+      ]
+    },
+    {
+      "kind": "whip",
+      "progress": 0.5,
+      "offsetFraction": 0.5,
+      "pixels": [
+        48,
+        64,
+        144,
+        160
+      ]
+    },
+    {
+      "kind": "push",
+      "progress": 0.75,
+      "offsetFraction": 0.84375,
+      "pixels": [
+        64,
+        144,
+        160,
+        176
+      ]
+    },
+    {
+      "kind": "whip",
+      "progress": 0.75,
+      "offsetFraction": 0.896484375,
+      "pixels": [
+        144,
+        160,
+        176,
+        192
+      ]
+    }
+  ]
+}

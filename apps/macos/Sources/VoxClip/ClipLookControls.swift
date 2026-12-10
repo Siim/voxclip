@@ -382,6 +382,21 @@ import VoxClipCore
             }
             ClipLookCategories(model: model, panel: panel)
             ClipLookTileGrid(model: model, panel: panel, looks: looks, oneRow: nil, editReason: editReason)
+            Text(editReason ?? "Drop a .cube file here to import a look.")
+                .font(VCType.small.font())
+                .foregroundStyle(DesignValues.color("text.tertiary"))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(VCTokens.spacingLabelGap)
+                .accessibilityIdentifier("voxclip.picture.importLUT")
+                .dropDestination(for: URL.self) { sources, _ in
+                    guard editReason == nil, let source = sources.first(where: { $0.pathExtension.lowercased() == "cube" }) else { return false }
+                    Task { await model.importLook(at: source) }
+                    return true
+                }
+            if let error = model.looks.importError {
+                Text(error).font(VCType.small.font()).foregroundStyle(DesignValues.color("status.warning"))
+                    .accessibilityIdentifier("voxclip.picture.importLUT.error")
+            }
             ClipLookPlayingNote(model: model, editReason: editReason, identifier: "voxclip.picture.playing")
             ClipLookFineTune(model: model, panel: panel, editReason: editReason)
             ClipLookTimedLooks(model: model, clipID: panel.controls.clipId, lookName: panel.lookName)

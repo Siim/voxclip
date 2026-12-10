@@ -56,16 +56,23 @@ public sealed partial class EditorViewModel
         return ReplaceProject(Project with { Notes = notes.Where(note => note.Id != id).ToArray() }, "Delete recording note", allowsUntranscribed: true);
     }
 
-    internal string? RecordingNoteRequest(string id)
+    internal AgentRequest? RecordingNoteRequest(string id)
     {
         if (Project.Notes?.FirstOrDefault(note => note.Id == id) is not { } note) return null;
-        return $"At {RecordingNotes.Time(note.Seconds)} in {RecordingNotes.RecordingName(Project.Media, note.RecordingKey)}: {note.Text}";
+        var text = $"At {RecordingNotes.Time(note.Seconds)} in {RecordingNotes.RecordingName(Project.Media, note.RecordingKey)}: {note.Text}";
+        AgentAim? aim = null;
+        if (ProjectClock.Build(Project).ClockTime(note.RecordingKey, note.Seconds) is { } sourceTime)
+        {
+            try { aim = new(AgentAimKind.Moment, Seconds: RenderCallerInputs.Timeline(Project).MapTime(sourceTime)); }
+            catch (VoxClipException) { }
+        }
+        return new(text, [], aim);
     }
 
     internal Task EditRecordingNoteNowAsync(string id, Func<AgentRequest, Action, Task> sendNewRequest, Action close)
     {
         if (RecordingNoteRequest(id) is not { } request) return Task.CompletedTask;
-        return sendNewRequest(new(request, []), () =>
+        return sendNewRequest(request, () =>
         {
             if (RemoveRecordingNote(id)) close();
         });

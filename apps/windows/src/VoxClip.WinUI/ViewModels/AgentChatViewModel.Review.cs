@@ -1,10 +1,78 @@
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using System.Globalization;
 
 namespace VoxClip.App.ViewModels;
 
 internal sealed partial class AgentChatViewModel
 {
+    internal sealed record ReviewRow(AgentProposalChange Entry, AgentReviewState State)
+    {
+        internal AgentChange Change => Entry.Change;
+        internal bool IsSafe => State == AgentReviewState.Applied && Change.Check is null;
+
+        internal string AccessibilityName(string time, string marker)
+        {
+            var status = State switch
+            {
+                AgentReviewState.NeedsYou => "Needs you",
+                AgentReviewState.Kept => "Kept",
+                AgentReviewState.Undone => "Undone",
+                AgentReviewState.Revising => "Revising…",
+                _ => "Applied",
+            };
+            return string.Join(", ", new[] { time, Change.Label, status, marker == status ? null : marker, Change.Check }.OfType<string>());
+        }
+    }
+
+    internal bool ShowChanges { get; set; }
+    internal ReviewRow[] ReviewRows => (project().AgentThread?.Turns ?? [])
+        .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change), turn.ReviewState(change)))).ToArray();
+    internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + (Question is null ? 0 : 1);
+    internal string? ReviewClipTitle => project().Edits is { ActiveClipId: { } id } edits ? edits.Clips.FirstOrDefault(clip => clip.Id == id)?.Title : null;
+    internal Func<AgentReviewLevel> ReadReviewLevel { get; set; } = () => AgentReviewLevel.Balanced;
+    internal Action<AgentReviewLevel>? WriteReviewLevel { get; set; }
+
+    internal bool IsOpenReviewRow(ReviewRow row) => cursor == (row.Entry.Turn.Id, row.Change.Id);
+    internal void OpenReviewRow(ReviewRow row) => Review(row.Entry, false);
+    internal void KeepSafeReviewRows() => Edit("Keep safe changes", AgentTurns.KeepSafe);
+    internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
+
+    internal (string Time, string Marker) ReviewRowDetails(ReviewRow row)
+    {
+        var current = project();
+        var state = EditingEngine.FromProject(current);
+        var speech = row.Entry.SpeechSources(state).ToArray();
+        var (scope, ghost) = row.Entry.Focus(current);
+        double? time = null;
+        if (speech.Length > 0 || ghost?.Item is not null)
+        {
+            var timeline = RenderCallerInputs.Timeline(current, scope);
+            time = speech.Select(source => (double?)timeline.MapTime(source)).Min();
+            if (ghost?.Item is not null)
+            {
+                var placed = ProposalGhost.SeekTime(ghost, ghost.Source, timeline, play: false);
+                time = time is { } edited ? Math.Min(edited, placed) : placed;
+            }
+        }
+        var label = time is { } anchor && double.IsFinite(anchor) ? $"{(int)anchor / 60}:{(int)anchor % 60:00}" : "All";
+        var cut = row.Entry.CutSeconds(state);
+        var marker = row.State switch
+        {
+            AgentReviewState.Kept => "Kept",
+            AgentReviewState.Undone => "Undone",
+            AgentReviewState.Revising => "Revising…",
+            _ when row.Change.ReviewVersion > 1 => $"v{row.Change.ReviewVersion}",
+            _ when row.Change.Patch.Any(patch => patch.Path.StartsWith("/motionCues", StringComparison.Ordinal)) => "Zoom",
+            _ when row.Change.Patch.Any(patch => patch.Path.StartsWith("/music", StringComparison.Ordinal)) => "Music",
+            _ when row.Change.Patch.Any(patch => patch.Path.StartsWith("/clipEffects", StringComparison.Ordinal)) => "Effect",
+            _ when cut > 0 => $"−{cut.ToString("0.0", CultureInfo.InvariantCulture)} s",
+            AgentReviewState.NeedsYou => "Review",
+            _ => "Applied"
+        };
+        return (label, marker);
+    }
+
     private (string Turn, string Change)? cursor;
     private readonly Dictionary<string, string?> originalScopes = [];
     private Project? beforeSource;

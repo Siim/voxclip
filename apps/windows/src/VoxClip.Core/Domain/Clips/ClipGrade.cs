@@ -254,6 +254,7 @@ public sealed class ClipGradeRecipe
         Primary = fix.IsNeutral ? null : new PrimaryGains(fix);
         Look = new ClipLookRecipe(look);
         Adjustments = adjustments is { IsNeutral: false } ? new ClipLookRecipe(adjustments) : null;
+        ImportedLutId = ImportedLutLibrary.IsId(grade?.Preset) ? grade!.Preset : null;
         Tone = grade is null ? null : ToneSteps.For(grade);
         Amount = a;
         Vignette = 0.006 * (grade?.Vignette ?? 0) * a;
@@ -268,6 +269,8 @@ public sealed class ClipGradeRecipe
     public PrimaryGains? Primary { get; }
     /// <summary>Stage L: the base look, or a timed colourLook in its place.</summary>
     public ClipLookRecipe Look { get; }
+    /// <summary>The table supplying stage L for an imported Look.</summary>
+    public string? ImportedLutId { get; }
     /// <summary>Stage A, or null when neutral.</summary>
     public ClipLookRecipe? Adjustments { get; }
     /// <summary>Stage T, or null when every T control is neutral.</summary>
@@ -280,7 +283,7 @@ public sealed class ClipGradeRecipe
     public double Grain { get; }
 
     /// <summary>The picture's colour changes: a Fix at any amount, or a look, an adjustment or a T control above amount 0.</summary>
-    public bool ChangesColor => Primary is not null || (Amount > 0 && (!Look.IsIdentity || Adjustments is not null || Tone is not null));
+    public bool ChangesColor => Primary is not null || (Amount > 0 && (ImportedLutId is not null || !Look.IsIdentity || Adjustments is not null || Tone is not null));
 
     /// <summary>Stage F runs: vignette or grain above amount 0.</summary>
     public bool HasFinish => Vignette > 0 || Grain > 0;

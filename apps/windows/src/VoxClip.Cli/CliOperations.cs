@@ -199,7 +199,8 @@ internal static class CliOperations
                 words, project.Transcript?.Language,
                 voice?.Prepared.OutputPlan.Duration ?? plan.Duration), ServicesMergeAdapter.GlyphShaper(), null, ct).ConfigureAwait(false);
         }
-        var snapshot = new ComposeSnapshot(media, plan, style == "off" ? null : captions, output) { VoiceLab = voice, Clip = clip };
+        var snapshot = new ComposeSnapshot(media, plan, style == "off" ? null : captions, output)
+            { VoiceLab = voice, Clip = clip, LutDataRoot = DataLocations.Resolve().Root };
         snapshot = snapshot.VoiceLab?.CaptureSnapshot(snapshot) ?? snapshot;
         snapshot = await RecordingRendering.BindAsync(project, snapshot, new ProjectStore(), path, ct).ConfigureAwait(false);
         // Screen recordings placed over this scope replace the picture there, upright (doc/spec/context-demo.md).

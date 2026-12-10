@@ -5,10 +5,12 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using VoxClip.App.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Media.Audio;
+using VoxClip.Media.Pipeline;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Windows.Storage.Pickers;
@@ -45,6 +47,86 @@ public sealed partial class EditorPage
     private string? RecordingImportReason => readingRecording || pendingRecording is not null
         ? "Finish or cancel the recording you're adding first." : ViewModel.AddRecordingReason;
 
+    private readonly Dictionary<string, Task<string?>> recordingColorTags = new(StringComparer.OrdinalIgnoreCase);
+
+    private UIElement RecordingColorRow(MediaReference recording)
+    {
+        var library = new ImportedLutLibrary();
+        var key = recording.ContentKey;
+        var choice = ViewModel.RecordingLogFor(key);
+        var row = new StackPanel { Spacing = 5 };
+        var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        choices.Children.Add(Ui.Text("Shot in Log?"));
+        var status = Ui.Text("", "HelperText");
+        var enabled = !ViewModel.Busy && !ViewModel.IsReadOnly && !ViewModel.IsRelinking;
+        AddChoice("Auto", null);
+        AddChoice("None", "none");
+        AddChoice("Apple Log", "apple-log");
+        AddChoice("D-Log M", "d-log-m");
+        if (ImportedLutLibrary.IsId(choice)) AddChoice("LUT", choice);
+        var useForDLogM = new CheckBox { Content = "Use for every D-Log M recording" };
+        var detail = Ui.Text("", "HelperText");
+        var target = new Border { Child = Ui.Text("Drop a .cube conversion LUT here"), Padding = new Thickness(6), AllowDrop = true };
+        var import = new StackPanel { Visibility = Visibility.Collapsed, Spacing = 4 };
+        import.Children.Add(target);
+        import.Children.Add(useForDLogM);
+        import.Children.Add(detail);
+        var openImport = Ui.Button("Use a LUT…", () => import.Visibility = import.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible);
+        openImport.IsEnabled = enabled;
+        choices.Children.Add(openImport);
+        row.Children.Add(choices);
+        row.Children.Add(status);
+        row.Children.Add(import);
+        LoadStatus();
+        target.DragOver += (_, args) =>
+        {
+            if (enabled && args.DataView.Contains(StandardDataFormats.StorageItems)) args.AcceptedOperation = DataPackageOperation.Copy;
+            args.Handled = true;
+        };
+        target.Drop += async (_, args) =>
+        {
+            args.Handled = true;
+            if (!enabled || !args.DataView.Contains(StandardDataFormats.StorageItems)) return;
+            try
+            {
+                if ((await args.DataView.GetStorageItemsAsync()).FirstOrDefault() is not StorageFile file) return;
+                var entry = await Task.Run(() => library.ImportFile(file.Path));
+                if (disposed || ViewModel.ColorRecording?.ContentKey != key) return;
+                var always = useForDLogM.IsChecked == true;
+                if (always) library.SetDLogMDefault(entry.Id);
+                if (!ViewModel.SetRecordingLog(key, always ? "d-log-m" : entry.Id)) await UpdatePreviewAsync();
+                RefreshSelectorBar();
+            }
+            catch (Exception failure) { detail.Text = failure.Message; }
+        };
+        return row;
+
+        void AddChoice(string title, string? value)
+        {
+            var button = new ToggleButton { Content = title, IsChecked = choice == value, IsEnabled = enabled };
+            button.Click += (_, _) =>
+            {
+                if (ViewModel.SetRecordingLog(key, value)) RefreshSelectorBar();
+                else button.IsChecked = choice == value;
+            };
+            choices.Children.Add(button);
+        }
+
+        async void LoadStatus()
+        {
+            string? detected = null;
+            if (!demo && ViewModel.ResolvedRecordingPath(recording) is { } path)
+            {
+                if (!recordingColorTags.TryGetValue(path, out var reading))
+                    recordingColorTags[path] = reading = Task.Run(() => RecordingRendering.DetectCameraLog(path));
+                try { detected = await reading; }
+                catch { recordingColorTags.Remove(path); }
+            }
+            if (disposed) return;
+            status.Text = RecordingLogChoice.DisplayLabel(choice, detected, library.DLogMDefault);
+        }
+    }
+
     private void RefreshSelectorBar()
     {
         if (disposed) return;
@@ -63,6 +145,8 @@ public sealed partial class EditorPage
             AutomationProperties.SetHelpText(notes, reason ?? "");
             chips.Children.Add(notes);
         }
+        if (ViewModel.ColorRecording is { Video: not null } colorRecording)
+            SelectorBar.Children.Add(RecordingColorRow(colorRecording));
         var scope = ViewModel.TranscriptRecordingView;
         if (ViewModel.HasSeveralRecordings && ViewModel.ActiveClip is not null)
             Chip(new(RecordingViewKind.PlayOrder), $"{ViewModel.ActiveClipLabel} · play order");

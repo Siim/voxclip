@@ -1,0 +1,8 @@
+{
+  "words": "Make the picture warmer and softer.",
+  "label": "Warmer and softer",
+  "look": { "id": "softSkin", "amount": 60, "reason": "Warmer color and gentler highlights" },
+  "contrast": -10,
+  "warmth": 8,
+  "highlights": -20
+}

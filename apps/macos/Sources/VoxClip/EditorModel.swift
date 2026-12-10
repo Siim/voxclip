@@ -40,6 +40,7 @@ struct EditorRenderSnapshot {
             // Changing the selection ends an open inline correction, as a click elsewhere ends an inline rename.
             if correctionID != nil { endCorrection() }
             updateSelectionEnds(); refreshPendingSendScope()
+            if !settingTimelineRange, let aim = chatWordAim(selectedIDs) { agentChat.aim = aim }
         }
     }
     var selectedPauseIDs: Set<String> = [] {
@@ -48,6 +49,8 @@ struct EditorRenderSnapshot {
             if !settingTimelineRange { timelineRange = nil }
             if !selectedPauseIDs.isEmpty { selectTimelineItems([]) }
             rewriteOpenTask?.cancel(); updateSelectionEnds(); refreshPendingSendScope()
+            if !settingTimelineRange, selectedWordIDs.isEmpty, let range = timelineAskClaudeTimeRange,
+               let aim = chatRangeAim(range, clipID: renderedActiveClipID) { agentChat.aim = aim }
         }
     }
     /// Where Play range, P or an Ask Claude row's ▶ stops, on the output (Edited) clock: the take time after a story
@@ -60,11 +63,18 @@ struct EditorRenderSnapshot {
     @ObservationIgnored var previewStopArmed = false
     var storyPartPlaybackEnd: Double?
     var selectedStoryPartID: String?
+    var storyJoinPartID: String?
     var draggedStoryPartID: String?
     var storyPartError: String?
     var playhead: Double = 0
     var sourceTime: Double = 0
-    var isPlaying = false
+    var isPlaying = false {
+        didSet {
+            if oldValue && !isPlaying && agentChat.currentAim.kind == .clip {
+                agentChat.aim = .moment(renderedActiveClipID, seconds: min(duration, max(0, playhead)))
+            }
+        }
+    }
     var playbackRate: Float = 1
     /// Show cuts (ux/v2 notes.md §5 and §6), one switch for the transcript and the timeline. On,
     /// the transcript shows every removed word struck and every cut pause's length where a fold
@@ -107,8 +117,8 @@ struct EditorRenderSnapshot {
     var timelineRange: TimelineRange? {
         didSet {
             guard timelineRange != oldValue else { return }
-            // ✦ Ask Claude asks about a range of at least 0.1 s (design.md §6.8).
-            askClaudeTimeRange = timelineRangeSource.flatMap { $0.upperBound - $0.lowerBound >= 0.1 ? $0 : nil }
+            askClaudeTimeRange = timelineRangeSource.flatMap { $0.upperBound - $0.lowerBound + 1e-9 >= 1 / timelineFrameRate ? $0 : nil }
+            if let range = timelineRangeSource, let aim = chatRangeAim(range, clipID: renderedActiveClipID) { agentChat.aim = aim }
         }
     }
     @ObservationIgnored var settingTimelineRange = false
@@ -141,7 +151,12 @@ struct EditorRenderSnapshot {
     /// The clip style card and Claude's caption pick (design.md §6.6; EditorModel+ClipStyle.swift).
     let clipStyleState = ClipStyleState()
     /// The last range dragged on the timeline, in source seconds; ✦ Ask Claude in the timeline toolbar asks about it.
-    var askClaudeTimeRange: ClosedRange<Double>?
+    var askClaudeTimeRange: ClosedRange<Double>? {
+        didSet {
+            if oldValue != askClaudeTimeRange, timelineRange == nil, let range = askClaudeTimeRange,
+               let aim = chatRangeAim(range, clipID: renderedActiveClipID) { agentChat.aim = aim }
+        }
+    }
     /// In-flight face/subject tracking notice while retracking a blur or pixelate effect.
     var effectTrackingProgress: String?
     @ObservationIgnored var effectRetrackTask: Task<Void, Never>?
@@ -1178,6 +1193,7 @@ struct EditorRenderSnapshot {
             recordingTranscriptChoice = nil
             partPickKey = nil
             selectedStoryPartID = nil
+            storyJoinPartID = nil
             draggedStoryPartID = nil
             storyPartError = nil
             storyPartPlaybackEnd = nil

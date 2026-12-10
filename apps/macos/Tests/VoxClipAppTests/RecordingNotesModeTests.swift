@@ -32,6 +32,8 @@ import VoxClipTestSupport
         await editor.editRecordingNoteNow(note.id)
         let request = try #require(await connector.requests.first)
         #expect(request.instruction.contains("At 0:00 in DJI_0010.MOV: Use the lantern payoff."))
+        let target = try RenderCallerInputs.timeline(project: project).mapTime(4.75)
+        #expect(editor.project.agentThread?.turns.last?.request.aim == .moment(nil, seconds: target))
         #expect(!request.instruction.contains("The creator's notes on the recordings:"))
         #expect(editor.recordingNotesMode == nil && editor.project.notes.isEmpty)
     }
@@ -89,7 +91,7 @@ import VoxClipTestSupport
         let transcript = try #require(editor.project.transcript)
         #expect(editor.makeStoryRequest(transcript).notesBlock().contains("Use the lantern payoff."))
         let aimed = editor.recordingNoteRequest(saved.id)
-        #expect(aimed == "At 0:00 in DJI_0010.MOV: Use the lantern payoff.")
+        #expect(aimed?.text == "At 0:00 in DJI_0010.MOV: Use the lantern payoff.")
         #expect(editor.recordingNotesMode != nil && editor.project.notes.first?.id == saved.id)
         editor.openRecordingNotes(recording.contentKey)
         editor.closeRecordingNotes()

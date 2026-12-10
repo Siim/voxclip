@@ -5,6 +5,40 @@ import Testing
 @Suite(.offlineFixtures) struct AgentTurnsTests {
     private static let at = Date(timeIntervalSince1970: 1_795_790_000)
 
+    @Test func reviewFieldsSurviveProjectRoundTrip() throws {
+        struct Vector: Decodable {
+            let name: String
+            let state: String
+            let fields: [String: StringOrNumber]
+        }
+        struct StringOrNumber: Decodable {
+            let value: JSONValue
+            init(from decoder: Decoder) throws { value = try JSONValue(from: decoder) }
+        }
+        let vectors = try FixtureLoader.decode([Vector].self, at: "fixtures/agent-chat/review-wire-cases.json")
+        let data = try FixtureLoader.data("fixtures/agent-chat/pending-turn.voxclip")
+        let source = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for vector in vectors {
+            var document = source
+            var thread = try #require(document["agentThread"] as? [String: Any])
+            var turns = try #require(thread["turns"] as? [[String: Any]])
+            var changes = try #require(turns[0]["changes"] as? [[String: Any]])
+            for (key, entry) in vector.fields {
+                changes[0][key] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(entry.value), options: .fragmentsAllowed)
+            }
+            turns[0]["state"] = vector.state
+            turns[0]["changes"] = changes
+            thread["turns"] = turns
+            document["agentThread"] = thread
+            let project = try ProjectJSON.decode(JSONSerialization.data(withJSONObject: document))
+            let saved = try JSONDecoder().decode(JSONValue.self, from: ProjectJSON.encode(project))
+            let change = saved[ai: "agentThread"][ai: "turns"].aiArray.first?[ai: "changes"].aiArray.first
+            for (key, entry) in vector.fields {
+                #expect(change?[ai: key] == entry.value, "\(vector.name): \(key)")
+            }
+        }
+    }
+
     private struct PatchCase: Decodable {
         let name: String
         let before: JSONValue?

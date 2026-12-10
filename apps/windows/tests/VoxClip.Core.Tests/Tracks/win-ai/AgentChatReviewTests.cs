@@ -1,0 +1,276 @@
+using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinAi;
+
+public sealed class AgentChatReviewTests
+{
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public async Task CheckedPartsKeepTheirOwnRows(int index)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-parts.json"))!;
+        var entry = replay["cases"]![index]!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var setupStory = entry["setupStory"]?.GetValue<bool>() == true;
+        var replies = entry["replies"]!.AsArray().AsEnumerable();
+        if (setupStory) replies = replies.Prepend(replay["storyReply"]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        if (setupStory) await session.SendAsync(new("Set up the story.", []), TestContext.Current.CancellationToken);
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var turn = saved.AgentThread!.Turns.Last();
+        Assert.True(turn.Steps.FirstOrDefault()?.Ok == true, string.Join("; ", turn.Steps.Select(step => step.Digest)));
+        Assert.Equal(entry["checks"]!.AsArray().Select(check => check?.GetValue<string>()), turn.Changes.Select(change => change.Check));
+        var flagged = turn.Changes.FirstOrDefault(change => change.Check is not null);
+        var postUndo = flagged is null ? saved : AgentTurns.Undo(saved, AgentTurns.PlanUndo(saved, turn.Id, flagged.Id));
+        var restoredStarts = entry["restoredStarts"]?.AsArray().Select(part => part!.GetValue<string>()) ?? ["w1", "w9", "w13"];
+        Assert.Equal(restoredStarts, postUndo.Edits.Clips[0].PlayParts.Select(part => part.StartWordId));
+    }
+
+    [Theory]
+    [InlineData("story")]
+    [InlineData("stretch")]
+    public async Task CheckedCreationKeepsDistinctReasons(string kind)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-parts.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector([replay[kind == "story" ? "checkedStoryReply" : "doubleCheckedStretchReply"]]), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var turn = saved.AgentThread!.Turns.Last();
+        if (kind == "stretch")
+        {
+            Assert.False(Assert.Single(turn.Steps).Ok);
+            Assert.Equal("clip-main", Assert.Single(saved.Edits.Clips).Id);
+            return;
+        }
+        var created = Assert.Single(saved.Edits.Clips, clip => clip.Id != "clip-main");
+        var creation = turn.Changes.First();
+        Assert.Contains(creation.Patch, patch => patch.Path == $"/edits/clips[id={created.Id}]" && patch.BeforeMissing == true);
+        Assert.Equal(["Does this story belong?", "Check the opening.", "Check the ending."], turn.Changes.Select(change => change.Check));
+        Assert.Equal([AgentReviewState.NeedsYou, AgentReviewState.NeedsYou, AgentReviewState.NeedsYou], turn.Changes.Select(turn.ReviewState));
+    }
+
+    [Fact]
+    public async Task RevisedStoryKeepsTheMovedPartCheck()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-parts.json"))!;
+        var entry = replay["reorderedRevision"]!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector(entry["setup"]!.AsArray()), "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new("Set up two parts.", []), cancellation);
+        await session.SendAsync(new("Name the story.", []), cancellation);
+        var turnId = session.Project.AgentThread!.Turns.Last().Id;
+        var reply = entry["reply"]!;
+        reply["calls"]![0]!["args"]!["revises"] = turnId;
+        var revision = new AgentChatSession(session.Project, FixtureLoader.SharedRoot, new ScriptedConnector([reply]), "fixture");
+        await revision.SendAsync(new("Switch the order.", []), cancellation);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(revision.Project));
+        var turn = saved.AgentThread!.Turns.Single(turn => turn.Id == turnId);
+        Assert.True(saved.AgentThread.Turns.Last().Steps.FirstOrDefault()?.Ok == true);
+        var change = Assert.Single(turn.Changes);
+        Assert.Equal((entry["check"]!.GetValue<string>(), entry["version"]!.GetValue<int>(), AgentReviewState.NeedsYou),
+            (change.Check, change.ReviewVersion, turn.ReviewState(change)));
+        Assert.Equal(entry["starts"]!.AsArray().Select(part => part!.GetValue<string>()),
+            saved.Edits.Clips[0].PlayParts.Select(part => part.StartWordId));
+    }
+
+    [Theory]
+    [InlineData("cut")]
+    [InlineData("range")]
+    [InlineData("new clip")]
+    public async Task RevisedRowCarriesTheNewCheckAndVersion(string scenario)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        IEnumerable<JsonNode?> replies = scenario switch
+        {
+            "new clip" => [replay["revisionCreatedRangeSetup"]],
+            "range" => replay["undoLaterKeptRangeReplies"]!.AsArray().Take(1),
+            _ => replay["replies"]!.AsArray(),
+        };
+        var retainRange = scenario != "cut";
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turnId = session.Project.AgentThread!.Turns.Last().Id;
+        var reply = replay[retainRange ? "revisionRangeReply" : "revisionReply"]!;
+        reply["calls"]![0]!["args"]!["revises"] = turnId;
+        var clipId = session.Project.Edits.Clips.Last().Id;
+        reply["calls"]![0]!["args"]!["clipId"] = clipId;
+        var revision = new AgentChatSession(session.Project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(new[] { reply }.AsEnumerable()), "fixture");
+        await revision.SendAsync(new(retainRange ? "Name this version." : "Try the adjacent word instead.", []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(revision.Project));
+        var turn = saved.AgentThread!.Turns.Single(entry => entry.Id == turnId);
+        Assert.True(saved.AgentThread.Turns.Last().Steps.FirstOrDefault()?.Ok == true);
+        var change = Assert.Single(turn.Changes);
+        Assert.Equal(retainRange ? "Does the current ending work?" : "Listen to the new join.", change.Check);
+        Assert.Equal(2, change.ReviewVersion);
+        Assert.Equal(AgentReviewState.NeedsYou, turn.ReviewState(change));
+        if (retainRange)
+        {
+            var clip = Assert.Single(saved.Edits.Clips, clip => clip.Id == clipId);
+            Assert.Equal("The paper desk", clip.Title);
+            Assert.Equal("w12", clip.EndWordId);
+        }
+    }
+
+    [Fact]
+    public async Task KeepingClipFromChangesClearsItsPendingBadge()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["keepClipReplies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var proposed = session.Project;
+        var turn = proposed.AgentThread!.Turns.Last();
+        var clipId = Assert.Single(turn.ProposedClips!).Id;
+        Assert.True(AgentClipReference.IsPendingChatClip(proposed, clipId));
+        var clipRow = Assert.Single(turn.Changes, change => turn.ReviewState(change) == AgentReviewState.Applied);
+        foreach (var kept in new[] { AgentTurns.KeepChange(proposed, turn.Id, clipRow.Id), AgentTurns.KeepSafe(proposed) })
+        {
+            var pending = kept.AgentThread!.Turns.Last();
+            Assert.False(AgentClipReference.IsPendingChatClip(kept, clipId));
+            Assert.True(Assert.Single(pending.ProposedClips!).WasKept);
+            Assert.True(pending.IsPending);
+            Assert.Equal([AgentReviewState.Kept, AgentReviewState.NeedsYou], pending.Changes.Select(pending.ReviewState));
+        }
+    }
+
+    [Fact]
+    public async Task ConfirmedTurnUndoPreservesTheKeptCut()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["undoKeptReplies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var kept = AgentTurns.KeepSafe(session.Project);
+        var turn = kept.AgentThread!.Turns.Last();
+        Assert.Equal([AgentReviewState.NeedsYou, AgentReviewState.Kept], turn.Changes.Select(turn.ReviewState));
+        var plan = AgentTurns.PlanUndo(kept, turn.Id);
+        var undone = AgentTurns.Undo(kept, plan, confirmed: true);
+        Assert.Equal(["w5"], undone.Edits.CutWordIds);
+    }
+
+    [Fact]
+    public async Task TurnUndoAsksBeforeUndoingALaterKeptRange()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["undoLaterKeptRangeReplies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var first = session.Project.AgentThread!.Turns.Last();
+        await session.SendAsync(new("Trim the ending again.", []), TestContext.Current.CancellationToken);
+        var later = session.Project.AgentThread!.Turns.Last();
+        var laterChange = Assert.Single(later.Changes);
+        var kept = AgentTurns.Keep(session.Project, later.Id);
+
+        var plan = AgentTurns.PlanUndo(kept, first.Id);
+        Assert.True(plan.RequiresConfirmation);
+        var dependency = Assert.Single(plan.Dependants);
+        Assert.Equal(later.Id, dependency.TurnId);
+        Assert.Equal(laterChange.Id, dependency.ChangeId);
+    }
+
+    [Fact]
+    public async Task TurnUndoRefusesToOverwriteAKeptRange()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["undoKeptRangeReplies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var kept = AgentTurns.KeepSafe(session.Project);
+        var turn = kept.AgentThread!.Turns.Last();
+        Assert.Equal([AgentReviewState.NeedsYou, AgentReviewState.Kept], turn.Changes.Select(turn.ReviewState));
+        var refusal = Assert.Throws<AgentTurnException>(() => AgentTurns.PlanUndo(kept, turn.Id));
+        Assert.Equal(AgentTurnError.Unavailable, refusal.Error);
+    }
+
+    [Fact]
+    public async Task AFlagDoesNotClaimTheSafeEditBesideIt()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["replies"]!.AsArray().AsEnumerable()), "fixture");
+
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var turn = saved.AgentThread!.Turns.Last();
+        Assert.True(turn.Steps.FirstOrDefault()?.Ok == true, string.Join("; ", turn.Steps.Select(step => step.Digest)));
+        Assert.Equal([AgentReviewState.Applied, AgentReviewState.NeedsYou], turn.Changes.Select(turn.ReviewState));
+        Assert.Equal([null, replay["reason"]!.GetValue<string>()], turn.Changes.Select(change => change.Check));
+        Assert.Equal([1, 1], turn.Changes.Select(change => change.ReviewVersion));
+        Assert.Equal("The paper desk", saved.Edits.Clips[0].Title);
+        Assert.Contains("w3", saved.Edits.CutWordIds);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReviewGuidanceDependsOnWhetherClaudeRunsAlone(bool claude)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var connector = new ScriptedConnector(replay["questionReplies"]!.AsArray().AsEnumerable());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", defaultMode: claude ? AgentMode.Claude : AgentMode.Propose);
+
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        Assert.Contains(claude ? "likely mistakes only" : "taste calls on story and openings", connector.Requests[0].Instruction);
+        var turn = session.Project.AgentThread!.Turns.Last();
+        if (claude)
+        {
+            Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+            Assert.Equal(replay["reason"]!.GetValue<string>(), turn.Changes.Last().Check);
+            Assert.DoesNotContain(turn.Changes, change => turn.ReviewState(change) == AgentReviewState.NeedsYou);
+        }
+        else
+        {
+            var waiting = Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+            Assert.Equal("Music under the whole clip?", waiting.Question.Text);
+            Assert.Contains(turn.Changes, change => turn.ReviewState(change) == AgentReviewState.NeedsYou);
+        }
+    }
+
+    [Fact]
+    public async Task KeepAllLeavesTheFlaggedChangeOpen()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()), FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["replies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var kept = AgentTurns.KeepSafe(session.Project);
+        var turn = kept.AgentThread!.Turns.Last();
+        Assert.Equal([AgentReviewState.Kept, AgentReviewState.NeedsYou], turn.Changes.Select(turn.ReviewState));
+        Assert.Equal(session.Project.Edits, kept.Edits);
+        var undone = AgentTurns.Undo(kept, AgentTurns.PlanUndo(kept, turn.Id, turn.Changes.Last().Id));
+        Assert.Equal("The paper desk", undone.Edits.Clips[0].Title);
+        Assert.DoesNotContain("w3", undone.Edits.CutWordIds);
+    }
+}

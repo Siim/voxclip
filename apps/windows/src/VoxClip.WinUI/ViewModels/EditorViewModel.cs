@@ -863,7 +863,8 @@ public sealed partial class EditorViewModel : ObservableObject
             Media = sameSource ? next.Project.Media with { Source = project.Media.Source } : project.Media,
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],
             Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = restored.ClipControls,
-            CaptionTranslations = next.Project.CaptionTranslations, SchemaVersion = restored.SchemaVersion, ModifiedAt = next.Project.ModifiedAt };
+            CaptionTranslations = next.Project.CaptionTranslations, SchemaVersion = restored.SchemaVersion, ModifiedAt = next.Project.ModifiedAt,
+            Extensions = RecordingLogChoice.Restore(project.Extensions, next.Project.Extensions) };
         if (thread is not null) project = ProjectSerialization.Framed(project);
         var reviewChanged = false;
         if (seriesLookHistory is { } history)

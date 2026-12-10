@@ -179,7 +179,12 @@ internal static class ProjectValidation
                 throw Problem(path + "/kind", "invalid clip kind");
             if (clip.TryGetProperty("parts", out var parts)) Array(parts, path + "/parts", (part, partPath) =>
             {
-                Object(part, "id startWordId endWordId", supportsSpokenSources ? "reframe takeReason" : "reframe", path: partPath);
+                const string joins = "reframe transition transitionSeconds audioOffsetSeconds";
+                Object(part, "id startWordId endWordId", supportsSpokenSources ? joins + " takeReason" : joins, path: partPath);
+                if (part.TryGetProperty("transition", out var transition))
+                    Choice(transition, $"{partPath}/transition", "dissolve", "dipBlack", "dipWhite", "push", "whip");
+                if (part.TryGetProperty("transitionSeconds", out var seconds)) Number(seconds, $"{partPath}/transitionSeconds", 0.2, 1);
+                if (part.TryGetProperty("audioOffsetSeconds", out var offset)) Number(offset, $"{partPath}/audioOffsetSeconds", -1, 1);
                 if (part.TryGetProperty("takeReason", out var reason)) Text(reason, $"{partPath}/takeReason", 0, StoryClips.MaxTakeReasonScalars);
                 if (part.TryGetProperty("reframe", out var reframe))
                 {

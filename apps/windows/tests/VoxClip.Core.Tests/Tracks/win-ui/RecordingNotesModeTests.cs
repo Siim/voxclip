@@ -31,6 +31,8 @@ public sealed class RecordingNotesModeTests
         await editor.EditRecordingNoteNowAsync(note.Id, Send, editor.CloseNotesMode);
         var request = Assert.Single(connector.Requests);
         Assert.Contains("At 0:00 in DJI_0010.MOV: Use the lantern payoff.", request.Instruction);
+        var target = RenderCallerInputs.Timeline(project).MapTime(4.75);
+        Assert.Equal(new AgentAim(AgentAimKind.Moment, Seconds: target), editor.Project.AgentThread!.Turns.Last().Request.Aim);
         Assert.DoesNotContain("The creator's notes on the recordings:", request.Instruction);
         Assert.Null(editor.NotesMode);
         Assert.Empty(editor.Project.Notes ?? []);
@@ -130,7 +132,7 @@ public sealed class RecordingNotesModeTests
         editor.Undo();
         Assert.Equal(note.Id, Assert.Single(editor.CurrentRecordingNotes).Id);
         Assert.Contains("Use the lantern payoff.", editor.MakeStoryRequest(project.Transcript!).NotesBlock());
-        Assert.Equal("At 0:00 in DJI_0010.MOV: Use the lantern payoff.", editor.RecordingNoteRequest(note.Id));
+        Assert.Equal("At 0:00 in DJI_0010.MOV: Use the lantern payoff.", editor.RecordingNoteRequest(note.Id)?.Text);
         Assert.NotNull(editor.NotesMode);
         Assert.Equal(note.Id, Assert.Single(editor.Project.Notes!).Id);
         Assert.True(editor.OpenNotesMode(recording.ContentKey));
