@@ -316,17 +316,9 @@ private struct TranscriptDrawingFragment: @unchecked Sendable { let value: Trans
             let color = renderer.currentParagraph == index ? DesignValues.nsColor("text.secondary")
                 : DesignValues.nsColor(renderer.isInScope(paragraph: index) ? "gutter.text" : "gutter.textOut")
             TranscriptGutter.drawTimecode(TranscriptGutter.timecode(renderer.paragraphs[index].start), color: color, right: left + TranscriptGutter.timecodeRight, box: box, in: context)
-            if let editor = text.model, editor.recordingNotesMode == nil {
-                let start = renderer.paragraphs[index].start
-                let end = index + 1 < renderer.paragraphs.count ? renderer.paragraphs[index + 1].start : Double.infinity
-                if editor.project.notes.contains(where: { note in
-                    let clock = editor.recordingClock?.clockTime(key: note.recordingKey, localSeconds: note.seconds)
-                    let time = clock ?? (note.recordingKey == editor.project.media.source.contentKey ? note.seconds : -1)
-                    return time >= start && time < end
-                }) {
-                    context.setFillColor(NSColor.systemPurple.cgColor)
-                    context.fillEllipse(in: CGRect(x: left + 73, y: box.midY - 2.5, width: 5, height: 5))
-                }
+            if let editor = text.model, renderer.paragraphHasRecordingNote(index, model: editor) {
+                context.setFillColor(NSColor.systemPurple.cgColor)
+                context.fillEllipse(in: CGRect(x: left + 73, y: box.midY - 2.5, width: 5, height: 5))
             }
         }
         let shown = marks.filter { $0.role != .slot }

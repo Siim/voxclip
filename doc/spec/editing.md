@@ -1049,6 +1049,8 @@ Recording notes are stored in the project's `notes` array (see [ADR-R59](../adr/
 
 Adding, editing, and deleting notes each have their own Undo step, separate from any running edit. Undoing a saved note dismisses its notice and **Edit now instead** action.
 
+A transcript gutter mark belongs to the paragraph on the same recording. A hidden recording's notes do not mark a visible paragraph.
+
 ## 11. Conformance
 
 ### 11.1 What must pass
