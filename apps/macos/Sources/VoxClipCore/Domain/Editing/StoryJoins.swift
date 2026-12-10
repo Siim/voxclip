@@ -100,6 +100,17 @@ public enum StoryJoins {
                          requestedHalfLength: requestedHalfLength, outgoing: outgoing, incoming: incoming)
         }
 
+        public func fittingPictureBounds(outgoingBounds: MediaInterval?, incomingBounds: MediaInterval?, rate: Double) -> Self {
+            var available = halfLength
+            if let outgoingBounds {
+                available = min(available, outgoing.endSample - outgoingBounds.startSample, outgoingBounds.endSample - outgoing.endSample)
+            }
+            if let incomingBounds {
+                available = min(available, incoming.startSample - incomingBounds.startSample, incomingBounds.endSample - incoming.startSample)
+            }
+            return fitting(halfLength: max(0, available), rate: rate)
+        }
+
         func warning(rate: Double) -> String? {
             guard halfLength < requestedHalfLength else { return nil }
             let time = Int64(Double(seam) / rate)
@@ -114,7 +125,7 @@ public enum StoryJoins {
         }
     }
 
-    public static func resolve(_ clip: ClipRange, clock: ProjectClock, plan: EditPlan) -> [Picture] {
+    public static func resolve(_ clip: ClipRange, clock: ProjectClock, plan: EditPlan, pictureBounds: [String: MediaInterval] = [:]) -> [Picture] {
         guard let parts = clip.parts,
               parts.dropFirst().contains(where: { $0.transition != nil && $0.transition != .cut }) else { return [] }
         var result: [Picture] = []
@@ -143,6 +154,11 @@ public enum StoryJoins {
             result[index - 1] = left.fitting(halfLength: leftHalf, rate: plan.sampleRate)
             result[index] = right.fitting(halfLength: gap - leftHalf, rate: plan.sampleRate)
         }
-        return result
+        guard !pictureBounds.isEmpty else { return result }
+        return result.map { join in
+            let tail = clock.region(at: Int(join.outgoing.endSample - 1)).flatMap { pictureBounds[$0.key] }
+            let head = clock.region(at: Int(join.incoming.startSample)).flatMap { pictureBounds[$0.key] }
+            return join.fittingPictureBounds(outgoingBounds: tail, incomingBounds: head, rate: plan.sampleRate)
+        }
     }
 }

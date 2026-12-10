@@ -22,14 +22,18 @@ struct StoryPictureLayer {
         return try request.storyPictureJoins.compactMap { join in
             guard join.halfLength > 0 else { return nil }
             let seam = CMTime(value: join.seam, timescale: scale)
-            let half = CMTime(value: join.halfLength, timescale: scale)
             guard let before = spans.last(where: { $0.output.end == seam }), let after = spans.first(where: { $0.output.start == seam }),
                   let left = sources[before.recordingKey ?? primaryKey], let right = sources[after.recordingKey ?? primaryKey] else { return nil }
+            let leftOffset = join.outgoing.endSample - CMTimeConvertScale(before.localSource.end, timescale: scale, method: .default).value
+            let rightOffset = join.incoming.startSample - CMTimeConvertScale(after.localSource.start, timescale: scale, method: .default).value
+            let fitted = join.fittingPictureBounds(outgoingBounds: pictureBounds(left.videoRange, scale: scale, offset: leftOffset),
+                                                   incomingBounds: pictureBounds(right.videoRange, scale: scale, offset: rightOffset),
+                                                   rate: request.plan.sampleRate)
+            guard fitted.halfLength > 0 else { return nil }
+            let half = CMTime(value: fitted.halfLength, timescale: scale)
             let output = CMTimeRange(start: seam - half, duration: half + half)
             let outgoingRange = CMTimeRange(start: before.localSource.end - half, duration: output.duration)
             let incomingRange = CMTimeRange(start: after.localSource.start - half, duration: output.duration)
-            guard left.videoRange.start <= outgoingRange.start, left.videoRange.end >= outgoingRange.end,
-                  right.videoRange.start <= incomingRange.start, right.videoRange.end >= incomingRange.end else { return nil }
             let placement = CMTime(seconds: timing.rendered(output.start.seconds), preferredTimescale: scale)
             let end = CMTime(seconds: timing.rendered(output.end.seconds), preferredTimescale: scale)
             func add(_ source: CompositionRecording, _ range: CMTimeRange, _ reframe: ReframeSettings?) throws -> Side {
@@ -45,6 +49,11 @@ struct StoryPictureLayer {
             return try .init(output: output, kind: join.kind, outgoing: add(left, outgoingRange, before.partReframe),
                              incoming: add(right, incomingRange, after.partReframe))
         }
+    }
+
+    static func pictureBounds(_ range: CMTimeRange, scale: Int32, offset: Int64) -> MediaInterval {
+        .init(startSample: offset + CMTimeConvertScale(range.start, timescale: scale, method: .roundTowardPositiveInfinity).value,
+              endSample: offset + CMTimeConvertScale(range.end, timescale: scale, method: .roundTowardNegativeInfinity).value)
     }
 
     func picture(_ request: any CompositorFrame, at editedTime: Double, controls: ProjectClipControls?) -> CIImage? {

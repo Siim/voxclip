@@ -13,11 +13,13 @@ public enum TimelineCheck {
         public var names: [String]
         public var captionStyle: CaptionStyle?
         public var missingMediaKeys: Set<String>
+        public var pictureBounds: [String: MediaInterval]
 
-        public init(names: [String] = [], captionStyle: CaptionStyle? = nil, missingMediaKeys: Set<String> = []) {
+        public init(names: [String] = [], captionStyle: CaptionStyle? = nil, missingMediaKeys: Set<String> = [], pictureBounds: [String: MediaInterval] = [:]) {
             self.names = names
             self.captionStyle = captionStyle
             self.missingMediaKeys = missingMediaKeys
+            self.pictureBounds = pictureBounds
         }
     }
 
@@ -84,7 +86,7 @@ public enum TimelineCheck {
         let words = clock.words
         if let plan, cutsThroughWord(plan, words: words) { add("cut_inside_word", "A cut lands inside a word.", "Move the cut between words") }
         if let plan, !missingRecording {
-            for join in StoryJoins.resolve(clip, clock: clock, plan: plan) {
+            for join in StoryJoins.resolve(clip, clock: clock, plan: plan, pictureBounds: targets.pictureBounds) {
                 if let warning = join.warning(rate: plan.sampleRate) { add("shortened_transition", warning, "Shorten the transition", severity: .note) }
             }
             for join in StoryJoins.audio(clip, clock: clock, plan: plan, edits: project.edits) {

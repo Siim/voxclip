@@ -109,6 +109,43 @@ import Testing
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/clip-render/clip-render-cases.json"))
     }
 
+    @Test func dissolveShortensToActualPictureEnd() async throws {
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
+        project.transcript?.words[0].start = 0.4
+        project.transcript?.words[7].start = 3.62
+        project.transcript?.words[7].end = 3.65
+        project.edits.clips[0].endWordId = "w8"
+        project.edits.clips[0].parts?[0].startWordId = "w8"
+        project.edits.clips[0].parts?[0].endWordId = "w8"
+        project.edits.clips[0].parts?[1].transition = .dissolve
+        let clip = try #require(project.edits.clips.first)
+        let source = try SharedResources.locate().root.appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        let plan = try RenderCallerInputs.editPlan(project: project, clipID: clip.id)
+        let base = RenderRequest(sourceURL: source, plan: plan,
+            output: .init(size: .init(width: 320, height: 180), fps: 30, videoBitrate: 500_000))
+        let request = try RenderCallerInputs.prepare(base, project: project, clipID: clip.id, dataRoot: source.deletingLastPathComponent())
+        let seam = try #require(plan.partSeams.first)
+        let time = CMTime(value: seam, timescale: Int32(plan.sampleRate))
+        func picture(_ request: RenderRequest) async throws -> [[Int]] {
+            let graph = try await CompositionBuilder().build(request, includesSourceAudio: false)
+            let generator = AVAssetImageGenerator(asset: graph.composition)
+            generator.videoComposition = graph.videoComposition
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            return Self.bytes(CIImage(cgImage: try await generator.image(at: time).image)).pixels
+        }
+        var plain = request
+        plain.storyPictureJoins = []
+        let shortened = try await picture(request)
+        #expect(shortened != (try await picture(plain)))
+        project.media.source.absolutePath = source.path
+        project.media.source.sizeBytes = Int64(try #require(source.resourceValues(forKeys: [.fileSizeKey]).fileSize))
+        project.media.source.contentKey = try JSONProjectStore.contentKey(for: source)
+        let report = await MediaTimelineCheck.run(project: project, clipID: clip.id, names: [], shared: nil, projectURL: nil)
+        #expect(report[ai: "lines"].aiArray.first(where: { $0[ai: "rule"].aiString == "shortened_transition" })?[ai: "text"].aiString
+            == "Not enough footage for a dissolve at 0:00; used 0.2 s")
+    }
+
     @Test func shortMiddlePartFinishesItsFirstDissolveBeforeTheSecond() async throws {
         let data = try FixtureLoader.data("fixtures/agent-chat/check-cases.json")
         let checkCases = try JSONDecoder().decode(JSONValue.self, from: data)[ai: "cases"].aiArray

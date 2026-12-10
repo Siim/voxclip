@@ -344,10 +344,8 @@ import VoxClipTestSupport
             model: "fixture", context: .init(clipID: open.id), check: { [removed] project, clipID, targets in
                 checked.withLock { $0.append(clipID) }
                 // The checked clip goes away before the turn ends, as when a later step replaces it.
-                // The tool runs off the main actor while the session awaits it, so the main queue is free for this hop.
                 if clipID == "clip-9a0b" {
-                    let remove = { MainActor.assumeIsolated { box.session?.updateProject(removed) } }
-                    if Thread.isMainThread { remove() } else { DispatchQueue.main.sync(execute: remove) }
+                    await MainActor.run { box.session?.updateProject(removed) }
                 }
                 let title = project.edits.clips.first { $0.id == clipID }?.title ?? "Missing"
                 return .object(["ok": .bool(true), "lines": .array([.string("\(title): \(targets.joined(separator: ","))")])])
