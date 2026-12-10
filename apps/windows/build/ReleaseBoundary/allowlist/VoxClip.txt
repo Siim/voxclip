@@ -1363,6 +1363,14 @@ member VoxClip.App.Controls.TimelineRangeControl+RangePeer :: method public get_
 member VoxClip.App.Controls.TimelineRangeControl+RangePeer :: method public get_Minimum()
 member VoxClip.App.Controls.TimelineRangeControl+RangePeer :: method public get_SmallChange()
 member VoxClip.App.Controls.TimelineRangeControl+RangePeer :: method public get_Value()
+member VoxClip.App.Controls.TimelineReviewGesture :: field private press
+member VoxClip.App.Controls.TimelineReviewGesture :: method internal Begin(double,double,System.Nullable`1<VoxClip.App.ViewModels.TimelineItemGesture>)
+member VoxClip.App.Controls.TimelineReviewGesture :: method internal Cancel()
+member VoxClip.App.Controls.TimelineReviewGesture :: method internal Move(double,double)
+member VoxClip.App.Controls.TimelineReviewGesture :: method internal Release(double,double)
+member VoxClip.App.Controls.TimelineReviewGesture :: method internal get_Targets()
+member VoxClip.App.Controls.TimelineReviewGesture :: method private Hit(double,double)
+member VoxClip.App.Controls.TimelineReviewGesture :: method public .ctor()
 member VoxClip.App.Controls.TimelineSelectionCanvas :: method protected OnCreateAutomationPeer()
 member VoxClip.App.Controls.TimelineSelectionCanvas :: method public .ctor()
 member VoxClip.App.Controls.TimelineSelectionCanvas+SelectionPeer :: method protected GetAutomationControlTypeCore()
@@ -1546,7 +1554,7 @@ member VoxClip.App.Controls.TimelineView :: field private rendered
 member VoxClip.App.Controls.TimelineView :: field private renderingBlocked
 member VoxClip.App.Controls.TimelineView :: field private resizeCursor
 member VoxClip.App.Controls.TimelineView :: field private retained
-member VoxClip.App.Controls.TimelineView :: field private reviewMarkerHits
+member VoxClip.App.Controls.TimelineView :: field private reviewGesture
 member VoxClip.App.Controls.TimelineView :: field private reviewMarkerNodes
 member VoxClip.App.Controls.TimelineView :: field private rightDim
 member VoxClip.App.Controls.TimelineView :: field private rulerLabels
@@ -12779,6 +12787,7 @@ type VoxClip.App.Controls.TimelineItemControl
 type VoxClip.App.Controls.TimelineItemControl+ItemPeer
 type VoxClip.App.Controls.TimelineRangeControl
 type VoxClip.App.Controls.TimelineRangeControl+RangePeer
+type VoxClip.App.Controls.TimelineReviewGesture
 type VoxClip.App.Controls.TimelineSelectionCanvas
 type VoxClip.App.Controls.TimelineSelectionCanvas+SelectionPeer
 type VoxClip.App.Controls.TimelineView
