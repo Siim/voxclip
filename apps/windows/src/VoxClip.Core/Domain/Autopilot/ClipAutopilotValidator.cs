@@ -237,7 +237,7 @@ public static partial class ClipAutopilotValidator
             Corrections = corrections, Rewrites = rewrites, CaptionChoice = captions, ClipLookChoice = look, SpeedChoice = speed, MusicChoices = music,
             MusicPick = pick, Zooms = zooms, Effects = effects, PostText = postText, Score = score, Verdict = verdict, ScoreReason = scoreReason, LengthReason = lengthReason,
             Seconds = seconds, Questions = questions, Repairs = log.Repairs.ToArray(), Flags = Flags(seconds, lengthReason, limits), ToneChoice = tone,
-            Frames = frames, OrderedParts = AiJson.Get(value, "parts") is null ? null : CanonicalParts(parts, corrected, cutIds, part =>
+            Frames = frames, OrderedParts = AiJson.Get(value, "parts") is not { } rawParts ? null : CanonicalParts(parts, corrected, cutIds, rawParts, part =>
                 corrected.OfferedParts?.FirstOrDefault(offered => offered.StartWord <= part.Start && part.End <= offered.EndWord)?.TakeReason),
             Shape = kind == "showreel" ? kind : null, SavedMusicTrackId = trackId,
             MissingFromTake = new[] { context.MissingFromTake, AiJson.String(AiJson.Get(value, "not_in_take")) }.FirstOrDefault(item => !string.IsNullOrEmpty(item)),
@@ -350,7 +350,7 @@ public static partial class ClipAutopilotValidator
             var captionReason = Text(AiJson.Get(item, "captionReason"), limits.MaxReasonScalars, field + ".captionReason", log);
             moments.Add(new(span.Start, span.End, title.Length == 0 ? fallbackTitle : title, idea, score, verdict, scoreReason, style, captionReason)
             {
-                OrderedParts = AiJson.Get(item, "parts") is not { } raw ? null : CanonicalParts(parts, context, context.CutWordIds, part =>
+                OrderedParts = AiJson.Get(item, "parts") is not { } raw ? null : CanonicalParts(parts, context, context.CutWordIds, raw, part =>
                     context.Recordings is null ? null : AiJson.String(AiJson.Get(AiJson.Array(raw).FirstOrDefault(offered =>
                         AiJson.Integer(AiJson.Get(offered, "startWord")) <= part.Start && AiJson.Integer(AiJson.Get(offered, "endWord")) >= part.End), "takeReason"))),
                 Shape = kind == "showreel" ? kind : null,
@@ -483,8 +483,25 @@ public static partial class ClipAutopilotValidator
     }
 
     private static IReadOnlyList<ClipProposal.Part> CanonicalParts(IReadOnlyList<WordSpan> parts, ClipAutopilotContext context,
-        IReadOnlySet<string> cuts, Func<WordSpan, string?> reason) => parts.Select(item => new ClipProposal.Part(item.Start, item.End,
-            ClipValidation.CheckTakeReason(reason(item), new(item.Start, item.End), context.Words, cuts, context.Corrections))).ToArray();
+        IReadOnlySet<string> cuts, JsonNode rawParts, Func<WordSpan, string?> reason) => parts.Select((item, index) =>
+    {
+        var part = new ClipProposal.Part(item.Start, item.End,
+            ClipValidation.CheckTakeReason(reason(item), new(item.Start, item.End), context.Words, cuts, context.Corrections));
+        if (index == 0) return part;
+        var raw = AiJson.Array(rawParts).FirstOrDefault(candidate =>
+            AiJson.Integer(AiJson.Get(candidate, "startWord")) <= part.StartWord && part.EndWord <= AiJson.Integer(AiJson.Get(candidate, "endWord")));
+        var inherited = context.OfferedParts?.FirstOrDefault(candidate => candidate.StartWord <= part.StartWord && part.EndWord <= candidate.EndWord);
+        var kind = AiJson.String(AiJson.Get(raw, "transition")) switch
+        {
+            "cut" => JoinTransition.Cut, "dissolve" => JoinTransition.Dissolve, "dipBlack" => JoinTransition.DipBlack,
+            "dipWhite" => JoinTransition.DipWhite, "push" => JoinTransition.Push, "whip" => JoinTransition.Whip,
+            _ => inherited?.Transition,
+        };
+        double? Seconds(string field, double minimum) => AiJson.Number(AiJson.Get(raw, field)) is { } number && number >= minimum && number <= 1 ? number : null;
+        return part with { Transition = kind,
+            TransitionSeconds = kind == JoinTransition.Cut ? null : Seconds("transitionSeconds", .2) ?? inherited?.TransitionSeconds,
+            AudioOffsetSeconds = Seconds("audioOffsetSeconds", -1) ?? inherited?.AudioOffsetSeconds };
+    }).ToArray();
 
     private static bool ContainsCompleteSentence(WordSpan part, ClipAutopilotContext context, IReadOnlySet<string> cutIds)
     {
