@@ -127,8 +127,13 @@ public sealed class SkillEditorStore(string shared, string data)
     private void CheckLinks(string file)
     {
         var compare = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (string.Equals(Path.GetFullPath(Root), Path.GetFullPath(ShippedRoot), compare))
+        var target = FinalPath(file);
+        bool IsWithin(string root) => string.Equals(target, root, compare) ||
+            target.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar, compare);
+        if (IsWithin(FinalPath(ShippedRoot)))
             throw new EditException("The creator library must not be the shipped skills folder.");
+        if (!IsWithin(FinalPath(Root)))
+            throw new EditException("The skills editor cannot write outside your skills folder.");
         var parent = Path.GetFullPath(data);
         for (var item = Path.GetFullPath(file); ; item = Path.GetDirectoryName(item)!)
         {
@@ -141,6 +146,25 @@ public sealed class SkillEditorStore(string shared, string data)
             catch (DirectoryNotFoundException) { }
             if (string.Equals(item, parent, compare)) break;
         }
+    }
+
+    private static string FinalPath(string path, int linksRemaining = 40)
+    {
+        path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var parent = Path.GetDirectoryName(path);
+        if (parent is null) return path;
+        var candidate = Path.Combine(FinalPath(parent, linksRemaining), Path.GetFileName(path));
+        try
+        {
+            var attributes = File.GetAttributes(candidate);
+            if (!attributes.HasFlag(FileAttributes.ReparsePoint)) return candidate;
+            FileSystemInfo info = attributes.HasFlag(FileAttributes.Directory) ? new DirectoryInfo(candidate) : new FileInfo(candidate);
+            if (linksRemaining > 0 && info.ResolveLinkTarget(returnFinalTarget: false) is { } link)
+                return FinalPath(link.FullName, linksRemaining - 1);
+            throw new EditException("VoxClip couldn't resolve the skills folder.");
+        }
+        catch (FileNotFoundException) { return candidate; }
+        catch (DirectoryNotFoundException) { return candidate; }
     }
 
     private void Update(string name, string? previous, Action write)

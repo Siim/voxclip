@@ -64,6 +64,20 @@ import VoxClipTestSupport
         #expect(try String(contentsOf: file, encoding: .utf8) == vector.shipped)
     }
 
+    @Test func refusesWritesThroughAnAliasAboveTheDataDirectory() throws {
+        struct Vector: Decodable { let aliasedData: String; let own: String }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let real = root.appending(path: "real")
+        let alias = root.appending(path: "alias")
+        try FileManager.default.createDirectory(at: real.appending(path: vector.aliasedData), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: real)
+        let store = SkillEditorStore(shared: real.appending(path: "shared"), data: alias.appending(path: vector.aliasedData))
+        #expect(throws: SkillEditorStore.EditError.self) { try store.save(vector.own, creating: true) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: real.appending(path: vector.aliasedData).path).isEmpty)
+    }
+
     @Test func resolvesTheEffectiveLibrary() throws {
         struct Vector: Decodable {
             let shipped: [String: String]

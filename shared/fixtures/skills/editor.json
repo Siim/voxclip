@@ -2,6 +2,7 @@
   "shipped": "---\nname: sample-recipe\ndescription: A sample recipe\ncategory: Clips\nruns: sample-action\n---\nShipped beats.\n",
   "own": "---\nname: a-draft\ndescription: An invented recipe\ncategory: Sound\n---\nStart with silence.\n",
   "collision": { "folder": "a-draft", "header": "different-name", "error": "A skill folder named a-draft already exists." },
+  "aliasedData": "shared/skills/library",
   "preferences": {
     "sample-recipe": { "enabled": false, "starred": false },
     "a-draft": { "enabled": true, "starred": true }

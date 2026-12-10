@@ -10,6 +10,32 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 public sealed class SkillLibraryTests
 {
     [Fact]
+    public void RefusesWritesThroughAnAliasAboveTheDataDirectory()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;
+        var relative = vector["aliasedData"]!.GetValue<string>();
+        var root = Directory.CreateTempSubdirectory();
+        var real = Path.Combine(root.FullName, "real");
+        var alias = Path.Combine(root.FullName, "alias");
+        try
+        {
+            var actualData = Directory.CreateDirectory(Path.Combine(real, relative));
+            if (OperatingSystem.IsWindows())
+            {
+                using var junction = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                    "cmd.exe", $"/d /c mklink /J \"{alias}\" \"{real}\"") { UseShellExecute = false })!;
+                Assert.True(junction.WaitForExit(5_000));
+                Assert.Equal(0, junction.ExitCode);
+            }
+            else Directory.CreateSymbolicLink(alias, real);
+            var store = new SkillEditorStore(Path.Combine(real, "shared"), Path.Combine(alias, relative));
+            Assert.Throws<SkillEditorStore.EditException>(() => store.Save(vector["own"]!.GetValue<string>(), creating: true));
+            Assert.Empty(actualData.EnumerateFileSystemInfos());
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void EditsLibraryWithoutTouchingShippedSkills()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;

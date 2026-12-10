@@ -145,9 +145,17 @@ public struct SkillEditorStore: Sendable {
     }
 
     private func checkLinks(_ file: URL) throws {
-        guard root.standardizedFileURL.resolvingSymlinksInPath().path != shippedRoot.standardizedFileURL.resolvingSymlinksInPath().path else {
+        let target = try Self.finalPath(file)
+        let creator = try Self.finalPath(root)
+        let shipped = try Self.finalPath(shippedRoot)
+        func contains(_ parent: String) -> Bool {
+            target.caseInsensitiveCompare(parent) == .orderedSame ||
+                target.range(of: parent + "/", options: [.anchored, .caseInsensitive]) != nil
+        }
+        guard !contains(shipped) else {
             throw EditError(message: "The creator library must not be the shipped skills folder.")
         }
+        guard contains(creator) else { throw EditError(message: "The skills editor cannot write outside your skills folder.") }
         var item = file
         while true {
             if (try? FileManager.default.attributesOfItem(atPath: item.path)[.type] as? FileAttributeType) == .typeSymbolicLink {
@@ -156,6 +164,19 @@ public struct SkillEditorStore: Sendable {
             if item.standardizedFileURL.path == data.standardizedFileURL.path { break }
             item = item.deletingLastPathComponent()
         }
+    }
+
+    private static func finalPath(_ file: URL) throws -> String {
+        let path = file.standardizedFileURL.path
+        if let resolved = realpath(path, nil) {
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        guard errno == ENOENT, path != "/" else {
+            throw EditError(message: "VoxClip couldn't resolve the skills folder.")
+        }
+        let parent = try finalPath(file.standardizedFileURL.deletingLastPathComponent())
+        return (parent as NSString).appendingPathComponent(file.lastPathComponent)
     }
 
     private func update(_ name: String, replacing previous: String?, write: () throws -> Void) throws {
