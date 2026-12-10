@@ -25,6 +25,37 @@ import VoxClipTestSupport
         #expect(try String(contentsOf: file, encoding: .utf8) == current)
     }
 
+    @Test func immutableOldestArchiveRefusesSaveWithoutChangingTheRecipe() throws {
+        struct Vector: Decodable { let own: String; let retained: Int; let failedSaveSuffix: String }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SkillEditorStore(shared: root.appending(path: "shared"), data: root)
+        let name = try store.save(vector.own, creating: true)
+        for revision in 1...vector.retained { try store.save(vector.own + "Beat \(revision).\n", editing: name) }
+        let folder = root.appending(path: "skills/\(name)")
+        let versions = folder.appending(path: "versions")
+        let oldest = versions.appending(path: "1.md")
+        let current = try String(contentsOf: folder.appending(path: "SKILL.md"), encoding: .utf8)
+        let history = try store.history(name)
+        let proposed = vector.own + vector.failedSaveSuffix
+        do {
+            try #require(chflags(oldest.path, UInt32(UF_IMMUTABLE)) == 0)
+            defer { _ = chflags(oldest.path, 0) }
+            #expect(throws: SkillEditorStore.EditError.self) { try store.save(proposed, editing: name) }
+            let after = try store.history(name)
+            #expect(after.map(\.number) == history.map(\.number))
+            #expect(after.map(\.markdown) == history.map(\.markdown))
+            #expect(after.map(\.modified) == history.map(\.modified))
+            #expect(try String(contentsOf: folder.appending(path: "SKILL.md"), encoding: .utf8) == current)
+        }
+        let stale = versions.appending(path: ".retired-\(UUID().uuidString).tmp")
+        try Data("Retired beat.".utf8).write(to: stale)
+        #expect(try store.history(name).count == vector.retained)
+        try store.save(proposed, editing: name)
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+    }
+
     @Test func editsLibraryWithoutTouchingShippedSkills() throws {
         struct Vector: Decodable {
             struct Collision: Decodable { let folder: String; let header: String; let error: String }

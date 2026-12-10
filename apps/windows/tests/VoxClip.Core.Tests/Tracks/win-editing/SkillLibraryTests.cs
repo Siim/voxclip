@@ -24,6 +24,7 @@ public sealed class SkillLibraryTests
             var file = Path.Combine(root.FullName, "skills", name, "SKILL.md");
             var current = File.ReadAllText(file);
             var history = store.History(name);
+            var versionFiles = Directory.GetFileSystemEntries(Path.Combine(Path.GetDirectoryName(file)!, "versions")).Order().ToArray();
             var proposed = original + vector["failedSaveSuffix"]!.GetValue<string>();
             if (OperatingSystem.IsWindows())
             {
@@ -32,26 +33,27 @@ public sealed class SkillLibraryTests
             }
             else if (OperatingSystem.IsMacOS())
             {
-                SetFlag("uchg");
+                SetMacFlag(file, "uchg");
                 try { Assert.NotNull(Record.Exception(() => store.Save(proposed, editing: name))); }
-                finally { SetFlag("nouchg"); }
+                finally { SetMacFlag(file, "nouchg"); }
             }
             else return;
             Assert.Equal(retained, history.Count);
             Assert.Equal(history.ToArray(), store.History(name).ToArray());
             Assert.Equal(current, File.ReadAllText(file));
-
-            void SetFlag(string flag)
-            {
-                using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/usr/bin/chflags")
-                {
-                    ArgumentList = { flag, file },
-                })!;
-                process.WaitForExit();
-                Assert.Equal(0, process.ExitCode);
-            }
+            Assert.Equal(versionFiles, Directory.GetFileSystemEntries(Path.Combine(Path.GetDirectoryName(file)!, "versions")).Order().ToArray());
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    private static void SetMacFlag(string file, string flag)
+    {
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/usr/bin/chflags")
+        {
+            ArgumentList = { flag, file },
+        })!;
+        process.WaitForExit();
+        Assert.Equal(0, process.ExitCode);
     }
 
     [Fact]
@@ -69,17 +71,42 @@ public sealed class SkillLibraryTests
             for (var revision = 1; revision <= 20; revision++) store.Save(markdown + $"\nBeat {revision}.", editing: name);
             File.SetAttributes(oldest, File.GetAttributes(oldest) | FileAttributes.ReadOnly);
             var current = markdown + "\nFinished pacing.";
+            var stale = Path.Combine(versions, $".retired-{Guid.NewGuid():D}.tmp");
+            File.WriteAllText(stale, "Retired beat.");
+            Assert.Equal(20, store.History(name).Count);
             store.Save(current, editing: name);
             Assert.False(File.Exists(oldest));
             Assert.Equal(20, store.History(name).Count);
 
+            var history = store.History(name).ToArray();
+            var currentFile = Path.Combine(Path.GetDirectoryName(versions)!, "SKILL.md");
+            var retired = Path.Combine(versions, "2.md");
             if (OperatingSystem.IsWindows())
             {
-                using var locked = File.Open(Path.Combine(versions, "2.md"), FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var locked = File.Open(retired, FileMode.Open, FileAccess.Read, FileShare.Read);
+                ExpectArchiveFailure();
+                using var watcher = File.Open(currentFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+                ExpectArchiveFailure();
+            }
+            else if (OperatingSystem.IsMacOS())
+            {
+                SetMacFlag(retired, "uchg");
+                try
+                {
+                    SetMacFlag(currentFile, "uchg");
+                    try { ExpectArchiveFailure(); }
+                    finally { SetMacFlag(currentFile, "nouchg"); }
+                }
+                finally { SetMacFlag(retired, "nouchg"); }
+            }
+            Assert.False(File.Exists(stale));
+
+            void ExpectArchiveFailure()
+            {
                 var error = Assert.Throws<SkillEditorStore.EditException>(() => store.Save(markdown, editing: name));
                 Assert.Equal("VoxClip couldn't remove the oldest skill version.", error.Message);
-                Assert.Equal(20, store.History(name).Count);
-                Assert.Equal(current, Assert.Single(store.Library().Entries).Markdown);
+                Assert.Equal(history, store.History(name).ToArray());
+                Assert.Equal(current, File.ReadAllText(currentFile));
             }
         }
         finally

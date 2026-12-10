@@ -187,21 +187,46 @@ public struct SkillEditorStore: Sendable {
     }
 
     private func update(_ name: String, replacing previous: String?, savedAt: Date?, write: () throws -> Void) throws {
-        guard let previous else { try write(); return }
         let versions = try versionFiles(name)
         let directory = try folder(name).appending(path: "versions")
+        clearRetiredVersions(in: directory)
+        guard let previous else { try write(); return }
         let archived = directory.appending(path: "\((versions.first?.0 ?? 0) + 1).md")
         try checkLinks(archived)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try previous.write(to: archived, atomically: true, encoding: .utf8)
+        let files = FileManager.default
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        var retired: [(original: URL, staged: URL)] = []
+        var wroteArchive = false
         do {
-            if let savedAt { try FileManager.default.setAttributes([.modificationDate: savedAt], ofItemAtPath: archived.path) }
+            for (_, original) in versions.dropFirst(Self.retained - 1) {
+                let staged = directory.appending(path: "\(Self.retiredPrefix)\(UUID().uuidString).tmp")
+                do { try files.moveItem(at: original, to: staged) }
+                catch { throw EditError(message: "VoxClip couldn't remove the oldest skill version.") }
+                retired.append((original, staged))
+            }
+            try previous.write(to: archived, atomically: true, encoding: .utf8)
+            wroteArchive = true
+            if let savedAt { try files.setAttributes([.modificationDate: savedAt], ofItemAtPath: archived.path) }
             try write()
-        }
-        catch {
-            try? FileManager.default.removeItem(at: archived)
+        } catch {
+            if wroteArchive { try? files.removeItem(at: archived) }
+            for (original, staged) in retired.reversed() { try files.moveItem(at: staged, to: original) }
             throw error
         }
-        for (_, file) in versions.dropFirst(Self.retained - 1) { try? FileManager.default.removeItem(at: file) }
+        for (_, staged) in retired { try? files.removeItem(at: staged) }
+    }
+
+    private static let retiredPrefix = ".retired-"
+
+    private func clearRetiredVersions(in directory: URL) {
+        let files = FileManager.default
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        guard let staged = try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else { return }
+        for file in staged where file.pathExtension == "tmp" {
+            let name = file.deletingPathExtension().lastPathComponent
+            guard name.hasPrefix(Self.retiredPrefix), UUID(uuidString: String(name.dropFirst(Self.retiredPrefix.count))) != nil,
+                  let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+            try? files.removeItem(at: file)
+        }
     }
 }
