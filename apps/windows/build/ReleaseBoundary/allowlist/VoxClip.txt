@@ -839,6 +839,8 @@ member VoxClip.App.Controls.PicturePanel :: field private header
 member VoxClip.App.Controls.PicturePanel :: field private hover
 member VoxClip.App.Controls.PicturePanel :: field private hoverWaitsForMove
 member VoxClip.App.Controls.PicturePanel :: field private hovered
+member VoxClip.App.Controls.PicturePanel :: field private importError
+member VoxClip.App.Controls.PicturePanel :: field private importLut
 member VoxClip.App.Controls.PicturePanel :: field private lookValue
 member VoxClip.App.Controls.PicturePanel :: field private pinned
 member VoxClip.App.Controls.PicturePanel :: field private pinnedHeader
@@ -883,6 +885,7 @@ member VoxClip.App.Controls.PicturePanel :: method private BuildChips()
 member VoxClip.App.Controls.PicturePanel :: method private BuildClaude()
 member VoxClip.App.Controls.PicturePanel :: method private BuildFineTune()
 member VoxClip.App.Controls.PicturePanel :: method private BuildHeader()
+member VoxClip.App.Controls.PicturePanel :: method private BuildLutImport()
 member VoxClip.App.Controls.PicturePanel :: method private BuildSlider(VoxClip.App.Controls.PicturePanel+SliderRow)
 member VoxClip.App.Controls.PicturePanel :: method private BuildTiles()
 member VoxClip.App.Controls.PicturePanel :: method private ChipKey(Microsoft.UI.Xaml.Input.KeyRoutedEventArgs,Microsoft.UI.Xaml.Controls.Primitives.ToggleButton)
@@ -7714,6 +7717,7 @@ member VoxClip.App.ViewModels.PicturePanelModel :: field public CompareName
 member VoxClip.App.ViewModels.PicturePanelModel :: field public FineTuneSetting
 member VoxClip.App.ViewModels.PicturePanelModel :: field public PauseToPreview
 member VoxClip.App.ViewModels.PicturePanelModel :: field public Suggested
+member VoxClip.App.ViewModels.PicturePanelModel :: method internal RefuseImport(string)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private .cctor()
 member VoxClip.App.ViewModels.PicturePanelModel :: method private AmountOf(VoxClip.Core.Domain.Clips.ProjectClipControls)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private Announce(string)
@@ -7738,6 +7742,8 @@ member VoxClip.App.ViewModels.PicturePanelModel :: method private get_Origin()
 member VoxClip.App.ViewModels.PicturePanelModel :: method private get_PreviewBlocked()
 member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Category(string)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Comparing(bool)
+member VoxClip.App.ViewModels.PicturePanelModel :: method private set_ImportError(string)
+member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Looks(VoxClip.Core.Domain.Clips.ClipLookLibrary)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Measuring(System.Threading.Tasks.Task)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Playing(bool)
 member VoxClip.App.ViewModels.PicturePanelModel :: method private set_Preview(VoxClip.App.ViewModels.PicturePreview)
@@ -7750,6 +7756,7 @@ member VoxClip.App.ViewModels.PicturePanelModel :: method public BeginCompare()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public Clear()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public EndCompare()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public EndPreview()
+member VoxClip.App.ViewModels.PicturePanelModel :: method public ImportLutAsync(string,VoxClip.Core.Domain.Clips.ImportedLutLibrary)
 member VoxClip.App.ViewModels.PicturePanelModel :: method public NoteClaudePick(string,VoxClip.App.ViewModels.PictureClaudePick)
 member VoxClip.App.ViewModels.PicturePanelModel :: method public Opened()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public Parse(VoxClip.App.ViewModels.PictureControl,string)
@@ -7801,6 +7808,7 @@ member VoxClip.App.ViewModels.PicturePanelModel :: method public get_Controls()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_FineTuneOpen()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_Groups()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_HoverReason()
+member VoxClip.App.ViewModels.PicturePanelModel :: method public get_ImportError()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_IsAvailable()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_LookName()
 member VoxClip.App.ViewModels.PicturePanelModel :: method public get_LookText()
@@ -7833,12 +7841,14 @@ member VoxClip.App.ViewModels.PicturePanelServices :: method public Equals(objec
 member VoxClip.App.ViewModels.PicturePanelServices :: method public GetHashCode()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public ToString()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public get_FineTuneOpen()
+member VoxClip.App.ViewModels.PicturePanelServices :: method public get_ImportedLuts()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public get_Looks()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public get_Measure()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public get_RememberFineTune()
 member VoxClip.App.ViewModels.PicturePanelServices :: method public op_Equality(VoxClip.App.ViewModels.PicturePanelServices,VoxClip.App.ViewModels.PicturePanelServices)
 member VoxClip.App.ViewModels.PicturePanelServices :: method public op_Inequality(VoxClip.App.ViewModels.PicturePanelServices,VoxClip.App.ViewModels.PicturePanelServices)
 member VoxClip.App.ViewModels.PicturePanelServices :: method public set_FineTuneOpen(bool)
+member VoxClip.App.ViewModels.PicturePanelServices :: method public set_ImportedLuts(VoxClip.Core.Domain.Clips.ImportedLutLibrary)
 member VoxClip.App.ViewModels.PicturePanelServices :: method public set_Looks(VoxClip.Core.Domain.Clips.ClipLookLibrary)
 member VoxClip.App.ViewModels.PicturePanelServices :: method public set_Measure(System.Func`3<string,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<System.Nullable`1<VoxClip.Core.Domain.Clips.ClipColorFix>>>)
 member VoxClip.App.ViewModels.PicturePanelServices :: method public set_RememberFineTune(System.Action`1<bool>)

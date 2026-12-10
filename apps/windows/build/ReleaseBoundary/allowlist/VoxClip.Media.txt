@@ -33,6 +33,7 @@ literal "BASE_EN"
 literal "Identity_1"
 literal "LARGE_V3_TURBO"
 literal "SMALL_EN"
+literal "camera_profile"
 literal "emoji_u"
 literal "enable_drefs"
 literal "h264_amf"
@@ -42,6 +43,7 @@ literal "h264_qsv"
 literal "hw_encoding"
 literal "input_12"
 literal "pc_vbr"
+literal "picture_profile"
 literal "protocol_whitelist"
 literal "rate_control"
 literal "vbr_peak"
@@ -1063,6 +1065,7 @@ member VoxClip.Media.Ffmpeg.ToneMapper :: method internal Convert(FFmpeg.AutoGen
 member VoxClip.Media.Ffmpeg.ToneMapper :: method internal Filters(FFmpeg.AutoGen.AVColorRange,FFmpeg.AutoGen.AVColorPrimaries,FFmpeg.AutoGen.AVColorTransferCharacteristic,FFmpeg.AutoGen.AVColorSpace)
 member VoxClip.Media.Ffmpeg.ToneMapper :: method internal get_Available()
 member VoxClip.Media.Ffmpeg.ToneMapper :: method public Dispose()
+member VoxClip.Media.Ffmpeg.VideoDecoder :: field private cameraLogProfile
 member VoxClip.Media.Ffmpeg.VideoDecoder :: field private conversionScratch
 member VoxClip.Media.Ffmpeg.VideoDecoder :: field private current
 member VoxClip.Media.Ffmpeg.VideoDecoder :: field private decoder
@@ -1090,6 +1093,7 @@ member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal get_Position()
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal get_RotationDegrees()
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal get_Width()
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method private Advance(System.Threading.CancellationToken)
+member VoxClip.Media.Ffmpeg.VideoDecoder :: method private DetectCameraLog(VoxClip.Media.Ffmpeg.DecodeSession)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method private Prime(double,System.Threading.CancellationToken)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method private Read(byte[],double&,System.Threading.CancellationToken)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method private get_Current()
@@ -1353,16 +1357,19 @@ member VoxClip.Media.Pipeline.ClipGrainField :: method public Dispose()
 member VoxClip.Media.Pipeline.ClipLookTiles :: method private Cut(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.RectD,int)
 member VoxClip.Media.Pipeline.ClipLookTiles :: method public Render(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.RectD,int,VoxClip.Core.Domain.Clips.ProjectClipControls,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.ClipPicture :: field private BlockRows
+member VoxClip.Media.Pipeline.ClipPicture :: field private ImportedTables
 member VoxClip.Media.Pipeline.ClipPicture :: field private Unit
 member VoxClip.Media.Pipeline.ClipPicture :: method internal Finish(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Clips.ClipGradeRecipe,uint,VoxClip.Core.Domain.Clips.ClipGrain+Hole,System.Threading.CancellationToken,bool)
-member VoxClip.Media.Pipeline.ClipPicture :: method internal Grade(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Clips.ClipGradeRecipe,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.ClipPicture :: method internal Grade(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Clips.ClipGradeRecipe,System.Threading.CancellationToken,VoxClip.Core.Domain.Clips.CubeLut)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal Motion(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.ContextDemo.MotionCropTransform,bool,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.ClipPicture :: method internal NormalizeCameraLog(VoxClip.Core.Domain.Captions.PixelBuffer,string,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal Orient(VoxClip.Core.Domain.Captions.PixelBuffer,System.Span`1<byte>,VoxClip.Core.Domain.Clips.ProjectClipControls,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal OrientedSize(int,int,VoxClip.Core.Domain.Clips.ProjectClipControls)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal Orients(VoxClip.Core.Domain.Clips.ProjectClipControls)
 member VoxClip.Media.Pipeline.ClipPicture :: method private .cctor()
 member VoxClip.Media.Pipeline.ClipPicture :: method private Clamp01(System.Runtime.Intrinsics.Vector128`1<float>)
 member VoxClip.Media.Pipeline.ClipPicture :: method private Encode(float)
+member VoxClip.Media.Pipeline.ClipPicture :: method private ImportedTable(string)
 member VoxClip.Media.Pipeline.ClipPicture :: method private Luma(System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>)
 member VoxClip.Media.Pipeline.ClipPicture :: method private Pack(System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<uint>)
 member VoxClip.Media.Pipeline.ClipPicture :: method private Padded(int)
@@ -1376,9 +1383,10 @@ member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private bias
 member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private curve
 member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private diagonal
 member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private fixedTables
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private imported
 member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private tables
 member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private tone
-member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method internal .ctor(VoxClip.Core.Domain.Clips.ClipGradeRecipe)
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method internal .ctor(VoxClip.Core.Domain.Clips.ClipGradeRecipe,VoxClip.Core.Domain.Clips.CubeLut)
 member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method internal Row(System.Span`1<byte>,float[])
 member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method internal get_Mixes()
 member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method internal get_Second()
