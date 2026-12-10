@@ -14,6 +14,30 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class AgentChatSessionTests
 {
     [Fact]
+    public async Task CarriesTheSelectedSkillInTheRequest()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-request.json"))!;
+        var request = System.Text.Json.JsonSerializer.Deserialize<AgentRequest>(replay["request"],
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        var expectedBlock = replay["expectedBlock"]!.GetValue<string>();
+        var connector = new ScriptedConnector([Reply(replay["reply"]!.GetValue<string>()), Reply("Here is another."), Reply("Ready.")]);
+        var session = SyntheticSession(connector);
+        await session.SendAsync(request, Cancellation);
+        var name = request.Skill!.Name;
+        var suggestionId = replay["suggestionId"]!.GetValue<string>();
+        var suggestionLabel = replay["suggestionLabel"]!.GetValue<string>();
+        var chips = AgentSuggestions.Chips(new(session.Project, 30, Next: [suggestionLabel]), new Dictionary<string, string> { [suggestionId] = name });
+        var chip = Assert.Single(chips, chip => chip.Id == suggestionId);
+        Assert.Equal(suggestionLabel, chip.Label);
+        await session.SendAsync(chip.Request(new(new Dictionary<string, string>(),
+            new Dictionary<string, string> { [name] = replay["creatorSkill"]!.GetValue<string>() })), Cancellation);
+        await session.SendAsync(chip.Request(new(new Dictionary<string, string>(), new Dictionary<string, string>())), Cancellation);
+        Assert.Contains(expectedBlock, connector.Requests[0].Instruction);
+        Assert.Contains(expectedBlock, connector.Requests[1].Instruction);
+        Assert.DoesNotContain(expectedBlock, connector.Requests[2].Instruction);
+    }
+
+    [Fact]
     public void WorkerStaysActiveAfterPlanning()
     {
         var workers = new AgentChatWorkers();

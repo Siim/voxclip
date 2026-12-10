@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Type `/` in agent chat to choose an editing skill, then send it on its own or with a message.
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.
 - Mac and Windows agent chat can suggest next steps based on the recordings, clip edits and export status.
 - Paid voice and lip sync go stale when a shared cut-edge key moves their clip, and ignore keys that do not change its audio. Windows can still resume earlier whole-clip checkpoints.

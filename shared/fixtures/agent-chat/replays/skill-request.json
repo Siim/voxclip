@@ -1,0 +1,8 @@
+{
+  "request": {"text": "Find an opening", "context": [], "skill": {"name": "hook", "text": "Open on the complete thought that makes the stakes clear."}},
+  "reply": "Here is an opening.",
+  "suggestionId": "add-music",
+  "suggestionLabel": "Add music, then export",
+  "creatorSkill": "---\nname: hook\ndescription: Pick an opening\ncategory: Clips\n---\nOpen on the complete thought that makes the stakes clear.",
+  "expectedBlock": "The creator's skill for this request: hook\nOpen on the complete thought that makes the stakes clear."
+}

@@ -5,6 +5,32 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func carriesTheSelectedSkillInTheRequest() async throws {
+        struct Replay: Decodable {
+            let request: AgentTurn.Request
+            let reply: String
+            let expectedBlock: String
+            let suggestionId: String
+            let suggestionLabel: String
+            let creatorSkill: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/skill-request.json")
+        let connector = ScriptedConnector(replies: [reply(replay.reply), reply(replay.reply), reply(replay.reply)])
+        let session = try syntheticSession(connector)
+        await session.send(replay.request)
+        let name = try #require(replay.request.skill?.name)
+        let chips = AgentSuggestions.chips(state: .init(project: session.project, lengthSeconds: 30, next: [replay.suggestionLabel]),
+                                           skillBindings: [replay.suggestionId: name])
+        let chip = try #require(chips.first { $0.id == replay.suggestionId })
+        #expect(chip.label == replay.suggestionLabel)
+        await session.send(chip.request(using: .init(shipped: [:], creator: [name: replay.creatorSkill])))
+        await session.send(chip.request(using: .init(shipped: [:], creator: [:])))
+        let requests = await connector.requests
+        #expect(requests.first?.instruction.contains(replay.expectedBlock) == true)
+        #expect(requests.dropFirst().first?.instruction.contains(replay.expectedBlock) == true)
+        #expect(requests.last?.instruction.contains(replay.expectedBlock) == false)
+    }
+
     @Test func workerStaysActiveAfterPlanning() throws {
         let workers = AgentChatWorkers()
         let series = workers.begin(clipIDs: ["synthetic-clip"])

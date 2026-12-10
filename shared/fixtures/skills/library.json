@@ -1,0 +1,25 @@
+{
+  "shipped": {
+    "first": "---\nname: first\ndescription: First base\ncategory: Clips\n---\nOld opening.",
+    "second": "---\nname: second\ndescription: Second base\ncategory: Sound\n---\nLeave room for the voice.",
+    "composite": "---\nname: composite\ndescription: >\n  A complete\n  thought.\ncategory: Story and pacing\nextends: first, second\nruns: Find clips\n---\nEnd on the payoff.",
+    "loop": "---\nname: loop\ndescription: Loop\ncategory: Clips\nextends: back\n---\nNever run this.",
+    "back": "---\nname: back\ndescription: Back\ncategory: Clips\nextends: loop\n---\nNever run this.",
+    "missing": "---\nname: missing\ndescription: Missing base\ncategory: Posting\nextends: absent\n---\nNever run this.",
+    "broken": "---\nname: broken\ndescription: &anchor Not supported\ncategory: Sound\n---\nNever run this.",
+    "dependent": "---\nname: dependent\ndescription: Invalid base\ncategory: Clips\nextends: broken\n---\nNever run this."
+  },
+  "creator": {
+    "renamed-folder": "---\r\nname: first\r\ndescription: Creator's base\r\ncategory: Clips\r\n---\r\nStart with the stakes.\r\n"
+  },
+  "expected": [
+    {"name":"back","category":"Clips","reason":"Skill inheritance contains a cycle."},
+    {"name":"broken","category":"Sound","reason":"This skill has an invalid header."},
+    {"name":"composite","category":"Story and pacing","description":"A complete thought.","runs":"Find clips","text":"Start with the stakes.\n\n---\n\nLeave room for the voice.\n\n---\n\nEnd on the payoff."},
+    {"name":"dependent","category":"Clips","reason":"Base skill is unavailable: broken."},
+    {"name":"first","category":"Clips","description":"Creator's base","text":"Start with the stakes."},
+    {"name":"loop","category":"Clips","reason":"Skill inheritance contains a cycle."},
+    {"name":"missing","category":"Posting","reason":"Base skill is missing: absent."},
+    {"name":"second","category":"Sound","description":"Second base","text":"Leave room for the voice."}
+  ]
+}
