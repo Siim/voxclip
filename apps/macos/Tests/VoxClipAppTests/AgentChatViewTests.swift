@@ -43,6 +43,37 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.reviewRows.map(\.state) == [.kept, .needsYou])
     }
 
+    @Test func openingAWordCutSeeksTheJoinAndRevealsItsWord() async throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        await editor.start()
+        let scope = try #require(editor.scopeBounds)
+        let keptWords = editor.words[scope].filter { $0.kind == .word && !editor.cutWordIDs.contains($0.id) }
+        let earlier = try #require(keptWords.dropFirst().first)
+        let word = try #require(keptWords.dropFirst(5).first)
+        var before = editor.project
+        before.edits.cutWordIds.append(earlier.id)
+        var after = before
+        after.edits.cutWordIds.append(word.id)
+        let change = try #require(try AgentTurns.change(from: before, to: after, id: "cut-word",
+                                                        label: "Cut an aside", undoName: "Cut word"))
+        editor.replace(after, name: "Chat proposal", fromAgentChat: true)
+        editor.showsCuts = false
+        let timeline = try #require(editor.renderTimeline)
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == timeline })
+        let join = timeline.mapTime(word.start)
+        try #require(join > 0 && join < word.start)
+        let scroll = editor.scopeScrollRevision
+
+        editor.agentChat.openReviewRow(.init(turnID: "fixture", change: change, state: .applied))
+
+        #expect(editor.agentChat.proposalFocus?.time == join)
+        #expect(await TestDeadline.until(timeout: .seconds(2)) { abs(editor.preview.editedTime - join) < 0.001 })
+        #expect(editor.selectedWordIDs == [word.id])
+        #expect(editor.scopeScrollRevision > scroll)
+        #expect(editor.outlineScrollWordID == word.id)
+    }
+
     @Test func projectGroupSuggestionIsPrivateUnmeteredAndOptIn() async throws {
         struct NoKeys: KeyProvider {
             func key(for provider: String) async throws -> String? { nil }

@@ -794,12 +794,21 @@ import VoxClipCore
         return project.edits.clips.first { $0.id == id }
     }
 
-    func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
+    func affectedSpeech(for change: AgentChange) -> [(source: Double, wordID: String?)] {
         let wordIDs = change.changedIDs(at: "/edits/cutWordIds").union(change.changedCorrectionIDs)
         let pauseIDs = change.changedIDs(at: "/edits/cutPauseIds")
-        let wordTimes = wordIDs.compactMap(editor.index).map { editor.words[$0].start }
-        let pauseTimes = editor.pauses.filter { pauseIDs.contains($0.id) }.map(\.start)
-        var candidates = (wordTimes + pauseTimes).map(timeline.mapTime)
+        let wordAnchors: [(Double, String?)] = wordIDs.compactMap(editor.index).sorted().map { index in
+            (editor.words[index].start, editor.words[index].id)
+        }
+        let pauseAnchors: [(Double, String?)] = editor.pauses.filter { pauseIDs.contains($0.id) }.map { pause in
+            let index = pause.afterIndex + 1
+            return (pause.start, editor.words.indices.contains(index) ? editor.words[index].id : nil)
+        }
+        return wordAnchors + pauseAnchors
+    }
+
+    func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
+        var candidates = affectedSpeech(for: change).map { timeline.mapTime($0.source) }
         if let plan = editor.plan {
             let scope = editor.itemEditScope
             let project = editor.project
