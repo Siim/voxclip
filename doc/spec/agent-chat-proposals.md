@@ -42,7 +42,7 @@ Open a Needs you or Changes row, a timeline mark, or a change line in a chat tur
 
 In a read-only project, Keep, Revise and Undo remain visible but disabled with the same read-only reason.
 
-With the card open and focus outside text entry, use **K** to keep, **R** to revise, **X** to undo, **\** to switch preview, **↑** and **↓** to step within the list, and **Esc** to close. In Changes, stepping follows Needs you, Safe · Applied, then Done if it is expanded. The turn-level shortcuts stay the same.
+With the card open and focus outside text entry, use **K** to keep, **R** to revise, **X** to undo, **\** to switch preview, **↑** and **↓** to step within the list, and **Esc** to close. The composer keeps normal text and navigation keys while it has focus. In Changes, stepping follows Needs you, Safe · Applied, then Done if it is expanded. The turn-level shortcuts stay the same.
 
 ## Request aim
 

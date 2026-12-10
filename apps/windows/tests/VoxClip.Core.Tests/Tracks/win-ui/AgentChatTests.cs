@@ -66,7 +66,9 @@ public sealed class AgentChatTests
         Assert.Equal(safe.Id, chat.OpenChange?.Change.Id);
         Assert.True(chat.HandleChangeKey("up"));
         Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
-        Assert.False(chat.HandleChangeKey("r", editingText: true));
+        var composer = new Microsoft.UI.Xaml.Controls.TextBox();
+        var composerFocus = new Microsoft.UI.Xaml.DependencyObject { Parent = composer };
+        Assert.False(chat.HandleChangeKey("r", focusedElement: composerFocus));
         Assert.True(chat.HandleChangeKey("r"));
         Assert.Equal(AgentAim.Change(turn.Id, flagged.Id), chat.CurrentAim);
         var saved = project;

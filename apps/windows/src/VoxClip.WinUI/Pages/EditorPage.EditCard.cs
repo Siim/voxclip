@@ -129,8 +129,7 @@ public sealed partial class EditorPage
             InputState.Down(VirtualKey.Menu) || InputState.Down(VirtualKey.LeftWindows) || InputState.Down(VirtualKey.RightWindows)) return false;
         var key = args.Key switch { VirtualKey.K => "k", VirtualKey.R => "r", VirtualKey.X => "x", Backslash => "\\",
             VirtualKey.Up => "up", VirtualKey.Down => "down", VirtualKey.Escape => "escape", _ => null };
-        if (key is null || InputState.IsTextFocus(FocusManager.GetFocusedElement(XamlRoot))) return false;
-        return args.KeyStatus.WasKeyDown && key is not ("up" or "down") || chat.HandleChangeKey(key);
+        return key is not null && chat.HandleChangeKey(key, FocusManager.GetFocusedElement(XamlRoot), args.KeyStatus.WasKeyDown);
     }
 
     private async Task PlayChangePreviewAsync(AgentProposalChange entry)

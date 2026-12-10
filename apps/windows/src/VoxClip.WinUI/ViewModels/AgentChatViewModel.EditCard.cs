@@ -1,3 +1,4 @@
+using VoxClip.App.Controls;
 using VoxClip.Core.Domain.Editing;
 
 namespace VoxClip.App.ViewModels;
@@ -141,9 +142,10 @@ internal sealed partial class AgentChatViewModel
         ChangePreviewEnded?.Invoke();
     }
 
-    internal bool HandleChangeKey(string key, bool editingText = false)
+    internal bool HandleChangeKey(string key, object? focusedElement = null, bool isRepeat = false)
     {
-        if (editingText || OpenChange is not { } row) return false;
+        if (InputState.IsTextFocus(focusedElement) || OpenChange is not { } row) return false;
+        if (isRepeat && key is not ("up" or "down")) return true;
         switch (key)
         {
             case "k": KeepChangeCard(row); break;
