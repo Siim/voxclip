@@ -20,16 +20,16 @@ internal sealed class FrameMarkComposer
 
     internal Entry? Undo(AgentAim? current)
     {
-        if (entries.LastOrDefault() is not { } last || current != last.Aim) return null;
+        if (entries.LastOrDefault() is not { } last || !last.Aim.IsSameMark(current)) return null;
         entries.RemoveAt(entries.Count - 1);
         return last;
     }
 
     internal FrameMark? Shown(AgentAim? aim, string? clip, double time) =>
         aim is { Seconds: { } seconds } && aim.ClipId == clip && Math.Abs(time - seconds) < 0.02
-            ? entries.LastOrDefault(entry => entry.Aim == aim)?.Shown : null;
+            ? entries.LastOrDefault(entry => entry.Aim.IsSameMark(aim))?.Shown : null;
 
-    internal LlmImage? Image(AgentAim aim) => entries.LastOrDefault(entry => entry.Aim == aim)?.Attachment;
+    internal LlmImage? Image(AgentAim aim) => entries.LastOrDefault(entry => entry.Aim.IsSameMark(aim))?.Attachment;
 
     internal static FrameMark Nudge(FrameMark box, double dx, double dy, bool resize)
     {

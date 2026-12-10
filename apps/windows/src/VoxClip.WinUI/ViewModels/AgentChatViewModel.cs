@@ -90,7 +90,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private Project? presentedProject;
     private AgentRequest? lastRequest;
     private AgentChatNotice? localNotice;
-    private bool showAimResetNotice;
+    private string? aimResetNotice;
     private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
     private bool buying;
     private bool purchasing;
@@ -245,7 +245,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         var current = project();
         if (ReferenceEquals(current, presentedProject)) return;
-        ValidateWordAim();
+        ValidateAim();
         if (effectRedo is { } redo && !SameProjectIgnoringScope(current, redo.From)) effectRedo = null;
         session?.UpdateProject(current);
         Refresh();
@@ -313,7 +313,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
             _ => null,
         };
-        Notice = localNotice ?? sessionNotice ?? (showAimResetNotice ? new(MissingWordsNotice) : null);
+        Notice = localNotice ?? sessionNotice ?? (aimResetNotice is { } reset ? new(reset) : null);
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -472,7 +472,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal Task SendAsync(string text, CancellationToken ct = default)
     {
-        ValidateWordAim();
+        ValidateAim();
         return SendAsync(new AgentRequest(text, [], CurrentAim), ct: ct);
     }
 
@@ -483,7 +483,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         current.ReviewLevel = ReadReviewLevel();
         request = request with { Text = request.Text.Trim() };
         localNotice = null;
-        showAimResetNotice = false;
+        aimResetNotice = null;
         if (dispatching)
         {
             Refresh();

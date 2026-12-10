@@ -40,6 +40,7 @@ internal sealed partial class AgentChatViewModel
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
     private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
+    internal const string MarkCutNotice = "The marked frame was cut. Mark it again.";
     internal AgentAim? Aim { get; private set; }
     internal Action? UndoPictureMark { get; set; }
     internal AgentAim CurrentAim => Aim ?? AgentAim.Clip(project().Edits.ActiveClipId);
@@ -181,7 +182,7 @@ internal sealed partial class AgentChatViewModel
         session = null;
         lastRequest = null;
         localNotice = null;
-        showAimResetNotice = false;
+        aimResetNotice = null;
     }
 
     internal void ClearUnavailableSessionIfReady(ConnectorStatus availability)
@@ -240,7 +241,7 @@ internal sealed partial class AgentChatViewModel
     internal AgentRequest? TakeDraft()
     {
         if (DraftReason is not null) return null;
-        ValidateWordAim();
+        ValidateAim();
         var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :
             SkillQuery is not null ? Draft : Draft.Trim();
         var request = new AgentRequest(text, attachments.ToArray(), CurrentAim, ChosenSkill);
@@ -310,17 +311,29 @@ internal sealed partial class AgentChatViewModel
     {
         if (Aim == aim) return;
         Aim = aim;
-        showAimResetNotice = false;
-        ValidateWordAim();
+        aimResetNotice = null;
+        ValidateAim();
         Refresh();
     }
 
-    private void ValidateWordAim()
+    private void ValidateAim()
     {
+        if (Aim is { Kind: AgentAimKind.Mark } mark)
+        {
+            // A mark follows its source frame on the clip clock; a trim or delete that cuts the frame drops it (ADR-R48).
+            if (mark.ResolvingMark(project()) is { } placed)
+            {
+                if (!placed.Equals(mark)) Aim = placed;
+                return;
+            }
+            Aim = null;
+            aimResetNotice = MarkCutNotice;
+            return;
+        }
         if (Aim is not { Kind: AgentAimKind.Words } aim) return;
         if (WordAim(aim.WordIds ?? []) is { } available && available.RecordingKey == aim.RecordingKey) return;
         Aim = null;
-        showAimResetNotice = true;
+        aimResetNotice = MissingWordsNotice;
     }
 
     internal void PointAtPause(string? clipId, double seconds)

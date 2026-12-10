@@ -202,10 +202,11 @@ public sealed partial class EditorPage
         try
         {
             var result = await engine.MarkPictureAsync(clip, position.EditedTime, shown, lifetime.Token);
-            if (result is not { } mark || revision != markRevision || preview != engine || clip != previewClipId || engine.Position != position || chat.Aim != previous) return;
-            markComposer.Remember(new(mark.Aim, previous, shown, mark.Image));
-            chat.SetAim(mark.Aim);
-            Ui.Announce(MarkTools, chat.AimLabel(mark.Aim) ?? "Picture marked", "PictureMark");
+            if (result is not { } mark || revision != markRevision || preview != engine || clip != previewClipId || engine.Position != position || chat.Aim != previous ||
+                AgentAim.Mark(clip, position.EditedTime, mark.Aim.Shape!, ViewModel.Project) is not { } aim) return;
+            markComposer.Remember(new(aim, previous, shown, mark.Image));
+            chat.SetAim(aim);
+            Ui.Announce(MarkTools, chat.AimLabel(aim) ?? "Picture marked", "PictureMark");
             RevealChat();
         }
         catch (OperationCanceledException) { }

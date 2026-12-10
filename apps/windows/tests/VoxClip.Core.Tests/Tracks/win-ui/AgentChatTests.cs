@@ -35,12 +35,12 @@ public sealed class AgentChatTests
         Assert.Equal(0.395, source.X, 9);
         Assert.Equal(0.27, source.Width, 9);
         var clip = project.Edits.ActiveClipId;
-        var mark = AgentAim.Mark(clip, 12, resized);
-        var previous = new AgentAim(AgentAimKind.Moment, ClipId: clip, Seconds: 12);
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clip, 2, resized, project));
+        var previous = new AgentAim(AgentAimKind.Moment, ClipId: clip, Seconds: 2);
         var composer = new FrameMarkComposer();
         composer.Remember(new(mark, previous, resized, new("Mark", "image/jpeg", [], 320, 180)));
         chat.SetAim(mark);
-        Assert.StartsWith("Mark at 0:12 · ", chat.AimLabel(chat.CurrentAim));
+        Assert.StartsWith("Mark at 0:02 · ", chat.AimLabel(chat.CurrentAim));
         chat.SetAim(composer.Undo(chat.Aim)!.Previous);
         Assert.Equal(previous, chat.CurrentAim);
         chat.SetAim(mark);
