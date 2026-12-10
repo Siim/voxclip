@@ -247,8 +247,8 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
         var key = Hash($"{prompt.PromptVersion}\n{Hash(promptText)}\n{prepared.Request.Language}\n{block}");
         var schema = prompt.Schema;
-        var cache = TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR"))
-            ? Path.GetDirectoryName(TestProcess.Logs)! : DataLocations.Resolve().Cache;
+        var cache = data?.Cache ?? (TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR"))
+            ? Path.GetDirectoryName(TestProcess.Logs)! : DataLocations.Resolve().Cache);
         var file = Path.Combine(cache, "AutopilotOutlines", key + ".json");
         JsonObject? outline = null;
         try

@@ -308,7 +308,11 @@ import Testing
             #expect(!text.contains(sentence))
         }
         let shared = try Self.shared()
-        let service = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: .load(shared: shared.root, data: nil))
+        let root = FileManager.default.temporaryDirectory.appending(path: "voxclip-recipe-replay-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let data = DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path], home: root, testing: true)
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: .load(shared: shared.root, data: data.root))
         var input = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .series(nil))
         let standard = try await service.request(input, connector: .claudeCode)
         let story = try #require(vector.moved["clip-autopilot"])
@@ -316,7 +320,7 @@ import Testing
         input.discoveryRun = .claudeMode
         input.discoverySkill = vector.choice
         let library = SkillLibrary(shipped: [:], creator: [vector.choice: vector.recipe])
-        let chosenService = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared(), skills: library)
+        let chosenService = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: library, outlineCacheRoot: data.cache)
         let chosen = try await chosenService.request(input, connector: .claudeCode)
         #expect(chosen.cachedBlock?.contains(vector.expectedChoice) == true)
         #expect(chosen.cachedBlock?.contains(story) == false)

@@ -60,13 +60,14 @@ public actor ClipAutopilotService {
     private let runner: LLMRunner
     private let shared: SharedResources
     private let skills: SkillLibrary?
+    private let outlineCacheRoot: URL?
 
     public init(runner: LLMRunner, shared: SharedResources) {
         self.init(runner: runner, shared: shared, skills: nil)
     }
 
-    init(runner: LLMRunner, shared: SharedResources, skills: SkillLibrary?) {
-        self.runner = runner; self.shared = shared; self.skills = skills
+    init(runner: LLMRunner, shared: SharedResources, skills: SkillLibrary?, outlineCacheRoot: URL? = nil) {
+        self.runner = runner; self.shared = shared; self.skills = skills; self.outlineCacheRoot = outlineCacheRoot
     }
 
     /// The first request a plan sends, built from the shared prompt file: the clip's plan, the series' moments, or the
@@ -280,8 +281,9 @@ public actor ClipAutopilotService {
         let language = prepared.request.language ?? ""
         let promptHash = AIHash.sha256(String(decoding: promptData, as: UTF8.self))
         let key = AIHash.sha256("\(prompt.promptVersion)\n\(promptHash)\n\(language)\n\(block)")
-        let cache = (TestProcess.isRunning && ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"]?.isEmpty != false
-            ? TestProcess.logs.deletingLastPathComponent() : DataLocations().cache).appendingPathComponent("AutopilotOutlines", isDirectory: true)
+        let cacheRoot = outlineCacheRoot ?? (TestProcess.isRunning && ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"]?.isEmpty != false
+            ? TestProcess.logs.deletingLastPathComponent() : DataLocations().cache)
+        let cache = cacheRoot.appendingPathComponent("AutopilotOutlines", isDirectory: true)
         let file = cache.appendingPathComponent(key + ".json")
         var outline: JSONValue?
         var replies: [LLMResult] = []
