@@ -30,6 +30,16 @@ A Changes row shows the edited time of its affected speech or timed timeline ite
 
 VoiceOver and Narrator read the row's time, change label, review state, distinct end marker and check reason. When the marker repeats the state, they read it only once.
 
+## One change card
+
+Open a Needs you or Changes row, a timeline mark, or a change line in a chat turn to see one card above the timeline. The card shows the edited time, the before and after text or values, and the check reason when there is one. Removed words are marked in the before line and announced by VoiceOver and Narrator. The timeline highlights the selected change.
+
+**Before / After** compares only that change. Before uses a temporary copy with the exact change undone; After uses the working project. Both play through the normal viewer, with about 1.5 seconds of context on each side on the playback clock. Neither selection saves anything. If the change cannot be restored by itself, the comparison is unavailable.
+
+**Keep** only keeps the selected change. When it was waiting for review, the next Needs you change opens, or the card closes if none remain. **Revise** focuses the composer with the change as its aim. The row says “Revising…” while the request runs, then shows the new version on success; hover over it to see the prior label. **Undo** applies the stored inverse without asking the agent. If later changes overlap, the confirmation appears inside the card and names what else would be undone.
+
+With the card open and focus outside text entry, use **K** to keep, **R** to revise, **X** to undo, **\** to switch preview, **↑** and **↓** to step within the list, and **Esc** to close. The turn-level shortcuts stay the same.
+
 ## Request aim
 
 Chat saves a single aim with each new turn: the clip, a paused moment, a range on the edited clip clock (or the project clock in Full Take), transcript word IDs from one recording, or one change. Moment and range times clamp to the output, a range has to span at least a frame, and a word aim needs at least one word. Older turns without an aim still open. The prompt shows that aim separately from attachments, with timed words for ranges and word selections and before/after values for a change.
