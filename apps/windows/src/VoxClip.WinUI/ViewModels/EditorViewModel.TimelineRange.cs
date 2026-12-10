@@ -528,7 +528,7 @@ public sealed partial class EditorViewModel
             if (OpenAskClaudeInChat is null) return "Chat isn't available here.";
             if (!HasTranscript || Busy || isLeaving) return TimelineNotReady;
             if (exactRange is not null) return AskClaudeTimeRange is null ? "Mark at least one frame to ask Claude." : null;
-            return AskClaudeWordSelection is null ? TimelineRangeHint : null;
+            return AskClaudeWordSelection is null ? TimelineRangeHint : AskClaudeWordSelectionReason;
         }
     }
 

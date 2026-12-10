@@ -351,7 +351,8 @@ extension EditorModel {
     /// Why ✦ Ask Claude can't ask about the range or words, or nil.
     var timelineAskClaudeReason: String? {
         if timelineRange != nil { return askClaudeTimeRange == nil ? "Mark at least one frame to ask Claude." : nil }
-        return askClaudeWordSelection == nil && timelineAskClaudeTimeRange == nil ? Self.timelineRangeHint : nil
+        if timelineAskClaudeTimeRange != nil { return nil }
+        return askClaudeWordSelection == nil ? Self.timelineRangeHint : askClaudeWordSelectionReason
     }
 
     func askClaudeOnTimelineRange() {

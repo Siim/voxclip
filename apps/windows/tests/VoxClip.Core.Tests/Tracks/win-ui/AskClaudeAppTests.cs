@@ -72,6 +72,22 @@ public sealed class AskClaudeAppTests
     }
 
     [Fact]
+    public void CrossRecordingWordsKeepAskClaudeVisibleWithAReason()
+    {
+        var path = Path.Combine(Root, "fixtures/recordings/two-recordings.voxclip");
+        var editor = new EditorViewModel(ProjectSerialization.Deserialize(File.ReadAllText(path)));
+        editor.SetScope(null);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.OpenAskClaudeInChat = chat.PointAt;
+        var ids = editor.Words.Select(word => word.Id).ToList();
+        Select(editor, ids.IndexOf("w2"), ids.IndexOf("r2.w1"));
+        Assert.True(editor.CanAskClaude);
+        Assert.NotNull(editor.AskClaudeWordSelection);
+        Assert.Equal("Select words from one recording", editor.TimelineAskClaudeReason);
+        Assert.False(editor.OpenAskClaudeOnSelection());
+    }
+
+    [Fact]
     public void AskAboutSelectedWordsChangesTheComposerPlaceholder()
     {
         var (editor, _) = Open();

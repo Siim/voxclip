@@ -15,6 +15,11 @@ extension EditorModel {
         return AskClaudeSelection(scope: .words(first...last), clipID: activeClip?.id)
     }
 
+    var askClaudeWordSelectionReason: String? {
+        let ids = selectedIDs
+        return ids.count > 1 && chatWordAim(ids) == nil ? "Select words from one recording" : nil
+    }
+
     func openAskClaude(_ selection: AskClaudeSelection) {
         guard let aim = chatAim(for: selection) else { return }
         agentChat.aim = aim
@@ -45,7 +50,7 @@ extension EditorModel {
     }
 
     func openAskClaudeOnSelection() {
-        if let selection = askClaudeWordSelection { openAskClaude(selection) }
+        if askClaudeWordSelectionReason == nil, let selection = askClaudeWordSelection { openAskClaude(selection) }
     }
 
     func openAskClaudeAtViewer() {

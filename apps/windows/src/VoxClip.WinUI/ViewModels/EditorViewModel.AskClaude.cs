@@ -45,11 +45,15 @@ public sealed partial class EditorViewModel
     public AskClaudeSelection? AskClaudeWordSelection =>
         HasSelection ? new(new AskClaudeSelection.Scope.Words(SelectionStart, SelectionEnd), state?.ActiveClipId) : null;
 
+    internal string? AskClaudeWordSelectionReason => HasSeveralRecordings && HasSelection &&
+        RecordingOf(SelectionStart)?.Key != RecordingOf(SelectionEnd)?.Key ? "Select words from one recording" : null;
+
     /// <summary>Attaches <paramref name="selection"/> to the chat composer and focuses Chat (no separate panel, no pop-up).</summary>
     public bool OpenAskClaude(AskClaudeSelection selection) => CanAskClaude && OpenAskClaudeInChat?.Invoke(selection) == true;
 
     /// <summary>The selection flyout's ✦ Ask Claude.</summary>
-    public bool OpenAskClaudeOnSelection() => AskClaudeWordSelection is { } selection && OpenAskClaude(selection);
+    public bool OpenAskClaudeOnSelection() => AskClaudeWordSelectionReason is null &&
+        AskClaudeWordSelection is { } selection && OpenAskClaude(selection);
     /// <summary>A clip row's ⋯ "Ask Claude…": the whole clip.</summary>
     public bool OpenAskClaudeOnClip(string clipId) => OpenAskClaude(new(new AskClaudeSelection.Scope.Clip(clipId), clipId));
     /// <summary>The timeline toolbar's ✦ Ask Claude on the dragged range.</summary>

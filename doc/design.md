@@ -2291,6 +2291,7 @@ The user points at part of the video and says what they want in plain words ("bl
 At the start of a turn, a range is resolved to the source it covers. An earlier cut in the turn never brings more words into scope. Steering with a new aim switches the rest of the turn to that aim and updates the turn's tag.
 To tighten a pause, aim at the silence itself; the words on either side need not be in the range.
 If the aimed words disappear, Chat returns to the clip and shows “The words you pointed at are gone. Aiming at the clip.”
+In Full Take, a selection across recordings leaves **✦ Ask Claude** visible but disabled: “Select words from one recording”.
 
 - **Selection bar.** "✦ Ask Claude" is in the word selection bar (on macOS, after ✦ Rewrite as and before Make Clip; on Windows, the selection flyout's first item with a divider after it). In a story transcript, the aim contains only the visible words selected, not the hidden words between parts.
 - **Viewer.** The viewer's ✦ button aims at the paused moment; while playback runs it shows why it is unavailable.

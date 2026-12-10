@@ -149,6 +149,7 @@ public sealed partial class TranscriptView : UserControl
         selectionFlyout.RewriteAs = item => model?.RewriteSelectionAs(item);
         selectionFlyout.MakePart = () => model?.MakeClipsOfParts(model.SelectedPart?.Id);
         selectionFlyout.CanAskClaude = () => model?.CanAskClaude == true;
+        selectionFlyout.AskClaudeReason = () => model?.AskClaudeWordSelectionReason;
         selectionFlyout.AskClaude = () => model?.OpenAskClaudeOnSelection();
         AutomationProperties.SetAutomationId(this, "Editor.Transcript");
         AutomationProperties.SetName(this, "Transcript. Select words to cut. Enter corrects spelling. F2 talks to Claude about a proposed change. Control Alt K makes a clip.");

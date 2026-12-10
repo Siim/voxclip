@@ -70,6 +70,19 @@ import CoreImage
         #expect(chat.notice == "The words you pointed at are gone. Aiming at the clip.")
     }
 
+    @Test func crossRecordingWordsKeepAskClaudeVisibleWithAReason() async throws {
+        let file = try SharedResources.locate().root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")
+        let project = try JSONProjectStore.decode(Data(contentsOf: file))
+        let (_, editor, _) = try await open(project: project)
+        defer { editor.close() }
+        editor.selectedWordIDs = ["w2", "r2.w1"]
+        let focus = editor.agentChat.focusRevision
+        #expect(editor.askClaudeWordSelection != nil)
+        #expect(editor.timelineAskClaudeReason == "Select words from one recording")
+        editor.openAskClaudeOnSelection()
+        #expect(editor.agentChat.focusRevision == focus)
+    }
+
     @Test func doubleClickOpensTheTimelineEffectAdjustRow() async throws {
         let (shell, editor, undo) = try await open()
         defer { editor.close() }
