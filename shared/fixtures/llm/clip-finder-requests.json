@@ -18,10 +18,10 @@
       },
       "expected": {
         "contains": [
-          "Recording 0007: lines 1–5",
-          "Recording 0010: lines 6–8",
-          "0007 lines 1–1; flags:",
-          "0010 lines 6–6; flags:",
+          "Recording \"0007\": lines 1–5",
+          "Recording \"0010\": lines 6–8",
+          "\"0007\" lines 1–1; flags:",
+          "\"0010\" lines 6–6; flags:",
           "Solo: lines 8–8"
         ],
         "instruction": "Make one clip from the best versions of the beats that tell the story.",
