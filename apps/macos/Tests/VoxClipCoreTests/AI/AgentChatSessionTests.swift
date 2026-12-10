@@ -82,6 +82,23 @@ import VoxClipTestSupport
         #expect(session.project.edits.corrections["w11"] == "orbit")
     }
 
+    @Test func narrowAimRefusesTheWholeClipKitEvenWithAnInScopeEdit() async throws {
+        let fixture = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/aim-proposals.json")
+        let requests = try FixtureLoader.decode([AgentTurn.Request].self, at: "fixtures/agent-chat/replays/aim.json")
+        let kits = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        var request = requests[3]
+        request.styleKit = try JSONDecoder().decode(StyleKit.self, from: kits[ai: "request"][ai: "styleKit"].aiEncoded())
+        let connector = ScriptedConnector(replies: [reply("Checking.", calls: [fixture[ai: "inside"]])])
+        let session = try syntheticSession(connector)
+        await session.send(request)
+        let turn = try #require(session.project.agentThread?.turns.first)
+        #expect(turn.steps.first?.ok == false)
+        #expect(turn.steps.first?.digest.contains("Outside what the creator pointed at") == true)
+        #expect(turn.changes.isEmpty)
+        #expect(session.project.styleKit == nil)
+        #expect(session.project.edits.corrections["w11"] == nil)
+    }
+
     @Test func rangeAimDoesNotDriftAfterAnInScopeCut() async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
@@ -408,6 +425,194 @@ import VoxClipTestSupport
         }
         session.updateProject(project)
         return session
+    }
+
+    @Test func carriesTheSelectedStyleKitInTheRequest() async throws {
+        struct Replay: Decodable {
+            let request: AgentTurn.Request
+            let tool: JSONValue
+            let expectedHeading: String
+            let expectedMusicTaste: String
+            let expectedTargetCaption: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let connector = ScriptedConnector(replies: [reply("Here is the opening.", calls: [replay.tool])])
+        let session = try syntheticSession(connector)
+        let before = session.project
+        await session.send(replay.request)
+        let request = try #require(await connector.requests.first)
+        #expect(request.instruction.contains(replay.expectedHeading))
+        #expect(request.instruction.contains(replay.expectedMusicTaste))
+        let saved = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(session.project))
+        #expect(saved[ai: "styleKit"][ai: "id"] == .string("weekly-tips"))
+        #expect(saved[ai: "clipStyle"][ai: "maxLengthSec"] == .number(30))
+        let target = try #require(session.project.edits.clips.first { !before.edits.clips.contains($0) })
+        #expect(session.project.clipStyle?.captionPicks[target.id]?.styleId == replay.expectedTargetCaption)
+        #expect(session.project.captions == before.captions)
+        for clip in before.edits.clips {
+            #expect(session.project.captionSettings(forClip: clip.id) == before.captionSettings(forClip: clip.id))
+        }
+    }
+
+    @Test func unchangedTimelineRecordsKitInOneUndoableChange() async throws {
+        struct Replay: Decodable {
+            let request: AgentTurn.Request
+            let unchangedTool: JSONValue
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let kit = try #require(replay.request.styleKit)
+        let connector = ScriptedConnector(replies: [reply("Kept the cut.", calls: [replay.unchangedTool])])
+        let session = try syntheticSession(connector)
+        var before = try kit.applying(to: session.project, captionStyles: [])
+        before.styleKit = nil
+        session.updateProject(before)
+        await session.send(replay.request)
+        #expect(session.project.styleKit == kit)
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.first?.ok == true)
+        #expect(turn.changes.count == 1)
+        #expect(session.project.clipStyle == before.clipStyle && session.project.edits == before.edits)
+        let plan = try AgentTurns.planUndo(session.project, turnId: turn.id)
+        #expect(try AgentTurns.undo(session.project, plan: plan).styleKit == nil)
+    }
+
+    @Test func lookCardKeepsAndUndoesOnlyTheLookWhenSpeedAlsoChanges() async throws {
+        struct Replay: Decodable { let lookAndSpeedTool: JSONValue }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let connector = ScriptedConnector(replies: [reply("Softened the light and sped up the tip.", calls: [replay.lookAndSpeedTool])])
+        let session = try syntheticSession(connector)
+        #expect(session.project.clipControls.isEmpty)
+        await session.send(.init(text: "Soften the light and speed up the tip."))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        let card = try #require(AgentEffectCard.cards(for: turn, in: session.project).first)
+        let applied = try #require(session.project.clipControls.first)
+        #expect(applied.speed == 1.25 && applied.colorGrade?.preset == "softSkin")
+        let removed = try AgentTurns.undoEffects([card], in: session.project)
+        #expect(removed.clipControls.first?.speed == applied.speed)
+        #expect(removed.clipControls.first?.colorGrade == nil)
+        let kept = try AgentTurns.keepEffect(card, in: session.project)
+        #expect(kept.agentThread?.turns.last?.isPending == true)
+        let undo = try AgentTurns.planUndo(kept, turnId: turn.id)
+        let remaining = try AgentTurns.undo(kept, plan: undo)
+        #expect(remaining.clipControls.first?.speed == 1)
+        #expect(remaining.clipControls.first?.colorGrade == applied.colorGrade)
+    }
+
+    @Test(arguments: [false, true]) func catalogueLookCanBeSavedFromAnEffectCard(existingLook: Bool) async throws {
+        struct Replay: Decodable {
+            let request: AgentTurn.Request
+            let catalogueLookTool: JSONValue
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let connector = ScriptedConnector(replies: [reply("Softened the light.", calls: [replay.catalogueLookTool])])
+        let session = try syntheticSession(connector)
+        if existingLook, let clipID = session.project.edits.activeClipId {
+            session.updateProject(try ClipControlsProject.settingLook(.warm, clipId: clipID, in: session.project))
+        }
+        let before = session.project.clipControls
+        await session.send(.init(text: "Soften the light."))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.first?.ok == true)
+        let card = try #require(AgentEffectCard.cards(for: turn, in: session.project).first)
+        #expect(StyleKit.effectPart(card) == "look")
+        #expect(AgentEffectCard.actionable(card, in: session.project) != nil)
+        let saved = try #require(replay.request.styleKit).saving(card)
+        #expect(saved.look == replay.catalogueLookTool[ai: "args"][ai: "look"][ai: "id"].aiString)
+        #expect(saved.effectTemplates?["look"]?[ai: "amount"] == replay.catalogueLookTool[ai: "args"][ai: "look"][ai: "amount"])
+        #expect(try StyleKit.read(saved.data()) == saved)
+        #expect(try AgentTurns.undoEffects([card], in: session.project).clipControls == before)
+    }
+
+    @Test func oversizedKitFileIsRefusedOnImportAndReload() throws {
+        struct Replay: Decodable { let request: AgentTurn.Request; let maxFileBytes: UInt64 }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let kit = try #require(replay.request.styleKit)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = StyleKitLibrary(data: root)
+        try library.save(kit)
+        let file = root.appendingPathComponent("import.voxclipkit")
+        let stored = root.appendingPathComponent("kits/\(kit.id).json")
+        try kit.data().write(to: file)
+        #expect(try library.importing(contentsOf: file).name == kit.name)
+        for path in [file, stored] {
+            let handle = try FileHandle(forWritingTo: path)
+            try handle.truncate(atOffset: replay.maxFileBytes + 1)
+            try handle.close()
+        }
+        #expect(throws: StyleKitError(field: "file size")) { try library.importing(contentsOf: file) }
+        #expect(throws: StyleKitError(field: "file size")) { try library.kit(id: kit.id) }
+    }
+
+    @Test func kitRejectsExplicitNullInsteadOfTreatingItAsOmitted() throws {
+        let replay = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let original = try #require(replay[ai: "request"][ai: "styleKit"].aiObject)
+        let fields = replay[ai: "rejectNullFields"].aiArray.compactMap(\.aiString)
+        #expect(fields.count == 2)
+        for field in fields {
+            var kit = original
+            if field == "clipStyle.tone" {
+                var style = try #require(kit["clipStyle"]?.aiObject)
+                style["tone"] = .null
+                kit["clipStyle"] = .object(style)
+            } else { kit[field] = .null }
+            #expect(throws: StyleKitError(field: field)) { try StyleKit.read(JSONEncoder().encode(JSONValue.object(kit))) }
+        }
+    }
+
+    @Test func untrustedKitNoteStaysInsideRequestData() async throws {
+        let replay = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let safety = replay[ai: "untrustedKitReplay"]
+        var kit = try StyleKit.read(replay[ai: "request"][ai: "styleKit"].aiEncoded())
+        kit.name = try #require(safety[ai: "name"].aiString)
+        kit.musicTaste = safety[ai: "musicNote"].aiString
+        let length = try #require(safety[ai: "templateLength"].aiInt)
+        kit.effectTemplates = ["title": .object(["text": .string(String(repeating: "z", count: length))])]
+        let connector = ScriptedConnector(replies: [reply("Listed the clips.", calls: [safety[ai: "tool"]])])
+        let session = try syntheticSession(connector)
+        let before = session.project.edits
+        await session.send(.init(text: try #require(safety[ai: "request"].aiString), styleKit: kit))
+        let request = try #require(await connector.requests.first)
+        let heading = try #require(safety[ai: "heading"].aiString) + "\n"
+        let block = try #require(request.instruction.components(separatedBy: "\n\n").first { $0.hasPrefix(heading) })
+        let message = try JSONDecoder().decode(AgentTurn.Request.self, from: Data(block.dropFirst(heading.count).utf8))
+        let guidance = try #require(safety[ai: "guidance"].aiString)
+        #expect(message.styleKit?.name == kit.name && message.styleKit?.musicTaste == kit.musicTaste)
+        #expect(message.styleKit?.effectTemplates == nil && block.utf8.count < length)
+        #expect(request.system.contains(guidance))
+        #expect(!request.instruction.contains("The creator's style kit:"))
+        #expect(session.project.agentThread?.turns.last?.steps.map(\.tool) == ["read_clips"])
+        #expect(session.project.edits == before && session.project.styleKit == nil)
+    }
+
+    @Test func styleKitLibraryKeepsProjectSnapshotsStable() throws {
+        struct Replay: Decodable {
+            let request: AgentTurn.Request
+            let newName: String
+            let invalidIntro: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let kit = try #require(replay.request.styleKit)
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = StyleKitLibrary(data: directory)
+        try library.migrate(kit.clipStyle)
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        let initial = try #require(migrated)
+        #expect(library.defaultID == initial.id && initial.name == "My style" && initial.clipStyle == kit.clipStyle)
+        let imported = try library.importing(kit.data())
+        let project = try syntheticSession(ScriptedConnector(replies: [])).project
+        let applied = try imported.applying(to: project, captionStyles: [])
+        var renamed = imported
+        renamed.name = replay.newName
+        let latest = try library.update(renamed)
+        #expect(try library.kit(id: latest.id) == latest)
+        #expect(applied.styleKit?.name == imported.name && latest.isNewer(than: applied.styleKit))
+        let updated = try latest.applying(to: applied, captionStyles: [])
+        #expect(updated.styleKit == latest && updated.clipStyle?.maxLengthSec == kit.clipStyle.maxLengthSec)
+        var bad = imported
+        bad.intro = replay.invalidIntro
+        #expect(throws: StyleKitError(field: "intro")) { try library.importing(JSONEncoder().encode(bad)) }
     }
 
     /// The editor rebuilds cuts from sets, so a round trip can reorder them without changing what is cut.

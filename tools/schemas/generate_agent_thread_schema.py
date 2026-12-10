@@ -43,7 +43,7 @@ def populate(schema):
     integer = {'type': 'integer', 'minimum': 0, 'maximum': 2147483647}
     positive = {**integer, 'minimum': 1}
     patch = arr(ref('agentPatch'))
-    roots = 'edits|captions|clipStyle|clipControls|clipEffects|music|motionCues|captionTranslations|voiceLab|export'
+    roots = 'edits|captions|clipStyle|styleKit|clipControls|clipEffects|music|motionCues|captionTranslations|voiceLab|export'
     token = r'(?:[^/~\[\]]|~[0-3])+'
     selector = rf'(?:\[id={token}\])?'
     path = {'type': 'string', 'pattern': rf'^/(?:{roots}){selector}(?:/{token}{selector})*$'}
@@ -53,7 +53,7 @@ def populate(schema):
     defs['agentTurn'] = obj({
         'id': identifier, 'kind': choice('agent', 'run', 'outside'), 'createdAt': ref('timestamp'),
         'request': obj({'text': text, 'context': arr(ref('agentContext'))},
-                       {'aim': ref('agentAim'), 'skill': obj({'name': text, 'text': text})}),
+                       {'aim': ref('agentAim'), 'skill': obj({'name': text, 'text': text}), 'styleKit': ref('styleKit')}),
         'connector': text, 'model': text, 'summary': {**text, 'maxLength': 600},
         'steps': arr(obj({'tool': text, 'ok': boolean, 'digest': text, 'ms': integer}), maxItems=24),
         'state': choice('running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),

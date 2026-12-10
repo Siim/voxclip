@@ -2065,6 +2065,8 @@ The Director will run an AI session that proposes cuts, clips, rewrites and capt
 
 ### 6.6 Clip style ("How should clips be made?")
 
+**Style kits.** Settings › Style kits lists named kits with Search and **+ New kit**. Open a row to see its parts, rename or duplicate it, set it as the default, export it or delete it. **Import…** opens one `.voxclipkit`; a bad field is named inline. In chat, `@` shows **STYLE KITS** above the composer. A dot marks the current kit, and the selected kit appears as a removable `@name` tag next to any skill. Eligible effect cards offer **Save this to my style** and confirm “Saved to {name}” inline. The clip style card shows **Update to latest kit** when a project has a snapshot, disabled with an explanation until a newer version is available.
+
 One small card decides how clips are made: who makes them (the mode), caption type, music, length, shapes and rewording. Claude fills in what is left on Auto. The choices are data in `shared/data/clip-styles.json`, a project stores them as `clipStyle` (project schema), and Settings keeps the last choice as `clipStyle.default`. Both Cores expose `ClipStyle` and `ClipStyleCatalog`, so the clip autopilot planner reads the same values the card writes.
 
 **Who makes the clips (the mode).** User, 2026-11-05: "it should always be clear / understandable to select if we want that opus does the full loop of clipping and rewriting since i don't wanna click the options all the time". One remembered choice, Settings `clips.mode`:

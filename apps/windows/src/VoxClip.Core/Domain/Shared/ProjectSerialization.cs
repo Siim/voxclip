@@ -174,6 +174,7 @@ public static class ProjectSerialization
             throw new VoxClipException(VoxClipErrorCode.ProjectUnreadable, "Agent threads require project version 8.");
         CutEdges.Validate(project);
         if (project.AgentThread is { } thread) AgentThreadWire.Validate(thread);
+        project.StyleKit?.Validate();
         VoiceLabProject.Validate(project);
         ContextDemoProject.Validate(project);
         VoxClip.Core.Domain.Music.MusicProject.Validate(project);

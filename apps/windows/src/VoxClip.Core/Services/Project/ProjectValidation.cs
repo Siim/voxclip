@@ -34,7 +34,7 @@ internal static class ProjectValidation
         var supportsSpokenSources = schemaVersion == ProjectSerialization.SpokenSourcesVersion ||
             (supportsFrame && root.TryGetProperty("media", out var mediaFields) && mediaFields.ValueKind == JsonValueKind.Object && mediaFields.TryGetProperty("spokenSources", out _));
         var supportsNotes = schemaVersion >= ProjectSerialization.RecordingNotesVersion;
-        Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : "") + (supportsNotes ? " notes" : ""), path: "/");
+        Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle styleKit" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : "") + (supportsNotes ? " notes" : ""), path: "/");
         if (root.TryGetProperty("agentThread", out var thread)) ExpectObject(thread, "agentThread");
         if (root.TryGetProperty("notes", out var notes))
         {
