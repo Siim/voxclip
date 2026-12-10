@@ -409,7 +409,7 @@ public sealed partial class AgentChatSession
             try
             {
                 var count = run.Results.Count;
-                snapshot = await PerformAsync(call, run, snapshot, linked.Token) ?? snapshot;
+                snapshot = await PerformAsync(call, run, snapshot, linked.Token, advanceOnRead: true) ?? snapshot;
                 linked.Token.ThrowIfCancellationRequested();
                 if (run.Results.Count == count) throw new HarnessException("This chat request is no longer open.");
                 var result = run.Results[^1]!;

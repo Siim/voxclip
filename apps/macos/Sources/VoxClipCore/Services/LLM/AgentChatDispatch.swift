@@ -15,7 +15,8 @@ extension AgentChatSession {
             && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
     }
 
-    func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project) async throws -> Project? {
+    func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
+                 advanceOnRead: Bool = false) async throws -> Project? {
         let start = ContinuousClock.now
         let snapshot = project
         var candidate = snapshot
@@ -105,6 +106,7 @@ extension AgentChatSession {
         run.results.append(.object(["tool": .string(call.tool), "args": call.args, "result": output, "ok": .bool(ok)]))
         let savedProposal = try save(turn, in: candidate, appliedProposal: appliedProposal)
         run.turn = turn
+        if advanceOnRead, ok, call.tool.hasPrefix("read_") { return snapshot }
         return savedProposal
     }
 

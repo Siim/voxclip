@@ -5,10 +5,11 @@ import VoxClipTestSupport
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
-    @Test @MainActor func claudeChatReplaysLiveToolsInOneTurn() async throws {
+    @Test(arguments: [false, true]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(staleRead: Bool) async throws {
         let catalog = try cliTestCatalog()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
-        let calls = fixture[ai: "calls"].aiArray
+        let replay = staleRead ? fixture[ai: "staleRead"] : fixture
+        let calls = replay[ai: "calls"].aiArray
         let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
         let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
             var scripted = request
@@ -18,12 +19,27 @@ struct CLIConnectorTests {
         let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
-        await session.send(.init(text: try #require(fixture[ai: "message"].aiString)))
+        if staleRead {
+            let word = try #require(project.transcript?.words[replay[ai: "cutWordIndex"].aiInt ?? 0])
+            session.onChange = { [weak session] in
+                guard let session, session.activity.finishedSteps.count == replay[ai: "afterStep"].aiInt,
+                      !session.project.edits.cutWordIds.contains(word.id) else { return }
+                var edited = session.project
+                edited.edits.cutWordIds.append(word.id)
+                session.updateProject(edited)
+            }
+        }
+        await session.send(.init(text: try #require(replay[ai: "message"].aiString)))
         if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
         let turn = try #require(session.project.agentThread?.turns.last)
         #expect(session.status == .finished)
         #expect(turn.steps.map(\.tool) == calls.compactMap { $0[ai: "tool"].aiString })
         #expect(turn.steps.map(\.ok) == calls.compactMap { $0[ai: "ok"].aiBool })
+        if staleRead {
+            #expect(turn.steps[1].digest.contains("the words changed"))
+            #expect(turn.isPending)
+            return
+        }
         #expect(turn.links?.first?.panel == "captions")
         #expect(turn.summary == fixture[ai: "result"][ai: "say"].aiString)
         #expect(await process.generationCount == 1)

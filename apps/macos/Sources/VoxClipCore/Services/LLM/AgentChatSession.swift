@@ -352,7 +352,8 @@ import Foundation
             defer { self.finishActivityStep() }
             var current = state.run
             let resultCount = current.results.count
-            if let applied = try await self.perform(call, run: &current, expectedProposalInputs: state.snapshot) { state.snapshot = applied }
+            if let baseline = try await self.perform(call, run: &current, expectedProposalInputs: state.snapshot,
+                                                     advanceOnRead: true) { state.snapshot = baseline }
             guard !state.closed, current.results.count > resultCount, let result = current.results.last else { throw LLMError.cancelled }
             state.run = current
             let output = result[ai: "result"]

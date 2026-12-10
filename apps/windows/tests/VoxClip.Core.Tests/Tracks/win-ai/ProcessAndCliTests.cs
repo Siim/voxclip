@@ -13,12 +13,15 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class ProcessAndCliTests
 {
-    [Fact]
-    public async Task ClaudeChatReplaysLiveToolsInOneTurn()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClaudeChatReplaysLiveToolsInOneTurn(bool staleRead)
     {
         var ct = TestContext.Current.CancellationToken;
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
-        var calls = fixture["calls"]!.AsArray();
+        var scenario = staleRead ? fixture["staleRead"]! : fixture;
+        var calls = scenario["calls"]!.AsArray();
         var generationCount = 0;
         using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
@@ -60,12 +63,28 @@ public sealed class ProcessAndCliTests
         var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
-        await session.SendAsync(new(fixture["message"]!.GetValue<string>(), []), ct);
+        if (staleRead)
+        {
+            var word = project.Transcript!.Words[scenario["cutWordIndex"]!.GetValue<int>()];
+            session.OnChange = () =>
+            {
+                var edits = session.Project.Edits;
+                if (session.Activity.FinishedSteps.Count == scenario["afterStep"]!.GetValue<int>() && !edits.CutWordIds.Contains(word.Id))
+                    session.UpdateProject(session.Project with { Edits = edits with { CutWordIds = [.. edits.CutWordIds, word.Id] } });
+            };
+        }
+        await session.SendAsync(new(scenario["message"]!.GetValue<string>(), []), ct);
         if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval) await session.RespondAsync(approval.Approval, true, ct);
         var turn = session.Project.AgentThread!.Turns.Last();
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
         Assert.Equal(calls.Select(call => call!["tool"]!.GetValue<string>()), turn.Steps.Select(step => step.Tool));
         Assert.Equal(calls.Select(call => call!["ok"]!.GetValue<bool>()), turn.Steps.Select(step => step.Ok));
+        if (staleRead)
+        {
+            Assert.Contains("the words changed", turn.Steps[1].Digest);
+            Assert.True(turn.IsPending);
+            return;
+        }
         Assert.Equal("captions", Assert.Single(turn.Links!).Panel);
         Assert.Equal(fixture["result"]!["say"]!.GetValue<string>(), turn.Summary);
         Assert.Equal(1, generationCount);

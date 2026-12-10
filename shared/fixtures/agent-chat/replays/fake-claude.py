@@ -37,7 +37,8 @@ print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'thinkin
 if 'Stop the fixture.' in prompt:
     time.sleep(20)
     sys.exit(1)
-for call in fixture['calls']:
+replay = fixture['staleRead'] if fixture['staleRead']['message'] in prompt else fixture
+for call in replay['calls']:
     reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
     assert (not reply.get('isError', False)) == call['ok']
 print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False,
