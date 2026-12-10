@@ -158,6 +158,31 @@ import VoxClipTestSupport
         #expect(try AgentTurns.undo(session.project, plan: plan).styleKit == nil)
     }
 
+    @Test(arguments: [false, true]) func catalogueLookCanBeSavedFromAnEffectCard(existingLook: Bool) async throws {
+        struct Replay: Decodable {
+            let request: AgentTurn.Request
+            let catalogueLookTool: JSONValue
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let connector = ScriptedConnector(replies: [reply("Softened the light.", calls: [replay.catalogueLookTool])])
+        let session = try syntheticSession(connector)
+        if existingLook, let clipID = session.project.edits.activeClipId {
+            session.updateProject(try ClipControlsProject.settingLook(.warm, clipId: clipID, in: session.project))
+        }
+        let before = session.project.clipControls
+        await session.send(.init(text: "Soften the light."))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.first?.ok == true)
+        let card = try #require(AgentEffectCard.cards(for: turn, in: session.project).first)
+        #expect(StyleKit.effectPart(card) == "look")
+        #expect(AgentEffectCard.actionable(card, in: session.project) != nil)
+        let saved = try #require(replay.request.styleKit).saving(card)
+        #expect(saved.look == replay.catalogueLookTool[ai: "args"][ai: "look"][ai: "id"].aiString)
+        #expect(saved.effectTemplates?["look"]?[ai: "amount"] == replay.catalogueLookTool[ai: "args"][ai: "look"][ai: "amount"])
+        #expect(try StyleKit.read(saved.data()) == saved)
+        #expect(try AgentTurns.undoEffects([card], in: session.project).clipControls == before)
+    }
+
     @Test func styleKitLibraryKeepsProjectSnapshotsStable() throws {
         struct Replay: Decodable {
             let request: AgentTurn.Request

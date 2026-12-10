@@ -45,7 +45,7 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
         try check(clipStyle.captionPicks.isEmpty, "clipStyle.captionPicks")
         for (field, value) in [("look", look), ("titleTemplateId", titleTemplateId), ("motionTemplateId", motionTemplateId),
                                ("intro", intro), ("outro", outro)] {
-            if let value { try check(Self.validID(value), field) }
+            if let value { try check(Self.validID(value) || field == "look" && ClipColorGrade.isPresetID(value), field) }
         }
         if let musicTaste { try check(musicTaste.unicodeScalars.count <= 1000, "musicTaste") }
         if let soundEffectIds {
@@ -140,7 +140,8 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
     }
 
     public static func effectPart(_ card: AgentEffectCard) -> String? {
-        switch card.effect?.kind {
+        if card.catalogueLook != nil { return "look" }
+        return switch card.effect?.kind {
         case .title: "title"
         case .lowerThird, .sticker: "overlay-text"
         case .colourLook: "look"
@@ -154,7 +155,10 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
         guard let part = Self.effectPart(card) else { throw StyleKitError(field: "effect") }
         var next = self
         var values: [String: JSONValue] = [:]
-        if let effect = card.effect {
+        if let look = card.catalogueLook {
+            next.look = look.id
+            values = ["look": .string(look.id), "amount": .number(Double(look.amount))]
+        } else if let effect = card.effect {
             let json = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(effect))
             for key in ["kind", "text", "position", "animation", "scale", "template", "look", "gainDb"] {
                 if let value = json.aiObject?[key] { values[key] = value }

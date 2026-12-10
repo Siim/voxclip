@@ -49,7 +49,7 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
         ClipStyle.Validate();
         foreach (var (field, value) in new (string, string?)[] { ("look", Look), ("titleTemplateId", TitleTemplateId),
             ("motionTemplateId", MotionTemplateId), ("intro", Intro), ("outro", Outro) })
-            if (value is not null) Check(ValidId(value), field);
+            if (value is not null) Check(ValidId(value) || field == "look" && ClipColorGrade.IsPresetId(value), field);
         if (MusicTaste is not null) Check(MusicTaste.EnumerateRunes().Count() <= 1000, "musicTaste");
         if (SoundEffectIds is not null)
             Check(SoundEffectIds.Count <= 32 && SoundEffectIds.Distinct(StringComparer.Ordinal).Count() == SoundEffectIds.Count &&
@@ -107,7 +107,7 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
 
     public bool IsNewerThan(StyleKit? snapshot) => snapshot is not null && Id == snapshot.Id && Version > snapshot.Version;
 
-    public static string? EffectPart(AgentEffectCard card) => card.Effect?.Kind switch
+    public static string? EffectPart(AgentEffectCard card) => card.CatalogueLook is not null ? "look" : card.Effect?.Kind switch
     {
         "title" => "title", "lowerThird" or "sticker" => "overlay-text", "colourLook" => "look",
         "motionTemplate" => "zoom", "sound" => "sound", _ => card.Motion is null ? null : "zoom"
@@ -118,7 +118,13 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
         var part = EffectPart(card) ?? throw new StyleKitException("effect");
         var next = this;
         var fields = new Dictionary<string, JsonElement>();
-        if (card.Effect is { } effect)
+        if (card.CatalogueLook is { } look)
+        {
+            next = next with { Look = look.Id };
+            fields["look"] = JsonSerializer.SerializeToElement(look.Id, StyleKitJsonContext.Default.String);
+            fields["amount"] = JsonSerializer.SerializeToElement(look.Amount, StyleKitJsonContext.Default.Int32);
+        }
+        else if (card.Effect is { } effect)
         {
             var raw = JsonSerializer.SerializeToElement(effect, StyleKitJsonContext.Default.ClipEffect);
             foreach (var key in new[] { "kind", "text", "position", "animation", "scale", "template", "look", "gainDb" })

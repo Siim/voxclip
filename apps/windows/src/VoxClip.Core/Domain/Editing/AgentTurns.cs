@@ -28,7 +28,7 @@ public static class AgentTurns
             throw new AgentTurnException(AgentTurnError.NotPending);
         turns[index] = ResolveKeptClipChanges(turn with
         {
-            Events = [.. turn.Events, new(AgentEventKind.Keep, EffectKeepName(live.Path), live.Title, at ?? DateTimeOffset.UtcNow)]
+            Events = [.. turn.Events, .. live.PatchPaths.Select(path => new AgentEvent(AgentEventKind.Keep, EffectKeepName(path), live.Title, at ?? DateTimeOffset.UtcNow))]
         });
         return Finish(project, history with { Turns = turns });
     }
@@ -69,12 +69,15 @@ public static class AgentTurns
             var changeIndex = changes.FindIndex(change => change.Id == live.ChangeId);
             var original = changes[changeIndex];
             var changeId = original.Id;
-            if (original.Patch.Count > 1)
+            var paths = live.PatchPaths.ToHashSet(StringComparer.Ordinal);
+            var patches = original.Patch.Where(patch => paths.Contains(patch.Path)).ToArray();
+            if (patches.Length == 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
+            if (original.Patch.Count > patches.Length)
             {
                 var marker = changeId.LastIndexOf(HandOrderMarker, StringComparison.Ordinal);
                 changeId = marker < 0 ? $"{changeId}:{live.Path}" : $"{changeId[..marker]}:{live.Path}{changeId[marker..]}";
-                changes[changeIndex] = original with { Patch = original.Patch.Where(patch => patch.Path != live.Path).ToArray() };
-                changes.Insert(changeIndex + 1, original with { Id = changeId, Label = live.Title, Patch = [original.Patch.Single(patch => patch.Path == live.Path)] });
+                changes[changeIndex] = original with { Patch = original.Patch.Where(patch => !paths.Contains(patch.Path)).ToArray() };
+                changes.Insert(changeIndex + 1, original with { Id = changeId, Label = live.Title, Patch = patches });
                 turns[turnIndex] = turn with { Changes = changes.ToArray() };
                 project = project with { AgentThread = history with { Turns = turns } };
             }

@@ -101,9 +101,17 @@
       }
     },
     "look": {
-      "type": "string",
-      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
-      "maxLength": 80
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "maxLength": 80
+        },
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]{1,40}$"
+        }
+      ]
     },
     "titleTemplateId": {
       "type": "string",

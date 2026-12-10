@@ -289,6 +289,7 @@ extension AgentChatViewModel {
     private var detail: String {
         if card.state == .undone { return "Removed from this turn. Use Edit › Redo to bring it back." }
         if let reason = card.actionReason { return reason }
+        if let look = card.catalogueLook { return "\(look.id) · \(look.amount)%" }
         if let effect = card.effect {
             if effect.kind.isTracked {
                 switch effect.tracking ?? .none {

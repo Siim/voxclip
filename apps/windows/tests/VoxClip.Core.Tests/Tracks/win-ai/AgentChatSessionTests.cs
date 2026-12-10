@@ -57,6 +57,32 @@ public sealed class AgentChatSessionTests
         Assert.Null(AgentTurns.Undo(session.Project, AgentTurns.PlanUndo(session.Project, turn.Id)).StyleKit);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CatalogueLookCanBeSavedFromAnEffectCard(bool existingLook)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var tool = replay["catalogueLookTool"]!;
+        var connector = new ScriptedConnector([Reply("Softened the light.", true, tool.DeepClone())]);
+        var session = SyntheticSession(connector);
+        if (existingLook && session.Project.Edits.ActiveClipId is { } clipId)
+            session.UpdateProject(ClipControlsProject.SettingLook(ClipLook.Warm, clipId, session.Project));
+        var before = session.Project.ClipControls;
+        await session.SendAsync(new AgentRequest("Soften the light.", []), Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.True(Assert.Single(turn.Steps).Ok);
+        var card = Assert.Single(AgentEffectCard.ForTurn(turn, session.Project));
+        Assert.Equal("look", StyleKit.EffectPart(card));
+        Assert.NotNull(AgentEffectCard.Actionable(session.Project, card));
+        var saved = request.StyleKit!.Saving(card);
+        Assert.Equal(tool["args"]?["look"]?["id"]?.GetValue<string>(), saved.Look);
+        Assert.Equal(tool["args"]?["look"]?["amount"]?.GetValue<int>(), saved.EffectTemplates?["look"].GetProperty("amount").GetInt32());
+        Assert.Equal(saved.Data(), StyleKit.Read(saved.Data()).Data());
+        Assert.Equal(before, AgentTurns.UndoEffects(session.Project, [card]).ClipControls);
+    }
+
     [Fact]
     public void StyleKitLibraryKeepsProjectSnapshotsStable()
     {
