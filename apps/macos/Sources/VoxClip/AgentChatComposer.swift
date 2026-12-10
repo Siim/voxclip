@@ -274,30 +274,43 @@ import VoxClipCore
 
     private func mentionList(_ query: String) -> some View {
         let kits = chat.styleKitMatches(query)
-        let highlighted = chat.highlightedStyleKit?.id
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                if !kits.isEmpty { Text("STYLE KITS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
-                ForEach(kits) { kit in
-                    Button { chat.pickStyleKit(kit); focused = true } label: {
-                        HStack(spacing: 6) {
-                            Circle().fill(kit.id == chat.currentStyleKitID ? Color.accentColor : Color.clear).frame(width: 5, height: 5)
-                            Text("@\(kit.mentionName)").font(.caption.monospaced())
-                            Text(kit.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        let highlighted = chat.highlightedStyleKit
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !kits.isEmpty { Text("STYLE KITS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
+                    ForEach(kits) { kit in
+                        Button { chat.pickStyleKit(kit); focused = true } label: {
+                            HStack(spacing: 6) {
+                                Circle().fill(kit.id == chat.currentStyleKitID ? Color.accentColor : Color.clear).frame(width: 5, height: 5)
+                                Text("@\(kit.mentionName)").font(.caption.monospaced())
+                                Text(kit.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .padding(.horizontal, 4)
+                            .background(highlighted?.id == kit.id ? Color.accentColor.opacity(0.16) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 4))
                         }
-                        .padding(.horizontal, 4)
-                        .background(highlighted == kit.id ? Color.accentColor.opacity(0.16) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 4))
-                    }.buttonStyle(.plain).accessibilityIdentifier("voxclip.chat.styleKit.\(kit.id)")
-                }
-                ForEach(Array(matches(query).enumerated()), id: \.offset) { _, item in
-                    Button(item.label) {
-                        chat.attach(item.context)
-                        if let at = chat.draft.lastIndex(of: "@") { chat.draft.removeSubrange(at...) }
-                        focused = true
-                    }.buttonStyle(.link)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }.frame(maxHeight: 160).scrollBounceBehavior(.basedOnSize)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(chat.styleKitAccessibilityName(kit))
+                        .accessibilityIdentifier("voxclip.chat.styleKit.\(kit.id)")
+                        .id(kit.id)
+                    }
+                    ForEach(Array(matches(query).enumerated()), id: \.offset) { _, item in
+                        Button(item.label) {
+                            chat.attach(item.context)
+                            if let at = chat.draft.lastIndex(of: "@") { chat.draft.removeSubrange(at...) }
+                            focused = true
+                        }.buttonStyle(.link)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 160).scrollBounceBehavior(.basedOnSize)
+            .onAppear {
+                if let highlighted { chat.editor.announce(chat.styleKitAccessibilityName(highlighted)) }
+            }
+            .onChange(of: highlighted?.id) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
+        }
     }
 }

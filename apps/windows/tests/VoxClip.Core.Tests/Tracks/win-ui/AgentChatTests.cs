@@ -76,10 +76,15 @@ public sealed class AgentChatTests
             chat.Draft = "Edit @";
             var kits = chat.StyleKitMatches("");
             Assert.Equal(2, kits.Count);
+            var spoken = new List<string>();
+            chat.Announced += (_, message) => spoken.Add(message.Text);
             chat.MoveStyleKitHighlight(1);
             Assert.Equal(kits[1].Id, chat.HighlightedStyleKit?.Id);
+            Assert.Equal($"Weekend, Not current, {kits[1].Summary()}", Assert.Single(spoken));
             chat.MoveStyleKitHighlight(-1);
             Assert.Equal(kits[0].Id, chat.HighlightedStyleKit?.Id);
+            Assert.Equal($"{kits[0].Name}, Current kit, {kits[0].Summary()}", chat.StyleKitAccessibilityName(kits[0]));
+            Assert.Equal(chat.StyleKitAccessibilityName(kits[0]), spoken.Last());
             chat.MoveStyleKitHighlight(1);
             var kit = chat.HighlightedStyleKit!;
             chat.PickStyleKit(kit);

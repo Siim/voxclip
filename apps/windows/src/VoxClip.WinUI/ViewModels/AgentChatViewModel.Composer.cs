@@ -73,12 +73,19 @@ internal sealed partial class AgentChatViewModel
 
     internal StyleKit? HighlightedStyleKit => MentionQuery is { } query ? StyleKitMatches(query).ElementAtOrDefault(styleKitIndex) : null;
 
+    internal string StyleKitAccessibilityName(StyleKit kit) =>
+        $"{kit.Name}, {(kit.Id == CurrentStyleKitId ? "Current kit" : "Not current")}, {kit.Summary()}";
+
     internal bool MoveStyleKitHighlight(int offset)
     {
         if (MentionQuery is not { } query) return false;
-        var count = StyleKitMatches(query).Count;
+        var matches = StyleKitMatches(query);
+        var count = matches.Count;
         if (count == 0) return false;
-        styleKitIndex = (styleKitIndex % count + offset + count) % count;
+        var previousIndex = styleKitIndex % count;
+        styleKitIndex = (previousIndex + offset + count) % count;
+        if (styleKitIndex != previousIndex)
+            Announced?.Invoke(this, new(StyleKitAccessibilityName(matches[styleKitIndex]), "chat.style-kit"));
         return true;
     }
 

@@ -259,8 +259,10 @@ public sealed partial class AgentChatView
     {
         var draft = model.Draft;
         var at = draft.LastIndexOf('@');
+        var wasOpen = MentionsScroll.Visibility == Visibility.Visible;
         MentionOptions.Children.Clear();
         Button? selected = null;
+        string? selectedName = null;
         if (model.MentionQuery is { } query)
         {
             var kits = model.StyleKitMatches(query);
@@ -269,10 +271,11 @@ public sealed partial class AgentChatView
             var highlighted = model.HighlightedStyleKit?.Id;
             foreach (var kit in kits)
             {
+                var name = model.StyleKitAccessibilityName(kit);
                 var button = ActionButton($"{(kit.Id == highlighted ? "✓ " : "")}{(kit.Id == current ? "● " : "")}@{kit.MentionName()} · {kit.Summary()}",
-                    null, () => SelectStyleKit(kit), $"Use style kit {kit.Name}");
+                    null, () => SelectStyleKit(kit), name);
                 MentionOptions.Children.Add(button);
-                if (kit.Id == highlighted) selected = button;
+                if (kit.Id == highlighted) (selected, selectedName) = (button, name);
             }
             foreach (var item in model.Mentions().Where(item => item.Label.Contains(query, StringComparison.CurrentCultureIgnoreCase)).Take(8))
                 MentionOptions.Children.Add(ActionButton(item.Label, null, () =>
@@ -285,6 +288,7 @@ public sealed partial class AgentChatView
         }
         MentionsScroll.Visibility = MentionOptions.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (scrollToHighlight) selected?.StartBringIntoView();
+        if (!wasOpen && selectedName is not null) Ui.Announce(Composer, selectedName, "chat.style-kit");
     }
 
     private void SelectStyleKit(VoxClip.Core.Domain.Clips.StyleKit kit)

@@ -169,7 +169,7 @@ import VoxClipCore
     func removeSkill() { chosenSkill = nil }
 
     var mentionQuery: String? {
-        guard !mentionsDismissed, let at = draft.lastIndex(of: "@"),
+        guard !mentionsDismissed, !skillPickerOpen, let at = draft.lastIndex(of: "@"),
               at == draft.startIndex || draft[draft.index(before: at)].isWhitespace else { return nil }
         let query = draft[draft.index(after: at)...]
         return query.contains(where: \.isNewline) ? nil : String(query)
@@ -182,9 +182,12 @@ import VoxClipCore
     @discardableResult
     func moveStyleKitHighlight(_ offset: Int) -> Bool {
         guard let query = mentionQuery else { return false }
-        let count = styleKitMatches(query).count
+        let matches = styleKitMatches(query)
+        let count = matches.count
         guard count > 0 else { return false }
-        styleKitIndex = (styleKitIndex % count + offset + count) % count
+        let previousIndex = styleKitIndex % count
+        styleKitIndex = (previousIndex + offset + count) % count
+        if styleKitIndex != previousIndex { editor.announce(styleKitAccessibilityName(matches[styleKitIndex])) }
         return true
     }
 
@@ -206,6 +209,10 @@ import VoxClipCore
     }
 
     var currentStyleKitID: String? { editor.project.styleKit?.id ?? (try? editor.app.openStyleKitLibrary().defaultID) }
+
+    func styleKitAccessibilityName(_ kit: StyleKit) -> String {
+        "\(kit.name), \(kit.id == currentStyleKitID ? "Current kit" : "Not current"), \(kit.summary)"
+    }
 
     func pickStyleKit(_ kit: StyleKit) {
         chosenStyleKit = kit
