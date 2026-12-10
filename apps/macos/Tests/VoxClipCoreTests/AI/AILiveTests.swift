@@ -68,7 +68,7 @@ private let aiLiveCodexChat = aiLive && ProcessInfo.processInfo.environment["VOX
         #expect(turn.isPending && !turn.changes.isEmpty)
         let metric = try #require(session.lastRequestMetrics)
         #expect(metric.loop == loop)
-        printAgentChatBenchmark(metric)
+        print(agentChatBenchmarkLine(metric, connector: id))
     }
 }
 

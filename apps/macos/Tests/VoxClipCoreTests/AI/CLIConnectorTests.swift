@@ -3,14 +3,22 @@ import Testing
 import VoxClipTestSupport
 @testable import VoxClipCore
 
-func printAgentChatBenchmark(_ metric: AgentChatSession.RequestMetrics, connector: ConnectorID? = nil) {
-    print("agent-chat-benchmark macOS connector=\(connector?.rawValue ?? "scripted") loop=\(metric.loop) elapsed_ms=\(metric.elapsedMS) replies=\(metric.replies) "
-          + "input_tokens=\(metric.inputTokens ?? -1) cache_read_tokens=\(metric.cacheReadTokens ?? -1) "
-          + "cache_write_tokens=\(metric.cacheWriteTokens ?? -1) output_tokens=\(metric.outputTokens ?? -1) total_tokens=\(metric.totalTokens ?? -1)")
+func agentChatBenchmarkLine(_ metric: AgentChatSession.RequestMetrics, connector: ConnectorID?) -> String {
+    "agent-chat-benchmark macOS connector=\(connector?.rawValue ?? "scripted") loop=\(metric.loop) elapsed_ms=\(metric.elapsedMS) replies=\(metric.replies) "
+        + "input_tokens=\(metric.inputTokens ?? -1) cache_read_tokens=\(metric.cacheReadTokens ?? -1) "
+        + "cache_write_tokens=\(metric.cacheWriteTokens ?? -1) output_tokens=\(metric.outputTokens ?? -1) total_tokens=\(metric.totalTokens ?? -1)"
 }
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
+    @Test(arguments: [ConnectorID.claudeCode, .codex], ["step", "session"])
+    func benchmarkLineNamesTheConnector(id: ConnectorID, loop: String) {
+        let metric = AgentChatSession.RequestMetrics(loop: loop, elapsedMS: 1, replies: 1, inputTokens: nil, outputTokens: nil,
+                                                     cacheReadTokens: nil, cacheWriteTokens: nil, inputIncludesCache: false)
+        let expected = id == .codex ? "codex" : "claude-code"
+        #expect(agentChatBenchmarkLine(metric, connector: id).contains(" connector=\(expected) loop=\(loop) "))
+    }
+
     @Test(arguments: [ConnectorID.claudeCode, .codex], ["", "staleRead", "noConnection", "partial"])
     @MainActor func chatReplaysLiveToolsInOneTurn(id: ConnectorID, scenario: String) async throws {
         let catalog = try cliTestCatalog()
@@ -90,7 +98,7 @@ struct CLIConnectorTests {
             let undo = try AgentTurns.planUndo(chat.project, turnId: replay.id)
             #expect(try AgentTurns.undo(chat.project, plan: undo).edits.clips == project.edits.clips)
             let metric = try #require(chat.lastRequestMetrics)
-            printAgentChatBenchmark(metric, connector: metric.loop == "session" ? id : nil)
+            print(agentChatBenchmarkLine(metric, connector: metric.loop == "session" ? id : nil))
         }
         #expect(session.lastRequestMetrics?.inputTokens == 240)
         #expect(step.lastRequestMetrics?.inputTokens == (calls.count + 1) * 300)
