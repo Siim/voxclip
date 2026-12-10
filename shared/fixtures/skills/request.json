@@ -2,6 +2,7 @@
   "choice": "my-recipe",
   "recipe": "---\nname: my-recipe\ndescription: A different opening.\ncategory: Clips\nruns: Claude mode\n---\nBegin with the quiet reveal, then show what led to it.",
   "expectedChoice": "The creator's skill for this request: my-recipe\nBegin with the quiet reveal, then show what led to it.",
+  "existingStretch": [2, 26],
   "outlineReply": "{\"throughLines\":[],\"beats\":[]}",
   "momentsReply": "{\"clips\":[]}",
   "moved": {

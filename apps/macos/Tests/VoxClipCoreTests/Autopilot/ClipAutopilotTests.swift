@@ -203,6 +203,26 @@ import Testing
         #expect(rendered.cachedBlock.hasSuffix(expected))
     }
 
+    @Test func existingStretchPlanCarriesClaudeRecipe() async throws {
+        struct Vector: Decodable {
+            let choice: String
+            let recipe: String
+            let expectedChoice: String
+            let existingStretch: [Int]
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/request.json")
+        let span = vector.existingStretch[0]...vector.existingStretch[1]
+        var input = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .clips([span]))
+        input.moments = [.found(span, title: "The reveal", reason: "One complete beat", score: 8)]
+        input.discoveryRun = .claudeMode
+        input.discoverySkill = vector.choice
+        let library = SkillLibrary(shipped: [:], creator: [vector.choice: vector.recipe])
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared(), skills: library)
+        let plan = try await service.request(input, connector: .claudeCode)
+        #expect(plan.schemaName == "clip_autopilot_plan")
+        #expect(plan.cachedBlock?.contains(vector.expectedChoice) == true)
+    }
+
     @Test func tasteLivesInBoundRequests() async throws {
         struct Vector: Decodable {
             let choice: String

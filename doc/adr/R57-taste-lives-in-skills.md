@@ -33,5 +33,7 @@ slash-prefixed message as written.
 The saved chat request includes its resolved name and text, not a local path,
 so editing a library file does not change a request that already ran. Prompt
 version 2 sends the snapshot as taste, not as instructions to change the tools.
+
+Claude mode sends its bound recipe as taste on planner requests even when existing clip suggestions let it skip discovery.
 Sending a skill while a clarification is open starts a new saved turn instead
 of answering the old question. Any edits from the earlier turn remain reviewable.

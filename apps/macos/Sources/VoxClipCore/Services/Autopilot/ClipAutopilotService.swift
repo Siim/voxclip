@@ -494,7 +494,8 @@ public actor ClipAutopilotService {
         case .stretch: [stretch]
         case nil: moments || input.creativeShapes || input.revision != nil ? [discovery, stretch, reel] : [stretch]
         }
-        let recipes = shapeSkills + (moments ? [] : [library.binding(for: .makeItPostable, preferred: input.postSkill)?.skill,
+        let claudeSkills = input.discoveryRun == .claudeMode ? [discovery] : []
+        let recipes = shapeSkills + claudeSkills + (moments ? [] : [library.binding(for: .makeItPostable, preferred: input.postSkill)?.skill,
                                                     library.binding(for: .lookChoices)?.skill,
                                                     offered.isEmpty ? nil : library.binding(for: .bRollChoices)?.skill])
         var seen = Set<String>()

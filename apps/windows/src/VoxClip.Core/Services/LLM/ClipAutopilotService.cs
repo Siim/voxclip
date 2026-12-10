@@ -490,6 +490,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             "stretch" => [stretch],
             _ => moments || mayChooseShape ? [discovery, stretch, reel] : [stretch]
         };
+        if (input.DiscoveryRun == SkillLibrary.ClaudeMode) recipes = [.. recipes, discovery];
         if (!moments) recipes = [.. recipes, library.Bind(SkillLibrary.MakeItPostable, input.PostSkill)?.Skill,
             library.Bind(SkillLibrary.LookChoices)?.Skill, offered.Length == 0 ? null : library.Bind(SkillLibrary.BRollChoices)?.Skill];
         var taste = string.Concat(recipes.OfType<ResolvedSkill>().DistinctBy(skill => skill.Name, StringComparer.Ordinal).Select(skill => "\n\n" + skill.TasteBlock()));

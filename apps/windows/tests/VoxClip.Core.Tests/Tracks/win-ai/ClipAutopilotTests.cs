@@ -413,6 +413,24 @@ public sealed class ClipAutopilotTests
     internal static ClipAutopilotService Service(SkillLibrary? skills = null) => new(new LlmRunner(new MemoryKeys(null), AiTestSupport.Catalog(), new Redactor()), AiTestSupport.Catalog(), Root, skills);
 
     [Fact]
+    public void ExistingStretchPlanCarriesClaudeRecipe()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var span = Range(vector["existingStretch"]);
+        var choice = (string)vector["choice"]!;
+        var library = new SkillLibrary(new Dictionary<string, string>(), new Dictionary<string, string> { [choice] = (string)vector["recipe"]! });
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clips([span]))
+        {
+            Moments = [ClipAutopilotMoment.Found(span, "The reveal", "One complete beat", 8)],
+            DiscoveryRun = SkillLibrary.ClaudeMode,
+            DiscoverySkill = choice
+        };
+        var plan = Service(library).Request(input, ConnectorId.ClaudeCode);
+        Assert.Equal("clip_autopilot_plan", plan.SchemaName);
+        Assert.Contains((string)vector["expectedChoice"]!, plan.CachedBlock);
+    }
+
+    [Fact]
     public async Task TasteLivesInBoundRequests()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
