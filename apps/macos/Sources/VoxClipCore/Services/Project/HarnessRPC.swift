@@ -50,7 +50,10 @@ package actor HarnessRPC {
         guard initialized else { return Self.error(id, code: -32002, "Initialize first.") }
         switch method {
         case "tools/list":
-            guard fields.isEmpty else { return Self.error(id, code: -32602, "There is no tools cursor.") }
+            // MCP allows `_meta` on any request (Codex sends a progress token); there is only one page, so no cursor.
+            guard Set(fields.keys).isSubset(of: ["cursor", "_meta"]), (fields["cursor"] ?? .null) == .null else {
+                return Self.error(id, code: -32602, "There is no tools cursor.")
+            }
             hasListedTools = true
             return Self.reply(id, ["tools": .array(tools)])
         case "tools/call":

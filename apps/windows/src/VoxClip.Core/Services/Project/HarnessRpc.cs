@@ -42,7 +42,10 @@ internal sealed class HarnessRpc(IReadOnlyDictionary<string, HarnessTool> tools,
             if (!initialized) return Error(id, -32002, "Initialize first.");
             if (method == "tools/list")
             {
-                if (hasParams && fields.EnumerateObject().Any()) return Error(id, -32602, "There is no tools cursor.");
+                // MCP allows `_meta` on any request (Codex sends a progress token); there is only one page, so no cursor.
+                if (hasParams && fields.EnumerateObject().Any(field => field.Name != "_meta" &&
+                        !(field.Name == "cursor" && field.Value.ValueKind == JsonValueKind.Null)))
+                    return Error(id, -32602, "There is no tools cursor.");
                 hasListedTools = true;
                 return Reply(id, new JsonObject { ["tools"] = definitions.DeepClone() });
             }
