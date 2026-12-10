@@ -22,6 +22,27 @@ namespace VoxClip.Core.Tests;
 public sealed class AgentChatTests
 {
     [Fact]
+    public async Task RestoredMarkWithoutAPictureSendsItsPositionAndUndoes()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var composer = new FrameMarkComposer();
+        // As after Ask again or a reopened project: the mark has no capture from this session.
+        var restored = Assert.IsType<AgentAim>(AgentAim.Mark(project.Edits.ActiveClipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        chat.SetAim(restored);
+        var recaptures = 0;
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        Assert.Same(image, await chat.MarkedImageAsync(restored, composer, (_, _) => { recaptures++; return Task.FromResult<LlmImage?>(image); },
+            TestContext.Current.CancellationToken));
+        Assert.Null(await chat.MarkedImageAsync(restored, composer, (_, _) => { recaptures++; return Task.FromResult<LlmImage?>(null); },
+            TestContext.Current.CancellationToken));
+        Assert.Equal(2, recaptures);
+        Assert.Equal("Picture not available, so Claude gets the mark’s position.", chat.Notice?.Text);
+        Assert.True(chat.UndoMark(composer));
+        Assert.Equal(AgentAimKind.Clip, chat.CurrentAim.Kind);
+    }
+
+    [Fact]
     public void PictureMarkPausesMovesResizesAndClearsInComposer()
     {
         var project = Basis();

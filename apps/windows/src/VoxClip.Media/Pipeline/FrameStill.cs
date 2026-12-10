@@ -11,4 +11,6 @@ namespace VoxClip.Media.Pipeline;
 internal readonly record struct FrameStill(bool BeforeGrade, ProjectClipControls? Colour)
 {
     internal Action<ProjectClipControls?, ClipEffectRect>? MarkGeometry { get; init; }
+    /// <summary>The edited time to compose; null composes the paused playhead.</summary>
+    internal double? EditedTime { get; init; }
 }

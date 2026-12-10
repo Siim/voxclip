@@ -54,7 +54,7 @@ public sealed partial class EditorPage
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
         ViewModel.MakeItWorkerActivityChanged += (_, snapshot) => DispatcherQueue.TryEnqueue(() => chat.UpdateWorkerActivity(snapshot));
         ViewModel.OpenAskClaudeInChat = AskInChat;
-        chat.UndoPictureMark = () => { if (markComposer.Undo(chat.Aim) is { } entry) chat.SetAim(entry.Previous); };
+        chat.UndoPictureMark = () => chat.UndoMark(markComposer);
         chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
         ChatHost.Content = chatView;
@@ -230,7 +230,7 @@ public sealed partial class EditorPage
                     (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
                     current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
                         estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers)
-                        { MarkedFrame = (aim, _) => Task.FromResult(markComposer.Image(aim)) }, root);
+                        { MarkedFrame = (aim, ct) => current.MarkedImageAsync(aim, markComposer, RecaptureMark, ct) }, root);
                     agentChatProvider = key;
                 }
             }

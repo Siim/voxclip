@@ -41,6 +41,7 @@ internal sealed partial class AgentChatViewModel
     internal event EventHandler<AgentChatAnnouncement>? Announced;
     private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
     internal const string MarkCutNotice = "The marked frame was cut. Mark it again.";
+    internal const string PictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position.";
     internal AgentAim? Aim { get; private set; }
     internal Action? UndoPictureMark { get; set; }
     internal AgentAim CurrentAim => Aim ?? AgentAim.Clip(project().Edits.ActiveClipId);
@@ -334,6 +335,35 @@ internal sealed partial class AgentChatViewModel
         if (WordAim(aim.WordIds ?? []) is { } available && available.RecordingKey == aim.RecordingKey) return;
         Aim = null;
         aimResetNotice = MissingWordsNotice;
+    }
+
+    /// <summary>Undo the latest mark; a mark restored from a saved turn has no earlier aim here, so it returns to the clip.</summary>
+    internal bool UndoMark(FrameMarkComposer composer)
+    {
+        if (composer.Undo(Aim) is { } entry) SetAim(entry.Previous);
+        else if (Aim is { Kind: AgentAimKind.Mark }) SetAim(null);
+        else return false;
+        return true;
+    }
+
+    /// <summary>The JPEG for a mark at Send: the drawn mark's own, or for a mark restored from a saved turn the same still
+    /// captured again (<paramref name="recapture"/>). Without one, Claude gets the mark's time and coordinates and the
+    /// composer says so.</summary>
+    internal async Task<LlmImage?> MarkedImageAsync(AgentAim aim, FrameMarkComposer composer,
+        Func<AgentAim, CancellationToken, Task<LlmImage?>>? recapture, CancellationToken ct)
+    {
+        var image = composer.Image(aim);
+        if (image is null && recapture is not null)
+        {
+            try { image = await recapture(aim, ct); }
+            catch (Exception error) when (error is InvalidOperationException or VoxClip.Core.Domain.Shared.VoxClipException) { }
+        }
+        if (image is null && !ct.IsCancellationRequested)
+        {
+            localNotice = new(PictureUnavailableNotice);
+            Refresh();
+        }
+        return image;
     }
 
     internal void PointAtPause(string? clipId, double seconds)

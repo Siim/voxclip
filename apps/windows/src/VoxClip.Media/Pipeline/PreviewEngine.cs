@@ -420,12 +420,30 @@ public sealed class PreviewEngine : IPreviewEngine
         return result;
     }
 
+    /// <summary>The same marked still for a mark restored from a saved turn: the paused clip's frame at
+    /// <paramref name="seconds"/>, with the source-space mark mapped through the clip's current framing.</summary>
+    public async Task<LlmImage?> RecaptureMarkAsync(double seconds, FrameMark source, CancellationToken ct)
+    {
+        LlmImage? result = null;
+        await Invoke(() =>
+        {
+            ClipEffectRect? crop = null;
+            ProjectClipControls? controls = null;
+            var still = Still(new(false, null) { EditedTime = seconds, MarkGeometry = (framing, window) => { controls = framing; crop = window; } }, ct);
+            if (crop is not { } validCrop) return;
+            var jpeg = FrameJpeg.Encode(still, 320, FrameJpeg.Quality, source.Map(controls, validCrop));
+            if (FrameJpeg.Size(jpeg) is not { } size) return;
+            result = new($"Marked frame at {AgentAim.Time(seconds)}", "image/jpeg", jpeg, size.Width, size.Height);
+        }, ct).ConfigureAwait(false);
+        return result;
+    }
+
     private PixelBuffer Still(FrameStill request, CancellationToken ct)
     {
         RequireSnapshot();
         if (playing) throw new InvalidOperationException("Pause the preview before taking a still.");
         var local = snapshot!;
-        var edited = Position.EditedTime;
+        var edited = request.EditedTime ?? Position.EditedTime;
         var timeline = new TimelineCursor(local.Timeline);
         var source = timeline.Source(Math.Min(edited, Math.Max(0, local.Timeline.Duration - 1 / local.Timeline.SampleRate)));
         var (recording, localTime) = timeline.Picture(local, source);

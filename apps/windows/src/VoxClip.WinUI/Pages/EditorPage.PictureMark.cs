@@ -10,6 +10,7 @@ using VoxClip.App.Controls;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
 using VoxClip.Media.Pipeline;
 using Windows.Foundation;
 using Windows.System;
@@ -169,10 +170,13 @@ public sealed partial class EditorPage
         RefreshPictureMark();
     }
 
+    private Task<LlmImage?> RecaptureMark(AgentAim aim, CancellationToken ct) =>
+        preview is PreviewEngine engine && aim.ClipId == previewClipId && aim is { Seconds: { } seconds, Shape: { } shape }
+            ? engine.RecaptureMarkAsync(seconds, shape, ct) : Task.FromResult<LlmImage?>(null);
+
     private void MarkKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Key == VirtualKey.Z && Pressed(VirtualKey.Control) && agentChat is { } chat && markComposer.Undo(chat.Aim) is { } previous)
-            chat.SetAim(previous.Previous);
+        if (args.Key == VirtualKey.Z && Pressed(VirtualKey.Control) && agentChat is { } chat && chat.UndoMark(markComposer)) { }
         else if (args.Key == VirtualKey.Escape && markTool is not null) ResetMarkTool();
         else if (markTool != FrameMarkKind.Box || MarkBox.FocusState == FocusState.Unfocused) return;
         else if (args.Key == VirtualKey.Enter)
