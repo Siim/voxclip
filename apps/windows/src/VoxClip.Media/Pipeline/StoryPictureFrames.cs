@@ -1,11 +1,12 @@
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Media.Pipeline;
 
-internal sealed record StoryPictureFrames(JoinTransition Kind, double Progress,
-    PixelBuffer Outgoing, double OutgoingTime, int? OutgoingRotation,
-    PixelBuffer Incoming, double IncomingTime, int? IncomingRotation)
+internal sealed record StoryPictureSide(PixelBuffer Frame, int? Rotation, ReframeSettings? Reframe);
+
+internal sealed record StoryPictureFrames(JoinTransition Kind, double Progress, StoryPictureSide Outgoing, StoryPictureSide Incoming)
 {
     internal static double Offset(JoinTransition kind, double at) => kind == JoinTransition.Whip
         ? at * at * at * (10 + at * (-15 + at * 6)) : at * at * (3 - 2 * at);

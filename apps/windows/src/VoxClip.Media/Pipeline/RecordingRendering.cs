@@ -125,9 +125,9 @@ internal sealed class RecordingVideo(string primaryPath, bool hardware = true) :
 
     internal StoryPictureFrames? ReadStory(ComposeSnapshot snapshot, double editedTime, CancellationToken ct)
     {
-        if (snapshot.Clip?.StoryPictureJoins is not { Count: > 0 } joins || snapshot.Timeline is not RenderTimeline.Legacy) return null;
+        if (snapshot.Clip is not { StoryPictureJoins.Count: > 0 } clip || snapshot.Timeline is not RenderTimeline.Legacy) return null;
         var rate = snapshot.Plan.SampleRate;
-        foreach (var join in joins)
+        foreach (var join in clip.StoryPictureJoins)
         {
             if (join.HalfLength == 0) continue;
             var delta = editedTime * rate - join.Seam;
@@ -137,8 +137,10 @@ internal sealed class RecordingVideo(string primaryPath, bool hardware = true) :
             var beforeTime = (join.Outgoing.EndSample + delta) / rate;
             var afterTime = (join.Incoming.StartSample + delta) / rate;
             return new(join.Kind, (delta + join.HalfLength) / (2 * join.HalfLength),
-                Read(before, before?.LocalTime(beforeTime, rate) ?? beforeTime, ct, 1), beforeTime, before?.RotationDegrees,
-                Read(after, after?.LocalTime(afterTime, rate) ?? afterTime, ct, 2), afterTime, after?.RotationDegrees);
+                new(Read(before, before?.LocalTime(beforeTime, rate) ?? beforeTime, ct, 1), before?.RotationDegrees,
+                    clip.PartReframeAt((join.Outgoing.StartSample + join.Outgoing.EndSample) / (2 * rate))),
+                new(Read(after, after?.LocalTime(afterTime, rate) ?? afterTime, ct, 2), after?.RotationDegrees,
+                    clip.PartReframeAt((join.Incoming.StartSample + join.Incoming.EndSample) / (2 * rate))));
         }
         return null;
     }

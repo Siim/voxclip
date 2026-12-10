@@ -123,6 +123,44 @@ public sealed class ClipRenderMediaTests(ITestOutputHelper output)
         Assert.False(cut.SequenceEqual(joined));
     }
 
+    [Fact]
+    [Trait("Category", "RequiresFFmpeg")]
+    public async Task StoryDissolveKeepsBothPartsCropsThroughTheirHandles()
+    {
+        await NativeTest.RequireAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"));
+        var story = Assert.Single(project.Edits.Clips);
+        story = story with { Parts = [
+            story.PlayParts[0] with { Reframe = new(ReframeSettings.FaceMode, CenterX: .12, CenterY: .5) },
+            story.PlayParts[1] with { Reframe = new(ReframeSettings.FaceMode, CenterX: .88, CenterY: .5), Transition = JoinTransition.Dissolve }
+        ] };
+        project = project with { Edits = project.Edits with { Clips = [story] } };
+        var source = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "media", "counter-1080p.mp4");
+        var media = await new FfmpegMediaProbe().ProbeAsync(source, ct);
+        var plan = RenderCallerInputs.PlacementPlan(project, story.Id);
+        var clip = ClipRenderInput.Resolve(project, story.Id, FixtureLoader.SharedRoot, FixtureLoader.SharedRoot)!;
+        var join = Assert.Single(clip.StoryPictureJoins);
+        var seam = join.Seam / plan.SampleRate;
+        var half = join.HalfLength / plan.SampleRate;
+        var render = new ComposeSnapshot(media, plan, null, new(new(90, 160), 30, 500_000)) { Clip = clip };
+        var handleCrops = clip.PartReframes.Select(part =>
+            (new TimeRange(part.Source.Start - half, part.Source.End + half), part.Reframe)).ToArray();
+        async Task<byte[]> Picture(ComposeSnapshot snapshot, double time)
+        {
+            await using var preview = new PreviewEngine();
+            await preview.LoadAsync(snapshot, null, ct);
+            await preview.SeekAsync(time, true, ct);
+            return (await preview.StillAsync(new(story.Id, 1, null, ClipLook.Original, 0, 0, 0, false, false, 0), ct)).Pixels.ToArray();
+        }
+        foreach (var time in new[] { seam - half / 2, seam + half / 2 })
+        {
+            var expected = await Picture(render with { Clip = clip with { PartReframes = handleCrops } }, time);
+            var actual = await Picture(render, time);
+            Assert.True(expected.SequenceEqual(actual), $"Handle crop changed at {time:F3}s");
+        }
+    }
+
     [Theory]
     [InlineData(6)]
     [InlineData(60)]
