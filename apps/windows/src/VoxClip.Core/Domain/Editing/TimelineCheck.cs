@@ -68,6 +68,9 @@ public static class TimelineCheck
         try { plan = timeline is RenderTimeline.Legacy legacy ? legacy.Plan : RenderCallerInputs.PlacementPlan(project, clipId); }
         catch (Exception exception) when (exception is VoxClipException or VoiceLabProjectException or ArgumentException) { plan = null; }
         if (plan is not null && CutsThroughWord(plan, clock.Words)) Add("cut_inside_word", "A cut lands inside a word.", "Move the cut between words");
+        if (plan is not null && !missingRecording)
+            foreach (var join in StoryJoins.Resolve(clip, clock, plan))
+                if (join.Warning(plan.SampleRate) is { } warning) Add("shortened_transition", warning, "Shorten the transition", "note");
         var speed = ClipControlsProject.Controls(clipId, project)?.Speed ?? 1;
         var timing = ClipSpeedTiming.ForEffects(speed, timeline.MapTime, ClipEffects.Rendered(project, clipId), timeline.MapEndTime);
         var duration = timing.Rendered(timeline.Duration);

@@ -14,6 +14,8 @@ Rewrite records a bill without marking an offer bought until it has saved an ass
 
 ## Proposal bar
 
+`propose_timeline` can set `transition`, `transitionSeconds` and `audioOffsetSeconds` on a part after the first. Use a transition only where time or place changes. Leave a plain cut between parts from the same moment, and use J/L audio only to smooth a join. `check` notes when a transition is shortened or falls back to a cut because either side lacks footage.
+
 The bar above the timeline appears for a pending turn. It names the newest turn and shows the selected change and the total. The arrows select and reveal that turn's changes; they stop at the ends. The shortcuts are ⇧⌥J and ⇧⌥K so ⌥K still adds a volume keyframe.
 
 Keep accepts the pending turn; Keep All accepts every pending turn. Undo targets the newest pending turn. If undo would also revert other changes, the bar asks inline before applying it, just as the turn card does.

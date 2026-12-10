@@ -92,15 +92,24 @@ public struct HarnessTimeline: Codable, Sendable, Equatable {
             }
         }
         let arrays: [(String, Set<String>, Int)] = [
-            ("parts", ["startWord", "endWord"], 12), ("cuts", ["startWord", "endWord", "kind", "reason"], 30),
+            ("parts", ["startWord", "endWord", "transition", "transitionSeconds", "audioOffsetSeconds"], 12),
+            ("cuts", ["startWord", "endWord", "kind", "reason"], 30),
             ("pauseCuts", ["afterWord", "reason"], 30), ("corrections", ["word", "heard", "text", "reason"], 30),
             ("rewrites", ["startWord", "endWord", "text", "reason"], 12), ("effects", [], ClipPlanEffect.maximumEntries),
         ]
         for (key, allowed, maximum) in arrays where fields[key] != nil {
             guard case .array(let items) = fields[key], (1...maximum).contains(items.count) else { throw invalid }
-            for item in items where !allowed.isEmpty {
+            for (position, item) in items.enumerated() where !allowed.isEmpty {
                 let entry = try requireObject(item, keys: allowed)
-                guard Set(entry.keys) == allowed else { throw invalid }
+                if key == "parts" {
+                    let joinKeys = ["transition", "transitionSeconds", "audioOffsetSeconds"]
+                    guard position != 0 || joinKeys.allSatisfy({ entry[$0] == nil }) else { throw invalid }
+                    for (field, minimum) in [("transitionSeconds", 0.2), ("audioOffsetSeconds", -1.0)] {
+                        if let value = entry[field] {
+                            guard case .number(let seconds) = value, (minimum...1).contains(seconds) else { throw invalid }
+                        }
+                    }
+                } else if Set(entry.keys) != allowed { throw invalid }
                 if allowed.contains("reason"), entry["reason"]?.aiString.map({ line($0, max: 240) }) != true { throw invalid }
                 for field in ["startWord", "endWord", "afterWord", "word"] where allowed.contains(field) {
                     guard let index = entry[field]?.aiInt, index >= 0 else { throw invalid }

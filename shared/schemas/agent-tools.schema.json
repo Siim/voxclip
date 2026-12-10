@@ -57,13 +57,55 @@
                   "endWord": {
                     "type": "integer",
                     "minimum": 0
+                  },
+                  "transition": {
+                    "enum": [
+                      "cut",
+                      "dissolve",
+                      "dipBlack",
+                      "dipWhite",
+                      "push",
+                      "whip"
+                    ]
+                  },
+                  "transitionSeconds": {
+                    "type": "number",
+                    "minimum": 0.2,
+                    "maximum": 1,
+                    "default": 0.4
+                  },
+                  "audioOffsetSeconds": {
+                    "type": "number",
+                    "minimum": -1,
+                    "maximum": 1,
+                    "default": 0
                   }
                 },
                 "required": [
                   "startWord",
                   "endWord"
                 ]
-              }
+              },
+              "prefixItems": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "startWord": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "endWord": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "startWord",
+                    "endWord"
+                  ]
+                }
+              ]
             },
             "cuts": {
               "type": "array",
@@ -1852,13 +1894,55 @@
                         "endWord": {
                           "type": "integer",
                           "minimum": 0
+                        },
+                        "transition": {
+                          "enum": [
+                            "cut",
+                            "dissolve",
+                            "dipBlack",
+                            "dipWhite",
+                            "push",
+                            "whip"
+                          ]
+                        },
+                        "transitionSeconds": {
+                          "type": "number",
+                          "minimum": 0.2,
+                          "maximum": 1,
+                          "default": 0.4
+                        },
+                        "audioOffsetSeconds": {
+                          "type": "number",
+                          "minimum": -1,
+                          "maximum": 1,
+                          "default": 0
                         }
                       },
                       "required": [
                         "startWord",
                         "endWord"
                       ]
-                    }
+                    },
+                    "prefixItems": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "startWord": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "endWord": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "startWord",
+                          "endWord"
+                        ]
+                      }
+                    ]
                   },
                   "cuts": {
                     "type": "array",

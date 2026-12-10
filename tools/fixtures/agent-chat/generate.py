@@ -267,3 +267,16 @@ spend = dict(project=paid, request="Show me what these changes would cost.", rep
 ], accepted=[True] * 6 + [False] * 5,
     offered=["generateMusic", "generateMusic", "illustration", "revoice", "lipSync", "makeItPostable"])
 write(replays / "spend-attempts.json", spend)
+
+join_clip = "clip-main"
+write(replays / "story-join.json", dict(
+    request="Add a dissolve where these two moments meet, then check it.",
+    clipId=join_clip,
+    replies=[step("Added the join and checked it.",
+        call("propose_timeline", clipId=join_clip, parts=[
+            dict(startWord=5, endWord=6),
+            dict(startWord=0, endWord=1, transition="dissolve", transitionSeconds=1, audioOffsetSeconds=-0.2),
+        ], reason="The story moves to a different moment."),
+        call("check", clipId=join_clip, targets=[]))],
+    warning="Not enough footage for a dissolve at 0:00; used ",
+))

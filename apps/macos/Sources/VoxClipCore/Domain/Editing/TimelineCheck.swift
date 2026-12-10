@@ -83,6 +83,11 @@ public enum TimelineCheck {
         }
         let words = clock.words
         if let plan, cutsThroughWord(plan, words: words) { add("cut_inside_word", "A cut lands inside a word.", "Move the cut between words") }
+        if let plan, !missingRecording {
+            for join in StoryJoins.resolve(clip, clock: clock, plan: plan) {
+                if let warning = join.warning(rate: plan.sampleRate) { add("shortened_transition", warning, "Shorten the transition", severity: .note) }
+            }
+        }
         if let limit = project.clipStyle?.maxLengthSec, duration > Double(limit) {
             add("style_length", "The edited clip is longer than the \(limit)-second clip style limit.", "Shorten the clip", severity: .note)
         }

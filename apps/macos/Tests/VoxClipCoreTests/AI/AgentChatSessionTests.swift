@@ -5,6 +5,33 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func replaysAJoinChecksItsHandlesAndUndoesIt() async throws {
+        struct Replay: Decodable {
+            let clipId: String
+            let request: String
+            let replies: [JSONValue]
+            let warning: String
+        }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/story-join.json"))
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.replies), model: "fixture", context: .init(clipID: replay.clipId))
+
+        await session.send(.init(text: replay.request))
+
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.contains { $0.tool == "propose_timeline" && $0.ok })
+        #expect(turn.steps.contains { $0.tool == "check" && $0.ok })
+        #expect(turn.check?.lines.contains { $0.hasPrefix(replay.warning) } == true)
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let part = try #require(saved.edits.clips.first?.playParts.last)
+        #expect(part.transition == .dissolve)
+        #expect(part.transitionSeconds == 1)
+        #expect(part.audioOffsetSeconds == -0.2)
+        let undone = try AgentTurns.undo(saved, plan: AgentTurns.planUndo(saved, turnId: turn.id))
+        #expect(undone.edits.clips.first?.playParts.last?.transition == nil)
+    }
+
     @Test func workerStaysActiveAfterPlanning() throws {
         let workers = AgentChatWorkers()
         let series = workers.begin(clipIDs: ["synthetic-clip"])

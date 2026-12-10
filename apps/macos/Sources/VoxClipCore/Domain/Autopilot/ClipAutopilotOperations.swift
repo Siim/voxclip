@@ -113,14 +113,21 @@ public enum ClipAutopilotMapping {
                           let upper = words.firstIndex(where: { $0.id == candidate.endWordId }) else { return false }
                     return lower <= range.startWord && range.endWord <= upper
                 })
+                func withJoin(_ value: ClipPart) -> ClipPart {
+                    var part = value
+                    part.transition = index == 0 || range.transition == .cut ? nil : range.transition ?? part.transition
+                    part.transitionSeconds = index == 0 || range.transition == .cut ? nil : range.transitionSeconds ?? part.transitionSeconds
+                    part.audioOffsetSeconds = index == 0 ? nil : range.audioOffsetSeconds ?? part.audioOffsetSeconds
+                    return part
+                }
                 if var part = exact ?? enclosing, reusedIDs.insert(part.id).inserted {
                     part.startWordId = start; part.endWordId = end
                     if plan != nil { part.takeReason = range.takeReason }
-                    return part
+                    return withJoin(part)
                 }
                 var id = "proposal-part-\(index + 1)"
                 while previous.contains(where: { $0.id == id }) { id += "-new" }
-                return ClipPart(id: id, startWordId: start, endWordId: end, takeReason: plan == nil ? nil : range.takeReason)
+                return withJoin(ClipPart(id: id, startWordId: start, endWordId: end, takeReason: plan == nil ? nil : range.takeReason))
             }
         } ?? previous
         guard (1...12).contains(parts.count),

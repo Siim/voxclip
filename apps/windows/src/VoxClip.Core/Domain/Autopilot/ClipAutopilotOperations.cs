@@ -123,14 +123,20 @@ public static partial class ClipAutopilotMapping
             if (range.StartWord < 0 || range.EndWord >= words.Count || range.StartWord > range.EndWord) throw ClipAutopilotRequestBuilder.Invalid();
             var start = words[range.StartWord].Id;
             var end = words[range.EndWord].Id;
+            ClipPart WithJoin(ClipPart part) => part with
+            {
+                Transition = index == 0 || range.Transition == JoinTransition.Cut ? null : range.Transition ?? part.Transition,
+                TransitionSeconds = index == 0 || range.Transition == JoinTransition.Cut ? null : range.TransitionSeconds ?? part.TransitionSeconds,
+                AudioOffsetSeconds = index == 0 ? null : range.AudioOffsetSeconds ?? part.AudioOffsetSeconds,
+            };
             if (previousRanges is not null)
                 for (var partIndex = 0; partIndex < previousRanges.Count; partIndex++)
                     if (previousRanges[partIndex] is var bound && bound.Start <= range.StartWord && range.EndWord <= bound.End)
-                        return previous[partIndex] with { StartWordId = start, EndWordId = end, TakeReason = plan is null ? previous[partIndex].TakeReason : range.TakeReason };
+                        return WithJoin(previous[partIndex] with { StartWordId = start, EndWordId = end, TakeReason = plan is null ? previous[partIndex].TakeReason : range.TakeReason });
             var id = "proposal-part-" + (index + 1).ToString(CultureInfo.InvariantCulture);
             while (previous.Any(part => part.Id == id)) id += "-new";
             var exact = previous.FirstOrDefault(part => part.StartWordId == start && part.EndWordId == end);
-            return exact is not null ? exact with { TakeReason = plan is null ? exact.TakeReason : range.TakeReason } : new ClipPart(id, start, end, TakeReason: plan is null ? null : range.TakeReason);
+            return WithJoin(exact is not null ? exact with { TakeReason = plan is null ? exact.TakeReason : range.TakeReason } : new ClipPart(id, start, end, TakeReason: plan is null ? null : range.TakeReason));
         }).ToArray() ?? previous;
         if (parts.Count is < 1 or > 12 || StoryClips.Indices(parts.Select(part => (part.StartWordId, part.EndWordId)), words) is not { } ranges ||
             proposal.Target.New is { } create && (create.Kind == "stretch") != (parts.Count == 1))
