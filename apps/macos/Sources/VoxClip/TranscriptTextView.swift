@@ -1089,6 +1089,10 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
             view.compact = true
             host.rootView = view
         }
+        if host.fittingSize.width > visibleRect.width - 8 {
+            view.tight = true
+            host.rootView = view
+        }
         let size = CGSize(width: host.fittingSize.width, height: 36)
         let frame = selectionBarFrame(lineRects: selectedLineRects(), visibleRect: visibleRect, barSize: size, toolbarInset: visibleRect.minY)
         guard !frame.isEmpty else { host.isHidden = true; return }
