@@ -44,24 +44,33 @@ public sealed class AgentChatSessionTests
     public async Task CarriesTheSelectedSkillInTheRequest()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-request.json"))!;
-        var request = System.Text.Json.JsonSerializer.Deserialize<AgentRequest>(replay["request"],
-            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
         var expectedBlock = replay["expectedBlock"]!.GetValue<string>();
-        var connector = new ScriptedConnector([Reply(replay["reply"]!.GetValue<string>()), Reply("Here is another."), Reply("Ready.")]);
+        var connector = new ScriptedConnector([Reply(replay["reply"]!.GetValue<string>()), Reply("Here is another.")]);
         var session = SyntheticSession(connector);
-        await session.SendAsync(request, Cancellation);
-        var name = request.Skill!.Name;
+        var name = replay["skillName"]!.GetValue<string>();
+        var data = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var library = SkillLibrary.Load(FixtureLoader.SharedRoot, data);
+        var skill = Assert.IsType<ResolvedSkill>(Assert.Single(library.Entries, entry => entry.Name == name).Resolved);
+        await session.SendAsync(new(replay["message"]!.GetValue<string>(), [], skill), Cancellation);
         var suggestionId = replay["suggestionId"]!.GetValue<string>();
         var suggestionLabel = replay["suggestionLabel"]!.GetValue<string>();
         var chips = AgentSuggestions.Chips(new(session.Project, 30, Next: [suggestionLabel]), new Dictionary<string, string> { [suggestionId] = name });
         var chip = Assert.Single(chips, chip => chip.Id == suggestionId);
         Assert.Equal(suggestionLabel, chip.Label);
-        await session.SendAsync(chip.Request(new(new Dictionary<string, string>(),
-            new Dictionary<string, string> { [name] = replay["creatorSkill"]!.GetValue<string>() })), Cancellation);
-        await session.SendAsync(chip.Request(new(new Dictionary<string, string>(), new Dictionary<string, string>())), Cancellation);
-        Assert.Contains(expectedBlock, connector.Requests[0].Instruction);
-        Assert.Contains(expectedBlock, connector.Requests[1].Instruction);
-        Assert.DoesNotContain(expectedBlock, connector.Requests[2].Instruction);
+        await session.SendAsync(chip.Request(library), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.All(connector.Requests, request => Assert.Contains(expectedBlock, request.Instruction));
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        Assert.Equal([skill, skill], saved.AgentThread!.Turns.Select(turn => turn.Request.Skill));
+
+        Assert.Empty(SkillLibrary.Load(data, data).Entries);
+        var action = Assert.Single(AgentSuggestions.WorkspaceActions, action => action.Id == replay["builtInAction"]!.GetValue<string>());
+        Assert.True(action.Chip(null).Enabled);
+        var word = saved.Transcript!.Words.First(word => word.Kind == WordKind.Word);
+        var fullTake = EditingEngine.ApplyEditing(saved, new EditOperation.SetActiveClip(null));
+        var cut = EditingEngine.ApplyEditing(fullTake, new EditOperation.SetWordCuts([word.Id], true));
+        Assert.Contains(word.Id, cut.Edits.CutWordIds);
+        Assert.Empty(EditingEngine.ApplyEditing(cut, action.Edit!).Edits.CutWordIds);
     }
 
     [Fact]

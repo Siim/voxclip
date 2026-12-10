@@ -36,28 +36,44 @@ import VoxClipTestSupport
 
     @Test func carriesTheSelectedSkillInTheRequest() async throws {
         struct Replay: Decodable {
-            let request: AgentTurn.Request
+            let skillName: String
+            let message: String
             let reply: String
             let expectedBlock: String
             let suggestionId: String
             let suggestionLabel: String
-            let creatorSkill: String
+            let builtInAction: String
         }
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/skill-request.json")
-        let connector = ScriptedConnector(replies: [reply(replay.reply), reply(replay.reply), reply(replay.reply)])
+        let connector = ScriptedConnector(replies: [reply(replay.reply), reply(replay.reply)])
         let session = try syntheticSession(connector)
-        await session.send(replay.request)
-        let name = try #require(replay.request.skill?.name)
+        let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let library = SkillLibrary.load(shared: try FixtureLoader.sharedRoot(), data: data)
+        let skill = try #require(library.entries.first { $0.name == replay.skillName }?.resolved)
+        await session.send(.init(text: replay.message, skill: skill))
         let chips = AgentSuggestions.chips(state: .init(project: session.project, lengthSeconds: 30, next: [replay.suggestionLabel]),
-                                           skillBindings: [replay.suggestionId: name])
+                                           skillBindings: [replay.suggestionId: replay.skillName])
         let chip = try #require(chips.first { $0.id == replay.suggestionId })
         #expect(chip.label == replay.suggestionLabel)
-        await session.send(chip.request(using: .init(shipped: [:], creator: [name: replay.creatorSkill])))
-        await session.send(chip.request(using: .init(shipped: [:], creator: [:])))
+        await session.send(chip.request(using: library))
         let requests = await connector.requests
-        #expect(requests.first?.instruction.contains(replay.expectedBlock) == true)
-        #expect(requests.dropFirst().first?.instruction.contains(replay.expectedBlock) == true)
-        #expect(requests.last?.instruction.contains(replay.expectedBlock) == false)
+        #expect(requests.count == 2 && requests.allSatisfy { $0.instruction.contains(replay.expectedBlock) })
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(saved.agentThread?.turns.map(\.request.skill) == [skill, skill])
+
+        let emptyLibrary = SkillLibrary.load(shared: data, data: data)
+        #expect(emptyLibrary.entries.isEmpty)
+        let action = try #require(AgentSuggestions.WorkspaceAction(rawValue: replay.builtInAction))
+        #expect(action.chip(reason: nil).enabled)
+        let command = try #require(action.edit)
+        let transcript = try #require(saved.transcript)
+        let word = try #require(transcript.words.first { $0.kind == .word })
+        var history = EditHistory(state: try EditState(transcript: transcript, edits: saved.edits))
+        history.apply(.setActiveClip(clipId: nil))
+        history.apply(.cutSelection(ids: [word.id]))
+        #expect(history.state.cutWordIds.contains(word.id))
+        history.apply(command)
+        #expect(history.state.cutWordIds.isEmpty)
     }
 
     @Test func workerStaysActiveAfterPlanning() throws {
