@@ -8,6 +8,16 @@
   ],
   "result": {"say": "Here is the opening cut. Open Captions to adjust captions.", "done": true, "question": null, "next": ["Review captions"]},
   "noConnection": {"message": "Skip the VoxClip tools.", "error": "Claude Code couldn't connect to VoxClip's tools. Try again."},
+  "partial": {
+    "message": "Show partial activity for the opening.",
+    "deltas": [
+      {"index": 0, "delta": {"type": "thinking_delta", "thinking": "Checking "}},
+      {"index": 0, "delta": {"type": "thinking_delta", "thinking": "the opening. sk-"}},
+      {"index": 0, "delta": {"type": "thinking_delta", "thinking": "fake"}},
+      {"index": 1, "delta": {"type": "text_delta", "text": "The opening is ready."}}
+    ],
+    "visible": ["Checking the opening. [REDACTED]", "The opening is ready."]
+  },
   "staleRead": {
     "message": "Retry after a live word edit.",
     "cutWordIndex": 0,

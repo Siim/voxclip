@@ -526,7 +526,7 @@ public actor CLIConnector: LLMConnector {
                 let connector = id
                 process.stdoutObserver = ProcessOutputObserver(lines: continuation)
                 drain = Task {
-                    let stream = CLIThoughtStream(connector: connector)
+                    var stream = CLIThoughtStream(connector: connector)
                     for await line in lines {
                         if let text = stream.consume(line) { await observer.publish(text) }
                     }

@@ -17,12 +17,13 @@ public sealed class ProcessAndCliTests
     [InlineData("")]
     [InlineData("staleRead")]
     [InlineData("noConnection")]
+    [InlineData("partial")]
     public async Task ClaudeChatReplaysLiveToolsInOneTurn(string name)
     {
         var ct = TestContext.Current.CancellationToken;
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
         var scenario = name.Length == 0 ? fixture : fixture[name]!;
-        var calls = scenario["calls"]?.AsArray() ?? new JsonArray();
+        var calls = (name == "staleRead" ? scenario : fixture)["calls"]!.AsArray();
         var generationCount = 0;
         using var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
@@ -59,6 +60,13 @@ public sealed class ProcessAndCliTests
             Assert.Equal(fixture["toolNames"]!.AsArray().Select(tool => tool!.GetValue<string>()).Order(), names);
             Assert.Equal(names.Select(name => $"mcp__voxclip__{name}"),
                 command.Arguments[command.Arguments.ToList().IndexOf("--allowedTools") + 1].Split(',').Order());
+            if (name == "partial")
+                foreach (var delta in scenario["deltas"]!.AsArray())
+                {
+                    var partial = delta!.DeepClone();
+                    partial["type"] = "content_block_delta";
+                    await command.OnOutputLine!(Encoding.UTF8.GetBytes(new JsonObject { ["type"] = "stream_event", ["event"] = partial }.ToJsonString()));
+                }
             foreach (var call in calls)
                 await Send("tools/call", new() { ["name"] = call!["tool"]!.DeepClone(), ["arguments"] = call["args"]!.DeepClone() });
             return Finish();
@@ -66,6 +74,8 @@ public sealed class ProcessAndCliTests
         var connector = new LlmConnector(ConnectorId.ClaudeCode, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
+        var thoughts = new HashSet<string>();
+        if (name == "partial") session.OnChange = () => thoughts.Add(session.Activity.ThoughtSummary);
         if (name == "staleRead")
         {
             var word = project.Transcript!.Words[scenario["cutWordIndex"]!.GetValue<int>()];
@@ -88,6 +98,11 @@ public sealed class ProcessAndCliTests
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
         Assert.Equal(calls.Select(call => call!["tool"]!.GetValue<string>()), turn.Steps.Select(step => step.Tool));
         Assert.Equal(calls.Select(call => call!["ok"]!.GetValue<bool>()), turn.Steps.Select(step => step.Ok));
+        if (name == "partial")
+        {
+            Assert.All(scenario["visible"]!.AsArray(), line => Assert.Contains(line!.GetValue<string>(), thoughts));
+            return;
+        }
         if (name == "staleRead")
         {
             Assert.Contains("the words changed", turn.Steps[1].Digest);

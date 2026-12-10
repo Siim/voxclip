@@ -49,7 +49,11 @@ stop = 'Stop the fixture.' in prompt
 if stop:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])
-print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'thinking', 'thinking': 'Checking the opening.'}]}}), flush=True)
+if fixture['partial']['message'] in prompt:
+    for event in fixture['partial']['deltas']:
+        print(json.dumps({'type': 'stream_event', 'event': {'type': 'content_block_delta', **event}}), flush=True)
+else:
+    print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'thinking', 'thinking': 'Checking the opening.'}]}}), flush=True)
 if stop:
     time.sleep(20)
     sys.exit(1)

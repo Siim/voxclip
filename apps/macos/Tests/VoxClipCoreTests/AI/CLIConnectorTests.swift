@@ -5,11 +5,11 @@ import VoxClipTestSupport
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
-    @Test(arguments: ["", "staleRead", "noConnection"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
+    @Test(arguments: ["", "staleRead", "noConnection", "partial"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
         let catalog = try cliTestCatalog()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
         let replay = scenario.isEmpty ? fixture : fixture[ai: scenario]
-        let calls = replay[ai: "calls"].aiArray
+        let calls = (scenario == "staleRead" ? replay : fixture)[ai: "calls"].aiArray
         let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
         let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
             var scripted = request
@@ -19,6 +19,12 @@ struct CLIConnectorTests {
         let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        var thoughts: [String] = []
+        if scenario == "partial" {
+            session.onChange = { [weak session] in
+                if let thought = session?.activity.thoughtSummary { thoughts.append(thought) }
+            }
+        }
         if scenario == "staleRead" {
             let word = try #require(project.transcript?.words[replay[ai: "cutWordIndex"].aiInt ?? 0])
             session.onChange = { [weak session] in
@@ -41,6 +47,10 @@ struct CLIConnectorTests {
         #expect(session.status == .finished)
         #expect(turn.steps.map(\.tool) == calls.compactMap { $0[ai: "tool"].aiString })
         #expect(turn.steps.map(\.ok) == calls.compactMap { $0[ai: "ok"].aiBool })
+        if scenario == "partial" {
+            #expect(replay[ai: "visible"].aiArray.compactMap(\.aiString).allSatisfy(thoughts.contains))
+            return
+        }
         if scenario == "staleRead" {
             #expect(turn.steps[1].digest.contains("the words changed"))
             #expect(turn.isPending)
@@ -108,17 +118,17 @@ struct CLIConnectorTests {
     }
 
     @Test func cliThoughtsExcludeOutputAndRedactSecrets() {
-        let codex = CLIThoughtStream(connector: .codex)
+        var codex = CLIThoughtStream(connector: .codex)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"reasoning","text":"{\"result\":1}"}}"#.utf8)) == nil)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"command_execution","text":"private arguments"}}"#.utf8)) == nil)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"unknown","text":"private text"}}"#.utf8)) == nil)
         #expect(codex.consume(Data(#"{"type":"item.updated","item":{"type":"reasoning","text":"Checking s"}}"#.utf8)) == nil)
         #expect(codex.consume(Data(#"{"type":"item.updated","item":{"type":"reasoning","text":"k-test-0000"}}"#.utf8)) == nil)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"reasoning","text":"Checking sk-test-0000"}}"#.utf8)) == "Checking [REDACTED]")
-        let claude = CLIThoughtStream(connector: .claudeCode)
+        var claude = CLIThoughtStream(connector: .claudeCode)
         #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}}"#.utf8)) == nil)
-        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"#.utf8)) == nil)
-        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"#.utf8)) == nil)
+        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Checking s"}}}"#.utf8)) == "Checking s")
+        #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"k-test-0000"}}}"#.utf8)) == "Checking [REDACTED]")
         #expect(claude.consume(Data(#"{"type":"stream_event","event":{"type":"content_block_stop","index":1}}"#.utf8)) == nil)
         #expect(claude.consume(Data(#"{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"arg":"private arguments"}},{"type":"unknown","thinking":"private text"}]}}"#.utf8)) == nil)
         #expect(claude.consume(Data(#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Checking sk-test-0000"}]}}"#.utf8)) == "Checking [REDACTED]")
