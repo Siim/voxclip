@@ -20,6 +20,7 @@ literal "/music"
 literal "/parts"
 literal "/segments"
 literal "Set VOXCLIP_SHARED_DIR for the frame probe."
+literal "VOXCLIP_DATA_DIR"
 literal "VOXCLIP_SHARED_DIR"
 literal "caption_band"
 literal "claude_ai"
@@ -562,6 +563,7 @@ member VoxClip.App.Controls.FindClipsJob :: field private retired
 member VoxClip.App.Controls.FindClipsJob :: field private retryClaudeStory
 member VoxClip.App.Controls.FindClipsJob :: field private retryStoryPostable
 member VoxClip.App.Controls.FindClipsJob :: field private search
+member VoxClip.App.Controls.FindClipsJob :: field private skillNotice
 member VoxClip.App.Controls.FindClipsJob :: field private starting
 member VoxClip.App.Controls.FindClipsJob :: method internal .ctor(VoxClip.App.ViewModels.EditorViewModel,System.Threading.CancellationToken)
 member VoxClip.App.Controls.FindClipsJob :: method internal Cancel()
@@ -3914,6 +3916,7 @@ member VoxClip.App.SettingsWindow :: method internal ShowCreateVoice(VoxClip.App
 member VoxClip.App.SettingsWindow :: method internal ShowSection(string)
 member VoxClip.App.SettingsWindow :: method internal TrackTextField(Microsoft.UI.Xaml.Controls.TextBox,System.Func`1<System.Threading.Tasks.Task`1<bool>>)
 member VoxClip.App.SettingsWindow :: method private AboutAsync()
+member VoxClip.App.SettingsWindow :: method private AddClipSkillChoice(string,string,string,string,VoxClip.Core.Domain.Editing.SkillLibrary)
 member VoxClip.App.SettingsWindow :: method private AddMusicFolderSetting()
 member VoxClip.App.SettingsWindow :: method private AddSetting(Microsoft.UI.Xaml.FrameworkElement)
 member VoxClip.App.SettingsWindow :: method private ClearCache(bool)
@@ -4476,18 +4479,22 @@ member VoxClip.App.ViewModels.AgentChatViewModel+ReviewUndo :: method public set
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method private .ctor(VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method private get_EqualityContract()
-member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public .ctor(string,string)
-member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public Deconstruct(string&,string&)
+member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public .ctor(string,string,string,string)
+member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public Deconstruct(string&,string&,string&,string&)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public Equals(VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public Equals(object)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public GetHashCode()
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public ToString()
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public get_Id()
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public get_Label()
+member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public get_Prompt()
+member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public get_Runs()
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public op_Equality(VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea,VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public op_Inequality(VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea,VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public set_Id(string)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public set_Label(string)
+member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public set_Prompt(string)
+member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdea :: method public set_Runs(string)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdeas :: method private .ctor(VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdeas)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdeas :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdeas :: method private get_EqualityContract()
@@ -5536,6 +5543,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal ClearExactRange
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClearSelection()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClipRowRevoiceReason(string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClipRowRewriteReason(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal ClipSkillNotice(string,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CloseRecordingVersions()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CompleteCaptionDrag(VoxClip.Core.Domain.Shared.CaptionPosition)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ConfirmPaidSpotRetry()
@@ -5574,7 +5582,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItPostable(
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItRecordingReason(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItScreenRows(VoxClip.App.ViewModels.MakeItFrameRecord,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItRun,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeStoryPostable(System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,VoxClip.App.ViewModels.MakeItBudget,VoxClip.Core.Domain.Autopilot.ClaudeModeClock)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript,string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript,string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MarkSaved(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MeasurePictureFixAsync(string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MoveCaptionAnchor(VoxClip.Core.Domain.Shared.CaptionPosition)
