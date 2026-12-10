@@ -31,6 +31,39 @@ public sealed class AgentChatReviewTests
     }
 
     [Fact]
+    public async Task ConfirmedTurnUndoPreservesTheKeptCut()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["undoKeptReplies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var kept = AgentTurns.KeepSafe(session.Project);
+        var turn = kept.AgentThread!.Turns.Last();
+        Assert.Equal([AgentReviewState.NeedsYou, AgentReviewState.Kept], turn.Changes.Select(turn.ReviewState));
+        var plan = AgentTurns.PlanUndo(kept, turn.Id);
+        var undone = AgentTurns.Undo(kept, plan, confirmed: true);
+        Assert.Equal(["w5"], undone.Edits.CutWordIds);
+    }
+
+    [Fact]
+    public async Task TurnUndoRefusesToOverwriteAKeptRange()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["undoKeptRangeReplies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var kept = AgentTurns.KeepSafe(session.Project);
+        var turn = kept.AgentThread!.Turns.Last();
+        Assert.Equal([AgentReviewState.NeedsYou, AgentReviewState.Kept], turn.Changes.Select(turn.ReviewState));
+        var refusal = Assert.Throws<AgentTurnException>(() => AgentTurns.PlanUndo(kept, turn.Id));
+        Assert.Equal(AgentTurnError.Unavailable, refusal.Error);
+    }
+
+    [Fact]
     public async Task AFlagDoesNotClaimTheSafeEditBesideIt()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;

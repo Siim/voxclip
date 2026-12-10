@@ -341,5 +341,70 @@
         ]
       }
     }
+  ],
+  "undoKeptReplies": [
+    {
+      "say": "Tightened two places.",
+      "calls": [
+        {
+          "tool": "propose_timeline",
+          "args": {
+            "clipId": "clip-main",
+            "reason": "Tighten two places.",
+            "cuts": [
+              {
+                "startWord": 2,
+                "endWord": 2,
+                "kind": "other",
+                "reason": "Check this word.",
+                "check": "Listen to whether the opening still makes sense."
+              },
+              {
+                "startWord": 4,
+                "endWord": 4,
+                "kind": "other",
+                "reason": "Shorten the aside."
+              }
+            ]
+          }
+        }
+      ],
+      "done": true
+    }
+  ],
+  "undoKeptRangeReplies": [
+    {
+      "say": "Trimmed the clip twice.",
+      "calls": [
+        {
+          "tool": "propose_timeline",
+          "args": {
+            "clipId": "clip-main",
+            "reason": "Check this ending.",
+            "parts": [
+              {
+                "startWord": 0,
+                "endWord": 11,
+                "check": "Listen to whether the opening still makes sense."
+              }
+            ]
+          }
+        },
+        {
+          "tool": "propose_timeline",
+          "args": {
+            "clipId": "clip-main",
+            "reason": "Shorten the ending.",
+            "parts": [
+              {
+                "startWord": 0,
+                "endWord": 9
+              }
+            ]
+          }
+        }
+      ],
+      "done": true
+    }
   ]
 }

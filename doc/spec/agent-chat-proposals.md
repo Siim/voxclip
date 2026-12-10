@@ -6,7 +6,7 @@ In agent chat, `propose_timeline` accepts `check` on parts, new clips, word cuts
 
 The v2 chat prompt sends kinds of judgment rather than a quota. Less flags likely mistakes; Balanced also flags taste calls on story and openings; More also flags removals of a sentence or more. Claude mode always uses Less and answers its own questions.
 
-Keeping safe changes is one edit to the thread. It keeps only applied changes without a check, never the rows waiting for a judgment. A creator can keep or undo a flagged row on its own. Undo still uses the row's checkpoint and the existing overlap confirmation.
+Keeping safe changes is one edit to the thread. It keeps only applied changes without a check, never the rows waiting for a judgment. A creator can keep or undo a flagged row on its own. Undo still uses the row's checkpoint and the existing overlap confirmation. Undoing a pending turn preserves later kept cuts. If another overlapping change cannot be undone without taking back kept work, the turn's Undo is unavailable.
 
 Each proposal in a chat reply checks for edits made outside the reply before it applies. Once the editor saves a proposal, the next proposal compares against that saved project, including any cut edges seated during the save.
 

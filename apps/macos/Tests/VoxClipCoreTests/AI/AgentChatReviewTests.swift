@@ -10,6 +10,8 @@ import VoxClipTestSupport
         let reason: String
         let replies: [JSONValue]
         let questionReplies: [JSONValue]
+        let undoKeptReplies: [JSONValue]
+        let undoKeptRangeReplies: [JSONValue]
     }
 
     private struct PartsReplay: Decodable {
@@ -96,5 +98,36 @@ import VoxClipTestSupport
         let undone = try AgentTurns.undo(kept, plan: AgentTurns.planUndo(kept, turnId: turn.id, changeId: flagged.id))
         #expect(undone.edits.clips.first?.title == "The paper desk")
         #expect(!undone.edits.cutWordIds.contains("w3"))
+    }
+
+    @Test func confirmedTurnUndoPreservesTheKeptCut() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.undoKeptReplies), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let kept = try AgentTurns.keepSafe(session.project)
+        let turn = try #require(kept.agentThread?.turns.last)
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou, .kept])
+        let plan = try AgentTurns.planUndo(kept, turnId: turn.id)
+        #expect(plan.requiresConfirmation)
+        let undone = try AgentTurns.undo(kept, plan: plan, confirmed: true)
+        #expect(undone.edits.cutWordIds == ["w5"])
+    }
+
+    @Test func turnUndoRefusesToOverwriteAKeptRange() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.undoKeptRangeReplies), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let kept = try AgentTurns.keepSafe(session.project)
+        let turn = try #require(kept.agentThread?.turns.last)
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou, .kept])
+        #expect(throws: AgentTurns.Refusal.unavailable("This undo would take back a kept change.")) {
+            try AgentTurns.planUndo(kept, turnId: turn.id)
+        }
     }
 }

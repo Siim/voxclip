@@ -321,7 +321,12 @@ public static class AgentTurns
                 if (isChange)
                 {
                     var change = turn.Changes[index];
-                    if (pendingOnly && turnIndex == start && target.IsIndividuallyKept(change)) continue;
+                    if (pendingOnly && turn.ReviewState(change) == AgentReviewState.Kept)
+                    {
+                        if (actions.SelectMany(action => action.Patch).Any(patch => change.Patch.Any(kept => AgentPatchPath.Overlaps(patch, kept))))
+                            throw new AgentTurnException(AgentTurnError.Unavailable, "This undo would take back a kept change.");
+                        continue;
+                    }
                     var own = turnIndex == start && selected.Any(item => item.Index == index);
                     started |= own;
                     if (!started || change.State != AgentChangeState.Applied || (!own && !change.Patch.Any(item => paths.Any(other => AgentPatchPath.Overlaps(item, other))))) continue;

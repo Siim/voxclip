@@ -314,13 +314,17 @@ public enum AgentTurns {
         }
         var paths = selected.flatMap { targetPatch(target.changes[$0]) }
         var actions: [Action] = []
+        var keptPatches: [(position: Int, patch: AgentPatch)] = []
         for turnIndex in start..<thread.turns.count {
             let turn = thread.turns[turnIndex]
             var started = turnIndex != start
             for (isChange, index) in editOrder(turn) {
                 if isChange {
                     let change = turn.changes[index]
-                    if pendingOnly && turnIndex == start && target.isIndividuallyKept(change) { continue }
+                    if pendingOnly && turn.reviewState(for: change) == .kept {
+                        if started { keptPatches.append(contentsOf: change.patch.map { (actions.count, $0) }) }
+                        continue
+                    }
                     let own = turnIndex == start && selected.contains(index)
                     started = started || own
                     guard started, change.state == .applied,
@@ -342,8 +346,28 @@ public enum AgentTurns {
         }
         var wire = try document(project)
         var conflicts: [String] = []
-        for action in actions.reversed() {
+        for (position, action) in actions.enumerated().reversed() {
             for patch in action.patch.reversed() {
+                let overlaps = keptPatches.filter { $0.position > position && AgentPatchPath.overlaps($0.patch, patch) }
+                if !overlaps.isEmpty {
+                    guard patch.path == "/edits/cutWordIds", overlaps.allSatisfy({ $0.patch.path == patch.path }),
+                          let actual = wire[ai: "edits"].aiObject?["cutWordIds"] else {
+                        throw Refusal.unavailable("This undo would take back a kept change.")
+                    }
+                    func words(_ value: JSONValue) -> Set<String> { Set(value.aiArray.compactMap(\.aiString)) }
+                    let locked = overlaps.reduce(into: Set<String>()) { result, item in
+                        result.formUnion(words(item.patch.before).symmetricDifference(words(item.patch.after)))
+                    }
+                    let before = words(patch.before), after = words(patch.after)
+                    let restored = words(actual).subtracting(after.subtracting(before).subtracting(locked))
+                        .union(before.subtracting(after).subtracting(locked))
+                    if restored != words(actual) {
+                        let inverse = AgentPatch(path: patch.path, before: .array(restored.sorted().map(JSONValue.string)), after: actual)
+                        try AgentPatchPath.apply(inverse, to: &wire, reverse: true)
+                    }
+                    if !conflicts.contains(patch.path) { conflicts.append(patch.path) }
+                    continue
+                }
                 do { try AgentPatchPath.apply(patch, to: &wire, reverse: true) }
                 catch Refusal.conflict {
                     try AgentPatchPath.apply(patch, to: &wire, reverse: true, force: true)

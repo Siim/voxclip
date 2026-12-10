@@ -265,6 +265,16 @@ write(replays / "review-decisions.json", dict(
     reason=review_reason,
     replies=[review_step],
     questionReplies=[dict(review_step, question=dict(text="Music under the whole clip?", answers=["Yes", "No"]))],
+    undoKeptReplies=[step("Tightened two places.", call(
+        "propose_timeline", clipId="clip-main", reason="Tighten two places.", cuts=[
+            dict(startWord=2, endWord=2, kind="other", reason="Check this word.", check=review_reason),
+            dict(startWord=4, endWord=4, kind="other", reason="Shorten the aside."),
+        ]))],
+    undoKeptRangeReplies=[step("Trimmed the clip twice.",
+        call("propose_timeline", clipId="clip-main", reason="Check this ending.",
+             parts=[dict(startWord=0, endWord=11, check=review_reason)]),
+        call("propose_timeline", clipId="clip-main", reason="Shorten the ending.",
+             parts=[dict(startWord=0, endWord=9)]))],
 ))
 
 def review_parts(*checks):
