@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Keep chatting while Claude works: queue follow-ups with × to cancel, run up to three different clips in parallel with per-clip Working rows and Stop, and share the video spend cap without pausing the active preview.
 - Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
 - A style kit's caption choice affects only the clip you apply it to.
 - Name a clip style, pick it with `@` in chat, and save effects you like back to the kit.

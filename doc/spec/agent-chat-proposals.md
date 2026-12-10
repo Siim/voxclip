@@ -100,3 +100,21 @@ Pending cuts stay visible as struck words even when Show Cuts is off. Corrected 
 ## Viewer comparison
 
 While a turn is pending, the viewer can switch between Before and Proposed. Before plays a temporary copy with the pending turns reversed, starting at the oldest pending proposal's baseline. Proposed plays the working project. Both use the normal live preview path; switching neither writes the project nor changes its export inputs. Keeping or undoing a turn returns the viewer to Proposed.
+
+## Queued and parallel requests (macOS and Windows, issue #112)
+
+The chat composer remains enabled while Claude or Codex is working. Sending adds a queued request bubble with `×` to cancel before it starts; `⌘/Ctrl+Enter` still steers a running turn.
+
+Scheduling follows the request's aim (`shared/fixtures/agent-chat/queue-cases.json`):
+
+- **Different clips run in parallel** (up to 3 concurrent), each with its own turn, its own live harness session or step loop, and its own spend hold.
+- **Same-clip requests run FIFO** in the order asked.
+- **Whole-project requests** (clip aim with no clip, a `@styleKit` request, a words aim, or a project-wide change) act as barriers: they wait for active or paused turns to finish, and later requests wait behind them.
+
+While concurrent turns are active or paused, each running turn is isolated to its own clip. A proposal that would touch another clip or project-wide state is refused with `Another request is working on Clip N. Ask again after it finishes.` (or `Another request is working on this project. Ask again after it finishes.`) without mutating the project. Rows, checks, versions, and Undo remain per turn (ADR-R55); undoing across overlapping edits uses the existing inline overlap confirmation.
+
+Each running request reserves its quoted spend inside the shared per-video cap (`MakeItBudget` / `AgentSpendBudget`) alongside chat offers and Make it postable. A request whose quote exceeds the remaining cap waits as `Waiting for cap` with the shortfall explained and starts automatically when earlier holds release or the cap increases.
+
+A turn that asks a question pauses only that turn: other clips keep running while same-clip queued requests wait behind the paused turn until answered. A `/skill` (or `@styleKit`) sent while a question is open is always queued as a new request—it never answers or silently stops the open question, even across chained follow-up questions (#99 S2). Claude mode uses the same parallel scheduling and never asks per-run questions.
+
+Parallel chat turns that edit another clip or only update the chat thread skip pausing active-clip playback and skip rebuilding the open clip's preview and transcript layout; resolving Before comparison or editing the active clip still updates the preview normally.
