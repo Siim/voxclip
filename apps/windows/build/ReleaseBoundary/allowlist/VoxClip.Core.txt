@@ -19534,9 +19534,29 @@ member VoxClip.Core.Services.Captions.CaptionDataLoader :: method internal Creat
 member VoxClip.Core.Services.Captions.CaptionDataLoader :: method internal Load(string)
 member VoxClip.Core.Services.Captions.CaptionDataLoader :: method internal get_Current()
 member VoxClip.Core.Services.Captions.CaptionDataLoader :: method private .cctor()
-member VoxClip.Core.Services.LLM.AgentAimBounds :: method internal Require(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project,System.Text.Json.JsonElement,string)
-member VoxClip.Core.Services.LLM.AgentAimBounds :: method private Fits(System.Text.Json.JsonProperty,System.Collections.Generic.HashSet`1<int>)
+member VoxClip.Core.Services.LLM.AgentAimBounds :: method internal Require(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Services.LLM.AgentAimBounds+Range,VoxClip.Core.Domain.Shared.Project,System.Text.Json.JsonElement,string)
+member VoxClip.Core.Services.LLM.AgentAimBounds :: method internal ResolveRange(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Services.LLM.AgentAimBounds :: method private Fits(System.Text.Json.JsonProperty,System.Collections.Generic.HashSet`1<int>,System.Collections.Generic.HashSet`1<int>)
 member VoxClip.Core.Services.LLM.AgentAimBounds :: method private Index(System.Text.Json.JsonElement,string)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method private .ctor(VoxClip.Core.Services.LLM.AgentAimBounds+Range)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method private get_EqualityContract()
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public .ctor(System.Collections.Generic.HashSet`1<string>,System.Collections.Generic.Dictionary`2<string,System.ValueTuple`2<double,double>>,string,System.Text.Json.Nodes.JsonNode)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public Deconstruct(System.Collections.Generic.HashSet`1<string>&,System.Collections.Generic.Dictionary`2<string,System.ValueTuple`2<double,double>>&,string&,System.Text.Json.Nodes.JsonNode&)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public Equals(VoxClip.Core.Services.LLM.AgentAimBounds+Range)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public Equals(object)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public GetHashCode()
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public ToString()
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public get_Caption()
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public get_Context()
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public get_Pauses()
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public get_WordIds()
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public op_Equality(VoxClip.Core.Services.LLM.AgentAimBounds+Range,VoxClip.Core.Services.LLM.AgentAimBounds+Range)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentAimBounds+Range,VoxClip.Core.Services.LLM.AgentAimBounds+Range)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public set_Caption(string)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public set_Context(System.Text.Json.Nodes.JsonNode)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public set_Pauses(System.Collections.Generic.Dictionary`2<string,System.ValueTuple`2<double,double>>)
+member VoxClip.Core.Services.LLM.AgentAimBounds+Range :: method public set_WordIds(System.Collections.Generic.HashSet`1<string>)
 member VoxClip.Core.Services.LLM.AgentAimContext :: method internal Build(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentAimContext :: method internal Timeline(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Services.LLM.AgentChatActivity :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatActivity)
@@ -19756,6 +19776,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private PreflightAsy
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ProposalInputsMatch(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private QuoteResult(VoxClip.Core.Domain.Editing.AgentOffer)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ReadCheck(System.Text.Json.Nodes.JsonNode)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private Retarget(VoxClip.Core.Services.LLM.AgentChatSession+Run)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SameValue`1(!!0,!!0)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Save(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Domain.Shared.Project,bool)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SendWithThoughtsAsync(VoxClip.Core.Services.LLM.LlmRequest,System.Threading.CancellationToken)
@@ -19831,7 +19852,9 @@ member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Turn
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method internal get_Claims()
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method internal get_Results()
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method internal get_Steering()
-member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method public .ctor(VoxClip.Core.Domain.Editing.AgentTurn)
+member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method public .ctor(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Services.LLM.AgentAimBounds+Range)
+member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method public get_Range()
+member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method public set_Range(VoxClip.Core.Services.LLM.AgentAimBounds+Range)
 member VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus :: method protected .ctor()
 member VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus :: method protected .ctor(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus :: method protected PrintMembers(System.Text.StringBuilder)
@@ -25066,6 +25089,7 @@ type VoxClip.Core.Domain.VoiceLab.WholeClipScript+Tile
 type VoxClip.Core.Services.AppVersion
 type VoxClip.Core.Services.Captions.CaptionDataLoader
 type VoxClip.Core.Services.LLM.AgentAimBounds
+type VoxClip.Core.Services.LLM.AgentAimBounds+Range
 type VoxClip.Core.Services.LLM.AgentAimContext
 type VoxClip.Core.Services.LLM.AgentChatActivity
 type VoxClip.Core.Services.LLM.AgentChatActivity+FinishedStep

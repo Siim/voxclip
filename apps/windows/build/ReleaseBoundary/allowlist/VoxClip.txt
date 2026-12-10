@@ -1250,6 +1250,7 @@ member VoxClip.App.Controls.RightColumn :: method private UpdateFade()
 member VoxClip.App.Controls.SelectionFlyout :: field private addRecordingPart
 member VoxClip.App.Controls.SelectionFlyout :: field private addRecordingPartReason
 member VoxClip.App.Controls.SelectionFlyout :: field private askClaude
+member VoxClip.App.Controls.SelectionFlyout :: field private askClaudeReason
 member VoxClip.App.Controls.SelectionFlyout :: field private askSeparator
 member VoxClip.App.Controls.SelectionFlyout :: field private cut
 member VoxClip.App.Controls.SelectionFlyout :: field private escape
@@ -1274,6 +1275,7 @@ member VoxClip.App.Controls.SelectionFlyout :: method internal Schedule(System.A
 member VoxClip.App.Controls.SelectionFlyout :: method internal Show(Windows.Foundation.Rect,bool,bool,bool,System.Func`2<VoxClip.Core.Domain.Editing.AgentSuggestions+WorkspaceAction,string>,bool,bool,string,VoxClip.App.ViewModels.StoryVoiceActions,string,string)
 member VoxClip.App.Controls.SelectionFlyout :: method internal get_AddRecordingPart()
 member VoxClip.App.Controls.SelectionFlyout :: method internal get_AskClaude()
+member VoxClip.App.Controls.SelectionFlyout :: method internal get_AskClaudeReason()
 member VoxClip.App.Controls.SelectionFlyout :: method internal get_CanAskClaude()
 member VoxClip.App.Controls.SelectionFlyout :: method internal get_IsOpen()
 member VoxClip.App.Controls.SelectionFlyout :: method internal get_MakePart()
@@ -1281,6 +1283,7 @@ member VoxClip.App.Controls.SelectionFlyout :: method internal get_RewriteAs()
 member VoxClip.App.Controls.SelectionFlyout :: method internal get_Tones()
 member VoxClip.App.Controls.SelectionFlyout :: method internal set_AddRecordingPart(System.Action)
 member VoxClip.App.Controls.SelectionFlyout :: method internal set_AskClaude(System.Action)
+member VoxClip.App.Controls.SelectionFlyout :: method internal set_AskClaudeReason(System.Func`1<string>)
 member VoxClip.App.Controls.SelectionFlyout :: method internal set_CanAskClaude(System.Func`1<bool>)
 member VoxClip.App.Controls.SelectionFlyout :: method internal set_MakePart(System.Action)
 member VoxClip.App.Controls.SelectionFlyout :: method internal set_RewriteAs(System.Action`1<VoxClip.App.ViewModels.RewriteStripItem>)
@@ -4138,6 +4141,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private ComposerFocusR
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private EffectAdjustRevealRequested
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private EffectPlayRequested
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private EffectZoomEditRequested
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private MissingWordsNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private ReviewRequested
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private ShapeCatalog
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private announcedActivityStep
@@ -4378,6 +4382,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private TimerLabel(lo
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private UndoEffects(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentEffectCard>,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private UndoReason(VoxClip.Core.Domain.Editing.AgentTurnException)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private UseEffectFaces(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.AskClaudeDetection>)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private ValidateWordAim()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private WorkerRow(VoxClip.Core.Services.LLM.AgentChatActivity+Worker,System.DateTimeOffset)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private WorkspaceActionReason(VoxClip.Core.Domain.Editing.AgentSuggestions+WorkspaceAction)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private WorkspaceAskClaudeChanged(object,System.EventArgs)
@@ -5644,6 +5649,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ActiveClipL
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_AddPartHelp()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_AddRecordingReason()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_AgentChatRunning()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_AskClaudeWordSelectionReason()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanAddPart()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanEditParts()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanRemovePart()
