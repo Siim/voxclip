@@ -11,7 +11,9 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Media.Audio;
 using Windows.Media.Core;
+using Windows.Media.Capture;
 using Windows.Media.Playback;
+using Windows.Devices.Enumeration;
 using Windows.System;
 using Windows.UI;
 
@@ -24,6 +26,7 @@ public sealed partial class EditorPage
     private Grid? noteStage;
     private StackPanel? noteRows;
     private TextBlock? noteTag, noteCount, noteProblem;
+    private HyperlinkButton? noteMicrophoneSettings;
     private Canvas? noteMarks;
     private Button? noteMic, notePlay;
     private StackPanel? noteNotice;
@@ -76,6 +79,10 @@ public sealed partial class EditorPage
         pane.Children.Add(list); Grid.SetRow(list, 2);
         var footer = new StackPanel { Spacing = 6 };
         footer.Children.Add(noteProblem = new TextBlock { TextWrapping = TextWrapping.Wrap });
+        footer.Children.Add(noteMicrophoneSettings = new HyperlinkButton
+        {
+            Content = PhraseMicrophoneCopy.OpenSettings, NavigateUri = new(VoiceLabCopy.MicrophoneSettingsUri), Visibility = Visibility.Collapsed,
+        });
         footer.Children.Add(noteTag = NotesTag(""));
         var compose = new Grid { ColumnSpacing = 8 };
         compose.ColumnDefinitions.Add(new ColumnDefinition { Width = new(1, GridUnitType.Star) });
@@ -265,15 +272,29 @@ public sealed partial class EditorPage
             return;
         }
         notePlayer?.Pause(); noteMicTime = mode.Seconds; SetNoteProblem("");
+        if (noteMicrophoneSettings is { } settings) settings.Visibility = Visibility.Collapsed;
         noteDecoding = true;
         try
         {
+            var access = DeviceAccessInformation.CreateFromDeviceClass(DeviceClass.AudioCapture);
+            if (access.CurrentStatus != DeviceAccessStatus.Allowed)
+            {
+                using var capture = new MediaCapture();
+                await capture.InitializeAsync(new MediaCaptureInitializationSettings { StreamingCaptureMode = StreamingCaptureMode.Audio });
+            }
+            active.Token.ThrowIfCancellationRequested();
             await recorder.StartAsync(30, active.Token);
             if (!ReferenceEquals(ViewModel.NotesMode, mode)) return;
             noteCapturing = true;
             if (noteMic is { } button) button.Content = "Stop";
         }
         catch (OperationCanceledException) when (active.IsCancellationRequested) { }
+        catch (Exception error) when (error is UnauthorizedAccessException or MicrophoneException { Error: MicrophoneError.Permission })
+        {
+            if (!ReferenceEquals(ViewModel.NotesMode, mode)) return;
+            SetNoteProblem(PhraseMicrophoneCopy.Denied);
+            if (noteMicrophoneSettings is { } link) link.Visibility = Visibility.Visible;
+        }
         catch (Exception) { if (!active.IsCancellationRequested) SetNoteProblem("Couldn't start the microphone."); }
         finally { if (ReferenceEquals(ViewModel.NotesMode, mode)) noteDecoding = false; }
     }

@@ -8,6 +8,18 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 public sealed class RecordingNotesModeTests
 {
+    private static string NotesPage() => File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot,
+        "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.RecordingNotes.cs"));
+
+    [Fact]
+    public void NotesMicOffersInlineSettingsWhenAccessIsDenied()
+    {
+        var source = NotesPage();
+        Assert.Contains("StreamingCaptureMode.Audio", source);
+        Assert.Contains("MicrophoneError.Permission", source);
+        Assert.Contains("NavigateUri = new(VoiceLabCopy.MicrophoneSettingsUri)", source);
+    }
+
     [Fact]
     public void NotesModeKeepsAndEditsSourceLocalNotes()
     {
