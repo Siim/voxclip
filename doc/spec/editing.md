@@ -1177,7 +1177,7 @@ A style kit names the existing clip style and adds a look, title and motion temp
 
 A project saves the complete applied kit, including its ID and version, in `styleKit`. The snapshot is part of the undoable proposal alongside the clip style. Library edits and **Save this to my style** only create a new library version; they don't change a project. **Update to latest kit** replaces the project's snapshot and applies the new values in one step. Saved effects reuse appearance and settings, not source time ranges or local media paths.
 
-Type `@` in chat to pick a kit. The request keeps the resolved values under **The creator's style kit:**, not a reference that can change while a request waits. An editing proposal uses the existing `propose_timeline` tool. A kit never authorizes a paid action or an asset download.
+Type `@` in chat to pick a kit. The request keeps the resolved values under **The creator's style kit:**, not a reference that can change while a request waits. An editing proposal uses the existing `propose_timeline` tool. A fixed caption choice, including Off, is pinned to the target clip without changing the project's caption default or the other clips. A kit never authorizes a paid action or an asset download.
 
 A clip card in a pending turn can be kept independently. Its reference records `wasKept` only when kept separately; the other cards remain pending, and one editor Undo restores the card's previous state.
 

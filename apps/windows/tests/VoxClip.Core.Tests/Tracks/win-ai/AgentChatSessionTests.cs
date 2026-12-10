@@ -22,6 +22,7 @@ public sealed class AgentChatSessionTests
         var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         var connector = new ScriptedConnector([Reply("Here is the opening.", true, replay["tool"]!.DeepClone())]);
         var session = SyntheticSession(connector);
+        var before = session.Project;
         await session.SendAsync(request, Cancellation);
         var instruction = Assert.Single(connector.Requests).Instruction;
         Assert.Contains(replay["expectedHeading"]!.GetValue<string>(), instruction);
@@ -29,6 +30,11 @@ public sealed class AgentChatSessionTests
         var saved = JsonSerializer.SerializeToNode(session.Project, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         Assert.Equal("weekly-tips", saved["styleKit"]?["id"]?.GetValue<string>());
         Assert.Equal(30, saved["clipStyle"]?["maxLengthSec"]?.GetValue<int>());
+        var target = Assert.Single(session.Project.Edits.Clips, clip => !before.Edits.Clips.Any(original => original.Id == clip.Id));
+        Assert.Equal(replay["expectedTargetCaption"]!.GetValue<string>(), session.Project.ClipStyle!.CaptionPicks[target.Id].StyleId);
+        Assert.Equal(before.Captions, session.Project.Captions);
+        foreach (var clip in before.Edits.Clips)
+            Assert.Equal(before.CaptionsFor(clip.Id), session.Project.CaptionsFor(clip.Id));
     }
 
     [Fact]
@@ -54,7 +60,7 @@ public sealed class AgentChatSessionTests
             Assert.True(latest.IsNewerThan(applied.StyleKit));
             var updated = latest.Applying(applied, new HashSet<string>());
             Assert.Equal(latest, updated.StyleKit);
-            Assert.True(kit.ClipStyle.SameAs(updated.ClipStyle));
+            Assert.Equal(kit.ClipStyle.MaxLengthSec, updated.ClipStyle?.MaxLengthSec);
             var bad = replay["request"]!["styleKit"]!.AsObject();
             bad["intro"] = replay["invalidIntro"]!.GetValue<string>();
             Assert.Equal("intro", Assert.Throws<StyleKitException>(() => library.Import(System.Text.Encoding.UTF8.GetBytes(bad.ToJsonString()))).Field);

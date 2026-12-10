@@ -86,9 +86,20 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
 
     public Project Applying(Project project, IReadOnlySet<string> captionStyles, string? targetClipId = null)
     {
-        var next = ClipStyleCard.Choose(Recording(project), ClipStyle with { CaptionPicks = project.ClipStyle?.CaptionPicks ?? ClipStyle.CaptionPicks }, captionStyles);
-        if (Look is "original" or "muted" or "warm" or "bw" && Enum.TryParse<ClipLook>(Look, true, out var choice) &&
-            (targetClipId ?? project.Edits.ActiveClipId) is { } clipId && project.Edits.Clips.Any(clip => clip.Id == clipId))
+        var next = Recording(project);
+        var style = ClipStyle with { CaptionPicks = project.ClipStyle?.CaptionPicks ?? ClipStyle.CaptionPicks };
+        if ((targetClipId ?? project.Edits.ActiveClipId) is not { } clipId || !project.Edits.Clips.Any(clip => clip.Id == clipId))
+            return ClipStyleCard.Choose(next, style, captionStyles);
+        next = next with { ClipStyle = style with { Captions = project.ClipStyle?.Captions ?? "auto" } };
+        if (style.FixedCaptionStyle is { } caption && (caption == "off" || captionStyles.Contains(caption)))
+        {
+            var current = project.CaptionsFor(clipId);
+            next = ClipCaptionStyles.Restoring(next, clipId, new(caption, "")
+            {
+                By = "user", Overrides = current.StyleId == caption && current.Overrides.ValueKind == JsonValueKind.Object ? current.Overrides : null
+            });
+        }
+        if (Look is "original" or "muted" or "warm" or "bw" && Enum.TryParse<ClipLook>(Look, true, out var choice))
             next = ClipControlsProject.SettingLook(choice, clipId, next);
         return next;
     }

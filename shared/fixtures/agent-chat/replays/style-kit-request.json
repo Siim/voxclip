@@ -13,6 +13,7 @@
   "tool": {"tool":"propose_timeline","args":{"newClip":{"kind":"stretch","title":"A short tip"},"parts":[{"startWord":14,"endWord":15}],"reason":"Use the opening.","captionStyle":"off"}},
   "expectedHeading": "The creator's style kit: Weekly tips",
   "expectedMusicTaste": "Soft muted percussion",
+  "expectedTargetCaption": "off",
   "newName": "Short weekly tips",
   "invalidIntro": "../take.mp4"
 }

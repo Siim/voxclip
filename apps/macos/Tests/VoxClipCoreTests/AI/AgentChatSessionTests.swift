@@ -115,10 +115,12 @@ import VoxClipTestSupport
             let tool: JSONValue
             let expectedHeading: String
             let expectedMusicTaste: String
+            let expectedTargetCaption: String
         }
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
         let connector = ScriptedConnector(replies: [reply("Here is the opening.", calls: [replay.tool])])
         let session = try syntheticSession(connector)
+        let before = session.project
         await session.send(replay.request)
         let request = try #require(await connector.requests.first)
         #expect(request.instruction.contains(replay.expectedHeading))
@@ -126,6 +128,12 @@ import VoxClipTestSupport
         let saved = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(session.project))
         #expect(saved[ai: "styleKit"][ai: "id"] == .string("weekly-tips"))
         #expect(saved[ai: "clipStyle"][ai: "maxLengthSec"] == .number(30))
+        let target = try #require(session.project.edits.clips.first { !before.edits.clips.contains($0) })
+        #expect(session.project.clipStyle?.captionPicks[target.id]?.styleId == replay.expectedTargetCaption)
+        #expect(session.project.captions == before.captions)
+        for clip in before.edits.clips {
+            #expect(session.project.captionSettings(forClip: clip.id) == before.captionSettings(forClip: clip.id))
+        }
     }
 
     @Test func styleKitLibraryKeepsProjectSnapshotsStable() throws {
@@ -152,7 +160,7 @@ import VoxClipTestSupport
         #expect(try library.kit(id: latest.id) == latest)
         #expect(applied.styleKit?.name == imported.name && latest.isNewer(than: applied.styleKit))
         let updated = try latest.applying(to: applied, captionStyles: [])
-        #expect(updated.styleKit == latest && updated.clipStyle == kit.clipStyle)
+        #expect(updated.styleKit == latest && updated.clipStyle?.maxLengthSec == kit.clipStyle.maxLengthSec)
         var bad = imported
         bad.intro = replay.invalidIntro
         #expect(throws: StyleKitError(field: "intro")) { try library.importing(JSONEncoder().encode(bad)) }

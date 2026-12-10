@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- A style kit's caption choice affects only the clip you apply it to.
 - Name a clip style, pick it with `@` in chat, and save effects you like back to the kit.
 - On Mac, the transcript selection bar no longer disappears on a narrow Stage: when even its compact form doesn't fit, Ask Claude and the selection edits move into its ••• menu.
 - Type `/` in agent chat to choose an editing skill and send it as a new request, even when chat is waiting for an answer.

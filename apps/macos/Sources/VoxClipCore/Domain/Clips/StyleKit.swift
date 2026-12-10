@@ -117,11 +117,19 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
         var next = try recording(in: project)
         var style = clipStyle
         style.captionPicks = project.clipStyle?.captionPicks ?? [:]
-        next.clipStyle = style
-        if let caption = style.fixedCaptionStyle, caption == "off" || captionStyles.contains(caption) { next.captions.styleId = caption }
-        if let look, let choice = ClipLook(rawValue: look), let clipID = clipID ?? project.edits.activeClipId,
-           project.edits.clips.contains(where: { $0.id == clipID }) {
-            next = try ClipControlsProject.settingLook(choice, clipId: clipID, in: next)
+        let caption = style.fixedCaptionStyle.flatMap { $0 == "off" || captionStyles.contains($0) ? $0 : nil }
+        if let target = clipID ?? project.edits.activeClipId, project.edits.clips.contains(where: { $0.id == target }) {
+            style.captions = project.clipStyle?.captions ?? .auto
+            if let caption {
+                style = style.choosingCaptionStyle(caption, forClip: target, current: project.captionSettings(forClip: target))
+            }
+            next.clipStyle = style
+            if let look, let choice = ClipLook(rawValue: look) {
+                next = try ClipControlsProject.settingLook(choice, clipId: target, in: next)
+            }
+        } else {
+            next.clipStyle = style
+            if let caption { next.captions.styleId = caption }
         }
         return next
     }
