@@ -260,6 +260,7 @@ internal sealed partial class AgentChatViewModel
         if (Aim == aim) return;
         Aim = aim;
         if (localNotice?.Text == MissingWordsNotice) localNotice = null;
+        ValidateWordAim();
         Refresh();
     }
 

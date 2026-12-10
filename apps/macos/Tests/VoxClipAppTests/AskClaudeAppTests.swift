@@ -83,6 +83,27 @@ import CoreImage
         #expect(editor.agentChat.focusRevision == focus)
     }
 
+    @Test func askAgainRestoresTheSavedAimWithoutOldAttachments() async throws {
+        let (shell, editor, _) = try await open(project: aimProject(), selection: .clip("clip-aim"))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let current = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.attach(current)
+        let words = try #require(editor.chatWordAim(["w2"]))
+        let aims: [AgentAim] = [.range("clip-aim", start: 42, end: 51), words, .moment("clip-aim", seconds: 47), .change("t1", change: "t1-c1")]
+        for aim in aims {
+            chat.aim = nil
+            let focus = chat.focusRevision
+            let turn = AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 0),
+                                 request: .init(text: "Edit this", context: [.init(kind: .clip, clipId: "clip-aim")], aim: aim),
+                                 connector: "claude-code", model: "fixture")
+            chat.askAgain(for: turn, in: shell)
+            #expect(chat.currentAim == aim)
+            #expect(chat.attachments == [current])
+            #expect(chat.focusRevision == focus + 1)
+        }
+    }
+
     @Test func doubleClickOpensTheTimelineEffectAdjustRow() async throws {
         let (shell, editor, undo) = try await open()
         defer { editor.close() }

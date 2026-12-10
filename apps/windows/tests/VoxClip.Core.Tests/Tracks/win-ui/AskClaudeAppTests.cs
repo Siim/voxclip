@@ -88,6 +88,31 @@ public sealed class AskClaudeAppTests
     }
 
     [Fact]
+    public void AskAgainRestoresTheSavedAimWithoutOldAttachments()
+    {
+        var seed = AimProject();
+        var project = seed;
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        var current = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+        chat.Attach(current);
+        var words = Assert.IsType<AgentAim>(chat.WordAim(["w2"]));
+        var aims = new[] { AgentAim.Range("clip-aim", 42, 51), words, AgentAim.Moment("clip-aim", 47), AgentAim.Change("t1", "t1-c1") };
+        AgentAim? focusedAim = null;
+        chat.ComposerFocusRequested += () => focusedAim = chat.CurrentAim;
+        foreach (var aim in aims)
+        {
+            chat.SetAim(null);
+            var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch,
+                new("Edit this", [new(AgentContextKind.Clip, "clip-aim")], aim),
+                "claude-code", "fixture", "Changed the edit", [], AgentTurnState.Pending, [], [], []);
+            project = AgentTurns.Record(turn, seed, "thread");
+            chat.AskAgainForTurn(turn.Id);
+            Assert.Equal(aim, focusedAim);
+            Assert.Equal(current, Assert.Single(chat.Attachments));
+        }
+    }
+
+    [Fact]
     public void AskAboutSelectedWordsChangesTheComposerPlaceholder()
     {
         var (editor, _) = Open();

@@ -2292,6 +2292,7 @@ At the start of a turn, a range is resolved to the source it covers. An earlier 
 To tighten a pause, aim at the silence itself; the words on either side need not be in the range.
 If the aimed words disappear, Chat returns to the clip and shows “The words you pointed at are gone. Aiming at the clip.”
 In Full Take, a selection across recordings leaves **✦ Ask Claude** visible but disabled: “Select words from one recording”.
+**Ask again** restores the turn's saved aim before focusing the message box. It does not bring back attachments from that turn.
 
 - **Selection bar.** "✦ Ask Claude" is in the word selection bar (on macOS, after ✦ Rewrite as and before Make Clip; on Windows, the selection flyout's first item with a divider after it). In a story transcript, the aim contains only the visible words selected, not the hidden words between parts.
 - **Viewer.** The viewer's ✦ button aims at the paused moment; while playback runs it shows why it is unavailable.

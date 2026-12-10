@@ -755,7 +755,8 @@ import VoxClipCore
     }
 
     func askAgain(for turn: AgentTurn, in shell: WorkspaceShell) {
-        if !turn.request.context.isEmpty { attachSelection(turn.request.context, adding: false) }
+        aim = turn.request.aim
+        validateWordAim()
         shell.focusChat(for: editor, includeSelection: false)
     }
 
