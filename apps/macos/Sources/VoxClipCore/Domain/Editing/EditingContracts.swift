@@ -423,6 +423,11 @@ public struct EditPlan: Codable, Sendable, Equatable {
         return recordingSeamSamples(Array(kept.indices), regions: recordingRegions, source: { kept[$0].startSample }, output: { fadeParts[$0].outputStart })
     }
     var captionSeams: [Int64] { recordingRegions.isEmpty ? partSeams : Array(Set(partSeams + recordingSeams)).sorted() }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sampleRate == rhs.sampleRate && lhs.totalSamples == rhs.totalSamples && lhs.cuts == rhs.cuts &&
+            lhs.kept == rhs.kept && lhs.partSeams == rhs.partSeams && lhs.recordingRegions == rhs.recordingRegions
+    }
     private var sourceIndex: [SourceMapEntry]
 
     /// Creates an explicit value without I/O or generated identifiers.

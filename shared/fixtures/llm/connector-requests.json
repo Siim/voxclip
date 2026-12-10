@@ -6,7 +6,7 @@
     "shared/prompts/clip-finder.json": "c114ae1a9fe975be5a2d15f733aa5472bcf98d4929edd95f1ae54ae5da66450a",
     "shared/prompts/ai-tighten.json": "1cb479c404416b426bedfbbc937c8fa9614a7ae6511d3aeae0335375e88e0f79",
     "shared/catalog/llm-providers.json": "b19c861b1bd5d9b7b5ff5f24eece6f1caf178a470d66d83e785e6b6f22e4446c",
-    "shared/prompts/clip-autopilot.json": "717954c9771f80fc603ca180a8bf52b99cc54f059f854b09cff996e12586fbdb",
+    "shared/prompts/clip-autopilot.json": "4550420668cc295bd2f640451bf643c8491dd64ed46f1f54422e361d25e92853",
     "shared/prompts/clip-autopilot-outline.json": "4b2772bf34fa85348211883edae83b90f9910e0406958dcc05dda3e14ce5f466",
     "shared/prompts/voice-rewrite.json": "7364e82dc7090b01ca0853b4f905b6175d17a2d6099498159a9c3b69df8f5b9c",
     "shared/prompts/patch-rewrite.json": "237b94efad0e698c1f8bf830bd94ee2520de9a9e273f13dcfe0f06ea404621a4"
