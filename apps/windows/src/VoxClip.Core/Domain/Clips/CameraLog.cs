@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -74,6 +75,10 @@ public static class RecordingLogChoice
 /// <summary>Camera log transfer detection and conversion to standard display RGB.</summary>
 public static class CameraLog
 {
+    private static readonly (double Red, double Green, double Blue) Rec709FromRed = (1.660491, -0.124550, -0.018151);
+    private static readonly (double Red, double Green, double Blue) Rec709FromGreen = (-0.587641, 1.132900, -0.100579);
+    private static readonly (double Red, double Green, double Blue) Rec709FromBlue = (-0.072850, -0.008350, 1.118730);
+
     /// <summary>Returns the canonical ID of a supported profile, or null when the tags are inconclusive.</summary>
     public static string? Detect(string? transfer, string? primaries, string? makerProfile)
     {
@@ -93,20 +98,65 @@ public static class CameraLog
     /// <summary>Converts encoded Apple Log RGB to Rec.709 gamma 2.4 display RGB.</summary>
     public static Vector3 AppleLogToDisplay(Vector3 encoded)
     {
-        static double Decode(double value) => value >= 0.2085553187
-            ? Math.Pow(2, (value - 0.69336945) / 0.08550479) - 0.00964052
-            : Math.Sqrt(Math.Max(0, value) / 47.28711236) - 0.05641088;
-
         var red = Decode(encoded.X);
         var green = Decode(encoded.Y);
         var blue = Decode(encoded.Z);
-        var linearRed = 1.660491 * red - 0.587641 * green - 0.072850 * blue;
-        var linearGreen = -0.124550 * red + 1.132900 * green - 0.008350 * blue;
-        var linearBlue = -0.018151 * red - 0.100579 * green + 1.118730 * blue;
+        var linearRed = Rec709FromRed.Red * red + Rec709FromGreen.Red * green + Rec709FromBlue.Red * blue;
+        var linearGreen = Rec709FromRed.Green * red + Rec709FromGreen.Green * green + Rec709FromBlue.Green * blue;
+        var linearBlue = Rec709FromRed.Blue * red + Rec709FromGreen.Blue * green + Rec709FromBlue.Blue * blue;
         var peak = Math.Max(linearRed, Math.Max(linearGreen, linearBlue));
         var scale = peak > 0.75 ? (1 - 0.25 / (1 + 4 * (peak - 0.75))) / peak : 1;
 
         float Display(double value) => (float)Math.Pow(Math.Max(0, value * scale), 1 / 2.4);
         return new Vector3(Display(linearRed), Display(linearGreen), Display(linearBlue));
+    }
+
+    /// <summary>Converts byte RGB using the same curve as the float reference, within one output code.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static (byte Red, byte Green, byte Blue) AppleLogBytesToDisplay(byte red, byte green, byte blue)
+    {
+        var linear = ByteTables.Red[red] + ByteTables.Green[green] + ByteTables.Blue[blue];
+        var peak = MathF.Max(linear.X, MathF.Max(linear.Y, linear.Z));
+        if (peak > 0.75f) linear *= (1 - 0.25f / (1 + 4 * (peak - 0.75f))) / peak;
+        return (DisplayByte(linear.X), DisplayByte(linear.Y), DisplayByte(linear.Z));
+    }
+
+    private static double Decode(double value) => value >= 0.2085553187
+        ? Math.Pow(2, (value - 0.69336945) / 0.08550479) - 0.00964052
+        : Math.Sqrt(Math.Max(0, value) / 47.28711236) - 0.05641088;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static byte DisplayByte(float linear) => linear <= 0 ? (byte)0 : linear < 1 / 64f
+        ? ByteTables.NearBlack[(int)(linear * ByteTables.NearBlackScale + 0.5f)]
+        : ByteTables.Display[(int)(linear * ByteTables.DisplayScale + 0.5f)];
+
+    private static class ByteTables
+    {
+        internal const int NearBlackScale = 1 << 19;
+        internal const int DisplayScale = 1 << 13;
+        internal static readonly Vector3[] Red = Contributions(Rec709FromRed);
+        internal static readonly Vector3[] Green = Contributions(Rec709FromGreen);
+        internal static readonly Vector3[] Blue = Contributions(Rec709FromBlue);
+        internal static readonly byte[] NearBlack = DisplayCodes(NearBlackScale, NearBlackScale / 64);
+        internal static readonly byte[] Display = DisplayCodes(DisplayScale, DisplayScale);
+
+        private static Vector3[] Contributions((double Red, double Green, double Blue) weights)
+        {
+            var result = new Vector3[256];
+            for (var code = 0; code < result.Length; code++)
+            {
+                var linear = Decode(code / 255f);
+                result[code] = new((float)(linear * weights.Red), (float)(linear * weights.Green), (float)(linear * weights.Blue));
+            }
+            return result;
+        }
+
+        private static byte[] DisplayCodes(int scale, int max)
+        {
+            var result = new byte[max + 1];
+            for (var code = 0; code <= max; code++)
+                result[code] = (byte)MathF.Round((float)Math.Pow((double)code / scale, 1 / 2.4) * 255, MidpointRounding.AwayFromZero);
+            return result;
+        }
     }
 }

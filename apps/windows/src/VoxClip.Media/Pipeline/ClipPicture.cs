@@ -42,8 +42,16 @@ internal static class ClipPicture
                 var line = frame.Pixels.Span.Slice(row * frame.Stride, frame.Width * 4);
                 for (var offset = 0; offset < line.Length; offset += 4)
                 {
+                    if (table is null)
+                    {
+                        var (red, green, blue) = CameraLog.AppleLogBytesToDisplay(line[offset + 2], line[offset + 1], line[offset]);
+                        line[offset + 2] = red;
+                        line[offset + 1] = green;
+                        line[offset] = blue;
+                        continue;
+                    }
                     var encoded = new Vector3(line[offset + 2], line[offset + 1], line[offset]) / 255;
-                    var normalized = table is null ? CameraLog.AppleLogToDisplay(encoded) : table.Apply(encoded);
+                    var normalized = table.Apply(encoded);
                     line[offset + 2] = Encode(normalized.X);
                     line[offset + 1] = Encode(normalized.Y);
                     line[offset] = Encode(normalized.Z);

@@ -8,6 +8,8 @@ Recognize explicit Apple Log (including `com.apple.rec2020.apple-log`) and D-Log
 
 When FFmpeg does not expose a recognized tag, Windows reads the selected video track's QuickTime sample entry for Apple's native `logs` atom. Mac reads the same tag through Core Media.
 
+For decoded 8-bit RGB on Windows, the inverse transfer and weighted matrix contributions are precomputed. The vector sum and shoulder feed a display lookup with extra resolution near black; the byte result stays within one output code of the reference curve.
+
 For Apple Log, invert the piecewise transfer function in Apple's *Apple Log Profile White Paper*: `sqrt(max(0,P)/47.28711236) − 0.05641088` below `P = 0.2085553187`, otherwise `2^((P − 0.69336945)/0.08550479) − 0.00964052`. Convert the resulting linear Rec.2020 RGB to linear Rec.709. Above a peak channel of 0.75, scale all three channels together to a new peak of `1 − 0.25/(1 + 4(peak − 0.75))`. Clamp negative channels to zero and encode for a gamma 2.4 display. The shoulder is VoxClip's, not Apple's. The Core vectors in `shared/fixtures/looks/camera-log-cases.json` cover detection, the curve knee, a color patch and a neutral highlight.
 
 On macOS, the format description, explicit container metadata, or a decoded frame's Log attachment identifies a profile. The shared `FrameCompositor` normalizes the source picture before framing and Looks in both preview and export. A caption-only preview refresh retains the recording profiles.
