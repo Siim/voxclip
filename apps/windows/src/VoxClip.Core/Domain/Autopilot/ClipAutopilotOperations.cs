@@ -386,7 +386,8 @@ public static partial class ClipAutopilotMapping
     /// <remarks>The look is a look of <paramref name="looks"/> at its amount (<see cref="ClipControlsProject.SettingLookPreset"/>, looks spec
     /// §9.6), the clip's Fix kept; without the library only the four base looks apply.</remarks>
     public static (Project Project, IReadOnlyList<ClipAutopilotOperation> Pending) Apply(IReadOnlyList<ClipAutopilotOperation> operations, Project project,
-        (string Id, ClipStyle Style)? clipCaptions = null, IReadOnlyList<ProjectMusic>? savedTracks = null, ClipLookLibrary? looks = null)
+        (string Id, ClipStyle Style)? clipCaptions = null, IReadOnlyList<ProjectMusic>? savedTracks = null, ClipLookLibrary? looks = null,
+        Action<ClipAutopilotOperation, Project>? checkpoint = null)
     {
         var result = project;
         var pending = new List<ClipAutopilotOperation>();
@@ -467,6 +468,7 @@ public static partial class ClipAutopilotMapping
                     break;
                 default: pending.Add(operation); break;
             }
+            checkpoint?.Invoke(operation, result);
         }
         return (result, pending);
     }

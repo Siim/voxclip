@@ -58,9 +58,9 @@ def populate(schema):
         'steps': arr(obj({'tool': text, 'ok': boolean, 'digest': text, 'ms': integer}), maxItems=24),
         'state': choice('running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),
         'changes': arr(ref('agentChange')), 'offers': arr(ref('agentOffer')), 'events': arr(ref('agentEvent')),
-    }, {'completedAt': ref('timestamp'), 'revisionOf': nullable(text), 'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
-        'proposedClips': arr(obj({'id': identifier, 'number': {'type': 'integer', 'minimum': 1}, 'title': text},
-                                 {'wasKept': boolean})),
+    }, {'completedAt': ref('timestamp'), 'revisionOf': nullable(text),
+        'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
+        'proposedClips': arr(obj({'id': identifier, 'number': positive, 'title': text}, {'wasKept': boolean})),
         'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
     defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel', 'laneItem', 'timeRange')}, {
         'clipId': nullable(text), 'part': nullable(positive), 'sourceKey': nullable(text), 'startWordId': nullable(text),
@@ -68,7 +68,11 @@ def populate(schema):
         'itemId': nullable(text), 'itemKind': nullable(text),
         'startSeconds': nullable({'type': 'number'}), 'endSeconds': nullable({'type': 'number'}),
     })
-    defs['agentChange'] = obj({'id': identifier, 'label': text, 'undoName': text, 'state': choice('applied', 'undone'), 'patch': patch})
+    defs['agentChange'] = obj({'id': identifier, 'label': text, 'undoName': text, 'state': choice('applied', 'undone'), 'patch': patch}, {
+        'check': {'type': 'string', 'minLength': 1, 'maxLength': 140},
+        'review': choice('needsYou', 'applied', 'kept', 'undone', 'revising'),
+        'version': positive,
+    })
     defs['agentPatch'] = obj({'path': path, 'before': {}, 'after': {}}, {
         'beforeMissing': nullable({'const': True}), 'afterMissing': nullable({'const': True}),
         'beforeIndex': nullable(integer), 'afterIndex': nullable(integer), 'previousId': nullable(text), 'nextId': nullable(text),

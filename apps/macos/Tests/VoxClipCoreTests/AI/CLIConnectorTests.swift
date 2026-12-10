@@ -11,11 +11,13 @@ func printAgentChatBenchmark(_ metric: AgentChatSession.RequestMetrics) {
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
-    @Test(arguments: ["", "staleRead", "noConnection", "partial"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
+    @Test(arguments: ["", "staleRead", "noConnection", "partial", "review"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
         let catalog = try cliTestCatalog()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
-        let replay = scenario.isEmpty ? fixture : fixture[ai: scenario]
-        let calls = (scenario == "staleRead" ? replay : fixture)[ai: "calls"].aiArray
+        let replay = if scenario == "review" {
+            try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-review.json"))
+        } else { scenario.isEmpty ? fixture : fixture[ai: scenario] }
+        let calls = (scenario == "staleRead" || scenario == "review" ? replay : fixture)[ai: "calls"].aiArray
         let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
         let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
             var scripted = request
@@ -25,6 +27,7 @@ struct CLIConnectorTests {
         let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        if scenario == "review" { session.reviewLevel = .more }
         var thoughts: [String] = []
         if scenario == "partial" {
             session.onChange = { [weak session] in
@@ -53,6 +56,12 @@ struct CLIConnectorTests {
         #expect(session.status == .finished)
         #expect(turn.steps.map(\.tool) == calls.compactMap { $0[ai: "tool"].aiString })
         #expect(turn.steps.map(\.ok) == calls.compactMap { $0[ai: "ok"].aiBool })
+        if scenario == "review" {
+            let change = try #require(turn.changes.first)
+            #expect(turn.reviewState(for: change) == .needsYou && change.check == replay[ai: "check"].aiString
+                    && change.reviewVersion == replay[ai: "version"].aiInt)
+            return
+        }
         if scenario == "partial" {
             #expect(replay[ai: "visible"].aiArray.compactMap(\.aiString).allSatisfy(thoughts.contains))
             return

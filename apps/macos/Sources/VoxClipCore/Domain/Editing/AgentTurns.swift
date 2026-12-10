@@ -62,6 +62,42 @@ public enum AgentTurns {
         return try finish(project, thread)
     }
 
+    public static func keepSafe(_ project: Project) throws -> Project {
+        guard var thread = project.agentThread else { return project }
+        var next = project
+        var changed = false
+        for index in thread.turns.indices where thread.turns[index].isPending {
+            var turn = thread.turns[index]
+            for changeIndex in turn.changes.indices {
+                let change = turn.changes[changeIndex]
+                guard change.check == nil, turn.reviewState(for: change) == .applied else { continue }
+                turn.keepAddedClips(change, in: &next)
+                turn.changes[changeIndex].review = .kept
+                turn.changes[changeIndex].version = change.reviewVersion
+                changed = true
+            }
+            resolveKeptClipChanges(&turn)
+            thread.turns[index] = turn
+        }
+        return changed ? try finish(next, thread) : project
+    }
+
+    public static func keepChange(_ project: Project, turnId: String, changeId: String) throws -> Project {
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        var turn = thread.turns[turnIndex]
+        guard turn.isPending, let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId }) else { return project }
+        let change = turn.changes[changeIndex]
+        guard [.applied, .needsYou].contains(turn.reviewState(for: change)) else { return project }
+        var next = project
+        turn.keepAddedClips(change, in: &next)
+        turn.changes[changeIndex].review = .kept
+        turn.changes[changeIndex].version = change.reviewVersion
+        resolveKeptClipChanges(&turn)
+        thread.turns[turnIndex] = turn
+        return try finish(next, thread)
+    }
+
     public static func keepEffect(_ card: AgentEffectCard, in project: Project, at time: Date = Date()) throws -> Project {
         guard let live = AgentEffectCard.actionable(card, in: project) else { throw Refusal.unknownChange }
         var thread = try thread(in: project)
@@ -219,14 +255,23 @@ public enum AgentTurns {
     }
 
     public static func revise(_ project: Project, proposed: Project, turnId: String, revisionId: String,
-                              changeId: String, label: String, undoName: String) throws -> Project {
+                              changeId: String, label: String, undoName: String,
+                              checkFromBasis: ((Project) -> String?)? = nil,
+                              reviewIfChecked: AgentChange.Review = .applied) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard thread.turns[index].isPending else { throw Refusal.notPending }
         let prepared = try prepareUndo(project, turnId: turnId, changeId: nil)
         guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
         let basis = try Self.project(from: prepared.document, basedOn: project)
-        let revised = try change(from: basis, to: proposed, id: changeId, label: label, undoName: undoName)
+        var revised = try change(from: basis, to: proposed, id: changeId, label: label, undoName: undoName)
+        let version = thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
+        revised?.version = min(version, Int(Int32.max) - 1) + 1
+        if revised != nil {
+            let check = checkFromBasis?(basis)
+            revised?.check = check
+            revised?.review = check == nil ? .applied : reviewIfChecked
+        }
         let revisionDelta = try diff(project, proposed)
         let later = thread.turns.dropFirst(index + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
         if let conflict = revisionDelta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
@@ -282,13 +327,17 @@ public enum AgentTurns {
         }
         var paths = selected.flatMap { targetPatch(target.changes[$0]) }
         var actions: [Action] = []
+        var keptPatches: [(position: Int, patch: AgentPatch)] = []
         for turnIndex in start..<thread.turns.count {
             let turn = thread.turns[turnIndex]
             var started = turnIndex != start
             for (isChange, index) in editOrder(turn) {
                 if isChange {
                     let change = turn.changes[index]
-                    if pendingOnly && turnIndex == start && target.isIndividuallyKept(change) { continue }
+                    if pendingOnly && turnIndex == start && turn.reviewState(for: change) == .kept {
+                        if started { keptPatches.append(contentsOf: change.patch.map { (actions.count, $0) }) }
+                        continue
+                    }
                     let own = turnIndex == start && selected.contains(index)
                     started = started || own
                     guard started, change.state == .applied,
@@ -310,8 +359,28 @@ public enum AgentTurns {
         }
         var wire = try document(project)
         var conflicts: [String] = []
-        for action in actions.reversed() {
+        for (position, action) in actions.enumerated().reversed() {
             for patch in action.patch.reversed() {
+                let overlaps = keptPatches.filter { $0.position > position && AgentPatchPath.overlaps($0.patch, patch) }
+                if !overlaps.isEmpty {
+                    guard patch.path == "/edits/cutWordIds", overlaps.allSatisfy({ $0.patch.path == patch.path }),
+                          let actual = wire[ai: "edits"].aiObject?["cutWordIds"] else {
+                        throw Refusal.unavailable("This undo would take back a kept change.")
+                    }
+                    func words(_ value: JSONValue) -> Set<String> { Set(value.aiArray.compactMap(\.aiString)) }
+                    let locked = overlaps.reduce(into: Set<String>()) { result, item in
+                        result.formUnion(words(item.patch.before).symmetricDifference(words(item.patch.after)))
+                    }
+                    let before = words(patch.before), after = words(patch.after)
+                    let restored = words(actual).subtracting(after.subtracting(before).subtracting(locked))
+                        .union(before.subtracting(after).subtracting(locked))
+                    if restored != words(actual) {
+                        let inverse = AgentPatch(path: patch.path, before: .array(restored.sorted().map(JSONValue.string)), after: actual)
+                        try AgentPatchPath.apply(inverse, to: &wire, reverse: true)
+                    }
+                    if !conflicts.contains(patch.path) { conflicts.append(patch.path) }
+                    continue
+                }
                 do { try AgentPatchPath.apply(patch, to: &wire, reverse: true) }
                 catch Refusal.conflict {
                     try AgentPatchPath.apply(patch, to: &wire, reverse: true, force: true)

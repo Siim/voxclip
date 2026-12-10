@@ -154,6 +154,41 @@ public static class AgentTurns
     public static Project KeepAll(Project project) => project.AgentThread is { } thread
         ? Finish(project, thread with { Turns = thread.Turns.Select(turn => turn.IsPending ? MarkKept(turn) : turn).ToArray() }) : project;
 
+    public static Project KeepSafe(Project project)
+    {
+        if (project.AgentThread is not { } thread) return project;
+        var changed = false;
+        var turns = thread.Turns.Select(turn =>
+        {
+            if (!turn.IsPending) return turn;
+            var changes = turn.Changes.Select(change =>
+            {
+                if (change.Check is not null || turn.ReviewState(change) != AgentReviewState.Applied) return change;
+                changed = true;
+                turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
+                return change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
+            }).ToArray();
+            return ResolveKeptClipChanges(turn with { Changes = changes });
+        }).ToArray();
+        return changed ? Finish(project, thread with { Turns = turns }) : project;
+    }
+
+    public static Project KeepChange(Project project, string turnId, string changeId)
+    {
+        var thread = Thread(project);
+        var turns = thread.Turns.ToArray();
+        var turnIndex = Index(thread, turnId);
+        var turn = turns[turnIndex];
+        var changes = turn.Changes.ToArray();
+        var changeIndex = Array.FindIndex(changes, change => change.Id == changeId);
+        if (changeIndex < 0 || !turn.IsPending || turn.ReviewState(changes[changeIndex]) is not (AgentReviewState.NeedsYou or AgentReviewState.Applied)) return project;
+        var change = changes[changeIndex];
+        turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
+        changes[changeIndex] = change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
+        turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
+        return Finish(project, thread with { Turns = turns });
+    }
+
     public static Project RecoveringAfterRelaunch(Project project) => project.AgentThread is { } thread
         ? project with { AgentThread = thread with { Turns = thread.Turns.Select(turn => turn.State == AgentTurnState.Running
             ? turn with { State = AgentTurnState.Stopped } : turn).ToArray() } } : project;
@@ -230,7 +265,8 @@ public static class AgentTurns
         return Finish(ProjectFrom(wire), thread with { Turns = turns });
     }
 
-    public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label, string undoName)
+    public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label,
+        string undoName, Func<Project, string?>? checkFromBasis = null, AgentReviewState reviewIfChecked = AgentReviewState.Applied)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
@@ -238,7 +274,15 @@ public static class AgentTurns
         if (!turns[index].IsPending) throw new AgentTurnException(AgentTurnError.NotPending);
         var prepared = PrepareUndo(project, turnId, null);
         if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
-        var revised = Change(ProjectFrom(prepared.Document), proposed, changeId, label, undoName);
+        var basis = ProjectFrom(prepared.Document);
+        var revised = Change(basis, proposed, changeId, label, undoName);
+        var version = turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
+        if (revised is not null)
+        {
+            var check = checkFromBasis?.Invoke(basis);
+            revised = revised with { Version = Math.Min(version, int.MaxValue - 1) + 1, Check = check,
+                Review = check is null ? AgentReviewState.Applied : reviewIfChecked };
+        }
         var later = turns.Skip(index + 1).SelectMany(turn => turn.Changes).Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
         var conflict = Diff(project, proposed).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
         if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
@@ -288,7 +332,12 @@ public static class AgentTurns
                 if (isChange)
                 {
                     var change = turn.Changes[index];
-                    if (pendingOnly && turnIndex == start && target.IsIndividuallyKept(change)) continue;
+                    if (pendingOnly && turnIndex == start && turn.ReviewState(change) == AgentReviewState.Kept)
+                    {
+                        if (actions.SelectMany(action => action.Patch).Any(patch => change.Patch.Any(kept => AgentPatchPath.Overlaps(patch, kept))))
+                            throw new AgentTurnException(AgentTurnError.Unavailable, "This undo would take back a kept change.");
+                        continue;
+                    }
                     var own = turnIndex == start && selected.Any(item => item.Index == index);
                     started |= own;
                     if (!started || change.State != AgentChangeState.Applied || (!own && !change.Patch.Any(item => paths.Any(other => AgentPatchPath.Overlaps(item, other))))) continue;

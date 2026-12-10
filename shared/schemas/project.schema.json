@@ -5767,7 +5767,8 @@
               },
               "number": {
                 "type": "integer",
-                "minimum": 1
+                "minimum": 1,
+                "maximum": 2147483647
               },
               "title": {
                 "type": "string"
@@ -5971,6 +5972,25 @@
           "items": {
             "$ref": "#/$defs/agentPatch"
           }
+        },
+        "check": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "review": {
+          "enum": [
+            "needsYou",
+            "applied",
+            "kept",
+            "undone",
+            "revising"
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
         }
       }
     },

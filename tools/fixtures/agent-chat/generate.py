@@ -24,6 +24,14 @@ take_cases = {case["id"]: case["recordings"] for case in
 thread = json.loads((ROOT / "agent-chat/pending-turn.voxclip").read_text())["agentThread"]
 track = json.loads((ROOT / "music/music-project.voxclip").read_text())["music"][0]
 
+write(ROOT / "agent-chat/review-wire-cases.json", [
+    dict(name="legacy pending", state="pending", fields={}, review="applied"),
+    dict(name="legacy kept", state="kept", fields={}, review="kept"),
+    dict(name="flagged", state="pending", fields=dict(
+        check="Listen to whether the join still makes sense.", review="needsYou", version=1), review="needsYou"),
+    dict(name="revising", state="pending", fields=dict(review="revising", version=2), review="revising"),
+])
+
 
 def project_from(recordings, **options):
     project = deepcopy(reference)
@@ -245,6 +253,98 @@ def call(tool, **args):
 
 def step(say, *calls, done=True):
     return dict(say=say, calls=calls, done=done)
+
+
+review_reason = "Listen to whether the opening still makes sense."
+write(replays / "harness-review.json", dict(
+    message="Make an opening cut and flag anything I should listen to.",
+    guidance=["only when a doubt remains", "Check with me — More:"],
+    check=review_reason,
+    version=1,
+    calls=[dict(call("propose_timeline", newClip=dict(kind="stretch", title="Opening cut"),
+                     parts=[dict(startWord=14, endWord=15)], reason="Use the opening."), ok=True)],
+))
+review_step = step("Named the story and cut a word.", call(
+    "propose_timeline", clipId="clip-main", reason="Tighten the opening.", title="The paper desk",
+    cuts=[dict(startWord=2, endWord=2, kind="other", reason="Shorten the opening.", check=review_reason)]))
+checked_range = call("propose_timeline", clipId="clip-main", reason="Check this ending.",
+                     parts=[dict(startWord=0, endWord=11, check=review_reason)])
+shorter_range = call("propose_timeline", clipId="clip-main", reason="Shorten the ending.",
+                     parts=[dict(startWord=0, endWord=9)])
+write(replays / "review-decisions.json", dict(
+    project=clean,
+    request="Name the story and tighten the opening.",
+    reason=review_reason,
+    replies=[review_step],
+    questionReplies=[dict(review_step, question=dict(text="Music under the whole clip?", answers=["Yes", "No"]))],
+    revisionReply=step("Adjusted the opening.", call(
+        "propose_timeline", clipId="clip-main", reason="Try the adjacent word instead.", cuts=[
+            dict(startWord=3, endWord=3, kind="other", reason="Try a later join.", check="Listen to the new join."),
+        ])),
+    revisionRangeReply=step("Named the new ending.", call(
+        "propose_timeline", clipId="clip-main", reason="Name the new ending.", title="The paper desk",
+        parts=[dict(startWord=0, endWord=11, check="Does the current ending work?")])),
+    revisionCreatedRangeSetup=step("Made a shorter stretch.", call(
+        "propose_timeline", newClip=dict(kind="stretch", title="Short stretch"), reason="Make a shorter clip.",
+        parts=[dict(startWord=0, endWord=11, check=review_reason)])),
+    keepClipReplies=[step("Made a short stretch and cut an aside.", call(
+        "propose_timeline", newClip=dict(kind="stretch", title="Short stretch"), reason="Make a shorter clip.",
+        parts=[dict(startWord=0, endWord=9)], cuts=[
+            dict(startWord=2, endWord=2, kind="other", reason="Shorten the opening.", check=review_reason),
+        ]))],
+    undoKeptReplies=[step("Tightened two places.", call(
+        "propose_timeline", clipId="clip-main", reason="Tighten two places.", cuts=[
+            dict(startWord=2, endWord=2, kind="other", reason="Check this word.", check=review_reason),
+            dict(startWord=4, endWord=4, kind="other", reason="Shorten the aside."),
+        ]))],
+    undoKeptRangeReplies=[step("Trimmed the clip twice.", checked_range, shorter_range)],
+    undoLaterKeptRangeReplies=[step("Check this ending.", checked_range), step("Shortened it further.", shorter_range)],
+))
+
+def review_parts(*checks):
+    parts = [dict(startWord=start, endWord=start + 1) for start in (0, 4, 8, 12)]
+    for part, check in zip(parts[1:], checks):
+        part["check"] = check
+    return dict(checks=[None, *checks], replies=[step("Chose the story parts.", call(
+        "propose_timeline", clipId="clip-main", reason="Choose the story parts.", parts=parts))])
+
+
+def story_parts(*ranges):
+    return [dict(startWord=start, endWord=end, **({"check": check[0]} if check else {}))
+            for start, end, *check in ranges]
+
+
+def story_edit(reason, parts):
+    return step(reason, call("propose_timeline", clipId="clip-main", reason=reason, parts=parts))
+
+
+reorder_check = "Does the new opening work?"
+write(replays / "review-parts.json", dict(project=clean, request="Choose the story parts.",
+    storyReply=story_edit("Set up the story.", story_parts((0, 1), (4, 5), (12, 13))),
+    reorderedRevision=dict(
+        setup=[story_edit("Set up two parts.", story_parts((0, 1), (8, 9))),
+               step("Named the story.", call("propose_timeline", clipId="clip-main",
+                                             reason="Name the story.", title="A paper desk"))],
+        reply=story_edit("Switch the order.", story_parts((8, 9, reorder_check), (0, 1))),
+        check=reorder_check, version=2, starts=["w9", "w1"]),
+    checkedStoryReply=step("Chose a new story.", call(
+        "propose_timeline", newClip=dict(kind="story", title="A paper desk", check="Does this story belong?"),
+        reason="Choose a new story.", parts=story_parts((0, 1, "Check the opening."), (8, 9, "Check the ending.")))),
+    doubleCheckedStretchReply=step("Chose a new stretch.", call(
+        "propose_timeline", newClip=dict(kind="stretch", title="A paper desk", check="Does this clip belong?"),
+        reason="Choose a new stretch.", parts=story_parts((0, 1, "Check the opening.")))), cases=[
+    review_parts("Does this detail belong?"),
+    review_parts("Does this detail belong?", "Check this aside."),
+    dict(setupStory=True, checks=["Does the shorter detail work?"], restoredStarts=["w1", "w5", "w13"],
+         replies=[story_edit("Shorten the detail.", story_parts((0, 1), (5, 5, "Does the shorter detail work?"), (12, 13)))]),
+    dict(setupStory=True, checks=[None], restoredStarts=["w1", "w5", "w14"],
+         replies=[story_edit("Shorten the ending.", story_parts((0, 1), (4, 5, "Does this detail belong?"), (13, 13)))]),
+    dict(setupStory=True, checks=[None, "Does the new tail belong?"], restoredStarts=["w1", "w13"],
+         replies=[story_edit("Move on to a new tail.", story_parts((0, 1), (12, 13), (14, 14, "Does the new tail belong?")))]),
+    dict(setupStory=True, checks=["Does the ending work first?"], restoredStarts=["w1", "w5", "w13"],
+         replies=[story_edit("Flip the story.", story_parts(
+             (11, 13, "Does the ending work first?"), (3, 5), (1, 1, "Does the short opening work last?")))]),
+]))
 
 
 paid = "fixtures/projects/clip-from-long-take.voxclip"

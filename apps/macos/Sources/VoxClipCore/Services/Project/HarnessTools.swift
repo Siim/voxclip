@@ -35,8 +35,8 @@ public enum HarnessTools {
                             music: HarnessMusicLibrary? = nil,
                             check: (@Sendable (Project, String, [String]) throws -> JSONValue)? = nil,
                             postableCap: Decimal? = nil, chat: Bool = true) async throws -> HarnessResult {
-        let input = chat && tool == .proposeTimeline ? try HarnessChatTools.timeline(arguments) : (arguments, nil, [])
-        let (arguments, revises, labels) = input
+        let input = chat && tool == .proposeTimeline ? try HarnessChatTools.timeline(arguments) : (arguments, nil, [], [])
+        let (arguments, revises, labels, reviewChecks) = input
         let fields = try HarnessTimeline.requireObject(arguments, keys: tool.keys)
         switch tool {
         case .readTranscript:
@@ -168,7 +168,7 @@ public enum HarnessTools {
             if !refusals.isEmpty { response["refusals"] = .array(refusals) }
             if let revises { response["revises"] = .string(revises) }
             if labels.contains(where: { $0 != .null }) { response["labels"] = .array(labels) }
-            return .init(response, proposal: proposal, preparedMusic: imported)
+            return .init(response, proposal: proposal, preparedMusic: imported, reviewChecks: reviewChecks)
         case .check:
             let clipID = try HarnessChatTools.text(fields["clipId"], max: 200)
             let targets = try HarnessChatTools.strings(fields["targets"], maxCount: 8, maxLength: 32)
@@ -324,12 +324,15 @@ public struct HarnessResult: Sendable {
     public let images: [Frame]
     public let proposal: HarnessProposal?
     public let preparedMusic: [ProjectMusic]
+    let reviewChecks: [[String: String]]
 
-    init(_ fields: [String: JSONValue], images: [Frame] = [], proposal: HarnessProposal? = nil, preparedMusic: [ProjectMusic] = []) {
+    init(_ fields: [String: JSONValue], images: [Frame] = [], proposal: HarnessProposal? = nil, preparedMusic: [ProjectMusic] = [],
+         reviewChecks: [[String: String]] = []) {
         self.fields = fields
         self.images = images
         self.proposal = proposal
         self.preparedMusic = preparedMusic
+        self.reviewChecks = reviewChecks
     }
 
 }
