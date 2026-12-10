@@ -75,7 +75,8 @@ public static class RecordingNotes
             var local = Time(note.Seconds) + (note.EndSeconds is { } end ? "–" + Time(end) : "");
             var length = Math.Min(500, note.Text.Length);
             if (length > 0 && char.IsHighSurrogate(note.Text[length - 1])) length--;
-            var line = $"{{\"recording\":{Quoted(entry.Name)},\"time\":{Quoted(local)},\"text\":{Quoted(note.Text[..length])}}}\n";
+            var offset = entry.Offset?.ToString(CultureInfo.InvariantCulture) ?? "null";
+            var line = $"{{\"recording\":{Quoted(entry.Name)},\"recordingKey\":{Quoted(note.RecordingKey)},\"offsetSeconds\":{offset},\"time\":{Quoted(local)},\"text\":{Quoted(note.Text[..length])}}}\n";
             var remaining = ordered.Length - index;
             var reserve = remaining > 1 ? $"and {remaining} more notes\n".Length : 0;
             if (block.Length + line.Length + reserve + suffix.Length > 4_000)

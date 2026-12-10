@@ -175,15 +175,18 @@ func aiFinderTitleAndProvenance() async throws {
 
 @Test func aiFinderIncludesRecordingNotes() async throws {
     let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
-    let notes = try JSONDecoder().decode(JSONValue.self, from: fixture)
-    let expectedBlock = try #require(notes[ai: "expectedBlock"].aiString)
+    struct Replay: Decodable { let notes: [RecordingNote]; let expectedBlock: String; let recordingPath: String }
+    let replay = try ProjectJSON.decoder().decode(Replay.self, from: fixture)
+    var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+    project.media.additionalSources[0].absolutePath = replay.recordingPath
+    project.notes = replay.notes
     let (finder, _) = try aiIntegrationSetup()
     var request = try aiIntegrationRequest()
-    request.recordingNotesBlock = "\n\n" + expectedBlock
+    request.recordingNotes = .init(project)
     let connector = AIIntegrationConnector(replies: [aiIntegrationReply(start: 1, end: 4)])
     _ = try await finder.find(request, connector: connector, model: "chosen")
     let sent = try #require(await connector.requests.first { $0.schemaName == "clips" })
-    #expect(sent.cachedBlock?.contains(expectedBlock) == true)
+    #expect(sent.cachedBlock?.contains(replay.expectedBlock) == true)
 }
 
 @Test("Custom Finder keeps the requested playback order and drops an invented quote")

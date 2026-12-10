@@ -74,11 +74,12 @@ import VoxClipTestSupport
         let section = try #require(request.instruction.range(of: "The creator's notes on the recordings:"))
         let block = request.instruction[section.lowerBound...]
         let rows = try block.split(separator: "\n").filter { $0.hasPrefix("{") }.map {
-            try JSONDecoder().decode([String: String].self, from: Data($0.utf8))
+            try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8))
         }
         #expect(block.count <= budget.maxBlock)
-        #expect(rows.first?["text"]?.hasPrefix("note-\(budget.aim) ") == true)
-        #expect(rows.first?["text"]?.count == budget.maxText)
+        let text = rows.first?[ai: "text"].aiString
+        #expect(text?.hasPrefix("note-\(budget.aim) ") == true)
+        #expect(text?.count == budget.maxText)
         #expect(block.contains("and \(budget.noteCount - rows.count) more notes"))
     }
 

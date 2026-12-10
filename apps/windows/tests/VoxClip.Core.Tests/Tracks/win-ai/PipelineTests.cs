@@ -131,9 +131,14 @@ public sealed class PipelineTests
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
         var notes = fixture["expectedBlock"]!.GetValue<string>();
+        var wire = JsonNode.Parse(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"))!;
+        wire["schemaVersion"] = 9;
+        wire["notes"] = fixture["notes"]!.DeepClone();
+        wire["media"]!["additionalSources"]![0]!["absolutePath"] = fixture["recordingPath"]!.DeepClone();
+        var project = ProjectSerialization.Deserialize(wire.ToJsonString());
         var connector = new ScriptedConnector(ConnectorId.OpenAI, (_, _, _) => throw new InvalidOperationException());
         var finder = new ClipFinder(Catalog(), new MemoryKeys(null), new Redactor(), _ => connector);
-        var result = await finder.FindClipsAsync(Input(9000) with { DryRun = true, RecordingNotesBlock = "\n\n" + notes }, null, TestContext.Current.CancellationToken);
+        var result = await finder.FindClipsAsync(Input(9000) with { DryRun = true, Notes = new RecordingNotes.RequestContext(project) }, null, TestContext.Current.CancellationToken);
         Assert.Empty(result.Clips);
         Assert.Equal(0, connector.StatusCalls);
         Assert.Equal(0, connector.ContextCalls);

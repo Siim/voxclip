@@ -93,7 +93,9 @@ public enum RecordingNotes {
             var units = Array(note.text.utf16.prefix(500))
             if let last = units.last, (0xD800...0xDBFF).contains(last) { units.removeLast() }
             let text = String(decoding: units, as: UTF16.self)
-            let line = "{\"recording\":\(quoted(name)),\"time\":\(quoted(local)),\"text\":\(quoted(text))}\n"
+            let key = quoted(note.recordingKey)
+            let offset = row.entry.offset.map(String.init) ?? "null"
+            let line = "{\"recording\":\(quoted(name)),\"recordingKey\":\(key),\"offsetSeconds\":\(offset),\"time\":\(quoted(local)),\"text\":\(quoted(text))}\n"
             let remaining = notes.count - index
             let reserve = remaining > 1 ? "and \(remaining) more notes\n".utf16.count : 0
             if block.utf16.count + line.utf16.count + reserve + suffix.utf16.count > 4_000 {
