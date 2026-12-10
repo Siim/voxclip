@@ -28,6 +28,12 @@ internal sealed partial class AgentChatViewModel
         Review(entry, false);
     }
 
+    internal void OpenTimelineChangeCard(string changeId)
+    {
+        if (ReviewRows.FirstOrDefault(row => row.Change.Id == changeId) is { } row)
+            OpenChangeCard(row.Entry, ChangeCardSource.Timeline);
+    }
+
     internal void CloseChangeCard()
     {
         changeCard = null;

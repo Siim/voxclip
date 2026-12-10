@@ -71,6 +71,19 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void TimelineMarkerInvokesTheChangeCardCommand()
+    {
+        var basis = TimelineBasis("full");
+        var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
+        var (_, chat) = OpenReview(basis, proposed);
+        var row = Assert.Single(chat.ReviewRows);
+        chat.OpenTimelineChangeCard("missing");
+        Assert.Null(chat.OpenChange);
+        chat.OpenTimelineChangeCard(row.Change.Id);
+        Assert.Equal(row.Change.Id, chat.OpenChange?.Change.Id);
+    }
+
+    [Fact]
     public void ChangesConfirmationUsesTheDisplayedUndoPlan()
     {
         var basis = TimelineBasis("full");

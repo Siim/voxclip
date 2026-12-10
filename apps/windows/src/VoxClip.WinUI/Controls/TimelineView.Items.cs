@@ -199,6 +199,7 @@ public sealed partial class TimelineView
 
     private ProposalGhost[] proposalGhosts = [];
     private readonly List<(ProposalGhost Ghost, Rect Bounds)> reviewMarkerHits = [];
+    private readonly Dictionary<(string Turn, string Change), Button> reviewMarkerNodes = [];
     private (string Turn, string Change)? focusedProposal;
     internal event Action<AgentProposalChange>? ReviewMarkerRequested;
     internal void FocusProposal(ProposalGhost? ghost)
@@ -221,6 +222,7 @@ public sealed partial class TimelineView
     private void DrawProposalGhosts(double width)
     {
         reviewMarkerHits.Clear();
+        HashSet<(string Turn, string Change)> visibleMarkers = [];
         HashSet<AgentProposalChange> captionEntries = [];
         foreach (var ghost in proposalGhosts)
         {
@@ -232,6 +234,11 @@ public sealed partial class TimelineView
                     Draw(ghost, view.X(captionCues[index].Range.Start, width), view.X(captionCues[index].Range.End, width));
             }
             else Draw(ghost, ItemX(ghost.Range.Start, width), ItemX(ghost.Range.End, width));
+        }
+        foreach (var key in reviewMarkerNodes.Keys.Where(key => !visibleMarkers.Contains(key)).ToArray())
+        {
+            itemPeers.Children.Remove(reviewMarkerNodes[key]);
+            reviewMarkerNodes.Remove(key);
         }
         void Draw(ProposalGhost ghost, double start, double end)
         {
@@ -246,9 +253,28 @@ public sealed partial class TimelineView
                 StrokeThickness = focused ? 2 : 1, StrokeDashArray = new DoubleCollection { 4, 3 }, IsHitTestVisible = false };
             reviewMarkerHits.Add((ghost, new Rect(left - 3, top, extent + 6, height)));
             Canvas.SetLeft(outline, left); Canvas.SetTop(outline, top);
-            AutomationProperties.SetName(outline, ghost.Entry.Hint);
-            AutomationProperties.SetAccessibilityView(outline, AccessibilityView.Content);
             itemDrawing.Children.Add(outline);
+            var key = (ghost.Entry.Turn.Id, ghost.Entry.Change.Id);
+            if (visibleMarkers.Add(key))
+            {
+                if (!reviewMarkerNodes.TryGetValue(key, out var button))
+                {
+                    button = new Button { IsTabStop = true, IsHitTestVisible = false, UseSystemFocusVisuals = true,
+                        MinWidth = 0, MinHeight = 0, Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = null };
+                    button.Click += (sender, _) =>
+                    {
+                        if (sender is Button { Tag: AgentProposalChange entry }) ReviewMarkerRequested?.Invoke(entry);
+                    };
+                    reviewMarkerNodes.Add(key, button);
+                    itemPeers.Children.Add(button);
+                }
+                button.Tag = ghost.Entry;
+                button.Width = extent;
+                button.Height = height;
+                Canvas.SetLeft(button, left);
+                Canvas.SetTop(button, top);
+                AutomationProperties.SetName(button, "Review " + ghost.Entry.Hint);
+            }
             if (ghost.Entry.Undone || ghost.Historical) ItemText(itemDrawing, ghost.Entry.Undone ? "undone" : "removed", left + 2, top, extent - 4, "VcAiTintBrush");
         }
     }

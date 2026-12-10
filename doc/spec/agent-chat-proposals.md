@@ -32,7 +32,7 @@ VoiceOver and Narrator read the row's time, change label, review state, distinct
 
 ## One change card
 
-Open a Needs you or Changes row, a timeline mark, or a change line in a chat turn to see one card above the timeline. The card shows the edited time, the before and after text or values, and the check reason when there is one. Removed words are marked in the before line and announced by VoiceOver and Narrator. The timeline highlights the selected change.
+Open a Needs you or Changes row, a timeline mark, or a change line in a chat turn to see one card above the timeline. A timeline mark can also be focused and invoked from the keyboard or screen reader. The card shows the edited time, the before and after text or values, and the check reason when there is one. Removed words are marked in the before line and announced by VoiceOver and Narrator. The timeline highlights the selected change.
 
 **Before / After** compares only that change. Before uses a temporary copy with the exact change undone; After uses the working project. Core picks the playback span for both apps. A reorder plays through the first join whose order changed, in both versions, with about 1.5 seconds of context on each side. Neither selection saves anything. If the change cannot be restored by itself, the comparison is unavailable.
 
