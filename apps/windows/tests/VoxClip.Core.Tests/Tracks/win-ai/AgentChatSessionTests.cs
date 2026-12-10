@@ -94,6 +94,37 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task SteeringChangesTheProposalGateAndSavedAim()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var steer = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Correcting.", false, fixture["outside"]!.DeepClone()), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Cutting.", false, fixture["cut"]!.DeepClone()), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Correcting.", false, fixture["outside"]!.DeepClone()), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Done."), model))
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var sending = session.SendAsync(new("Edit the clip.", [], AgentAim.Clip(steer.Aim?.ClipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { await session.SteerAsync(steer, Cancellation); }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal(steer.Aim, turn.Request.Aim);
+        Assert.Equal([false, true, false], turn.Steps.Select(step => step.Ok));
+    }
+
+    [Fact]
     public void WorkerStaysActiveAfterPlanning()
     {
         var workers = new AgentChatWorkers();

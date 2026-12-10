@@ -2288,7 +2288,7 @@ The user points at part of the video and says what they want in plain words ("bl
 
 **Aim tag.** An orange-wash tag inside the message box shows what the next message is about: for example, `0:42–0:51 · Clip 2`, `0:47 · paused`, or `“said we could bring…” · 8 words`. The placeholder follows the aim. Pausing sets a moment only if Chat is still aimed at the clip. Dragging a range or selecting words changes the aim; the timeline shows the aimed range and the transcript washes selected words orange. A send keeps the aim; × returns to the clip. Shift-click the timeline ruler to insert its time at the message caret. A range uses the edited time of the open clip, or the edited project time in Full Take.
 
-At the start of a turn, a range is resolved to the source it covers. An earlier cut in the turn never brings more words into scope.
+At the start of a turn, a range is resolved to the source it covers. An earlier cut in the turn never brings more words into scope. Steering with a new aim switches the rest of the turn to that aim and updates the turn's tag.
 
 - **Selection bar.** "✦ Ask Claude" is in the word selection bar (on macOS, after ✦ Rewrite as and before Make Clip; on Windows, the selection flyout's first item with a divider after it).
 - **Viewer.** The viewer's ✦ button aims at the paused moment; while playback runs it shows why it is unavailable.

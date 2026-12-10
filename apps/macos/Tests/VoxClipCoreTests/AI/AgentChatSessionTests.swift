@@ -79,6 +79,36 @@ import VoxClipTestSupport
         #expect(session.project.edits.corrections["w3"] == nil)
     }
 
+    @Test func steeringChangesTheProposalGateAndSavedAim() async throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
+        let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
+        let steer = try JSONDecoder().decode(AgentTurn.Request.self, from: JSONEncoder().encode(fixture[ai: "request"]))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let outside = reply("Correcting.", done: false, calls: [fixture[ai: "outside"]])
+        let inside = reply("Cutting.", done: false, calls: [fixture[ai: "cut"]])
+        let done = reply("Done.")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: outside, model: model, stop: .complete)
+            },
+            { _, model in .init(object: inside, model: model, stop: .complete) },
+            { _, model in .init(object: outside, model: model, stop: .complete) },
+            { _, model in .init(object: done, model: model, stop: .complete) }
+        ])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let sending = Task { await session.send(.init(text: "Edit the clip.", aim: .clip(steer.aim?.clipId))) }
+        for await _ in entered { break }
+        await session.steer(steer)
+        release.yield(())
+        await sending.value
+        let turn = try #require(session.project.agentThread?.turns.first)
+        #expect(turn.request.aim == steer.aim)
+        #expect(turn.steps.map(\.ok) == [false, true, false])
+    }
+
     @Test func workerStaysActiveAfterPlanning() throws {
         let workers = AgentChatWorkers()
         let series = workers.begin(clipIDs: ["synthetic-clip"])

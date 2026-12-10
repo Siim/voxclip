@@ -208,6 +208,7 @@ import Foundation
                     try finish(&run, status: blocker, resumable: true)
                     return
                 }
+                try retarget(&run)
                 run.steering += steering.map(AgentChatPrompt.json)
                 steering.removeAll()
                 let activeStep = index + 1
@@ -234,6 +235,7 @@ import Foundation
                 if !reply.done { setStatus(.running(reply.say, step: activeStep)) }
                 for call in reply.calls {
                     if stopping || Task.isCancelled { break }
+                    try retarget(&run)
                     beginActivityStep(call)
                     defer { finishActivityStep() }
                     if let applied = try await perform(call, run: &run, expectedProposalInputs: expectedProposalInputs) {
@@ -241,6 +243,7 @@ import Foundation
                     }
                 }
                 if stopping || Task.isCancelled { break }
+                try retarget(&run)
                 if let question = reply.question, !run.asked, mode != .claude {
                     run.asked = true
                     try finish(&run, status: .question(question), resumable: true)
@@ -438,6 +441,13 @@ import Foundation
     static func readCheck(_ value: JSONValue) -> AgentTurn.Check? {
         guard let ok = value[ai: "ok"].aiBool else { return nil }
         return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
+    }
+
+    private func retarget(_ run: inout Run) throws {
+        guard let aim = steering.reversed().compactMap(\.aim).first, aim != run.turn.request.aim else { return }
+        run.turn.request.aim = aim
+        run.range = AgentAimBounds.resolveRange(aim, project: project)
+        try save(run.turn)
     }
 
     private func makeRequest(_ run: Run) async -> LLMRequest {
