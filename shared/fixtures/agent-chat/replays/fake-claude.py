@@ -15,6 +15,8 @@ assert 'PROJECT DIGEST' not in prompt
 assert '127.0.0.1' in os.environ['NO_PROXY'].split(',')
 # Without safe mode, a plugin folder from the environment would load its hooks into the session.
 assert 'CLAUDE_CODE_PLUGIN_DIRS' not in os.environ
+assert 'CLAUDE_CODE_USE_COWORK_PLUGINS' not in os.environ
+assert os.environ.get('CLAUDE_CODE_DISABLE_AUTO_MEMORY') == '1'
 assert all(flag in args for flag in fixture['requiredFlags'])
 # Like Claude Code 2.1.341: safe mode turns off --mcp-config servers too.
 assert not any(flag in args for flag in fixture['forbiddenFlags'])

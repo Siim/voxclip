@@ -230,6 +230,9 @@ public actor CLIConnector: LLMConnector {
                     environment["no_proxy"] = bypass
                     // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
                     environment["CLAUDE_CODE_PLUGIN_DIRS"] = nil
+                    environment["CLAUDE_CODE_USE_COWORK_PLUGINS"] = nil
+                    // Memory paths from the environment are honoured even with empty setting sources.
+                    environment["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
                 }
                 var processRequest = ProcessRequest(
                 executable: detected.fingerprint.url, arguments: arguments, workingDirectory: directories.cwd,

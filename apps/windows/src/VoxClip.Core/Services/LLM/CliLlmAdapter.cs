@@ -286,6 +286,9 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 if (!OperatingSystem.IsWindows()) overrides["no_proxy"] = bypass;
                 // Without safe mode, plugin folders named here would load their hooks into the session (ADR-R58).
                 overrides["CLAUDE_CODE_PLUGIN_DIRS"] = null;
+                overrides["CLAUDE_CODE_USE_COWORK_PLUGINS"] = null;
+                // Memory paths from the environment are honoured even with empty setting sources.
+                overrides["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1";
                 environment = overrides;
             }
             var result = await processes.RunAsync(new(detection.Executable, detection.Prefix.Concat(args).ToArray(), workspace.Cwd,
