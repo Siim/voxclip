@@ -266,6 +266,29 @@ private let gradeClipRoot: URL = {
         #expect(mean < 3, "mean difference \(mean)")
     }
 
+    @Test(.timeLimit(.minutes(3))) func logOverrideMatchesThePreviewAndExportOfASyntheticGradient() async throws {
+        let source = try await Self.clip()
+        var render = Self.request(source, controls: nil)
+        let key = try JSONProjectStore.contentKey(for: source)
+        render.sourceContentKey = key
+        let untreated = try await CompositionBuilder().build(render)
+        render.recordingLogChoices[key] = "apple-log"
+        let treated = try await CompositionBuilder().build(render)
+        let preview = try await ClipStillFrame.capture(treated, renderedSeconds: 0.5)
+        let frame = try Self.frame(try await preview.still(colorOf: nil))
+        #expect(frame != (try #require(try await Self.exportFrames(untreated, [15])[15])))
+        #expect(frame == (try #require(try await Self.exportFrames(treated, [15])[15])))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("normalized.mp4")
+        _ = try await AVExporter(appVersion: "0.1.0").export(ExportJob(render: render, outputURL: url)) { _ in }
+        let decoded = try await Self.decodedFrame(url, index: 15)
+        var total = 0
+        for index in decoded.bytes.indices where index % 4 != 3 { total += abs(Int(frame.bytes[index]) - Int(decoded.bytes[index])) }
+        #expect(Double(total) / Double(3 * Self.width * Self.height) < 3)
+    }
+
     /// Through the CLI, a project's grade reaches the render: the clip exported with a Fix decodes, above the captions,
     /// within codec tolerance of the Fix applied to the same clip exported as filmed.
     @Test(.timeLimit(.minutes(3))) func theCLIExportsTheClipsGrade() async throws {
