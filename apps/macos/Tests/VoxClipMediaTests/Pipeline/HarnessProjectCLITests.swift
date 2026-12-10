@@ -69,7 +69,7 @@ import VoxClipMedia
         kept.modifiedAt = actual.modifiedAt
         kept.savedBy = actual.savedBy
         kept.media.source.relativePath = actual.media.source.relativePath
-        #expect(actual == (try JSONProjectStore.decode(JSONProjectStore.encode(kept))))
+        #expect(actual == (try JSONProjectStore.decode(JSONProjectStore.encodeForSave(kept))))
         #expect(try HarnessInbox.read(for: output) == proposal)
         let applied = try #require(result.json["applied"] as? [[String: Any]])
         #expect(applied.first?["clipId"] as? String == "clip-2f1c")
