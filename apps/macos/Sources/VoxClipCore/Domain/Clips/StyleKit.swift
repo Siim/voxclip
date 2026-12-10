@@ -73,8 +73,9 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
         try Self.checkFields(fields, required: required,
                              optional: ["look", "titleTemplateId", "motionTemplateId", "musicTaste", "soundEffectIds", "intro", "outro", "effectTemplates"])
         if case .object(let style) = fields["clipStyle"] {
-            try Self.checkFields(style, required: ["preset", "captions", "music", "maxLengthSec", "shapes", "rewording", "captionPicks"],
-                                 optional: ["tone"], prefix: "clipStyle.")
+            let optional: Set<String> = [ClipStyle.CodingKeys.tone.rawValue]
+            let required = Set(ClipStyle.CodingKeys.allCases.map(\.rawValue)).subtracting(optional)
+            try Self.checkFields(style, required: required, optional: optional, prefix: "clipStyle.")
         }
         let value: Self
         do { value = try JSONDecoder().decode(Self.self, from: data) }
