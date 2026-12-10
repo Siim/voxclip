@@ -44,6 +44,9 @@ public sealed partial class EditorPage
         };
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
+        chat.ReadReviewLevel = () => Enum.TryParse<AgentReviewLevel>(App.Services.Get("llm.reviewLevel", "balanced"), true, out var level)
+            ? level : AgentReviewLevel.Balanced;
+        chat.WriteReviewLevel = level => _ = RunAsync(() => App.Services.SetAsync("llm.reviewLevel", level.ToString().ToLowerInvariant(), lifetime.Token), "Save settings");
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
         chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity,

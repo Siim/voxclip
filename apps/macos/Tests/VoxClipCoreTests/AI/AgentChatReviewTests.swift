@@ -1,0 +1,284 @@
+import Foundation
+import Testing
+import VoxClipTestSupport
+@testable import VoxClipCore
+
+@Suite(.offlineFixtures) @MainActor struct AgentChatReviewTests {
+    private struct Replay: Decodable {
+        let project: JSONValue
+        let request: String
+        let reason: String
+        let replies: [JSONValue]
+        let questionReplies: [JSONValue]
+        let revisionReply: JSONValue
+        let revisionRangeReply: JSONValue
+        let revisionCreatedRangeSetup: JSONValue
+        let keepClipReplies: [JSONValue]
+        let undoKeptReplies: [JSONValue]
+        let undoKeptRangeReplies: [JSONValue]
+        let undoLaterKeptRangeReplies: [JSONValue]
+    }
+
+    private struct PartsReplay: Decodable {
+        struct Case: Decodable {
+            let checks: [String?]
+            let replies: [JSONValue]
+            let setupStory: Bool?
+            let restoredStarts: [String]?
+        }
+
+        struct Revision: Decodable {
+            let setup: [JSONValue]
+            let reply: JSONValue
+            let check: String
+            let version: Int
+            let starts: [String]
+        }
+
+        let project: JSONValue
+        let request: String
+        let storyReply: JSONValue
+        let checkedStoryReply: JSONValue
+        let doubleCheckedStretchReply: JSONValue
+        let reorderedRevision: Revision
+        let cases: [Case]
+    }
+
+    @Test(arguments: [0, 1, 2, 3, 4, 5]) func checkedPartsKeepTheirOwnRows(index: Int) async throws {
+        let replay = try FixtureLoader.decode(PartsReplay.self, at: "fixtures/agent-chat/replays/review-parts.json")
+        let entry = replay.cases[index]
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let replies = entry.setupStory == true ? [replay.storyReply] + entry.replies : entry.replies
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replies), model: "fixture")
+        if entry.setupStory == true { await session.send(.init(text: "Set up the story.")) }
+        await session.send(.init(text: replay.request))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turn = try #require(saved.agentThread?.turns.last)
+        try #require(turn.steps.first?.ok == true, "\(turn.steps.map(\.digest))")
+        #expect(turn.changes.map(\.check) == entry.checks)
+        let postUndo: Project
+        if let flagged = turn.changes.first(where: { $0.check != nil }) {
+            postUndo = try AgentTurns.undo(saved, plan: AgentTurns.planUndo(saved, turnId: turn.id, changeId: flagged.id))
+        } else {
+            postUndo = saved
+        }
+        #expect(postUndo.edits.clips.first?.playParts.map(\.startWordId) == (entry.restoredStarts ?? ["w1", "w9", "w13"]))
+    }
+
+    @Test(arguments: ["story", "stretch"]) func checkedCreationKeepsDistinctReasons(kind: String) async throws {
+        let replay = try FixtureLoader.decode(PartsReplay.self, at: "fixtures/agent-chat/replays/review-parts.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let reply = kind == "story" ? replay.checkedStoryReply : replay.doubleCheckedStretchReply
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: [reply]), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turn = try #require(saved.agentThread?.turns.last)
+        if kind == "stretch" {
+            #expect(turn.steps.first?.ok == false)
+            #expect(saved.edits.clips.map(\.id) == ["clip-main"])
+            return
+        }
+        let created = try #require(saved.edits.clips.first { $0.id != "clip-main" })
+        let creation = try #require(turn.changes.first)
+        #expect(creation.patch.contains { $0.path == "/edits/clips[id=\(created.id)]" && $0.beforeMissing == true })
+        #expect(turn.changes.map(\.check) == ["Does this story belong?", "Check the opening.", "Check the ending."])
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou, .needsYou, .needsYou])
+    }
+
+    @Test func aFlagDoesNotClaimTheSafeEditBesideIt() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.replies), model: "fixture")
+
+        await session.send(.init(text: replay.request))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turn = try #require(saved.agentThread?.turns.last)
+        try #require(turn.steps.first?.ok == true, "\(turn.steps.map(\.digest))")
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.applied, .needsYou])
+        #expect(turn.changes.map(\.check) == [nil, replay.reason])
+        #expect(turn.changes.map(\.reviewVersion) == [1, 1])
+        #expect(saved.edits.clips.first?.title == "The paper desk")
+        #expect(saved.edits.cutWordIds.contains("w3"))
+    }
+
+    @Test(arguments: [false, true]) func reviewGuidanceDependsOnWhetherClaudeRunsAlone(claude: Bool) async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let connector = ScriptedConnector(replies: replay.questionReplies)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: connector, model: "fixture", defaultMode: claude ? .claude : .propose)
+
+        await session.send(.init(text: replay.request))
+
+        let request = try #require(await connector.requests.first)
+        #expect(request.instruction.contains(claude ? "likely mistakes only" : "taste calls on story and openings"))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        if claude {
+            #expect(session.status == .finished)
+            #expect(turn.changes.last?.check == replay.reason)
+            #expect(!turn.changes.contains { turn.reviewState(for: $0) == .needsYou })
+        } else {
+            guard case .question(let question) = session.status else { Issue.record("Expected a waiting question"); return }
+            #expect(question.text == "Music under the whole clip?")
+            #expect(turn.changes.contains { turn.reviewState(for: $0) == .needsYou })
+        }
+    }
+
+    @Test func keepAllLeavesTheFlaggedChangeOpen() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.replies), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let kept = try AgentTurns.keepSafe(session.project)
+        let turn = try #require(kept.agentThread?.turns.last)
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.kept, .needsYou])
+        #expect(kept.edits == session.project.edits)
+        let flagged = try #require(turn.changes.last)
+        let undone = try AgentTurns.undo(kept, plan: AgentTurns.planUndo(kept, turnId: turn.id, changeId: flagged.id))
+        #expect(undone.edits.clips.first?.title == "The paper desk")
+        #expect(!undone.edits.cutWordIds.contains("w3"))
+    }
+
+    @Test func revisedStoryKeepsTheMovedPartCheck() async throws {
+        let replay = try FixtureLoader.decode(PartsReplay.self, at: "fixtures/agent-chat/replays/review-parts.json")
+        let entry = replay.reorderedRevision
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let connector = ScriptedConnector(replies: entry.setup)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: "Set up two parts."))
+        await session.send(.init(text: "Name the story."))
+        let turnID = try #require(session.project.agentThread?.turns.last?.id)
+        var reply = try #require(entry.reply.aiObject)
+        var call = try #require(reply["calls"]?.aiArray.first?.aiObject)
+        var args = try #require(call["args"]?.aiObject)
+        args["revises"] = .string(turnID)
+        call["args"] = .object(args)
+        reply["calls"] = .array([.object(call)])
+        await connector.append(.object(reply))
+        await session.send(.init(text: "Switch the order."))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turn = try #require(saved.agentThread?.turns.first { $0.id == turnID })
+        try #require(saved.agentThread?.turns.last?.steps.first?.ok == true)
+        #expect(turn.changes.map(\.check) == [entry.check])
+        #expect(turn.changes.map(\.reviewVersion) == [entry.version])
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou])
+        #expect(saved.edits.clips.first?.playParts.map(\.startWordId) == entry.starts)
+    }
+
+    @Test(arguments: ["cut", "range", "new clip"]) func revisedRowCarriesTheNewCheckAndVersion(scenario: String) async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let setup = switch scenario {
+        case "new clip": [replay.revisionCreatedRangeSetup]
+        case "range": Array(replay.undoLaterKeptRangeReplies.prefix(1))
+        default: replay.replies
+        }
+        let retainRange = scenario != "cut"
+        let connector = ScriptedConnector(replies: setup)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: replay.request))
+        let turnID = try #require(session.project.agentThread?.turns.last?.id)
+        var reply = try #require((retainRange ? replay.revisionRangeReply : replay.revisionReply).aiObject)
+        var call = try #require(reply["calls"]?.aiArray.first?.aiObject)
+        var args = try #require(call["args"]?.aiObject)
+        args["revises"] = .string(turnID)
+        let clipID = try #require(session.project.edits.clips.last?.id)
+        args["clipId"] = .string(clipID)
+        call["args"] = .object(args)
+        reply["calls"] = .array([.object(call)])
+        await connector.append(.object(reply))
+        await session.send(.init(text: retainRange ? "Name this version." : "Try the adjacent word instead."))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turn = try #require(saved.agentThread?.turns.first { $0.id == turnID })
+        try #require(saved.agentThread?.turns.last?.steps.first?.ok == true)
+        let reason = retainRange ? "Does the current ending work?" : "Listen to the new join."
+        #expect(turn.changes.map(\.check) == [reason])
+        #expect(turn.changes.map(\.reviewVersion) == [2])
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou])
+        if retainRange {
+            let clip = saved.edits.clips.first { $0.id == clipID }
+            #expect(clip?.title == "The paper desk")
+            #expect(clip?.endWordId == "w12")
+        }
+    }
+
+    @Test func keepingClipFromChangesClearsItsPendingBadge() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.keepClipReplies), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let proposed = session.project
+        let turn = try #require(proposed.agentThread?.turns.last)
+        let clipID = try #require(turn.proposedClips?.first?.id)
+        try #require(proposed.isPendingAgentClip(clipID))
+        let clipRow = try #require(turn.changes.first { turn.reviewState(for: $0) == .applied })
+        for kept in [try AgentTurns.keepChange(proposed, turnId: turn.id, changeId: clipRow.id), try AgentTurns.keepSafe(proposed)] {
+            let pending = try #require(kept.agentThread?.turns.last)
+            #expect(!kept.isPendingAgentClip(clipID))
+            #expect(pending.proposedClips?.first?.wasKept == true)
+            #expect(pending.isPending)
+            #expect(pending.changes.map { pending.reviewState(for: $0) } == [.kept, .needsYou])
+        }
+    }
+
+    @Test func confirmedTurnUndoPreservesTheKeptCut() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.undoKeptReplies), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let kept = try AgentTurns.keepSafe(session.project)
+        let turn = try #require(kept.agentThread?.turns.last)
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou, .kept])
+        let plan = try AgentTurns.planUndo(kept, turnId: turn.id)
+        #expect(plan.requiresConfirmation)
+        let undone = try AgentTurns.undo(kept, plan: plan, confirmed: true)
+        #expect(undone.edits.cutWordIds == ["w5"])
+    }
+
+    @Test func turnUndoAsksBeforeUndoingALaterKeptRange() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.undoLaterKeptRangeReplies), model: "fixture")
+        await session.send(.init(text: replay.request))
+        let first = try #require(session.project.agentThread?.turns.last)
+        await session.send(.init(text: "Trim the ending again."))
+        let later = try #require(session.project.agentThread?.turns.last)
+        let laterChange = try #require(later.changes.first)
+        let kept = try AgentTurns.keep(session.project, turnId: later.id)
+
+        let plan = try AgentTurns.planUndo(kept, turnId: first.id)
+        #expect(plan.requiresConfirmation)
+        #expect(plan.dependants.map(\.turnId) == [later.id])
+        #expect(plan.dependants.map(\.changeId) == [laterChange.id])
+    }
+
+    @Test func turnUndoRefusesToOverwriteAKeptRange() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.undoKeptRangeReplies), model: "fixture")
+        await session.send(.init(text: replay.request))
+
+        let kept = try AgentTurns.keepSafe(session.project)
+        let turn = try #require(kept.agentThread?.turns.last)
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou, .kept])
+        #expect(throws: AgentTurns.Refusal.unavailable("This undo would take back a kept change.")) {
+            try AgentTurns.planUndo(kept, turnId: turn.id)
+        }
+    }
+}

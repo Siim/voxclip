@@ -77,7 +77,7 @@ import Foundation
     let projectURL: URL?
     let decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])?
     let music: HarnessMusicLibrary?
-    let check: (@Sendable (Project, String, [String]) throws -> JSONValue)?
+    let check: (@Sendable (Project, String, [String]) async throws -> JSONValue)?
     private let delay: @Sendable (Duration) async throws -> Void
     private let now: @Sendable () -> Date
     private let prompt: AgentChatPrompt
@@ -122,7 +122,7 @@ import Foundation
                 context: Context = .init(), projectURL: URL? = nil,
                 decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
                 music: HarnessMusicLibrary? = nil,
-                check: (@Sendable (Project, String, [String]) throws -> JSONValue)? = nil,
+                check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                 now: @Sendable @escaping () -> Date = { Date() },
                 delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 agentWorkers: AgentChatWorkers = .init()) throws {
@@ -334,9 +334,10 @@ import Foundation
                         .filter { !explicitTargets.contains($0) }
                     let input = CheckInput(project: project, clipID: clip, targets: names, turnID: run.turn.id)
                     if run.turn.check == nil || run.checkedInput != input {
-                        let result = (try? check?(project, clip, names))
-                            ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL)
-                        run.turn.check = Self.readCheck(result)
+                        let result = try? await check?(project, clip, names)
+                        if stopping || Task.isCancelled { break }
+                        run.turn.check = Self.readCheck(result
+                            ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL))
                     }
                 } else {
                     run.turn.check = nil
@@ -409,7 +410,8 @@ import Foundation
         }
         guard !stopping else { throw LLMError.cancelled }
         var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
-            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aimContext(run), steering: run.steering),
+            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aimContext(run), steering: run.steering,
+                                                   reviewLevel: reviewLevel, claude: mode == .claude),
             schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
             timeout: .seconds(120), tag: "agent-chat-session-v1")
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
@@ -590,13 +592,15 @@ import Foundation
         run.range?.context ?? AgentAimContext.build(run.turn.request.aim ?? .clip(openClipID), project: project)
     }
 
+    public var reviewLevel: AgentReviewLevel = .balanced
+
     private func makeRequest(_ run: Run) async -> LLMRequest {
         let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
                                              message: run.turn.request, aim: aimContext(run), results: run.results,
-                                             steering: run.steering, feedback: run.feedback)
+                                             steering: run.steering, feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude)
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),
-                                 tag: "agent-chat-v2", images: run.images)
+                                 tag: "agent-chat-v3", images: run.images)
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         return request
     }

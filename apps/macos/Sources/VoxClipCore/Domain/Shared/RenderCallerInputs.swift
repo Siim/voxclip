@@ -125,10 +125,20 @@ public enum RenderCallerInputs {
         result.footage = footage(project: project, clipID: clipID, resolveURL: resolveFootageURL)
         result.clipControls = ClipControlsProject.controls(for: clipID, in: project).flatMap { $0.isDefault ? nil : $0 }
         result.partReframes = []
+        result.storyPictureJoins = []
+        result.storyAudioJoins = []
+        result.storyJoinAudioOffsets = [:]
         if let clipID, let words = clock.transcript?.words,
            let clip = project.edits.clips.first(where: { $0.id == clipID }), let parts = clip.parts {
             result.partReframes = zip(StoryClips.times(clip, words: words), parts).compactMap { source, part in
                 part.reframe.map { StoryPartReframe(source: source, reframe: $0) }
+            }
+            result.storyPictureJoins = StoryJoins.pictureCandidates(clip, clock: clock, plan: result.plan)
+            result.storyAudioJoins = StoryJoins.audio(clip, clock: clock, plan: result.plan, edits: project.edits)
+            if result.plan.partSeams.count == parts.count - 1 {
+                result.storyJoinAudioOffsets = Dictionary(uniqueKeysWithValues: zip(result.plan.partSeams, parts.dropFirst()).compactMap { seam, part in
+                    part.audioOffsetSeconds.flatMap { $0 == 0 ? nil : (seam, $0) }
+                })
             }
         }
         result.reduceMotion = request.forPreview && reduceMotion

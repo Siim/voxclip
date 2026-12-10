@@ -11,13 +11,15 @@ func printAgentChatBenchmark(_ metric: AgentChatSession.RequestMetrics) {
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
-    @Test(arguments: ["", "staleRead", "noConnection", "partial", "rangeAim"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
+    @Test(arguments: ["", "staleRead", "noConnection", "partial", "rangeAim", "review"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
         let catalog = try cliTestCatalog()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
-        let replay = scenario == "rangeAim"
-            ? try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-range-aim.json"))
-            : scenario.isEmpty ? fixture : fixture[ai: scenario]
-        let calls = (["staleRead", "rangeAim"].contains(scenario) ? replay : fixture)[ai: "calls"].aiArray
+        let replay = switch scenario {
+        case "rangeAim": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-range-aim.json"))
+        case "review": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-review.json"))
+        default: scenario.isEmpty ? fixture : fixture[ai: scenario]
+        }
+        let calls = (["staleRead", "rangeAim", "review"].contains(scenario) ? replay : fixture)[ai: "calls"].aiArray
         let (entered, ready) = AsyncStream<Void>.makeStream()
         let (released, proceed) = AsyncStream<Void>.makeStream()
         let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
@@ -34,6 +36,7 @@ struct CLIConnectorTests {
         let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        if scenario == "review" { session.reviewLevel = .more }
         var thoughts: [String] = []
         if scenario == "partial" {
             session.onChange = { [weak session] in
@@ -81,6 +84,12 @@ struct CLIConnectorTests {
             #expect(output[ai: "refusal"].aiString == refusal)
             #expect(turn.changes.isEmpty)
             #expect(session.project.edits.clips.count == project.edits.clips.count)
+            return
+        }
+        if scenario == "review" {
+            let change = try #require(turn.changes.first)
+            #expect(turn.reviewState(for: change) == .needsYou && change.check == replay[ai: "check"].aiString
+                    && change.reviewVersion == replay[ai: "version"].aiInt)
             return
         }
         if scenario == "partial" {

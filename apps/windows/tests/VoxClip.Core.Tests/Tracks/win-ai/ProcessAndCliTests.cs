@@ -20,14 +20,20 @@ public sealed class ProcessAndCliTests
     [InlineData("noConnection")]
     [InlineData("partial")]
     [InlineData("rangeAim")]
+    [InlineData("review")]
     [InlineData("stop")]
     public async Task ClaudeChatReplaysLiveToolsInOneTurn(string name)
     {
         var ct = TestContext.Current.CancellationToken;
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
-        var scenario = name == "rangeAim" ? JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-range-aim.json"))!
-            : name is "" or "stop" ? fixture : fixture[name]!;
-        var calls = (name is "staleRead" or "rangeAim" ? scenario : fixture)["calls"]!.AsArray();
+        var scenario = name switch
+        {
+            "rangeAim" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-range-aim.json"))!,
+            "review" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-review.json"))!,
+            "" or "stop" => fixture,
+            _ => fixture[name]!
+        };
+        var calls = (name is "staleRead" or "rangeAim" or "review" ? scenario : fixture)["calls"]!.AsArray();
         var aim = scenario["aim"]?.Deserialize<AgentAim>(JsonSerializerOptions.Web);
         var initialAim = scenario["initialAim"]?.Deserialize<AgentAim>(JsonSerializerOptions.Web);
         Func<Task>? steerOnce = null;
@@ -54,6 +60,7 @@ public sealed class ProcessAndCliTests
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
         if (aim is not null) steerOnce = () => session.SteerAsync(new(scenario["message"]!.GetValue<string>(), [], aim), ct);
+        if (name == "review") session.ReviewLevel = AgentReviewLevel.More;
         var thoughts = new HashSet<string>();
         if (name == "partial") session.OnChange = () => thoughts.Add(session.Activity.ThoughtSummary);
         if (name == "staleRead")
@@ -113,6 +120,13 @@ public sealed class ProcessAndCliTests
             Assert.Equal(scenario["refusal"]!.GetValue<string>(), JsonNode.Parse(turn.Steps.Last().Digest)!["refusal"]!.GetValue<string>());
             Assert.Empty(turn.Changes);
             Assert.Equal(project.Edits.Clips.Count, session.Project.Edits.Clips.Count);
+            return;
+        }
+        if (name == "review")
+        {
+            var change = Assert.Single(turn.Changes);
+            Assert.Equal((AgentReviewState.NeedsYou, scenario["check"]!.GetValue<string>(), scenario["version"]!.GetValue<int>()),
+                (turn.ReviewState(change), change.Check, change.ReviewVersion));
             return;
         }
         if (name == "partial")

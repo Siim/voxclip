@@ -217,6 +217,30 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task ReplaysAJoinChecksItsHandlesAndUndoesIt()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/story-join.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"));
+        var clipId = fixture["clipId"]!.GetValue<string>();
+        var connector = new ScriptedConnector(fixture["replies"]!.AsArray().ToArray());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", context: new(ClipId: clipId));
+
+        await session.SendAsync(new(fixture["request"]!.GetValue<string>(), []), Cancellation);
+
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Contains(turn.Steps, item => item.Tool == "propose_timeline" && item.Ok);
+        Assert.Contains(turn.Steps, item => item.Tool == "check" && item.Ok);
+        Assert.Contains(turn.Check!.Lines, item => item.StartsWith(fixture["warning"]!.GetValue<string>(), StringComparison.Ordinal));
+        Assert.Contains(turn.Check.Lines, item => item.StartsWith(fixture["audioWarning"]!.GetValue<string>(), StringComparison.Ordinal));
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        Assert.Equal(JoinTransition.Dissolve, Assert.Single(saved.Edits.Clips).PlayParts[1].Transition);
+        Assert.Equal(1, Assert.Single(saved.Edits.Clips).PlayParts[1].TransitionSeconds);
+        Assert.Equal(-0.2, Assert.Single(saved.Edits.Clips).PlayParts[1].AudioOffsetSeconds);
+        var undone = AgentTurns.Undo(saved, AgentTurns.PlanUndo(saved, turn.Id));
+        Assert.Null(Assert.Single(undone.Edits.Clips).PlayParts[1].Transition);
+    }
+
+    [Fact]
     public async Task ASkillSentWhileWaitingStartsASavedTurn()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-while-waiting.json"))!;

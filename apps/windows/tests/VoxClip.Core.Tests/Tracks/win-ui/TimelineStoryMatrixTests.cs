@@ -27,6 +27,29 @@ public sealed class TimelineStoryMatrixTests(ITestOutputHelper output)
     private static readonly Lazy<Project> Take = new(() => ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip")));
 
     [Fact]
+    public void StorySeamHasAnAccessibleJoinName()
+    {
+        var seam = new TimelinePartSeam(1, 21, 2, false);
+        Assert.StartsWith("Join into part 2", seam.Description);
+    }
+
+    [Fact]
+    public void EditingAStoryJoinUndoesOnlyThatChange()
+    {
+        var model = Build("BA", false, 48000, 0, EdgeCut.None).Model;
+        var original = Assert.IsType<ClipRange>(model.ActiveClip).PlayParts[1];
+        var dissolve = original with { Transition = JoinTransition.Dissolve };
+        var withOffset = dissolve with { AudioOffsetSeconds = -.2 };
+        Assert.True(model.UpdateStoryJoin(dissolve));
+        Assert.True(model.UpdateStoryJoin(withOffset));
+        Assert.Equal(withOffset, model.ActiveClip!.PlayParts[1]);
+        model.Undo();
+        Assert.Equal(dissolve, model.ActiveClip!.PlayParts[1]);
+        model.Undo();
+        Assert.Equal(original, model.ActiveClip!.PlayParts[1]);
+    }
+
+    [Fact]
     public void EveryRangeAndSeekGestureInEveryStoryLayoutKeepsToItsPartAndTheOutputsEnds()
     {
         var clock = Stopwatch.StartNew();

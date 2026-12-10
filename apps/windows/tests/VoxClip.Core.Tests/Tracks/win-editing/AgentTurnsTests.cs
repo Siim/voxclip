@@ -12,6 +12,24 @@ public sealed class AgentTurnsTests
     private static readonly DateTimeOffset At = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
 
     [Fact]
+    public void ReviewFieldsSurviveProjectRoundTrip()
+    {
+        var source = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "pending-turn.voxclip"));
+        foreach (var item in Cases("review-wire-cases.json"))
+        {
+            var document = JsonNode.Parse(source)!;
+            var turn = document["agentThread"]!["turns"]![0]!;
+            turn["state"] = item["state"]!.DeepClone();
+            var fields = item["fields"]!.AsObject();
+            foreach (var field in fields) turn["changes"]![0]![field.Key] = field.Value?.DeepClone();
+            var project = ProjectSerialization.Deserialize(document.ToJsonString());
+            var saved = JsonNode.Parse(ProjectSerialization.Serialize(project))!;
+            var change = saved["agentThread"]!["turns"]![0]!["changes"]![0]!;
+            foreach (var field in fields) Assert.True(JsonNode.DeepEquals(field.Value, change[field.Key]), $"{item["name"]}: {field.Key}");
+        }
+    }
+
+    [Fact]
     public void SharedPatchCases()
     {
         var basis = Basis();

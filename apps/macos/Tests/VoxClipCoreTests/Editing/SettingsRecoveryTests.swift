@@ -3,6 +3,13 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct EditingSettingsRecovery {
+    @Test func agentReviewPreferenceDefaultsToBalancedAndRejectsUnknownLevels() throws {
+        #expect(SettingsDocument.defaults["llm.reviewLevel"] == .string("balanced"))
+        #expect(throws: (any Error).self) {
+            try SettingsDocument(values: ["llm.reviewLevel": .string("always")]).validate()
+        }
+    }
+
     @Test(arguments: ["malformed", "invalid", "schema", "missing-schema", "wrong-shape"])
     func damagedSettingsRecoverPersistAndCanBeSaved(_ kind: String) async throws {
         let directory = try EditingPersistence().temporaryDirectory()

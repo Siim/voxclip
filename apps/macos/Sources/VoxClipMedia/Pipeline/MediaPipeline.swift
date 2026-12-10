@@ -146,7 +146,8 @@ public struct CompositionBuilder: Sendable {
         let composition = AVMutableComposition()
         guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw VoxClipError.exportFailed("Cannot create video track") }
         let audio = sources.values.contains { $0.audio != nil } ? composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) : nil
-        let normalizesRecordings = !synthetic && !request.recordings.isEmpty && audio != nil
+        let audioJoins = synthetic ? [] : request.storyAudioJoins.filter { $0.offset != 0 }
+        let normalizesRecordings = !synthetic && (!request.recordings.isEmpty || !audioJoins.isEmpty) && audio != nil
         let rate = Int32(synthetic ? voicePlan!.sampleRate : plan.sampleRate)
         for span in videoSpans {
             try Task.checkCancellation()
@@ -186,7 +187,9 @@ public struct CompositionBuilder: Sendable {
         let duration = CMTime(value: request.timeline.outputSamples, timescale: rate)
         var recordingVoice: ClipVoiceLease?
         if normalizesRecordings, let audio {
-            let staged = try await RecordingVoice.stage(videoSpans, sources: sources, scratchRoot: scratchRoot)
+            let staged = try await RecordingVoice.stage(videoSpans, sources: sources, primaryKey: primaryKey, joins: audioJoins,
+                gains: Dictionary(uniqueKeysWithValues: request.recordings.map { ($0.key, $0.region.gainDb) }),
+                rate: plan.sampleRate, scratchRoot: scratchRoot)
             let asset = AVURLAsset(url: staged.url)
             guard let track = try await MediaSupport.audioTrack(in: asset) else { throw VoxClipError.noAudioTrack }
             let length = CMTime(value: Int64(staged.frames), timescale: 48_000)
@@ -219,7 +222,8 @@ public struct CompositionBuilder: Sendable {
             // The synthetic voice mix has its joins baked in; it only needs the bleeps' silence.
             let tapPlan = synthetic ? EditPlan(sampleRate: Double(rate), totalSamples: request.timeline.outputSamples,
                                                kept: [MediaInterval(startSample: 0, endSample: request.timeline.outputSamples)]) : plan
-            parameters.audioTapProcessor = try FadeTap.make(plan: tapPlan, silenced: silenced, recordingGains: gains)
+            parameters.audioTapProcessor = try FadeTap.make(plan: tapPlan, silenced: silenced, recordingGains: gains,
+                                                           replacingSeams: Set(audioJoins.map(\.seam)))
             let audioMix = AVMutableAudioMix()
             audioMix.inputParameters = [parameters]
             mix = audioMix
@@ -251,11 +255,12 @@ public struct CompositionBuilder: Sendable {
             }
             voiceTrack = track
         }
+        let storyLayers = try StoryPictureLayer.insert(request, spans: videoSpans, sources: sources, primaryKey: primaryKey, into: composition)
         let videoComposition = try makeVideoComposition(request, trackID: video.trackID, duration: duration,
             orientation: orientation, videoSpans: videoSpans, recordingOrientations: sources.mapValues(\.orientation),
             recordingLogProfiles: sources.compactMapValues(\.cameraLogProfile),
             demoLayers: demos.layers, contextDemoLease: demos.lease, lipsyncLayers: lipsync, footageLayers: footage,
-            includeDisclosure: includeDisclosure, colorCorrection: colorCorrection, previewFailures: previewFailures)
+            includeDisclosure: includeDisclosure, colorCorrection: colorCorrection, previewFailures: previewFailures, storyLayers: storyLayers)
         let size = videoComposition.renderSize
         let frameDuration = videoComposition.frameDuration
         var musicTrack: AVMutableCompositionTrack?
@@ -305,7 +310,7 @@ public struct CompositionBuilder: Sendable {
                               contextDemoLease: ContextDemoCompositionLease? = nil,
                               lipsyncLayers: [LipsyncVideoLayer] = [], footageLayers: [FootageLayer] = [], includeDisclosure: Bool = true,
                               colorCorrection: (scale: Double, bias: Double)? = nil,
-                              previewFailures: PreviewFrameFailures? = nil) throws -> AVVideoComposition {
+                              previewFailures: PreviewFrameFailures? = nil, storyLayers: [StoryPictureLayer] = []) throws -> AVVideoComposition {
         let size = CGSize(width: request.output.size.width, height: request.output.size.height)
         guard size.width >= 2, size.height >= 2, max(size.width, size.height) <= 1920,
               request.output.fps.isFinite, request.output.fps >= 1, request.output.fps <= 60 else {
@@ -334,6 +339,7 @@ public struct CompositionBuilder: Sendable {
         boundaryTimes.append(contentsOf: demoLayers.flatMap { [$0.output.start, $0.output.end] })
         boundaryTimes.append(contentsOf: lipsyncLayers.flatMap { [$0.output.start, $0.output.end] })
         boundaryTimes.append(contentsOf: footageLayers.flatMap { [$0.output.start, $0.output.end] })
+        boundaryTimes.append(contentsOf: storyLayers.flatMap { [$0.output.start, $0.output.end] })
         boundaryTimes.sort()
         let boundaries: [CMTime] = boundaryTimes.reduce(into: []) { result, time in
             if result.last != time { result.append(time) }
@@ -368,7 +374,8 @@ public struct CompositionBuilder: Sendable {
                 partReframe: span?.partReframe,
                 lipsyncLayers: lipsyncLayers.filter { $0.output.start < end && $0.output.end > start }, colorCorrection: colorCorrection,
                 effects: effects, previewFailures: request.forPreview ? previewFailures : nil, captionDrawHook: captionDrawHook,
-                footage: footageLayers.first { $0.output.start <= start && $0.output.end > start })
+                footage: footageLayers.first { $0.output.start <= start && $0.output.end > start },
+                storyLayer: storyLayers.first { $0.output.start <= start && $0.output.end > start })
         }
         let usesLogConversion = instructions.contains { instruction in
             RecordingLogChoice.resolve(instruction.sourceLogChoice,

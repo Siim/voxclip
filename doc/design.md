@@ -2440,6 +2440,8 @@ Keeping a timeline proposal applies its local edits without sending requests. On
 
 ### 6.11 Agent chat
 
+**Changes.** Chat and Changes share one column and the existing proposal bar. Changes shows Needs you, Safe · Applied, Working, and folded Done sections. The Changes badge counts judgment calls and waiting questions, not all edits. Select a row to reveal it on the timeline and transcript; use ↑ and ↓ to step. Keep all keeps safe rows only, and the open flagged row has inline Keep and Undo. Check with me uses the same preference here and in AI settings.
+
 **Clip cards.** A proposal shows one card per clip, in proposal order. The card shows the clip's current number, title, edited length, aspect, parts, state and saved listen-through verdict. A story's part times and labels are under **Story outline**, collapsed by default. **Keep** and **Undo** use the same clip edits as the strip; **▶ Play** plays the edited clip from the start; **✦ Ask about this clip** attaches the clip and focuses Chat. The saved thread references clips by ID, so cards reflect later changes and remain as disabled entries when a clip is removed.
 
 **Effect cards.** Proposed blurs, pixelations, overlay titles and lower thirds, zooms, emoji reactions and sound effects render as individual cards in the thread (`spec/agent-chat-proposals.md`, §6.8) with **▶ Play**, **Keep**, **Undo**, inline **Adjust** (plus viewer drag/resize/nudge box and Mac Motion / Windows timeline zoom handoff), turn-level **Undo all** + **Edit › Redo**, **Ask again** / **Done**, and stale-card guards (**Changed** / **Removed**).

@@ -2,9 +2,13 @@ import AppKit
 import Foundation
 import Observation
 import VoxClipCore
+import VoxClipMedia
 
 @MainActor @Observable final class AgentChatViewModel {
     static let runningEditReason = "Stop the running turn to change this proposal."
+
+    enum ReviewTab: Hashable { case chat, changes }
+    var reviewTab: ReviewTab = .chat
 
     enum Steps: String, CaseIterable {
         case show = "Show", hideSuccessful = "Hide successful", hide = "Hide"
@@ -388,6 +392,7 @@ import VoxClipCore
               preserveWhitespace: Bool = false) async {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
+        session.reviewLevel = editor.app.agentReviewLevel
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
         if notice != Self.missingWordsNotice { notice = nil }
@@ -585,9 +590,13 @@ import VoxClipCore
         do {
             let connector = editor.app.connector(provider.id)
             let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
+            let projectURL = editor.document.fileURL
             let session = try AgentChatSession(project: editor.project, shared: shared, connector: connector,
                 model: model, effort: provider.decisionEffort ?? .high, defaultMode: mode,
-                estimatedUSD: estimate, projectURL: editor.document.fileURL, agentWorkers: editor.makeIt.agentWorkers)
+                estimatedUSD: estimate, projectURL: projectURL,
+                check: { project, clipID, names in
+                    await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
+                }, agentWorkers: editor.makeIt.agentWorkers)
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")
@@ -649,6 +658,17 @@ import VoxClipCore
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
+    func keepSafeReviewRows() {
+        let count = safeReviewRows.count
+        if change("Keep safe changes", AgentTurns.keepSafe) { editor.announce("You kept \(count) changes.") }
+    }
+
+    func keepReviewRow(_ row: ReviewRow) {
+        if change("Keep chat change", { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
+            editor.announce("You kept \(row.change.label).")
+        }
+    }
+
     func redo(_ id: String, change changeID: String) {
         change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
     }
@@ -866,12 +886,21 @@ import VoxClipCore
         return project.edits.clips.first { $0.id == id }
     }
 
-    private func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
+    func affectedSpeech(for change: AgentChange) -> [(source: Double, wordID: String?)] {
         let wordIDs = change.changedIDs(at: "/edits/cutWordIds").union(change.changedCorrectionIDs)
         let pauseIDs = change.changedIDs(at: "/edits/cutPauseIds")
-        let wordTimes = wordIDs.compactMap(editor.index).map { editor.words[$0].start }
-        let pauseTimes = editor.pauses.filter { pauseIDs.contains($0.id) }.map(\.start)
-        var candidates = (wordTimes + pauseTimes).map(timeline.mapTime)
+        let wordAnchors: [(Double, String?)] = wordIDs.compactMap(editor.index).sorted().map { index in
+            (editor.words[index].start, editor.words[index].id)
+        }
+        let pauseAnchors: [(Double, String?)] = editor.pauses.filter { pauseIDs.contains($0.id) }.map { pause in
+            let index = pause.afterIndex + 1
+            return (pause.start, editor.words.indices.contains(index) ? editor.words[index].id : nil)
+        }
+        return wordAnchors + pauseAnchors
+    }
+
+    func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
+        var candidates = affectedSpeech(for: change).map { timeline.mapTime($0.source) }
         if let plan = editor.plan {
             let scope = editor.itemEditScope
             let project = editor.project

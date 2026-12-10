@@ -210,6 +210,35 @@ import VoxClipTestSupport
         #expect(!step.ok && step.digest.contains(refusal) && session.project.edits == project.edits)
     }
 
+    @Test func replaysAJoinChecksItsHandlesAndUndoesIt() async throws {
+        struct Replay: Decodable {
+            let clipId: String
+            let request: String
+            let replies: [JSONValue]
+            let warning: String
+            let audioWarning: String
+        }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/story-join.json"))
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.replies), model: "fixture", context: .init(clipID: replay.clipId))
+
+        await session.send(.init(text: replay.request))
+
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.contains { $0.tool == "propose_timeline" && $0.ok })
+        #expect(turn.steps.contains { $0.tool == "check" && $0.ok })
+        #expect(turn.check?.lines.contains { $0.hasPrefix(replay.warning) } == true)
+        #expect(turn.check?.lines.contains { $0.hasPrefix(replay.audioWarning) } == true)
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let part = try #require(saved.edits.clips.first?.playParts.last)
+        #expect(part.transition == .dissolve)
+        #expect(part.transitionSeconds == 1)
+        #expect(part.audioOffsetSeconds == -0.2)
+        let undone = try AgentTurns.undo(saved, plan: AgentTurns.planUndo(saved, turnId: turn.id))
+        #expect(undone.edits.clips.first?.playParts.last?.transition == nil)
+    }
+
     @Test func aSkillSentWhileWaitingStartsASavedTurn() async throws {
         struct Replay: Decodable {
             let firstMessage: String
@@ -549,6 +578,30 @@ import VoxClipTestSupport
         #expect(turn.check?.lines == ["\(expected): X"])
     }
 
+    @Test(arguments: [false, true]) func finalCheckDoesNotCompleteStoppedTurn(cancelTask: Bool) async throws {
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(replies: [reply("Ready.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+            model: "fixture", check: { _, _, _ in
+                started.yield(())
+                for await _ in released { break }
+                return .object(["ok": .bool(true), "lines": .array([.string("Late check result")])])
+            })
+
+        let sending = Task { await session.send(.init(text: "Check the cut")) }
+        for await _ in entered { break }
+        if cancelTask { sending.cancel() } else { session.stop() }
+        release.yield(())
+        await sending.value
+
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(session.status == .stopped)
+        #expect(turn.state == .stopped)
+        #expect(turn.check == nil)
+    }
+
     @Test(arguments: [false, true]) func finalCheckPreservesExplicitClipAndShape(editAfterCheck: Bool) async throws {
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let checkedClip = try #require(project.edits.clips.first { $0.id == "clip-9a0b" })
@@ -591,10 +644,8 @@ import VoxClipTestSupport
             model: "fixture", context: .init(clipID: open.id), check: { [removed] project, clipID, targets in
                 checked.withLock { $0.append(clipID) }
                 // The checked clip goes away before the turn ends, as when a later step replaces it.
-                // The tool runs off the main actor while the session awaits it, so the main queue is free for this hop.
                 if clipID == "clip-9a0b" {
-                    let remove = { MainActor.assumeIsolated { box.session?.updateProject(removed) } }
-                    if Thread.isMainThread { remove() } else { DispatchQueue.main.sync(execute: remove) }
+                    await MainActor.run { box.session?.updateProject(removed) }
                 }
                 let title = project.edits.clips.first { $0.id == clipID }?.title ?? "Missing"
                 return .object(["ok": .bool(true), "lines": .array([.string("\(title): \(targets.joined(separator: ","))")])])

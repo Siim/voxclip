@@ -141,8 +141,8 @@ public final class FadeContext: @unchecked Sendable {
     let plannedRecordingGains: [RecordingSpanGain]
     var recordingGains: [RecordingSpanGain]
     public convenience init(plan: EditPlan) { self.init(plan: plan, captureCapacity: 0) }
-    init(plan: EditPlan, captureCapacity: Int, silenced: [ClosedRange<Double>] = [], recordingGains: [RecordingSpanGain] = []) {
-        self.plan = plan; rate = plan.sampleRate; joins = ContiguousArray(plan.joins); self.silenced = silenced
+    init(plan: EditPlan, captureCapacity: Int, silenced: [ClosedRange<Double>] = [], recordingGains: [RecordingSpanGain] = [], replacingSeams: Set<Int64> = []) {
+        self.plan = plan; rate = plan.sampleRate; joins = ContiguousArray(plan.joins.filter { !replacingSeams.contains($0.outSample) }); self.silenced = silenced
         plannedRecordingGains = recordingGains
         self.recordingGains = recordingGains
         self.captureCapacity = max(0, captureCapacity)
@@ -242,9 +242,9 @@ public struct FadeTap: Sendable {
         return FadeContext(plan: plan)
     }
 
-    static func make(plan: EditPlan, silenced: [ClosedRange<Double>] = [], recordingGains: [RecordingSpanGain] = []) throws -> MTAudioProcessingTap {
+    static func make(plan: EditPlan, silenced: [ClosedRange<Double>] = [], recordingGains: [RecordingSpanGain] = [], replacingSeams: Set<Int64> = []) throws -> MTAudioProcessingTap {
         guard plan.sampleRate.isFinite, plan.sampleRate > 0 else { throw VoxClipError.exportFailed("Invalid audio sample rate") }
-        return try make(context: FadeContext(plan: plan, captureCapacity: 0, silenced: silenced, recordingGains: recordingGains))
+        return try make(context: FadeContext(plan: plan, captureCapacity: 0, silenced: silenced, recordingGains: recordingGains, replacingSeams: replacingSeams))
     }
 
     static func make(context: FadeContext) throws -> MTAudioProcessingTap {
