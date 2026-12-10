@@ -7,11 +7,13 @@ enum ProjectMigrations {
     static let frameVersion = 8
     static let agentThreadVersion = frameVersion
     static let colorGradeVersion = frameVersion
-    static let currentVersion = frameVersion
+    static let recordingNotesVersion = 9
+    static let currentVersion = recordingNotesVersion
 
     /// The version the fields present need: 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken
     /// recordings, otherwise none (1); story parts and timeline edit fields promote on their own.
     static func requiredVersion(_ project: Project) -> Int {
+        if !project.notes.isEmpty { return recordingNotesVersion }
         if project.agentThread != nil || !project.edits.cutEdges.isEmpty || project.clipControls.contains(where: { $0.colorGrade != nil }) {
             return frameVersion
         }
@@ -49,7 +51,7 @@ enum ProjectMigrations {
         }
         if version > Double(maximumSupportedVersion) { throw VoxClipError.projectTooNew }
         switch version {
-        case 1, 2, 3, 4, 5, 6, 7, 8: return
+        case 1...Double(currentVersion): return
         default: try ProjectValidation.fail("no migration exists before schema version 1", at: "schemaVersion")
         }
     }

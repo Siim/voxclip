@@ -57,6 +57,27 @@ private actor SettingsDebounceClock {
         #expect(try ProjectJSON.decode(v7).schemaVersion == 7)
     }
 
+    @Test func recordingNotesPromoteOnlyOnUse() throws {
+        let legacy = try FixtureLoader.data("fixtures/recordings/two-recordings.voxclip")
+        let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+        let fields = try #require(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        var wire = try #require(JSONSerialization.jsonObject(with: legacy) as? [String: Any])
+        wire["schemaVersion"] = 9
+        wire["notes"] = fields["notes"]
+        let data = try JSONSerialization.data(withJSONObject: wire)
+        #expect(throws: VoxClipError.projectTooNew) {
+            try ProjectMigrations.checkVersion(ProjectJSON.decoder().decode(JSONValue.self, from: data), maximumSupportedVersion: 8)
+        }
+        var loaded = try ProjectJSON.decode(data)
+        loaded.schemaVersion = 7
+        let written = try ProjectJSON.encode(loaded)
+        let result = try #require(JSONSerialization.jsonObject(with: written) as? [String: Any])
+        #expect(result["schemaVersion"] as? Int == 9)
+        #expect(result["notes"] as? NSArray == fields["notes"] as? NSArray)
+        wire.removeValue(forKey: "notes")
+        #expect(try ProjectJSON.decode(ProjectJSON.encode(ProjectJSON.decode(JSONSerialization.data(withJSONObject: wire)))).schemaVersion == 7)
+    }
+
     @Test func agentThreadPromotesOnlyOnUse() throws {
         let original = try ContextDemoProject.upgradeToV4(project())
         let legacy = try ProjectJSON.encode(original)

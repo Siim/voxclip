@@ -225,7 +225,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
         var (prompt, promptText) = loaded;
         var block = ClipAutopilotRequestBuilder.TranscriptBlock(context.Words, context.Scope.Indices.Where(context.IsListed).ToArray(),
-            context.Corrections, context.Pauses.Where(pause => !context.CutPauseIds.Contains(pause.Id)).ToArray(), context.Prompt);
+            context.Corrections, context.Pauses.Where(pause => !context.CutPauseIds.Contains(pause.Id)).ToArray(), context.Prompt) + prepared.Input.RecordingNotesBlock;
         static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
         var key = Hash($"{prompt.PromptVersion}\n{Hash(promptText)}\n{prepared.Request.Language}\n{block}");
         var schema = prompt.Schema;
@@ -476,7 +476,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         var moments = input.IsSeries;
         var takes = moments && input.Recordings?.CanCompare == true && prompt.TakesSystem.Length > 0;
         var system = moments ? prompt.MomentsSystem + (takes ? "\n\n" + prompt.TakesSystem : "") : prompt.System;
-        var block = rendered.CachedBlock + (takes ? "\n\n" + input.Recordings!.Block("words", range => range, new(rendered.Scope.Start, rendered.Scope.End)) : "");
+        var block = rendered.CachedBlock + (takes ? "\n\n" + input.Recordings!.Block("words", range => range, new(rendered.Scope.Start, rendered.Scope.End)) : "") + input.RecordingNotesBlock;
         var offered = moments ? [] : input.FootageSources.Where(source => source.Video is not null).Take(32).ToArray();
         var tracks = new SortedDictionary<string, string>(StringComparer.Ordinal);
         if (!moments)

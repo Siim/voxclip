@@ -13,7 +13,8 @@ public static class ProjectSerialization
     internal const int FrameVersion = 8;
     internal const int AgentThreadVersion = FrameVersion;
     internal const int ColorGradeVersion = FrameVersion;
-    internal const int CurrentVersion = FrameVersion;
+    internal const int RecordingNotesVersion = 9;
+    internal const int CurrentVersion = RecordingNotesVersion;
     /// <summary>Read a project with source-generated metadata; unknown keys are refused except inside extensions and merge patches.</summary>
     public static Project Deserialize(string json) => Deserialize(json, CurrentVersion);
 
@@ -113,7 +114,8 @@ public static class ProjectSerialization
     /// <summary>The version the fields present need: 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken
     /// recordings, 4 with a recording fingerprint, otherwise none (1); story parts and timeline edit fields promote on their own.</summary>
     internal static int RequiredVersion(Project project) =>
-        project.AgentThread is not null || project.Edits.CutEdges is { Count: > 0 } || project.ClipControls.Any(entry => entry.ColorGrade is not null) ? FrameVersion
+        project.Notes is { Count: > 0 } ? RecordingNotesVersion
+        : project.AgentThread is not null || project.Edits.CutEdges is { Count: > 0 } || project.ClipControls.Any(entry => entry.ColorGrade is not null) ? FrameVersion
         : project.Media.SpokenSources is not null ? SpokenSourcesVersion : project.Media.Source.RecordingHash is not null ? 4 : 1;
 
     /// <summary>The version written: raised to <see cref="RequiredVersion"/>, and lowered from 7 or 8 once those fields are gone,
@@ -137,6 +139,7 @@ public static class ProjectSerialization
     internal static Project ForWriting(Project project)
     {
         if (project.Edits.CutEdges is { Count: 0 }) project = project with { Edits = project.Edits with { CutEdges = null } };
+        if (project.Notes is { Count: 0 }) project = project with { Notes = null };
         return StoryClips.ForWriting(TimelineEditFields.Promoting(Framed(project)));
     }
 

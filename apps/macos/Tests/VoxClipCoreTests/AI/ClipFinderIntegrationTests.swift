@@ -173,6 +173,19 @@ func aiFinderTitleAndProvenance() async throws {
     #expect(clips.first?.score == 8 && clips.first?.reason == "reason")
 }
 
+@Test func aiFinderIncludesRecordingNotes() async throws {
+    let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+    let notes = try JSONDecoder().decode(JSONValue.self, from: fixture)
+    let expectedBlock = try #require(notes[ai: "expectedBlock"].aiString)
+    let (finder, _) = try aiIntegrationSetup()
+    var request = try aiIntegrationRequest()
+    request.recordingNotesBlock = "\n\n" + expectedBlock
+    let connector = AIIntegrationConnector(replies: [aiIntegrationReply(start: 1, end: 4)])
+    _ = try await finder.find(request, connector: connector, model: "chosen")
+    let sent = try #require(await connector.requests.first { $0.schemaName == "clips" })
+    #expect(sent.cachedBlock?.contains(expectedBlock) == true)
+}
+
 @Test("Custom Finder keeps the requested playback order and drops an invented quote")
 func aiFinderStory() async throws {
     let (finder, _) = try aiIntegrationSetup()

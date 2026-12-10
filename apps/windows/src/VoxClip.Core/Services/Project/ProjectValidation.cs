@@ -33,8 +33,25 @@ internal static class ProjectValidation
         var supportsFrame = schemaVersion >= ProjectSerialization.FrameVersion;
         var supportsSpokenSources = schemaVersion == ProjectSerialization.SpokenSourcesVersion ||
             (supportsFrame && root.TryGetProperty("media", out var mediaFields) && mediaFields.ValueKind == JsonValueKind.Object && mediaFields.TryGetProperty("spokenSources", out _));
-        Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : ""), path: "/");
+        var supportsNotes = schemaVersion >= ProjectSerialization.RecordingNotesVersion;
+        Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : "") + (supportsNotes ? " notes" : ""), path: "/");
         if (root.TryGetProperty("agentThread", out var thread)) ExpectObject(thread, "agentThread");
+        if (root.TryGetProperty("notes", out var notes))
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            Array(notes, "notes", (note, path) =>
+            {
+                Object(note, "id recordingKey seconds text spoken createdAt", "endSeconds", path);
+                Text(note.GetProperty("id"), path + "/id", 1, int.MaxValue);
+                if (!ids.Add(note.GetProperty("id").GetString()!)) throw Problem(path, "duplicate note id");
+                Text(note.GetProperty("recordingKey"), path + "/recordingKey", 1, int.MaxValue);
+                Text(note.GetProperty("text"), path + "/text", 1, int.MaxValue);
+                Number(note.GetProperty("seconds"), path + "/seconds", 0);
+                if (note.TryGetProperty("endSeconds", out var end)) Number(end, path + "/endSeconds", note.GetProperty("seconds").GetDouble());
+                if (note.GetProperty("spoken").ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw Problem(path + "/spoken", "expected boolean");
+                Timestamp(note.GetProperty("createdAt"), path + "/createdAt");
+            });
+        }
         if (root.GetProperty("format").ValueKind != JsonValueKind.String || root.GetProperty("format").GetString() != "voxclip-project")
             throw Problem("format", "invalid value");
         if (schemaVersion < 1) throw Problem("schemaVersion", "expected a supported integer schema version");

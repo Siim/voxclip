@@ -55,6 +55,26 @@ public sealed class EditingProjectTests
     }
 
     [Fact]
+    public void RecordingNotesPromoteOnlyOnUse()
+    {
+        var legacy = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "recordings", "two-recordings.voxclip"));
+        var fixture = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "projects", "recording-notes.json"));
+        var notes = JsonNode.Parse(fixture)!["notes"]!;
+        var wire = JsonNode.Parse(legacy)!.AsObject();
+        wire["schemaVersion"] = 9;
+        wire["notes"] = notes.DeepClone();
+        var data = wire.ToJsonString();
+        Assert.Equal(VoxClipErrorCode.ProjectTooNew,
+            Assert.Throws<VoxClipException>(() => ProjectSerialization.Deserialize(data, 8)).Code);
+        var loaded = ProjectSerialization.Deserialize(data) with { SchemaVersion = 7 };
+        var written = JsonNode.Parse(ProjectSerialization.Serialize(loaded))!;
+        Assert.Equal(9, written["schemaVersion"]!.GetValue<int>());
+        Assert.True(JsonNode.DeepEquals(notes, written["notes"]));
+        wire.Remove("notes");
+        Assert.Equal(7, ProjectSerialization.Deserialize(ProjectSerialization.Serialize(ProjectSerialization.Deserialize(wire.ToJsonString()))).SchemaVersion);
+    }
+
+    [Fact]
     public void AgentThreadPromotesOnlyOnUse()
     {
         var legacy = ProjectSerialization.Serialize(ContextDemoProject.UpgradeToV4(TestStorage.ProjectFixture()));

@@ -128,7 +128,7 @@ import Testing
 
     @Test func promptFileFillsItsLimitsAndKeepsBothStagesInStep() throws {
         let prompt = try ClipAutopilotPrompt(shared: Self.shared())
-        #expect(prompt.promptVersion == 20)
+        #expect(prompt.promptVersion == 21)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(!system.contains("{") && !system.contains("}"))
             #expect(system.contains("Length: 20 to 45 seconds after cuts. Up to 60 s only when the idea cannot land in less"))
@@ -398,7 +398,7 @@ import Testing
                                                                  mode: .clip(0...29)), connector: stub, model: "fixture")
         let plan = try #require(result.plan)
         #expect(plan.rewrites.count == 1 && plan.cuts.count == 2)
-        #expect(result.promptVersion == 20 && result.promptSHA256.count == 64)
+        #expect(result.promptVersion == 21 && result.promptSHA256.count == 64)
         let sent = await stub.requests.filter { $0.schemaName == "clip_autopilot_plan" }
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.effort == .xhigh && $0.feature == .clipAutopilot })
@@ -487,6 +487,27 @@ import Testing
         #expect(ClipAutopilotValidator.moments(vector[ai: "crossRecordingReply"], context: context).moments.isEmpty)
     }
 
+    @Test func seriesKeepsTheHookWhenThePlannerReadsTheNote() async throws {
+        let notes = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/projects/recording-notes.json"))
+        let expectedBlock = try #require(notes[ai: "expectedBlock"].aiString)
+        let hook = try #require(notes[ai: "notes"].aiArray.first?[ai: "text"].aiString)
+        let vector = try Self.recordingsVector()
+        var input = try Self.recordingsInput(vector)
+        input.recordingNotesBlock = "\n\n" + expectedBlock
+        var planReply = try #require(try Self.sendable(try Self.reply("valid-clip")).aiObject)
+        planReply["parts"] = vector[ai: "planReply"][ai: "parts"]
+        planReply["cuts"] = vector[ai: "planReply"][ai: "cuts"]
+        planReply["hook"] = .string(hook)
+        let stub = AutopilotStub(replies: [try vector[ai: "momentsReply"].aiCompact(),
+                                           try JSONValue.object(planReply).aiCompact()], requiredBlock: expectedBlock)
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared())
+        let result = try await service.plan(input, connector: stub, model: "fixture")
+        let kept = try #require(result.series.plans.first)
+        #expect(kept.hook == hook)
+        let expectedParts = vector[ai: "planParts"].aiArray.map { $0.aiArray.compactMap(\.aiInt) }
+        #expect(kept.parts.map { [$0.startWord, $0.endWord] } == expectedParts)
+    }
+
     static func recordingsVector() throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-parts-cases.json"))[ai: "withRecordings"]
     }
@@ -520,7 +541,7 @@ import Testing
         let version12 = current.components(separatedBy: "\n").filter { line in
             !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":") && !line.hasPrefix("  \"outlineThreshold\":")
                 && !line.hasPrefix("    \"graphics\":") && line != "      \"graphics\","
-        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 20", with: "\"promptVersion\": 12")
+        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 21", with: "\"promptVersion\": 12")
             .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
             .replacingOccurrences(of: storyFirstRules.replacingOccurrences(of: "\n", with: "\\n"), with: "")
             .replacingOccurrences(of: pacingRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
@@ -798,8 +819,12 @@ private actor ListenThroughStub: LLMConnector {
 private actor AutopilotStub: LLMConnector {
     nonisolated let id = ConnectorID.ollama
     private var replies: [String]
+    private let requiredBlock: String?
     private(set) var requests: [LLMRequest] = []
-    init(replies: [String]) { self.replies = replies }
+    init(replies: [String], requiredBlock: String? = nil) {
+        self.replies = replies
+        self.requiredBlock = requiredBlock
+    }
     func status() -> ConnectorStatus { .ready }
     func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 256_000, source: .curated)] }
     func contextTokens(model: String) -> Int? { 256_000 }
@@ -807,6 +832,9 @@ private actor AutopilotStub: LLMConnector {
         requests.append(request)
         if request.schemaName == "clip_listen_through" {
             return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
+        }
+        if let requiredBlock, !(request.cachedBlock ?? "").contains(requiredBlock) {
+            return RawCompletion(text: #"{"clips":[]}"#, model: model, stop: .complete)
         }
         let text = replies.isEmpty ? "" : replies.removeFirst()
         return RawCompletion(text: text, model: model, stop: .complete)

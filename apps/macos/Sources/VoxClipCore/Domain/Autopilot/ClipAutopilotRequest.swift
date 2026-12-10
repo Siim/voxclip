@@ -66,6 +66,7 @@ public struct ClipAutopilotRequest: Sendable, Equatable {
     public var musicTracks: [String: String] = [:]
     public var selectedParts: [ClipProposal.Part]?
     public var recordings: RecordingProposalContext?
+    public var recordingNotesBlock = ""
     public var selectedKind: ClipProposal.NewClip.Kind?
     public var creativeShapes = false
     public var revision: Revision?

@@ -106,7 +106,7 @@ internal sealed class ClipPrompts(LlmCatalog catalog)
     internal IReadOnlyList<ClipWindow> Windows(IReadOnlyList<NumberedLine> lines, ClipPreset preset, string instructions, double duration, int context, int outputCap)
         => Plan(lines, preset.ToString().ToLowerInvariant(), instructions, duration, context, outputCap).Windows;
 
-    internal PromptWindowPlan Plan(IReadOnlyList<NumberedLine> lines, string choice, string instructions, double duration, int context, int outputCap, bool tighten = false, bool localServer = false, string model = "", string? takesBlock = null)
+    internal PromptWindowPlan Plan(IReadOnlyList<NumberedLine> lines, string choice, string instructions, double duration, int context, int outputCap, bool tighten = false, bool localServer = false, string model = "", string? takesBlock = null, string notesBlock = "")
     {
         var prompt = tighten ? Tighten : Clips;
         if (lines.Count == 0) return new(context, 0, 0, 0, null, []);
@@ -117,6 +117,7 @@ internal sealed class ClipPrompts(LlmCatalog catalog)
         var instruction = tighten ? TightenInstruction(choice, instructions, longest, 2) :
             Instruction(preset, instructions, duration, longest, 2, 99, preset == ClipPreset.Topics ? lines[^1].Line.LastIndex : null, lines);
         var overhead = catalog.Estimate(prompt["system"]!.GetValue<string>()) + catalog.Estimate(instruction) + catalog.Estimate((tighten ? prompt["output"]!["schema"]! : Schema(preset)).ToJsonString()) + 64;
+        if (notesBlock.Length > 0) overhead += catalog.Estimate(notesBlock);
         var reserve = Math.Min(prompt["generation"]!["maxOutputTokens"]!.GetValue<int>(), outputCap);
         if (localServer) reserve = Math.Min(reserve, Math.Max(1024, context / 4));
         var budget = (int)Math.Floor((context - overhead - reserve) * catalog.Data["policy"]!["tokenEstimate"]!["contextSafetyFactor"]!.GetValue<double>());
@@ -167,7 +168,7 @@ internal sealed class ClipPrompts(LlmCatalog catalog)
         var entries = ClipText.Entries(input.Words, input.Corrections, Clips["limits"]!["maxWordTextLength"]!.GetValue<int>());
         var takes = input.Preset == ClipPreset.BestTakes;
         var system = Clips["system"]!.GetValue<string>() + (takes ? "\n\n" + Clips["takesSystem"]!.GetValue<string>() : "");
-        var block = SentenceBlock(entries, ClipText.Lines(entries), lines) + (takes ? "\n" + RecordingBlock(input.Recordings, lines) : "");
+        var block = SentenceBlock(entries, ClipText.Lines(entries), lines) + (takes ? "\n" + RecordingBlock(input.Recordings, lines) : "") + input.RecordingNotesBlock;
         return new(LlmFeature.ClipFinder, system, block, instruction, Clips["output"]!["name"]!.GetValue<string>(), Schema(input.Preset),
             outputReserve ?? Clips["generation"]!["maxOutputTokens"]!.GetValue<int>(), GenerationEffort(Clips), timeout, input.Language, $"clips/{PresetId(input.Preset)} part {part} of {count}");
     }

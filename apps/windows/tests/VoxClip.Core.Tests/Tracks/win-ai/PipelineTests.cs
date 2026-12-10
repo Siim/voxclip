@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Tests.Support;
 using Xunit;
 using static VoxClip.Core.Tests.Tracks.WinAi.AiTestSupport;
 
@@ -128,14 +129,17 @@ public sealed class PipelineTests
     [Fact]
     public async Task DryRunRendersWithoutStatusContextOrGeneration()
     {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        var notes = fixture["expectedBlock"]!.GetValue<string>();
         var connector = new ScriptedConnector(ConnectorId.OpenAI, (_, _, _) => throw new InvalidOperationException());
         var finder = new ClipFinder(Catalog(), new MemoryKeys(null), new Redactor(), _ => connector);
-        var result = await finder.FindClipsAsync(Input(9000) with { DryRun = true }, null, TestContext.Current.CancellationToken);
+        var result = await finder.FindClipsAsync(Input(9000) with { DryRun = true, RecordingNotesBlock = "\n\n" + notes }, null, TestContext.Current.CancellationToken);
         Assert.Empty(result.Clips);
         Assert.Equal(0, connector.StatusCalls);
         Assert.Equal(0, connector.ContextCalls);
         Assert.Empty(connector.Requests);
         Assert.Equal(2, finder.DryRunRequests.Count);
+        Assert.All(finder.DryRunRequests, request => Assert.Contains(notes, request.CachedBlock!, StringComparison.Ordinal));
         Assert.StartsWith("<transcript>\n1 0:00 w0 w1 ", finder.DryRunRequests[0].CachedBlock!, StringComparison.Ordinal);
         Assert.DoesNotContain("\n1 0:00 ", finder.DryRunRequests[1].CachedBlock!, StringComparison.Ordinal);
         Assert.DoesNotContain("[0-40]", finder.DryRunRequests[0].CachedBlock!, StringComparison.Ordinal);

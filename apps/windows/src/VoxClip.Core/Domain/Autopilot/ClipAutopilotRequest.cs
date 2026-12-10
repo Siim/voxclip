@@ -50,6 +50,8 @@ public sealed record ClipAutopilotRequest(TranscriptModel Transcript, ProjectEdi
     public string? Language { get; init; }
     /// <summary>An optional note from the creator, sent as data.</summary>
     public string? Note { get; init; }
+    /// <summary>Source-local creator notes for the project, already formatted for the request.</summary>
+    public string RecordingNotesBlock { get; init; } = "";
     /// <summary>The tone of each clip's words; null sends no tone line.</summary>
     public ClipAutopilotTone? Tone { get; init; }
     /// <summary>Checked moments in rank order. For <c>series</c>, nonempty moments resume at planning.

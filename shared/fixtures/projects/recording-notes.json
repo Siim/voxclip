@@ -1,0 +1,16 @@
+{
+  "message": "Find the opening.",
+  "reply": "I found the opening.",
+  "expectedBlock": "The creator's notes on the recordings:\n- DJI_0010.MOV · 1:12–1:15: This is the hook.",
+  "notes": [
+    {
+      "id": "note-hook",
+      "recordingKey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "seconds": 72.5,
+      "endSeconds": 75,
+      "text": "This is the hook.",
+      "spoken": true,
+      "createdAt": "2026-11-27T12:00:00.000Z"
+    }
+  ]
+}

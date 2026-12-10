@@ -9,7 +9,11 @@ namespace VoxClip.Core.Services.LLM;
 /// <summary>Explicit clip finder request; AI §11.1. Consent must be obtained by the caller before cloud use.</summary>
 public sealed record ClipFinderRequest(IReadOnlyList<TimedWord> Words, IReadOnlyDictionary<string, string> Corrections,
     IReadOnlySet<string> CutWordIds, ClipPreset Preset, string? Instructions, string? Language,
-    ConnectorId Connector, string Model, bool Snap = true, bool DryRun = false, RecordingProposalContext? Recordings = null);
+    ConnectorId Connector, string Model, bool Snap = true, bool DryRun = false, RecordingProposalContext? Recordings = null)
+{
+    /// <summary>Source-local creator notes for the project, already formatted for the request.</summary>
+    public string RecordingNotesBlock { get; init; } = "";
+}
 /// <summary>Progress without prompt or transcript text; AI §4.9.</summary>
 public sealed record ClipFinderProgress(string Stage, double? Fraction, int Window, int WindowCount);
 /// <summary>Cancelable clip pipeline; architecture §7.2 and AI §11.</summary>
@@ -92,7 +96,8 @@ public sealed class ClipFinder : IClipFinder
         var context = await catalog.ResolveContextTokensAsync(connector, input.Model, ct, queryConnector: !input.DryRun).ConfigureAwait(false);
         var plan = prompts.Plan(lines, ClipPrompts.PresetId(input.Preset), instructions, input.Words[^1].End, context, catalog.Cap(input.Connector, 16000),
             localServer: input.Connector is ConnectorId.Ollama or ConnectorId.LmStudio, model: input.Model,
-            takesBlock: input.Preset == ClipPreset.BestTakes ? ClipPrompts.RecordingBlock(input.Recordings, lines) : null);
+            takesBlock: input.Preset == ClipPreset.BestTakes ? ClipPrompts.RecordingBlock(input.Recordings, lines) : null,
+            notesBlock: input.RecordingNotesBlock);
         var windows = plan.Windows;
         var candidates = new List<RawClip>();
         var dryRequests = new List<LlmRequest>();

@@ -41,6 +41,20 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task CarriesSavedRecordingNotesInTheRequest()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        var wire = JsonNode.Parse(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"))!;
+        wire["schemaVersion"] = 9;
+        wire["notes"] = fixture["notes"]!.DeepClone();
+        var project = ProjectSerialization.Deserialize(wire.ToJsonString());
+        var connector = new ScriptedConnector([Reply(fixture["reply"]!.GetValue<string>())]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "scripted");
+        await session.SendAsync(new(fixture["message"]!.GetValue<string>(), []), Cancellation);
+        Assert.Contains(fixture["expectedBlock"]!.GetValue<string>(), Assert.Single(connector.Requests).Instruction);
+    }
+
+    [Fact]
     public async Task CarriesTheSelectedSkillInTheRequest()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-request.json"))!;

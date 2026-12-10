@@ -1032,6 +1032,7 @@ public struct Project: Codable, Sendable, Equatable {
     /// empty (ai.md §18.2).
     public var captionTranslations: [CaptionTranslation]
     public var agentThread: AgentThread?
+    public var notes: [RecordingNote] = []
     public var pendingSpokenRetakes: SpokenEditCommands.Proposal? {
         get {
             guard case .object(let receipt) = extensions?["voxclip.spoken-retakes"],
@@ -1113,6 +1114,7 @@ public struct Project: Codable, Sendable, Equatable {
         case clipControls
         case captionTranslations
         case agentThread
+        case notes
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1141,6 +1143,7 @@ public struct Project: Codable, Sendable, Equatable {
         self.clipControls = try values.decodeIfPresent([ProjectClipControls].self, forKey: .clipControls) ?? []
         self.captionTranslations = try values.decodeIfPresent([CaptionTranslation].self, forKey: .captionTranslations) ?? []
         self.agentThread = try values.decodeIfPresent(AgentThread.self, forKey: .agentThread)
+        self.notes = try values.decodeIfPresent([RecordingNote].self, forKey: .notes) ?? []
         guard schemaVersion >= 4 || (!values.contains(.contextDemo) && !values.contains(.motionCues)) else {
             throw ContextDemoError.unsupportedVersion
         }
@@ -1186,6 +1189,7 @@ public struct Project: Codable, Sendable, Equatable {
         if !self.clipControls.isEmpty { try values.encode(self.clipControls, forKey: .clipControls) }
         if !self.captionTranslations.isEmpty { try values.encode(self.captionTranslations, forKey: .captionTranslations) }
         try values.encodeIfPresent(self.agentThread, forKey: .agentThread)
+        if !notes.isEmpty { try values.encode(notes, forKey: .notes) }
     }
 
 }

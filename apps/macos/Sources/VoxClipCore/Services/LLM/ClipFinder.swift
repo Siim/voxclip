@@ -88,7 +88,7 @@ extension ClipFinder {
             let words = builder.clipWords(request.transcript, corrections: request.corrections)
             let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
             let windows = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: contextTokens,
-                maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings)
+                maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, notesBlock: request.recordingNotesBlock)
             return RepairPlanning(builder: builder, words: words, lines: try formatTranscript(words).lines, windows: windows)
         }
         for (position, entry) in entries.enumerated() {
@@ -113,10 +113,10 @@ extension ClipFinder {
         let context = try await catalog.resolvedContextTokens(connector: connector, model: model)
         let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
         try Task.checkCancellation()
-        let estimated = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context, maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings)
+        let estimated = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context, maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, notesBlock: request.recordingNotesBlock)
         let windows = try await confirmWindows(estimated, words: words, builder: builder, request: request, connector: connector, context: context, cap: cap)
         return windows.enumerated().map { index, window in
-            builder.request(words: words, window: window, preset: request.preset, instruction: request.instruction, windowIndex: index, windowCount: windows.count, timeout: catalog.timeout(for: connector.id, feature: .clipFinder), language: request.transcript.language, recordings: request.recordings)
+            builder.request(words: words, window: window, preset: request.preset, instruction: request.instruction, windowIndex: index, windowCount: windows.count, timeout: catalog.timeout(for: connector.id, feature: .clipFinder), language: request.transcript.language, recordings: request.recordings, notesBlock: request.recordingNotesBlock)
         }
     }
 
@@ -136,7 +136,7 @@ extension ClipFinder {
         let context = try await catalog.resolvedContextTokens(connector: connector, model: model)
         let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
         try Task.checkCancellation()
-        let estimated = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context, maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings)
+        let estimated = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context, maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, notesBlock: request.recordingNotesBlock)
         var windows = try await confirmWindows(estimated, words: words, builder: builder, request: request, connector: connector, context: context, cap: cap)
         var candidates: [ClipCandidate] = []
         var lastTopicEnd: Int?
@@ -149,7 +149,7 @@ extension ClipFinder {
         while index < windows.count {
             try Task.checkCancellation()
             let window = windows[index]
-            let canonical = builder.request(words: words, window: window, preset: request.preset, instruction: request.instruction, windowIndex: index, windowCount: windows.count, lastTopicEnd: lastTopicEnd, timeout: catalog.timeout(for: connector.id, feature: .clipFinder), language: request.transcript.language, recordings: request.recordings)
+            let canonical = builder.request(words: words, window: window, preset: request.preset, instruction: request.instruction, windowIndex: index, windowCount: windows.count, lastTopicEnd: lastTopicEnd, timeout: catalog.timeout(for: connector.id, feature: .clipFinder), language: request.transcript.language, recordings: request.recordings, notesBlock: request.recordingNotesBlock)
             let result: LLMResult
             do { result = try await runner.run(canonical, on: connector, model: model) }
             catch LLMError.contextTooLong where request.preset.id != .bestTakes && connector.id == .appleFoundation && !shrunk.contains(window.lines.first?.firstIndex ?? -1) {
@@ -157,7 +157,7 @@ extension ClipFinder {
                 let end = window.lines.last!.lastIndex
                 shrunk.insert(start)
                 let smallerContext = context - Int(ceil(Double(window.tokenBudget) / builder.tokenPolicy.safetyFactor * 0.2))
-                let smaller = try builder.windows(words: Array(words[start...end]), preset: request.preset, instruction: request.instruction, contextTokens: smallerContext, maxOutputTokensCap: cap)
+                let smaller = try builder.windows(words: Array(words[start...end]), preset: request.preset, instruction: request.instruction, contextTokens: smallerContext, maxOutputTokensCap: cap, notesBlock: request.recordingNotesBlock)
                 guard smaller.count > 1 else { throw LLMError.contextTooLong }
                 for item in smaller { if let first = item.lines.first { shrunk.insert(first.firstIndex) } }
                 windows.replaceSubrange(index...index, with: smaller)
@@ -245,7 +245,7 @@ extension ClipFinder {
                 }), remaining() > .zero else { continue }
                 var repair = planning.builder.request(words: planning.words, window: planning.windows[windowIndex], preset: request.preset,
                     instruction: request.instruction, windowIndex: windowIndex, windowCount: planning.windows.count,
-                    timeout: remaining(), language: request.transcript.language, recordings: request.recordings)
+                    timeout: remaining(), language: request.transcript.language, recordings: request.recordings, notesBlock: request.recordingNotesBlock)
                 repair.instruction += try check.feedback(heard: heard(clip), verdict: failure)
                 let reply = try await ClipListenThrough.send(repair, runner: runner, connector: connector, model: model)
                 let items = try JSONDecoder().decode([ClipLineCandidate].self, from: reply.object[ai: "clips"].aiEncoded())
@@ -281,7 +281,7 @@ extension ClipFinder {
     private func confirmWindows(_ estimated: [ClipWindow], words: [ClipWord], builder: ClipRequestBuilder, request: ClipFinderRequest, connector: any LLMConnector, context: Int, cap: Int?) async throws -> [ClipWindow] {
         guard connector.id == .appleFoundation, let counter = connector as? any LLMTokenCounting, let first = estimated.first else { return estimated }
         if request.preset.id == .bestTakes {
-            let canonical = builder.request(words: words, window: first, preset: request.preset, instruction: request.instruction, timeout: .seconds(120), language: request.transcript.language, recordings: request.recordings)
+            let canonical = builder.request(words: words, window: first, preset: request.preset, instruction: request.instruction, timeout: .seconds(120), language: request.transcript.language, recordings: request.recordings, notesBlock: request.recordingNotesBlock)
             let system = try await counter.tokenCount(for: canonical.system)
             let input = try await counter.tokenCount(for: aiUserContent(canonical))
             guard system + input + builder.tokenPolicy.estimate(try canonical.schema.aiCompact()) + canonical.maxOutputTokens <= context else { throw LLMError.contextTooLong }
@@ -309,7 +309,7 @@ extension ClipFinder {
                 try Task.checkCancellation()
                 let selected = Array(lines[start..<end])
                 let window = ClipWindow(lines: selected, estimatedTokens: estimatedCost, tokenBudget: first.tokenBudget, maxClips: 99)
-                let canonical = builder.request(words: words, window: window, preset: request.preset, instruction: request.instruction, windowCount: start == 0 && end == lines.count ? 1 : 2, timeout: .seconds(120), language: request.transcript.language)
+                let canonical = builder.request(words: words, window: window, preset: request.preset, instruction: request.instruction, windowCount: start == 0 && end == lines.count ? 1 : 2, timeout: .seconds(120), language: request.transcript.language, notesBlock: request.recordingNotesBlock)
                 let actual = try await counter.tokenCount(for: aiUserContent(canonical))
                 if systemCost + actual + schemaCost + output <= context { break }
                 guard end - start > 1 else { throw LLMError.contextTooLong }

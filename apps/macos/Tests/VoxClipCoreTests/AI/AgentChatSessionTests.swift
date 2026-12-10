@@ -34,6 +34,27 @@ import VoxClipTestSupport
         #expect(!instruction.contains("The user added while you worked:"))
     }
 
+    @Test func carriesSavedRecordingNotesInTheRequest() async throws {
+        struct Replay: Decodable {
+            let message: String
+            let reply: String
+            let expectedBlock: String
+        }
+        let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+        let replay = try JSONDecoder().decode(Replay.self, from: fixture)
+        let fields = try #require(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        let take = try FixtureLoader.data("fixtures/recordings/two-recordings.voxclip")
+        var wire = try #require(JSONSerialization.jsonObject(with: take) as? [String: Any])
+        wire["schemaVersion"] = 9
+        wire["notes"] = fields["notes"]
+        let project = try ProjectJSON.decode(JSONSerialization.data(withJSONObject: wire))
+        let connector = ScriptedConnector(replies: [reply(replay.reply)])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: replay.message))
+        let request = try #require(await connector.requests.first)
+        #expect(request.instruction.contains(replay.expectedBlock))
+    }
+
     @Test func carriesTheSelectedSkillInTheRequest() async throws {
         struct Replay: Decodable {
             let skillName: String

@@ -69,14 +69,15 @@ public struct ClipRequestBuilder: Sendable {
         AIText.prefix(AIText.trim(text ?? ""), utf16: prompt.document[ai: "request"][ai: "maxInstructionsLength"].aiInt ?? 500)
     }
 
-    public func windows(words: [ClipWord], preset: ClipPreset, instruction: String? = nil, contextTokens: Int, maxOutputTokensCap: Int? = nil, localServer: Bool = false, recordings: RecordingProposalContext? = nil) throws -> [ClipWindow] {
+    public func windows(words: [ClipWord], preset: ClipPreset, instruction: String? = nil, contextTokens: Int, maxOutputTokensCap: Int? = nil, localServer: Bool = false, recordings: RecordingProposalContext? = nil, notesBlock: String = "") throws -> [ClipWindow] {
         guard !words.isEmpty else { return [] }
         let formatted = try formatTranscript(words)
         let document = prompt.document
         let outputReserve = aiOutputReserve(generation: document[ai: "generation"][ai: "maxOutputTokens"].aiInt ?? 16000, cap: maxOutputTokensCap, context: contextTokens, localServer: localServer)
         let overheadInstruction = renderInstruction(words: words, lines: AIWindowPacking.longestTimeLines(formatted.lines), preset: preset, instruction: instruction, windowCount: 2, maxClips: 99, lastTopicEnd: words.last?.index)
         let overhead = tokenPolicy.estimate(document[ai: "system"].aiString ?? "") + tokenPolicy.estimate(overheadInstruction) + tokenPolicy.estimate(try prompt.schema(for: preset.id).aiCompact()) + 64
-        let budget = Int(floor(Double(contextTokens - overhead - outputReserve) * tokenPolicy.safetyFactor))
+        let notesCost = notesBlock.isEmpty ? 0 : tokenPolicy.estimate(notesBlock)
+        let budget = Int(floor(Double(contextTokens - overhead - outputReserve - notesCost) * tokenPolicy.safetyFactor))
         guard budget >= 600 else { throw LLMError.contextTooLong }
         let maxWords = document[ai: "limits"][ai: "maxWordsPerRequest"].aiInt ?? 8000
         if preset.id == .bestTakes {
@@ -93,10 +94,10 @@ public struct ClipRequestBuilder: Sendable {
         return packed.map { ClipWindow(lines: Array(formatted.lines[$0.range]), estimatedTokens: $0.estimatedCost, tokenBudget: budget, maxClips: clipBudget, maxOutputTokens: outputReserve) }
     }
 
-    public func request(words: [ClipWord], window: ClipWindow, preset: ClipPreset, instruction: String? = nil, windowIndex: Int = 0, windowCount: Int = 1, lastTopicEnd: Int? = nil, timeout: Duration, language: String? = nil, recordings: RecordingProposalContext? = nil) -> LLMRequest {
+    public func request(words: [ClipWord], window: ClipWindow, preset: ClipPreset, instruction: String? = nil, windowIndex: Int = 0, windowCount: Int = 1, lastTopicEnd: Int? = nil, timeout: Duration, language: String? = nil, recordings: RecordingProposalContext? = nil, notesBlock: String = "") -> LLMRequest {
         let document = prompt.document
         let takes = preset.id == .bestTakes
-        let block = sentenceBlock(words: words, lines: window.lines) + (takes ? "\n" + recordingBlock(recordings, lines: window.lines) : "")
+        let block = sentenceBlock(words: words, lines: window.lines) + (takes ? "\n" + recordingBlock(recordings, lines: window.lines) : "") + notesBlock
         let system = (document[ai: "system"].aiString ?? "") + (takes ? "\n\n" + (document[ai: "takesSystem"].aiString ?? "") : "")
         return LLMRequest(feature: .clipFinder, system: system, cachedBlock: block,
                           instruction: renderInstruction(words: words, lines: window.lines, preset: preset, instruction: instruction, windowCount: windowCount, maxClips: window.maxClips, lastTopicEnd: windowIndex > 0 ? lastTopicEnd : nil),
