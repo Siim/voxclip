@@ -230,8 +230,14 @@ import Foundation
         lastRequestMetrics = nil
         defer {
             func total(_ key: KeyPath<LLMUsage, Int?>, missingAsZero: Bool = false) -> Int? {
-                let values = usage.compactMap { item in item.flatMap { $0[keyPath: key] ?? (missingAsZero ? 0 : nil) } }
-                return !values.isEmpty && values.count == usage.count ? values.reduce(0, +) : nil
+                // A plain loop: hosted Xcode 26 rejects a closure capturing the key path as a data race.
+                guard !usage.isEmpty else { return nil }
+                var sum = 0
+                for item in usage {
+                    guard let item, let value = item[keyPath: key] ?? (missingAsZero ? 0 : nil) else { return nil }
+                    sum += value
+                }
+                return sum
             }
             lastRequestMetrics = .init(loop: harness ? "session" : "step", elapsedMS: Int(aiDurationSeconds(started.duration(to: .now)) * 1000),
                                        replies: usage.count, inputTokens: total(\.input), outputTokens: total(\.output),
