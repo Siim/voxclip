@@ -1,4 +1,4 @@
-# ADR-R57: Run Claude Code chat over a project-pinned live harness
+# ADR-R58: Run Claude Code chat over a project-pinned live harness
 
 Status: accepted for #98. Amends [ADR-R52](R52-project-harness-mcp.md) for the in-app host only. ADR-R56 already identifies the default workspace layout.
 
