@@ -1429,6 +1429,27 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.agentChat.capLeft == Decimal(string: "1.99"))
     }
 
+    @Test func skillPickerFiltersPicksRemovesAndClosesInline() async throws {
+        let editor = try open(ScriptedConnector(replies: []))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.draft = "/"
+        #expect(chat.skillPickerOpen)
+        let first = chat.highlightedSkill?.name
+        chat.moveSkillHighlight(1)
+        #expect(chat.highlightedSkill?.name != first)
+        chat.draft = "/stakes"
+        #expect(chat.skillMatches.map(\.name) == ["hook"])
+        chat.pickHighlightedSkill()
+        #expect(chat.chosenSkill?.name == "hook")
+        #expect(chat.draft.isEmpty && !chat.skillPickerOpen)
+        chat.removeSkill()
+        #expect(chat.chosenSkill == nil)
+        chat.draft = "/"
+        chat.dismissSkills()
+        #expect(!chat.skillPickerOpen && chat.draft == "/")
+    }
+
     @Test func modeShortcutDoesNotReopenMenuOnComposerRemount() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }
