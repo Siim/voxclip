@@ -48,6 +48,7 @@ import Testing
         #expect(try await send("tools/list", #"{"_meta":{"progressToken":0},"cursor":null}"#).1[ai: "result"][ai: "tools"].aiArray.count == listed.count)
         #expect(try await send("tools/list", #"{"cursor":"next"}"#).1[ai: "error"][ai: "code"] == .number(-32602))
         #expect(try await send("tools/list", #"{"_meta":5}"#).1[ai: "error"][ai: "code"] == .number(-32602))
+        #expect(try await send("tools/list", #"{"_meta":{"progressToken":true}}"#).1[ai: "error"][ai: "code"] == .number(-32602))
         let call = try await send("tools/call", #"{"name":"read_clips"}"#).1[ai: "result"]
         #expect(call[ai: "structuredContent"][ai: "clips"] == .array([]))
         let refused = try await send("tools/call", #"{"name":"read_clips","arguments":{"project":"other"}}"#).1[ai: "result"]
