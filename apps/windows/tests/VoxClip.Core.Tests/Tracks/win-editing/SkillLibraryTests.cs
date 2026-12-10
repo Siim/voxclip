@@ -10,6 +10,41 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 public sealed class SkillLibraryTests
 {
     [Fact]
+    public void RotatesAReadOnlyVersionAndRefusesToSaveOverALockedHistory()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var data = Path.Combine(root.FullName, "data");
+        var store = new SkillEditorStore(Path.Combine(root.FullName, "shared"), data);
+        var markdown = SkillEditorStore.Template;
+        var name = store.Save(markdown, creating: true);
+        var versions = Path.Combine(data, "skills", name, "versions");
+        var oldest = Path.Combine(versions, "1.md");
+        try
+        {
+            for (var revision = 1; revision <= 20; revision++) store.Save(markdown + $"\nBeat {revision}.", editing: name);
+            File.SetAttributes(oldest, File.GetAttributes(oldest) | FileAttributes.ReadOnly);
+            var current = markdown + "\nFinished pacing.";
+            store.Save(current, editing: name);
+            Assert.False(File.Exists(oldest));
+            Assert.Equal(20, store.History(name).Count);
+
+            if (OperatingSystem.IsWindows())
+            {
+                using var locked = File.Open(Path.Combine(versions, "2.md"), FileMode.Open, FileAccess.Read, FileShare.Read);
+                var error = Assert.Throws<SkillEditorStore.EditException>(() => store.Save(markdown, editing: name));
+                Assert.Equal("VoxClip couldn't remove the oldest skill version.", error.Message);
+                Assert.Equal(20, store.History(name).Count);
+                Assert.Equal(current, Assert.Single(store.Library().Entries).Markdown);
+            }
+        }
+        finally
+        {
+            if (File.Exists(oldest)) File.SetAttributes(oldest, FileAttributes.Normal);
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void ShowsWhenTheArchivedTextWasSaved()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;

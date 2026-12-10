@@ -175,6 +175,7 @@ public sealed class SkillEditorStore(string shared, string data)
         var versions = VersionFiles(name);
         var archived = Path.Combine(Folder(name), "versions", $"{versions.FirstOrDefault().Number + 1}.md");
         CheckLinks(archived);
+        foreach (var (_, file) in versions.Skip(Retained - 1)) RemoveVersion(file);
         Write(archived, previous);
         try
         {
@@ -182,7 +183,25 @@ public sealed class SkillEditorStore(string shared, string data)
             write();
         }
         catch { TryDelete(archived); throw; }
-        foreach (var (_, file) in versions.Skip(Retained - 1)) TryDelete(file);
+    }
+
+    private static void RemoveVersion(string file)
+    {
+        try
+        {
+            try { File.Delete(file); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                var attributes = File.GetAttributes(file);
+                if (!attributes.HasFlag(FileAttributes.ReadOnly)) throw;
+                File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                File.Delete(file);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new EditException("VoxClip couldn't remove the oldest skill version.");
+        }
     }
 
     private static void Write(string file, string text)
