@@ -67,10 +67,13 @@ enum AgentAimBounds {
             }
             if let allowedPauses, let cuts = fields["pauseCuts"]?.aiArray, !cuts.isEmpty {
                 let targetTimeline = aim.clipId == nil ? AgentAimContext.timeline(project, clipID: target) : nil
+                // The pause edit runs in the active scope, so a story there that already tightened the pause counts too.
+                let activeTimeline = project.edits.activeClipId.flatMap { $0 == target ? nil : AgentAimContext.timeline(project, clipID: $0) }
                 for cut in cuts {
                     guard let after = cut[ai: "afterWord"].aiInt, let pause = allowedPauses[after],
                           !allowed.contains(after) || !allowed.contains(after + 1) else { continue }
-                    if shortened(pause, on: timeline) || targetTimeline.map({ shortened(pause, on: $0) }) == true {
+                    if shortened(pause, on: timeline) || targetTimeline.map({ shortened(pause, on: $0) }) == true
+                        || activeTimeline.map({ shortened(pause, on: $0) }) == true {
                         throw HarnessError.invalid("This pause is already tightened. Point at the words around it, or ask.")
                     }
                 }

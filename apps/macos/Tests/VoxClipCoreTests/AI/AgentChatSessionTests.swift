@@ -165,6 +165,23 @@ import VoxClipTestSupport
         #expect(session.project.edits.cutPauseIds == ["pause-after-w2"])
     }
 
+    @Test func silenceOnlyAimRefusesAPauseThatTheActiveStoryAlreadyTightened() async throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
+        let shortened = fixture[ai: "shortenedPause"]
+        var project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
+        let story = try JSONDecoder().decode(ClipRange.self, from: JSONEncoder().encode(shortened[ai: "story"]))
+        project.edits.clips.append(story)
+        project.edits.activeClipId = story.id
+        project = try ProjectJSON.decode(ProjectJSON.encode(project))
+        let request = try JSONDecoder().decode(AgentTurn.Request.self, from: JSONEncoder().encode(fixture[ai: "pauseRequest"]))
+        let connector = ScriptedConnector(replies: [reply("Tightening.", done: false, calls: [fixture[ai: "pause"]]), reply("Done.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(request)
+        let step = try #require(session.project.agentThread?.turns.first?.steps.first)
+        let refusal = try #require(shortened[ai: "refusal"].aiString)
+        #expect(!step.ok && step.digest.contains(refusal) && session.project.edits == project.edits)
+    }
+
     @Test(arguments: [true, false]) func silenceOnlyAimRefusesAShortenedPause(paced: Bool) async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
         let shortened = fixture[ai: "shortenedPause"]
