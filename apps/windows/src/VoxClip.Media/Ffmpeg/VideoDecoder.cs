@@ -1,6 +1,8 @@
 using System.Buffers;
+using System.Runtime.InteropServices;
 using FFmpeg.AutoGen;
 using VoxClip.Core.Domain.Captions;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Media.Ffmpeg;
@@ -8,6 +10,7 @@ namespace VoxClip.Media.Ffmpeg;
 internal sealed unsafe class VideoDecoder : IDisposable
 {
     private readonly DecodeSession decoder;
+    private readonly string? cameraLogProfile;
     private readonly NativeHandle transfer;
     private NativeHandle? scale;
     private byte[]? conversionScratch;
@@ -39,6 +42,7 @@ internal sealed unsafe class VideoDecoder : IDisposable
             Width = decoder.Codec->width; Height = decoder.Codec->height;
             current = ArrayPool<byte>.Shared.Rent(checked(Width * Height * 4));
             next = ArrayPool<byte>.Shared.Rent(checked(Width * Height * 4));
+            cameraLogProfile = DetectCameraLog(decoder);
             transfer = NativeHandle.Own(ffmpeg.av_frame_alloc(), NativeKind.Frame);
         }
         catch { Dispose(); throw; }
@@ -66,7 +70,26 @@ internal sealed unsafe class VideoDecoder : IDisposable
         return Current;
     }
 
-    private PixelBuffer Current => new(current.AsMemory(0, Width * Height * 4), Width, Height, Width * 4);
+    private PixelBuffer Current => new(current.AsMemory(0, Width * Height * 4), Width, Height, Width * 4)
+        { CameraLogProfile = cameraLogProfile };
+
+    private static string? DetectCameraLog(DecodeSession session)
+    {
+        string? Read(string key)
+        {
+            var entry = ffmpeg.av_dict_get(session.Stream->metadata, key, null, 0);
+            if (entry == null) entry = ffmpeg.av_dict_get(session.Format->metadata, key, null, 0);
+            return entry == null ? null : Marshal.PtrToStringUTF8((nint)entry->value);
+        }
+
+        var parameters = session.Stream->codecpar;
+        var transfer = Read("LogTransferFunction") ?? Read("com.apple.quicktime.log-transfer-function")
+            ?? ffmpeg.av_color_transfer_name(parameters->color_trc);
+        var profile = Read("camera_profile") ?? Read("picture_profile") ?? Read("com.apple.quicktime.colorProfile");
+        var primaries = parameters->color_primaries == AVColorPrimaries.AVCOL_PRI_UNSPECIFIED
+            ? null : ffmpeg.av_color_primaries_name(parameters->color_primaries);
+        return CameraLog.Detect(transfer, primaries, profile);
+    }
 
     private void Prime(double sourceTime, CancellationToken ct)
     {

@@ -1,3 +1,4 @@
+using System.Numerics;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.ContextDemo;
@@ -16,6 +17,60 @@ namespace VoxClip.Media.Tests;
 /// with the rendered frame's grain, and leaves grain out of a context demo. These run on synthetic frames without FFmpeg.</summary>
 public sealed class ClipGradeComposeTests
 {
+    [Fact]
+    public void NormalizesTaggedPixelsBeforeFinishingTheFrame()
+    {
+        var source = Grey(12, 4, 177);
+        var encoded = source.Pixels.ToArray();
+        ClipPicture.NormalizeCameraLog(source, null, CancellationToken.None);
+        Assert.Equal(encoded, source.Pixels.ToArray());
+        ClipPicture.NormalizeCameraLog(source, "apple-log", CancellationToken.None);
+        var expected = CameraLog.AppleLogToDisplay(new Vector3(177 / 255f)).X * 255;
+        Assert.InRange(Math.Abs(source.Pixels.Span[0] - expected), 0, 1);
+        Assert.Equal(255, source.Pixels.Span[3]);
+    }
+
+    [Fact]
+    public void ImportedLookUsesTheSameAmountMixAsBuiltInLooks()
+    {
+        var source = Grey(12, 4, 177);
+        var recipe = new ClipGradeRecipe(ClipLook.Original, null,
+            new ClipColorGrade { Preset = "luted2a878ce26513d60ce515a206dbc48a8eb4c", Amount = 50 });
+        var table = CubeLut.Parse("LUT_1D_SIZE 2\n0 0 0\n0 1 1\n");
+        ClipPicture.Grade(source, recipe, CancellationToken.None, table);
+        Assert.InRange((int)source.Pixels.Span[2], 88, 89);
+        Assert.Equal(177, source.Pixels.Span[1]);
+        Assert.Equal(177, source.Pixels.Span[0]);
+    }
+
+    [Fact, Trait("Category", "RequiresFFmpeg")]
+    public async Task TaggedAppleLogNormalizesTheSameWayInPreviewAndExport()
+    {
+        await NativeTest.RequireAsync();
+        var source = Grey(320, 180) with { CameraLogProfile = "apple-log" };
+        byte[] shades = [38, 53, 124, 177];
+        for (var row = 0; row < source.Height; row++)
+        for (var column = 0; column < source.Width; column++)
+        {
+            var shade = shades[column * shades.Length / source.Width];
+            source.Pixels.Span.Slice(row * source.Stride + column * 4, 3).Fill(shade);
+        }
+        var preview = Copy(source);
+        var export = Copy(source);
+        var snapshot = Snapshot(null);
+        var composer = new FrameComposer(new TestRasterizer(), FixtureLoader.SharedRoot);
+        composer.Compose(source, preview, snapshot, 0, true, CancellationToken.None);
+        composer.Compose(source, export, snapshot, 0, false, CancellationToken.None);
+        Assert.Equal(preview.Pixels.ToArray(), export.Pixels.ToArray());
+        for (var index = 0; index < shades.Length; index++)
+        {
+            var expected = CameraLog.AppleLogToDisplay(new Vector3(shades[index] / 255f)).X * 255;
+            var column = (index * 2 + 1) * source.Width / (shades.Length * 2);
+            var offset = source.Height / 2 * source.Stride + column * 4;
+            Assert.InRange(Math.Abs(export.Pixels.Span[offset] - expected), 0, 3);
+        }
+    }
+
     private const int Rate = 48_000;
 
     private static ProjectClipControls Controls(ClipLook look = ClipLook.Original, ClipColorAdjustments? adjustments = null, ClipColorGrade? grade = null,

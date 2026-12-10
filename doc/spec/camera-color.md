@@ -8,6 +8,8 @@ For Apple Log, invert the piecewise transfer function in Apple's *Apple Log Prof
 
 On macOS, the source recording's format description or a decoded frame's Log attachment identifies Apple Log. The shared `FrameCompositor` normalizes the source picture before framing and Looks in both preview and export. A caption-only preview refresh retains the recording profiles.
 
+On Windows, the decoder forwards a recognized camera profile from the stream and container metadata. The shared `FrameComposer` normalizes a copy of the Apple Log source before resizing; it doesn't overwrite a decoded frame that preview or export could reuse. An untagged recording is left alone. Detection alone does not provide a D-Log M conversion.
+
 ## Cube lookup tables
 
 Read plain-text `.cube` files with one `LUT_1D_SIZE` or `LUT_3D_SIZE` between 2 and 65, an optional quoted `TITLE`, and optional RGB `DOMAIN_MIN` and `DOMAIN_MAX` headers (default 0 and 1). Each channel's maximum must be greater than its minimum. Ignore blank lines and `#` comments outside a title. Require exactly the declared number of finite RGB rows; a refusal includes the first offending source line (or the next line at end of file).

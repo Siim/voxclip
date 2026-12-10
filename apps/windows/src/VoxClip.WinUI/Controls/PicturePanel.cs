@@ -12,6 +12,8 @@ using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Media.Pipeline;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
 using Windows.System;
 
 namespace VoxClip.App.Controls;
@@ -63,6 +65,8 @@ internal sealed class PicturePanel : Grid
     private readonly HyperlinkButton clear = new() { Content = "Clear all color", Padding = new(0) };
     private readonly TextBlock clearWhy = Reason();
     private readonly TextBlock blocked = Reason();
+    private readonly TextBlock importLut = Ui.Text("");
+    private readonly TextBlock importError = Reason();
     private readonly ScrollViewer scroller = new()
     {
         Padding = new(16), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -121,6 +125,7 @@ internal sealed class PicturePanel : Grid
         BuildHeader();
         BuildChips();
         BuildTiles();
+        BuildLutImport();
         BuildFineTune();
         body.Children.Add(timed);
         body.Children.Add(Stacked(clear, clearWhy));
@@ -324,6 +329,38 @@ internal sealed class PicturePanel : Grid
         body.Children.Add(tiles);
     }
 
+    private void BuildLutImport()
+    {
+        var target = new Border { Child = importLut, AllowDrop = true, Padding = new Thickness(8) };
+        target.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        target.BorderBrush = (Brush)Application.Current.Resources["VcLineDefaultBrush"];
+        target.BorderThickness = new Thickness(1);
+        AutomationProperties.SetAutomationId(importLut, "Picture.ImportLut");
+        AutomationProperties.SetAutomationId(importError, "Picture.ImportLut.Error");
+        target.DragOver += (_, args) =>
+        {
+            if (Model.Blocked is null && args.DataView.Contains(StandardDataFormats.StorageItems))
+                args.AcceptedOperation = DataPackageOperation.Copy;
+            args.Handled = true;
+        };
+        target.Drop += async (_, args) =>
+        {
+            if (Model.Blocked is not null || !args.DataView.Contains(StandardDataFormats.StorageItems)) return;
+            args.Handled = true;
+            var deferral = args.GetDeferral();
+            try
+            {
+                var sources = await args.DataView.GetStorageItemsAsync();
+                if (sources.OfType<StorageFile>().FirstOrDefault(file => file.FileType.Equals(".cube", StringComparison.OrdinalIgnoreCase)) is { } source)
+                    await Model.ImportLutAsync(source.Path);
+            }
+            catch (System.Runtime.InteropServices.COMException) { Model.RefuseImport("Couldn't open the LUT."); }
+            finally { deferral.Complete(); }
+        };
+        body.Children.Add(target);
+        body.Children.Add(importError);
+    }
+
     private void BuildFineTune()
     {
         var foldRow = new Grid { ColumnSpacing = 8 };
@@ -482,6 +519,8 @@ internal sealed class PicturePanel : Grid
             var model = Model;
             block = model.Blocked;
             Show(blocked, block);
+            importLut.Text = block ?? "Drop a .cube file here to import a look.";
+            Show(importError, model.ImportError);
             // Claude's line.
             if (model.ClaudeLine is { } line)
             {

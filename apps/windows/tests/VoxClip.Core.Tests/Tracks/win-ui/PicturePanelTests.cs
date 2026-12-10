@@ -14,6 +14,28 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 /// Stills and the measurement are stubs: nothing is decoded or sent.</summary>
 public sealed class PicturePanelTests
 {
+    [Fact]
+    public async Task ImportedLookAppearsAsATileWithAmountAndUndo()
+    {
+        var (editor, picture, _) = Open();
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var source = Path.Combine(directory.FullName, "synthetic.cube");
+            File.WriteAllText(source, "TITLE \"Synthetic look\"\nLUT_1D_SIZE 2\n0 0 0\n0 1 1\n");
+            Assert.True(await picture.ImportLutAsync(source, new ImportedLutLibrary(directory.FullName)));
+            picture.SelectCategory("imported");
+            var tile = Assert.Single(picture.Tiles);
+            Assert.Equal("Synthetic look", tile.Look.Label);
+            Assert.Equal(PictureApplyOutcome.Applied, picture.Apply(tile.Look.Id));
+            Assert.True(picture.SetAmount(50));
+            Assert.Equal("50%", picture.AmountText);
+            editor.Undo();
+            Assert.Equal("100%", picture.AmountText);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private static readonly ClipLookLibrary Looks = ClipLookLibrary.Load(MakeItPostableTests.Root);
 
     private sealed class Measurement

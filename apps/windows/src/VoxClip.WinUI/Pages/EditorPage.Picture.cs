@@ -27,6 +27,7 @@ public sealed partial class EditorPage
             ViewModel.Picture.Services = new(looks)
             {
                 Measure = MeasurePictureAsync,
+                ImportedLuts = new ImportedLutLibrary(),
                 FineTuneOpen = App.Services.Get(PicturePanelModel.FineTuneSetting, false),
                 RememberFineTune = open => _ = RunAsync(() => App.Services.SetAsync(PicturePanelModel.FineTuneSetting, open, lifetime.Token), "Picture"),
             };

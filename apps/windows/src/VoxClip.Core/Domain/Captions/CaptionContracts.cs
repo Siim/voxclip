@@ -66,7 +66,11 @@ public sealed record CaptionLayoutRequest(CaptionStyle Style, ProjectCaptions Ca
 /// <summary>Manual emphasis and emoji choices for one source word; null allows the style's rule.</summary>
 public sealed record CaptionWordHints(bool? Emphasis = null, string? Emoji = null);
 /// <summary>Caller-owned premultiplied BGRA8 pixels, top-left origin, gamma-encoded blending; architecture §6.3.</summary>
-public sealed record PixelBuffer(Memory<byte> Pixels, int Width, int Height, int Stride);
+public sealed record PixelBuffer(Memory<byte> Pixels, int Width, int Height, int Stride)
+{
+    /// <summary>The detected camera transfer on decoded footage, before composition.</summary>
+    public string? CameraLogProfile { get; init; }
+}
 /// <summary>Per-frame state independent of previously rendered frames; captions §1.2.</summary>
 public sealed record CaptionRenderRequest(CaptionTrack Track, double Time, bool ReduceMotion = false, double Scale = 1);
 /// <summary>Single renderer contract for preview, export, gallery and goldens; captions §1.2.</summary>
