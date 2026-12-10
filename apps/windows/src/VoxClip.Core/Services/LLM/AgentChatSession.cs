@@ -52,9 +52,9 @@ public sealed partial class AgentChatSession
     private HarnessHttp? activeHarness;
     private CancellationTokenSource? harnessCancellation;
     internal sealed record RequestMetrics(string Loop, long ElapsedMs, int Replies, long? InputTokens, long? OutputTokens,
-        long? CacheReadTokens, long? CacheWriteTokens)
+        long? CacheReadTokens, long? CacheWriteTokens, bool InputIncludesCache)
     {
-        internal long? TotalTokens => InputTokens + OutputTokens + CacheReadTokens + CacheWriteTokens;
+        internal long? TotalTokens => InputTokens + OutputTokens + (InputIncludesCache ? 0 : CacheReadTokens + CacheWriteTokens);
     }
     internal RequestMetrics? LastRequestMetrics { get; private set; }
     private ImmutableArray<AgentChatActivity.FinishedStep> finishedSteps = [];
@@ -241,7 +241,8 @@ public sealed partial class AgentChatSession
 
     private async Task ExecuteAsync(Run run, CancellationToken ct)
     {
-        var harness = connector.Id == ConnectorId.ClaudeCode && connector is LlmConnector;
+        var harness = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex && connector is LlmConnector;
+        var harnessName = connector.Id == ConnectorId.Codex ? "Codex" : "Claude Code";
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var usage = new List<LlmUsage?>();
         LastRequestMetrics = null;
@@ -310,7 +311,7 @@ public sealed partial class AgentChatSession
                 }
                 if (!reply.Done)
                 {
-                    if (harness) throw AgentChatPrompt.Invalid("The Claude Code session did not finish its turn.");
+                    if (harness) throw AgentChatPrompt.Invalid($"The {harnessName} session did not finish its turn.");
                     continue;
                 }
                 if (!harness && steering.Count > 0 && index < stepBudget) continue;
@@ -349,7 +350,7 @@ public sealed partial class AgentChatSession
         }
         catch (HarnessToolDiscoveryException) when (!stopping && !ct.IsCancellationRequested)
         {
-            SetStatus(new SessionStatus.Failed("Claude Code couldn't connect to VoxClip's tools. Try again."));
+            SetStatus(new SessionStatus.Failed($"{harnessName} couldn't connect to VoxClip's tools. Try again."));
         }
         catch (Exception error)
         {
@@ -366,7 +367,8 @@ public sealed partial class AgentChatSession
             }
             LastRequestMetrics = new(harness ? "session" : "step", stopwatch.ElapsedMilliseconds, usage.Count,
                 Total(item => item.Input), Total(item => item.Output),
-                Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true));
+                Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true),
+                InputIncludesCache: connector.Id == ConnectorId.Codex);
             if (steering.Count > 0) queue = new(steering.Concat(queue));
             steering.Clear();
         }
@@ -511,7 +513,8 @@ public sealed partial class AgentChatSession
     private SessionStatus Failure(Exception error) => (error as LlmException)?.Error.Kind switch
     {
         LlmErrorKind.ModelNotFound => new SessionStatus.ModelUnavailable(((LlmException)error).Error.Model ?? model),
-        LlmErrorKind.InvalidOutput => new SessionStatus.Failed("Claude's reply couldn't be read. What's done is pending."),
+        LlmErrorKind.InvalidOutput => new SessionStatus.Failed(connector.Id == ConnectorId.Codex
+            ? "Codex's reply couldn't be read. What's done is pending." : "Claude's reply couldn't be read. What's done is pending."),
         LlmErrorKind.Network or LlmErrorKind.Timeout => new SessionStatus.Failed($"Couldn't reach {LlmCatalog.WireId(connector.Id)}. Nothing changed in this step."),
         LlmErrorKind.Cancelled => new SessionStatus.Stopped(),
         _ => new SessionStatus.Failed("The chat step failed. The project and paid output are intact.")
