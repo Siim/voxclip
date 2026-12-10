@@ -134,6 +134,7 @@ internal sealed partial class AgentChatViewModel
         session = null;
         lastRequest = null;
         localNotice = null;
+        showAimResetNotice = false;
     }
 
     internal void ClearUnavailableSessionIfReady(ConnectorStatus availability)
@@ -259,7 +260,7 @@ internal sealed partial class AgentChatViewModel
     {
         if (Aim == aim) return;
         Aim = aim;
-        if (localNotice?.Text == MissingWordsNotice) localNotice = null;
+        showAimResetNotice = false;
         ValidateWordAim();
         Refresh();
     }
@@ -269,7 +270,7 @@ internal sealed partial class AgentChatViewModel
         if (Aim is not { Kind: AgentAimKind.Words } aim) return;
         if (WordAim(aim.WordIds ?? []) is { } available && available.RecordingKey == aim.RecordingKey) return;
         Aim = null;
-        localNotice = new(MissingWordsNotice);
+        showAimResetNotice = true;
     }
 
     internal void PointAtPause(string? clipId, double seconds)

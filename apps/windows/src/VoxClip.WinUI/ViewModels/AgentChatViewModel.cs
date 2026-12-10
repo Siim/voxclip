@@ -90,6 +90,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private Project? presentedProject;
     private AgentRequest? lastRequest;
     private AgentChatNotice? localNotice;
+    private bool showAimResetNotice;
     private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
     private bool buying;
     private bool purchasing;
@@ -297,7 +298,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             else chips.Add(chip);
         }
         Chips = chips;
-        Notice = localNotice ?? (session?.Status switch
+        AgentChatNotice? sessionNotice = session?.Status switch
         {
             Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
@@ -306,7 +307,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             Status.ModelUnavailable failure => new($"{failure.Model} isn't available. Pick another in the agent menu. Your project and paid output are intact.", "AI Settings…"),
             null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
             _ => null,
-        });
+        };
+        Notice = localNotice ?? sessionNotice ?? (showAimResetNotice ? new(MissingWordsNotice) : null);
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -471,12 +473,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
     {
-        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
+        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text) ||
+            (dispatching && !IsRunning)) return Task.CompletedTask;
         request = request with { Text = request.Text.Trim() };
-        if (localNotice?.Text != MissingWordsNotice) localNotice = null;
+        localNotice = null;
+        showAimResetNotice = false;
         if (dispatching)
         {
-            if (!IsRunning) return Task.CompletedTask;
+            Refresh();
             Announced?.Invoke(this, new("Message queued.", "chat.message"));
             return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct);
         }

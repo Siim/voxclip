@@ -8,6 +8,7 @@ using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.VoiceLab;
+using VoxClip.Core.Tests.Tracks.WinAi;
 using Xunit;
 using static VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests;
 
@@ -69,6 +70,35 @@ public sealed class AskClaudeAppTests
         chat.UpdateProject();
         Assert.Equal(AgentAim.Clip("clip-aim"), chat.CurrentAim);
         Assert.Equal("The words you pointed at are gone. Aiming at the clip.", chat.Notice?.Text);
+    }
+
+    [Theory]
+    [InlineData(true, "Continue")]
+    [InlineData(false, "Try Again")]
+    public async Task AimResetDoesNotHideTheSessionActionAndClearsOnSend(bool budget, string action)
+    {
+        var project = AimProject();
+        var done = new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
+        JsonNode?[] replies = budget
+            ? [new JsonObject { ["say"] = "Working.", ["done"] = false, ["calls"] = new JsonArray() }, done]
+            : [null, null, done];
+        var session = new AgentChatSession(project, Root, new ScriptedConnector(replies), "fixture", stepBudget: 1);
+        var chat = new AgentChatViewModel(() => project, (after, _) => { project = after; return true; });
+        chat.AttachSession(session);
+        var staleAim = Assert.IsType<AgentAim>(chat.WordAim(["w2"]));
+        chat.SetAim(staleAim);
+        var transcript = project.Transcript!;
+        project = project with { Transcript = transcript with { Words = transcript.Words.Where(word => word.Id != "w2").ToArray() } };
+        chat.UpdateProject();
+        await chat.SendAsync("Review the clip.", TestContext.Current.CancellationToken);
+        var actionAfterSend = chat.Notice?.Action;
+        chat.SetAim(staleAim);
+        var actionAfterReset = chat.Notice?.Action;
+        await chat.SendAsync("Review it now.", TestContext.Current.CancellationToken);
+        Assert.Multiple(
+            () => Assert.Equal(action, actionAfterSend),
+            () => Assert.Equal(action, actionAfterReset),
+            () => Assert.Null(chat.Notice));
     }
 
     [Fact]
