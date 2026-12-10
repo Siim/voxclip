@@ -355,7 +355,7 @@ import Foundation
         } catch HarnessFailure.toolDiscovery where !stopping && !Task.isCancelled {
             setStatus(.failed("\(harnessName) couldn't connect to VoxClip's tools. Try again."))
         } catch {
-            let outcome: Status = stopping || Task.isCancelled ? .stopped : failure(error)
+            let outcome: Status = stopping || Task.isCancelled ? .stopped : failure(error, turn: run.turn)
             do { try finish(&run, status: outcome, resumable: outcome != .stopped) }
             catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")) }
         }
@@ -463,8 +463,11 @@ import Foundation
         return try await connector.send(request, model: model)
     }
 
-    private func failure(_ error: Error) -> Status {
-        switch error as? LLMError {
+    private func failure(_ error: Error, turn: AgentTurn) -> Status {
+        let hasPendingChanges = turn.wasKept != true && turn.changes.contains { $0.state == .applied }
+        return switch error as? LLMError {
+        case .network where hasPendingChanges, .timeout where hasPendingChanges, .cliNetworkUnreachable where hasPendingChanges:
+            .failed("Couldn't reach \(connector.id.rawValue). Your proposal is waiting for review.")
         case .modelNotFound(let name): .modelUnavailable(name)
         case .invalidOutput:
             .failed(connector.id == .codex ? "Codex's reply couldn't be read. What's done is pending."

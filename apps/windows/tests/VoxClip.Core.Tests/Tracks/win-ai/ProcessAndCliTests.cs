@@ -25,6 +25,8 @@ public sealed class ProcessAndCliTests
     [InlineData(ConnectorId.Codex, "partial")]
     [InlineData(ConnectorId.Codex, "stop")]
     [InlineData(ConnectorId.Codex, "error")]
+    [InlineData(ConnectorId.Codex, "network")]
+    [InlineData(ConnectorId.Codex, "timeout")]
     [InlineData(ConnectorId.Codex, "modelUnavailable")]
     [InlineData(ConnectorId.Codex, "revision")]
     public async Task ChatReplaysLiveToolsInOneTurn(ConnectorId id, string name)
@@ -32,7 +34,7 @@ public sealed class ProcessAndCliTests
         var ct = TestContext.Current.CancellationToken;
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-session.json"))!;
         var codex = fixture["codex"]!;
-        var scenario = name switch { "" or "stop" or "revision" => fixture, "error" or "modelUnavailable" => codex[name]!, _ => fixture[name]! };
+        var scenario = name switch { "" or "stop" or "revision" => fixture, "error" or "network" or "timeout" or "modelUnavailable" => codex[name]!, _ => fixture[name]! };
         var calls = (name == "staleRead" ? scenario : fixture)["calls"]!.AsArray();
         var generationCount = 0;
         using var runner = new FixtureProcessRunner(id, Catalog(), new());
@@ -46,6 +48,8 @@ public sealed class ProcessAndCliTests
             var environment = new Dictionary<string, string?>(command.Environment!) { ["VOXCLIP_FAKE_CHILD_PID_FILE"] = childPath };
             var result = await new ProcessRunner().RunAsync(command with
                 { Executable = python, Arguments = [script, .. command.Arguments], Environment = environment }, null, cancellation);
+            if (result.ExitCode == scenario["exitCode"]?.GetValue<int>())
+                throw new CliProcessTimeoutException(result.StandardOutput, result.StandardError);
             if (result.ExitCode != 0 && result.StandardError.Length > 0) TestContext.Current.TestOutputHelper!.WriteLine(result.StandardError);
             return result;
         };
@@ -103,10 +107,14 @@ public sealed class ProcessAndCliTests
         }
         Assert.True(session.Project.AgentThread is not null, $"Status {session.Status}, generations {generationCount}");
         var turn = session.Project.AgentThread.Turns.Last();
-        if (name is "error" or "modelUnavailable")
+        if (name is "error" or "network" or "timeout" or "modelUnavailable")
         {
-            AgentChatSession.SessionStatus expected = name == "modelUnavailable" ? new AgentChatSession.SessionStatus.ModelUnavailable("default")
-                : new AgentChatSession.SessionStatus.Failed("The chat step failed. The project and paid output are intact.");
+            AgentChatSession.SessionStatus expected = name switch
+            {
+                "modelUnavailable" => new AgentChatSession.SessionStatus.ModelUnavailable("default"),
+                "network" or "timeout" => new AgentChatSession.SessionStatus.Failed(codex["interruptedProposalStatus"]!.GetValue<string>()),
+                _ => new AgentChatSession.SessionStatus.Failed("The chat step failed. The project and paid output are intact.")
+            };
             Assert.Equal(expected, session.Status);
             Assert.True(turn.IsPending);
             Assert.Single(session.Project.Edits.Clips, clip => clip.Title == "Opening cut");

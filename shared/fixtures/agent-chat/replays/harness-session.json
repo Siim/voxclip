@@ -37,6 +37,9 @@
     "visible": ["Checking the opening. [REDACTED]"],
     "usage": {"input_tokens": 240, "cached_input_tokens": 71, "output_tokens": 38},
     "error": {"message": "Interrupt the opening after proposing it.", "afterCalls": 3},
+    "network": {"message": "Lose the connection after proposing the opening.", "afterCalls": 3, "transportError": "Connection refused"},
+    "timeout": {"message": "Time out after proposing the opening.", "afterCalls": 3, "exitCode": 124},
+    "interruptedProposalStatus": "Couldn't reach codex. Your proposal is waiting for review.",
     "modelUnavailable": {"message": "Lose the selected model after proposing the opening.", "afterCalls": 3},
     "revision": {"message": "Use the other opening instead.", "startWord": 15, "say": "Changed the opening."}
   },

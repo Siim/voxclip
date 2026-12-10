@@ -102,6 +102,11 @@ for index, expected in enumerate(replay['calls'], start=1):
     if codex['error']['message'] in prompt and index == codex['error']['afterCalls']:
         emit('turn.failed', error={'message': 'Synthetic failure after a proposal.'})
         sys.exit(1)
+    if codex['network']['message'] in prompt and index == codex['network']['afterCalls']:
+        emit('turn.failed', error={'message': codex['network']['transportError']})
+        sys.exit(1)
+    if codex['timeout']['message'] in prompt and index == codex['timeout']['afterCalls']:
+        sys.exit(codex['timeout']['exitCode'])
     if codex['modelUnavailable']['message'] in prompt and index == codex['modelUnavailable']['afterCalls']:
         emit('turn.failed', error={'message': 'model_not_found'})
         sys.exit(1)

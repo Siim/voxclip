@@ -184,6 +184,8 @@ Both hosts dispatch through Core's `HarnessTools`. The live host supplies the op
 
 On Windows, the CLI starts inside a job that Stop closes, so even a launcher that immediately starts another process cannot leave it running.
 
+If the connector loses its connection or times out after saving a proposal, the error says the proposal is waiting for review.
+
 A successful session read refreshes the proposal baseline to the snapshot it returned. If the creator changes the words again, proposals are refused until the session rereads the project.
 
 Claude Code must initialize and list VoxClip's tools before it can call them or finish a turn. A reply that skips tool discovery shows “Claude Code couldn't connect to VoxClip's tools. Try again.” inline and does not save a turn.

@@ -354,7 +354,7 @@ public sealed partial class AgentChatSession
         }
         catch (Exception error)
         {
-            var outcome = stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error);
+            var outcome = stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error, run.Turn);
             try { Finish(run, outcome, resumable: outcome is not SessionStatus.Stopped); }
             catch (Exception) { SetStatus(new SessionStatus.Failed("Couldn't save the chat turn. The project and paid output are intact.")); }
         }
@@ -510,11 +510,14 @@ public sealed partial class AgentChatSession
         }
     }
 
-    private SessionStatus Failure(Exception error) => (error as LlmException)?.Error.Kind switch
+    private SessionStatus Failure(Exception error, AgentTurn turn) => (error as LlmException)?.Error.Kind switch
     {
         LlmErrorKind.ModelNotFound => new SessionStatus.ModelUnavailable(((LlmException)error).Error.Model ?? model),
         LlmErrorKind.InvalidOutput => new SessionStatus.Failed(connector.Id == ConnectorId.Codex
             ? "Codex's reply couldn't be read. What's done is pending." : "Claude's reply couldn't be read. What's done is pending."),
+        LlmErrorKind.Network or LlmErrorKind.Timeout or LlmErrorKind.CliNetworkUnreachable
+            when turn.WasKept != true && turn.Changes.Any(change => change.State == AgentChangeState.Applied) =>
+                new SessionStatus.Failed($"Couldn't reach {LlmCatalog.WireId(connector.Id)}. Your proposal is waiting for review."),
         LlmErrorKind.Network or LlmErrorKind.Timeout => new SessionStatus.Failed($"Couldn't reach {LlmCatalog.WireId(connector.Id)}. Nothing changed in this step."),
         LlmErrorKind.Cancelled => new SessionStatus.Stopped(),
         _ => new SessionStatus.Failed("The chat step failed. The project and paid output are intact.")

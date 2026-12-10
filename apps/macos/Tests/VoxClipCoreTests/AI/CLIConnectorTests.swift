@@ -123,11 +123,11 @@ struct CLIConnectorTests {
         #expect(session.project.agentThread?.turns.last?.state == .stopped)
     }
 
-    @Test(arguments: ["error", "modelUnavailable", "revision"]) @MainActor func codexRetainsThePendingCut(scenario: String) async throws {
+    @Test(arguments: ["error", "network", "timeout", "modelUnavailable", "revision"]) @MainActor func codexRetainsThePendingCut(scenario: String) async throws {
         let catalog = try cliTestCatalog()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
         let replay = fixture[ai: "codex"][ai: scenario]
-        let process = try await harnessRunner(.codex, catalog: catalog)
+        let process = try await harnessRunner(.codex, catalog: catalog, timeoutExitCode: replay[ai: "exitCode"].aiInt)
         let connector = cliTestConnector(.codex, runner: process, catalog: catalog)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
@@ -138,8 +138,11 @@ struct CLIConnectorTests {
         let clip = try #require(session.project.edits.clips.first { $0.title == "Opening cut" })
         #expect(original.isPending)
         if scenario != "revision" {
-            let expected: AgentChatSession.Status = scenario == "modelUnavailable" ? .modelUnavailable("default")
-                : .failed("The chat step failed. The project and paid output are intact.")
+            let expected: AgentChatSession.Status = switch scenario {
+            case "modelUnavailable": .modelUnavailable("default")
+            case "network", "timeout": .failed(try #require(fixture[ai: "codex"][ai: "interruptedProposalStatus"].aiString))
+            default: .failed("The chat step failed. The project and paid output are intact.")
+            }
             #expect(session.status == expected)
             #expect(original.steps.count == replay[ai: "afterCalls"].aiInt)
             #expect(await process.generationCount == 1)
@@ -159,13 +162,15 @@ struct CLIConnectorTests {
         #expect(await process.generationCount == 2)
     }
 
-    private func harnessRunner(_ id: ConnectorID, catalog: LLMCatalog) async throws -> CLIFakeRunner {
+    private func harnessRunner(_ id: ConnectorID, catalog: LLMCatalog, timeoutExitCode: Int? = nil) async throws -> CLIFakeRunner {
         let name = id == .codex ? "fake-codex.py" : "fake-claude.py"
         let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/\(name)")
         let process = CLIFakeRunner(id: id, catalog: catalog) { request in
             var scripted = request
             scripted.executable = executable
-            return try await FoundationProcessRunner().run(scripted)
+            let result = try await FoundationProcessRunner().run(scripted)
+            if timeoutExitCode == Int(result.exitCode) { throw CLIProcessTimeout(stdout: result.stdout, stderr: result.stderr) }
+            return result
         }
         if id == .codex {
             let features = cliTestProvider(catalog, id)["cli"]?.testObject?["disableFeatures"]?.testStrings ?? []
