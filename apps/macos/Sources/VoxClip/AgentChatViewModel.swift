@@ -361,7 +361,7 @@ import VoxClipCore
     }
 
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], skill: ResolvedSkill? = nil,
-              preserveWhitespace: Bool = false) async {
+              preserveWhitespace: Bool = false, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         syncProject()
@@ -371,7 +371,12 @@ import VoxClipCore
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, skill: skill)
         if steer { await session.steer(request) }
-        else { await session.send(request) }
+        else {
+            await session.send(request, startsNewTurn: startsNewTurn) {
+                onAccepted()
+                syncProject()
+            }
+        }
     }
 
     func submitDraft(steer: Bool = false) async {

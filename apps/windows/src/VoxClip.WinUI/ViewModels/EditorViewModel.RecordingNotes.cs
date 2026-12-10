@@ -53,10 +53,9 @@ public sealed partial class EditorViewModel
         return ReplaceProject(Project with { Notes = notes.Where(note => note.Id != id).ToArray() }, "Delete recording note", allowsUntranscribed: true);
     }
 
-    internal string? EditRecordingNoteNow(string id)
+    internal string? RecordingNoteRequest(string id)
     {
-        if (Project.Notes?.FirstOrDefault(note => note.Id == id) is not { } note || !RemoveRecordingNote(id)) return null;
-        CloseNotesMode();
+        if (Project.Notes?.FirstOrDefault(note => note.Id == id) is not { } note) return null;
         return $"At {RecordingNotes.Time(note.Seconds)} in {RecordingNotes.RecordingName(Project.Media, note.RecordingKey)}: {note.Text}";
     }
 

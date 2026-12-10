@@ -59,7 +59,7 @@ import Foundation
     private let prompt: AgentChatPrompt
     var active = false
     var stopping = false
-    private var queue: [AgentTurn.Request] = []
+    private var queue: [(request: AgentTurn.Request, startsNewTurn: Bool)] = []
     private var steering: [AgentTurn.Request] = []
     private var suspended: Run?
 
@@ -115,23 +115,30 @@ import Foundation
         project = live
     }
 
-    public func send(_ request: AgentTurn.Request) async {
-        if active { queue.append(request); return }
-        if case .approvalRequired = status { queue.append(request); return }
-        if case .question = status {
-            if request.skill == nil, suspended != nil { await resume(with: request); return }
-            if request.skill != nil {
-                if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
-                    last.state = .stopped
-                    do { try save(last) }
-                    catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")); return }
-                }
-                suspended = nil
-                setStatus(.idle)
+    public func send(_ request: AgentTurn.Request, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async {
+        guard !Task.isCancelled else { return }
+        if !active, case .question = status {
+            if startsNewTurn || request.skill != nil {
+                guard stopWaitingTurn() else { return }
+            } else if suspended != nil {
+                await resume(with: request)
+                return
             }
         }
-        queue.append(request)
+        queue.append((request, startsNewTurn))
+        onAccepted()
         await drain()
+    }
+
+    private func stopWaitingTurn() -> Bool {
+        if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
+            last.state = .stopped
+            do { try save(last) }
+            catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")); return false }
+        }
+        suspended = nil
+        setStatus(.idle)
+        return true
     }
 
     public func steer(_ request: AgentTurn.Request) async {
@@ -171,7 +178,9 @@ import Foundation
         active = true
         defer { active = false }
         while !queue.isEmpty {
-            if case .question = status { break }
+            if case .question = status {
+                guard queue.contains(where: { $0.startsNewTurn }), stopWaitingTurn() else { break }
+            }
             if case .approvalRequired = status { break }
             suspended = nil; stopping = false
             let blocker = await preflight()
@@ -186,7 +195,7 @@ import Foundation
                 setPreflightStatus(blocker)
                 break
             }
-            let request = queue.removeFirst()
+            let request = queue.removeFirst().request
             let turns = project.agentThread?.turns ?? []
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
             let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
@@ -196,7 +205,7 @@ import Foundation
 
     private func execute(_ initial: Run) async {
         defer {
-            if !steering.isEmpty { queue.insert(contentsOf: steering, at: 0) }
+            if !steering.isEmpty { queue.insert(contentsOf: steering.map { ($0, false) }, at: 0) }
             steering.removeAll()
         }
         var run = initial

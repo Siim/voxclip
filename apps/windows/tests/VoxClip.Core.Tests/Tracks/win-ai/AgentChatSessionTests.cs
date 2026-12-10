@@ -14,6 +14,20 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class AgentChatSessionTests
 {
     [Fact]
+    public async Task NoteRequestStartsANewTurnWhileWaiting()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-while-waiting.json"))!;
+        var firstMessage = replay["firstMessage"]!.GetValue<string>();
+        var connector = new ScriptedConnector([replay["waitingReply"]!, Reply(replay["skillReply"]!.GetValue<string>())]);
+        var session = SyntheticSession(connector);
+        const string note = "At 0:00 in DJI_0010.MOV: Use the lantern payoff.";
+        await session.SendAsync(new(firstMessage, []), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        await session.SendAsync(new(note, []), Cancellation, startsNewTurn: true);
+        Assert.Equal([firstMessage, note], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+    }
+
+    [Fact]
     public async Task ASkillSentWhileWaitingStartsASavedTurn()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-while-waiting.json"))!;

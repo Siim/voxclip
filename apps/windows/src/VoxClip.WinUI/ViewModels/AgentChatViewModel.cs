@@ -469,19 +469,25 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal Task SendAsync(string text, CancellationToken ct = default) => SendAsync(new AgentRequest(text, []), ct: ct);
 
-    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
+    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null)
     {
         if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
         request = request with { Text = request.Text.Trim() };
+        Task SendRequest() => current.SendAsync(request, ct, startsNewTurn, () =>
+        {
+            if (onAccepted is null) return;
+            onAccepted();
+            current.UpdateProject(project());
+        });
         localNotice = null;
         if (dispatching)
         {
             if (!IsRunning) return Task.CompletedTask;
             Announced?.Invoke(this, new("Message queued.", "chat.message"));
-            return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct);
+            return steer ? current.SteerAsync(request, ct) : SendRequest();
         }
         lastRequest = request;
-        return DispatchAsync(() => current.SendAsync(request, ct));
+        return DispatchAsync(SendRequest);
     }
 
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request

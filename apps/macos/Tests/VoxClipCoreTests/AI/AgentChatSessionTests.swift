@@ -5,6 +5,22 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func noteRequestStartsANewTurnWhileWaiting() async throws {
+        struct Replay: Decodable {
+            let firstMessage: String
+            let waitingReply: JSONValue
+            let skillReply: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/skill-while-waiting.json")
+        let connector = ScriptedConnector(replies: [replay.waitingReply, reply(replay.skillReply)])
+        let session = try syntheticSession(connector)
+        let note = "At 0:00 in DJI_0010.MOV: Use the lantern payoff."
+        await session.send(.init(text: replay.firstMessage))
+        guard case .question = session.status else { Issue.record("Expected a question"); return }
+        await session.send(.init(text: note), startsNewTurn: true)
+        #expect(session.project.agentThread?.turns.map(\.request.text) == [replay.firstMessage, note])
+    }
+
     @Test func aSkillSentWhileWaitingStartsASavedTurn() async throws {
         struct Replay: Decodable {
             let firstMessage: String

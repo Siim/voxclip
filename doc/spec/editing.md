@@ -1045,6 +1045,8 @@ Re-transcribing ("Transcribe Again…", design 11.3) replaces `transcript` and a
 
 Recording notes are stored in the project's `notes` array (see [ADR-R59](../adr/R59-notes-are-part-of-the-project.md)). Times are nonnegative seconds on each raw recording, not on the project or edited playback clock. A range end may not precede its start. Identifiers are unique within the project. A project with notes writes v9; removing the last note from v9 writes v8. Notes follow a confirmed relink to the new recording key and are deleted when their recording is removed.
 
+**Edit now instead** starts a separate timestamped chat request, even if chat was asking a question. If a turn is running, the new request waits in the queue. The original note stays in the project until chat accepts the request.
+
 ## 11. Conformance
 
 ### 11.1 What must pass

@@ -237,9 +237,11 @@ public sealed partial class EditorPage
         notice.Children.Add(Ui.Text($"Saved as a note at {RecordingNotes.Time(note.Seconds)} ·"));
         var edit = Ui.Button("Edit now instead", () =>
         {
-            if (agentChat is not { SendReason: null } || ViewModel.EditRecordingNoteNow(note.Id) is not { } request) return;
-            CloseRecordingNotes();
-            _ = SendChatAsync(new(request, []), steer: false);
+            if (ViewModel.RecordingNoteRequest(note.Id) is not { } request) return;
+            _ = SendChatAsync(new(request, []), steer: false, startsNewTurn: true, onAccepted: () =>
+            {
+                if (ViewModel.RemoveRecordingNote(note.Id)) CloseRecordingNotes();
+            });
         });
         edit.IsEnabled = agentChat is { SendReason: null };
         ToolTipService.SetToolTip(edit, agentChat?.SendReason);

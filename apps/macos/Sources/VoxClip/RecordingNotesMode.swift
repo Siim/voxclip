@@ -132,14 +132,15 @@ import VoxClipMedia
     }
 
     func editRecordingNoteNow(_ id: String) async {
-        guard agentChat.disabledReason == nil, let request = takeRecordingNoteForChat(id) else { return }
-        await agentChat.send(request)
+        guard let request = recordingNoteRequest(id) else { return }
+        await agentChat.send(request, startsNewTurn: true) {
+            if removeRecordingNote(id) { closeRecordingNotes() }
+        }
     }
 
-    func takeRecordingNoteForChat(_ id: String) -> String? {
-        guard let note = project.notes.first(where: { $0.id == id }), removeRecordingNote(id) else { return nil }
+    func recordingNoteRequest(_ id: String) -> String? {
+        guard let note = project.notes.first(where: { $0.id == id }) else { return nil }
         let name = RecordingNotes.recordingName(project.media, key: note.recordingKey)
-        closeRecordingNotes()
         return "At \(RecordingNotes.time(note.seconds)) in \(name): \(note.text)"
     }
 
