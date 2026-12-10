@@ -2182,7 +2182,8 @@ In v6, effects can write `fadeInSeconds` and `fadeOutSeconds` (0…5 s), except 
 the asset) and optional `gainPoints`. In v6, a sound's `end − start` is its played length on the edited clock, at least
 0.05 s and no greater than the asset's remaining duration after the offset (default 0). Before v6, a sound spans its full
 asset. Gain points follow [ADR-R53](../adr/R53-edit-connected-items-on-the-timeline.md). Companion `media.footage` entries
-may write fades of 0…2 s. These fields are omitted when unset, not written as null; the first edit using them promotes
+may write fades of 0…2 s, and a B-roll entry may write a mark `region` (a `clipEffectRect`). A `motionCues` entry may
+also write a mark `region` in any version that carries motion cues. These fields are omitted when unset, not written as null; the first edit using them promotes
 the project to v6. Trimming and splitting illustrations preserves the shared `imageFile`; deleting an item removes only
 its reference.
 

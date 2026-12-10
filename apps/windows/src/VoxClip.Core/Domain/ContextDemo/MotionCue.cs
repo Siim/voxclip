@@ -46,7 +46,8 @@ public sealed record MotionCue(string Id, [property: JsonPropertyName("clipID")]
         Require(value.ValueKind == JsonValueKind.Array);
         foreach (var cue in value.EnumerateArray())
         {
-            Object(cue, "id clipID sourceStart sourceEnd keyframes");
+            Object(cue, cue.TryGetProperty("region", out var region) ? "id clipID sourceStart sourceEnd keyframes region" : "id clipID sourceStart sourceEnd keyframes");
+            Require(region.ValueKind == JsonValueKind.Undefined || VoxClip.Core.Domain.Effects.ClipEffects.RegionIsValid(region));
             foreach (var key in new[] { "id", "clipID" })
                 Require(cue.GetProperty(key).ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(cue.GetProperty(key).GetString()));
             ValidateRange(Number(cue.GetProperty("sourceStart")), Number(cue.GetProperty("sourceEnd")));

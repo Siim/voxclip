@@ -299,6 +299,14 @@ public static class ClipEffects
         }).ToArray();
     }
 
+    /// <summary>The mark aim's region on a motion cue or footage placement: a normalized source box inside the frame.</summary>
+    internal static bool RegionIsValid(JsonElement region) =>
+        region.ValueKind == JsonValueKind.Object &&
+        region.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.Ordinal).SetEquals(["x", "y", "width", "height"]) &&
+        region.EnumerateObject().All(property => property.Value.ValueKind == JsonValueKind.Number &&
+            property.Value.TryGetDouble(out var number) && double.IsFinite(number)) &&
+        RectIsValid(region);
+
     internal static bool RectIsValid(JsonElement rect)
     {
         double Get(string key) => rect.GetProperty(key).GetDouble();

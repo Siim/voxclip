@@ -91,7 +91,8 @@ internal static class ProjectValidation
         {
             Array(footage, "media/footage", (placement, path) =>
             {
-                Object(placement, "id clipID kind start end footage", supportsTimelineEdits ? "fadeInSeconds fadeOutSeconds" : "", path: path);
+                Object(placement, "id clipID kind start end footage", supportsTimelineEdits ? "fadeInSeconds fadeOutSeconds region" : "", path: path);
+                if (placement.TryGetProperty("region", out var region)) Require(VoxClip.Core.Domain.Effects.ClipEffects.RegionIsValid(region), $"{path}/region");
                 String(placement.GetProperty("id"), $"{path}/id", Id); String(placement.GetProperty("clipID"), $"{path}/clipID", Id);
                 Choice(placement.GetProperty("kind"), $"{path}/kind", "bRoll", "screenshot", "videoStack");
                 Number(placement.GetProperty("start"), $"{path}/start", 0); Number(placement.GetProperty("end"), $"{path}/end", 0);

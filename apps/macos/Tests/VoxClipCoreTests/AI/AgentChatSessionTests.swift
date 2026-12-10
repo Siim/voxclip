@@ -108,6 +108,25 @@ import VoxClipTestSupport
         #expect(text.instruction.contains("\"region\":"))
     }
 
+    @Test func markedZoomPunchInAndBRollSaveAndReopenWithTheirRegion() async throws {
+        struct Placed: Decodable { let recordingHash: String; let companion: MediaReference; let call: JSONValue }
+        struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let placed: Placed }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let connector = ScriptedConnector(replies: [reply("Placed on the marked screen.", calls: [replay.placed.call])])
+        let session = try syntheticSession(connector)
+        var project = try ContextDemoProject.upgradeToV4(session.project)
+        project.media.source.recordingHash = replay.placed.recordingHash
+        project.media.additionalSources = [replay.placed.companion]
+        session.updateProject(project)
+        await session.send(replay.request)
+        #expect(session.project.motionCues.map(\.region) == [replay.region, replay.region], "\(String(describing: session.project.agentThread?.turns.last?.check))")
+        #expect(session.project.media.footage.map(\.region) == [replay.region])
+        let reopened = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(reopened.motionCues.map(\.region) == [replay.region, replay.region])
+        #expect(reopened.media.footage.map(\.region) == [replay.region])
+        #expect(reopened.schemaVersion == ProjectMigrations.currentVersion)
+    }
+
     @Test(arguments: [2, 3]) func refusesOutsideAimAndAppliesTheCorrection(_ requestIndex: Int) async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-proposals.json"))
         let requests = try JSONDecoder().decode([AgentTurn.Request].self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim.json"))

@@ -79,7 +79,8 @@ enum ProjectValidation {
             guard !entries.isEmpty else { try fail("empty companion placement list", at: "media/footage") }
             for (index, raw) in entries.enumerated() {
                 let path = "media/footage/\(index)"
-                let fields = try object(raw, required: "id clipID kind start end footage", optional: isV6 ? "fadeInSeconds fadeOutSeconds" : "", at: path)
+                let fields = try object(raw, required: "id clipID kind start end footage", optional: isV6 ? "fadeInSeconds fadeOutSeconds region" : "", at: path)
+                if fields["region"] != nil { try validateRegion(fields["region"], at: "\(path)/region") }
                 _ = try object(fields["footage"], required: "sourceKey start", at: "\(path)/footage")
                 for key in ["fadeInSeconds", "fadeOutSeconds"] where fields[key] != nil {
                     guard case .number(let fade) = fields[key], (0...2).contains(fade) else { try fail("invalid value", at: "\(path)/\(key)") }
@@ -291,7 +292,8 @@ enum ProjectValidation {
         }
         for (cueIndex, value) in try array(value, at: "motionCues").enumerated() {
             let path = "motionCues/\(cueIndex)"
-            let cue = try object(value, required: "id clipID sourceStart sourceEnd keyframes", at: path)
+            let cue = try object(value, required: "id clipID sourceStart sourceEnd keyframes", optional: "region", at: path)
+            if cue["region"] != nil { try validateRegion(cue["region"], at: "\(path)/region") }
             guard case .string(let id) = cue["id"], !id.isEmpty,
                   case .string(let clipID) = cue["clipID"], !clipID.isEmpty else { try fail("Invalid motion identity") }
             let start = try scalar(cue["sourceStart"])
@@ -311,6 +313,16 @@ enum ProjectValidation {
                 previous = progress
             }
         }
+    }
+
+    /// The mark aim's region on a motion cue or footage placement: a normalized source box inside the frame.
+    static func validateRegion(_ value: JSONValue?, at path: String) throws {
+        let fields = try object(value, required: "x y width height", at: path)
+        let numbers = try ["x", "y", "width", "height"].map { key -> Double in
+            guard case .number(let number) = fields[key] else { try fail("invalid value", at: "\(path)/\(key)") }
+            return number
+        }
+        try require(ClipEffect.Rect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3]).isValid, "Invalid region")
     }
 
     static func validateRenderRecipe(_ value: JSONValue, at path: String) throws {

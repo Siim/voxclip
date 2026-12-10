@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
@@ -116,6 +117,33 @@ public sealed class AgentChatSessionTests
         var text = Assert.Single(fallback.Requests);
         Assert.Empty(text.Images);
         Assert.Contains("\"region\":", text.Instruction);
+    }
+
+    [Fact]
+    public async Task MarkedZoomPunchInAndBRollSaveAndReopenWithTheirRegion()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var region = fixture["region"].Deserialize<ClipEffectRect>(JsonSerializerOptions.Web);
+        var placed = fixture["placed"]!;
+        var connector = new ScriptedConnector([Reply("Placed on the marked screen.", true, placed["call"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        var project = ContextDemoProject.UpgradeToV4(session.Project);
+        session.UpdateProject(project with
+        {
+            Media = project.Media with
+            {
+                Source = project.Media.Source with { RecordingHash = placed["recordingHash"]!.GetValue<string>() },
+                AdditionalSources = [placed["companion"].Deserialize<MediaReference>(JsonSerializerOptions.Web)!],
+            },
+        });
+        await session.SendAsync(request, TestContext.Current.CancellationToken);
+        Assert.Equal([region, region], session.Project.MotionCues.Select(cue => cue.Region));
+        Assert.Equal([region], (session.Project.Media.Footage ?? []).Select(entry => entry.Region));
+        var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        Assert.Equal([region, region], reopened.MotionCues.Select(cue => cue.Region));
+        Assert.Equal([region], (reopened.Media.Footage ?? []).Select(entry => entry.Region));
+        Assert.Equal(ProjectSerialization.CurrentVersion, reopened.SchemaVersion);
     }
 
     [Theory]

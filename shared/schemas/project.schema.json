@@ -528,6 +528,11 @@
                         "required": [
                           "fadeOutSeconds"
                         ]
+                      },
+                      {
+                        "required": [
+                          "region"
+                        ]
                       }
                     ]
                   }

@@ -221,8 +221,9 @@ public sealed class HarnessTimeline
 
     private static ClipPlanEffect ReadEffect(JsonElement item)
     {
-        if (item.ValueKind != JsonValueKind.Object || item.EnumerateObject().Count() != 5 ||
-            item.EnumerateObject().Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() != 5 ||
+        // ClipPlanEffect.Read owns the allowed keys (a payload plus optional fades or a mark region), as on Mac.
+        if (item.ValueKind != JsonValueKind.Object ||
+            item.EnumerateObject().Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() != item.EnumerateObject().Count() ||
             ClipPlanEffect.Read(JsonNode.Parse(item.GetRawText())) is not { } effect)
             throw InvalidTimeline();
         return effect;

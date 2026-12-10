@@ -41,5 +41,74 @@
         }
       ]
     }
+  },
+  "placed": {
+    "recordingHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "companion": {
+      "absolutePath": "/Users/alex/Movies/VoxClip/overhead.mov",
+      "relativePath": "overhead.mov",
+      "sizeBytes": 100000,
+      "durationSeconds": 4,
+      "contentKey": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "recordingHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "video": {
+        "width": 1080,
+        "height": 1920,
+        "frameRate": 30,
+        "rotationDegrees": 0
+      },
+      "audio": null
+    },
+    "call": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "clip-2f1c",
+        "reason": "Point at the marked screen.",
+        "effects": [
+          {
+            "kind": "zoom",
+            "startWord": 10,
+            "endWord": 11,
+            "scale": 1.2,
+            "reason": "Lean in on the screen.",
+            "region": {
+              "x": 0.25,
+              "y": 0.125,
+              "width": 0.5,
+              "height": 0.25
+            }
+          },
+          {
+            "kind": "punchIn",
+            "startWord": 12,
+            "endWord": 13,
+            "scale": 1.2,
+            "reason": "Hold on the screen.",
+            "region": {
+              "x": 0.25,
+              "y": 0.125,
+              "width": 0.5,
+              "height": 0.25
+            }
+          },
+          {
+            "kind": "bRoll",
+            "startWord": 14,
+            "endWord": 15,
+            "reason": "Show the overhead shot there.",
+            "region": {
+              "x": 0.25,
+              "y": 0.125,
+              "width": 0.5,
+              "height": 0.25
+            },
+            "footage": {
+              "sourceKey": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "start": 0
+            }
+          }
+        ]
+      }
+    }
   }
 }
