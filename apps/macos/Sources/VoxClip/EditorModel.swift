@@ -2470,6 +2470,7 @@ extension EditorModel {
             claudeMode.findNeedsAction = false
             self.findTask?.cancel(); self.showAISetup = false
             let notices = storyCount != nil && !postAfterFind ? claudeMode.notices : (retrying ? findNotices : SkillRunNotices())
+            findNotices = notices
             if draft != nil { claudeMode.clock?.begin(.find) }
             self.findTask = Task { [self] in
                 var outcome = ClaudeModeFindOutcome.cancelled
@@ -2503,7 +2504,7 @@ extension EditorModel {
                             else if draft != nil, !Task.isCancelled, capabilities.edit { outcome = .needsApproval }
                             return
                         }
-                    finding = true; clipError = nil; fallbackNote = nil; findNotices = notices
+                    finding = true; clipError = nil; fallbackNote = nil
                     let reportSkillNotice: @Sendable (SkillLibrary.FallbackNotice) async -> Void = { notice in
                         await notices.merge([notice.name: notice.text])
                     }
