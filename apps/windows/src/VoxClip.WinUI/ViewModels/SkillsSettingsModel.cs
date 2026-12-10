@@ -113,10 +113,12 @@ internal sealed class SkillsSettingsModel
         });
     }
 
-    internal void SetPreference(SkillLibrary.Entry entry, SkillLibrary.Preference preference)
+    internal string? SetPreference(SkillLibrary.Entry entry, SkillLibrary.Preference preference)
     {
-        if (Store is not { } store) return;
-        Perform(() => { store.SetPreference(entry.Name, preference); Refresh(store); });
+        if (Store is not { } store) return "The skill library is unavailable.";
+        try { store.SetPreference(entry.Name, preference); Refresh(store); return null; }
+        catch (SkillEditorStore.EditException error) { return error.Message; }
+        catch (Exception) { return "VoxClip couldn't update the skill library."; }
     }
 
     internal void Restore(int version)

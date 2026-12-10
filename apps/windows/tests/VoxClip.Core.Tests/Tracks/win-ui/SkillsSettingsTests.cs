@@ -8,6 +8,19 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 public sealed class SkillsSettingsTests
 {
     [Fact]
+    public void PreferenceHandlersKeepTheFocusedControlsInTheRow()
+    {
+        var source = File.ReadAllText(Path.Combine(VoxClip.Tests.Support.FixtureLoader.SharedRoot, "..",
+            "apps/windows/src/VoxClip.WinUI/Controls/SkillsSettingsPane.cs"));
+        var row = source.Split("private Grid Row(")[1].Split("private StackPanel Editor(")[0];
+        Assert.Contains("UpdatePreference(star,", row);
+        Assert.Contains("UpdatePreference(toggle,", row);
+        Assert.Contains("FocusManager.GetFocusedElement", row);
+        Assert.Contains("control.Focus(FocusState.Keyboard)", row);
+        Assert.DoesNotContain("Refresh();", row);
+    }
+
+    [Fact]
     public void KeepsAnEditWhenStartingAnotherDraft()
     {
         var root = Directory.CreateTempSubdirectory();
