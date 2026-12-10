@@ -58,6 +58,33 @@ struct CLIConnectorTests {
         #expect(step.lastRequestMetrics?.inputTokens == (calls.count + 1) * 300)
     }
 
+    @Test(.timeLimit(.minutes(1))) @MainActor func stopCancelsLiveClaudeProcess() async throws {
+        let catalog = try cliTestCatalog()
+        let shared = try SharedResources.locate()
+        let executable = shared.root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
+        let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
+            var scripted = request
+            scripted.executable = executable
+            return try await FoundationProcessRunner().run(scripted)
+        }
+        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: shared, connector: connector, model: "default")
+        let sending = Task {
+            await session.send(.init(text: "Stop the fixture."))
+            if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while session.activity.thoughtSummary.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!session.activity.thoughtSummary.isEmpty)
+        let stoppedAt = ContinuousClock.now
+        session.stop()
+        await sending.value
+        #expect(stoppedAt.duration(to: .now) < .seconds(2))
+        #expect(session.status == .stopped)
+        #expect(session.project.agentThread?.turns.last?.state == .stopped)
+    }
+
     @Test func cliThoughtsExcludeOutputAndRedactSecrets() {
         let codex = CLIThoughtStream(connector: .codex)
         #expect(codex.consume(Data(#"{"type":"item.completed","item":{"type":"reasoning","text":"{\"result\":1}"}}"#.utf8)) == nil)

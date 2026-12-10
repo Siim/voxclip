@@ -249,7 +249,11 @@ import Foundation
                 do {
                     let raw: RawCompletion
                     if harness { raw = try await completeHarness(&run) }
-                    else { raw = try await complete(await makeRequest(run)) }
+                    else {
+                        let request = await makeRequest(run)
+                        guard !stopping, !Task.isCancelled else { break }
+                        raw = try await complete(request)
+                    }
                     usage.append(raw.usage)
                     guard !stopping, !Task.isCancelled else { break }
                     reply = try AgentChatReply(raw, harness: harness)

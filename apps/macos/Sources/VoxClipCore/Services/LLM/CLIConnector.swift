@@ -223,9 +223,15 @@ public actor CLIConnector: LLMConnector {
             let started = ContinuousClock.now
             var exitCode: Int32 = -1
             do {
+                var environment = try await resolvedEnvironment()
+                if request.harnessConnection != nil {
+                    let bypass = [environment["no_proxy"] ?? environment["NO_PROXY"], "127.0.0.1"].compactMap { $0 }.joined(separator: ",")
+                    environment["NO_PROXY"] = bypass
+                    environment["no_proxy"] = bypass
+                }
                 var processRequest = ProcessRequest(
                 executable: detected.fingerprint.url, arguments: arguments, workingDirectory: directories.cwd,
-                environment: try await resolvedEnvironment(),
+                    environment: environment,
                 stdin: stdin,
                 timeout: request.timeout)
                 processRequest.cliCapturesTimeoutOutput = true
