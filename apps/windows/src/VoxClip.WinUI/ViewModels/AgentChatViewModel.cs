@@ -467,6 +467,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
     {
         if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
+        current.ReviewLevel = ReadReviewLevel();
         request = request with { Text = request.Text.Trim() };
         localNotice = null;
         if (dispatching)

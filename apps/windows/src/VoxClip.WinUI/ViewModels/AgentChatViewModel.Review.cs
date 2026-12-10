@@ -1,10 +1,53 @@
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using System.Globalization;
 
 namespace VoxClip.App.ViewModels;
 
 internal sealed partial class AgentChatViewModel
 {
+    internal sealed record ReviewRow(AgentProposalChange Entry, AgentReviewState State)
+    {
+        internal AgentChange Change => Entry.Change;
+        internal bool IsSafe => State == AgentReviewState.Applied && Change.Check is null;
+    }
+
+    internal bool ShowChanges { get; set; }
+    internal ReviewRow[] ReviewRows => (project().AgentThread?.Turns ?? [])
+        .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change), turn.ReviewState(change)))).ToArray();
+    internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + (Question is null ? 0 : 1);
+    internal string? ReviewClipTitle => project().Edits is { ActiveClipId: { } id } edits ? edits.Clips.FirstOrDefault(clip => clip.Id == id)?.Title : null;
+    internal Func<AgentReviewLevel> ReadReviewLevel { get; set; } = () => AgentReviewLevel.Balanced;
+    internal Action<AgentReviewLevel>? WriteReviewLevel { get; set; }
+
+    internal bool IsOpenReviewRow(ReviewRow row) => cursor == (row.Entry.Turn.Id, row.Change.Id);
+    internal void OpenReviewRow(ReviewRow row) => Review(row.Entry, false);
+    internal void KeepSafeReviewRows() => Edit("Keep safe changes", AgentTurns.KeepSafe);
+    internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
+
+    internal (string Time, string Marker) ReviewRowDetails(ReviewRow row)
+    {
+        var current = project();
+        var state = EditingEngine.FromProject(current);
+        var time = row.Entry.FirstSpeechSource(state);
+        var label = time is { } source ? $"{(int)source / 60}:{(int)source % 60:00}" : "All";
+        var cut = row.Entry.CutSeconds(state);
+        var marker = row.State switch
+        {
+            AgentReviewState.Kept => "Kept",
+            AgentReviewState.Undone => "Undone",
+            AgentReviewState.Revising => "Revising…",
+            _ when row.Change.ReviewVersion > 1 => $"v{row.Change.ReviewVersion}",
+            _ when row.Change.Patch.Any(patch => patch.Path.StartsWith("/motionCues", StringComparison.Ordinal)) => "Zoom",
+            _ when row.Change.Patch.Any(patch => patch.Path.StartsWith("/music", StringComparison.Ordinal)) => "Music",
+            _ when row.Change.Patch.Any(patch => patch.Path.StartsWith("/clipEffects", StringComparison.Ordinal)) => "Effect",
+            _ when cut > 0 => $"−{cut.ToString("0.0", CultureInfo.InvariantCulture)} s",
+            AgentReviewState.NeedsYou => "Review",
+            _ => "Applied"
+        };
+        return (label, marker);
+    }
+
     private (string Turn, string Change)? cursor;
     private readonly Dictionary<string, string?> originalScopes = [];
     private Project? beforeSource;

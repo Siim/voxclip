@@ -1,14 +1,21 @@
 <UserControl
     x:Class="VoxClip.App.Controls.AgentChatView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:primitives="using:Microsoft.UI.Xaml.Controls.Primitives">
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <DropDownButton x:Name="ChatSteps" Grid.Row="0" Margin="12,0,12,4" HorizontalAlignment="Right" Content="Steps">
+        <StackPanel Grid.Row="0" Margin="12,4,12,8" Spacing="4">
+        <Grid>
+        <StackPanel Orientation="Horizontal" Spacing="4">
+            <primitives:ToggleButton x:Name="ChatTab" Content="Chat" Click="InboxTabClicked" />
+            <primitives:ToggleButton x:Name="ChangesTab" Content="Changes 0" Click="InboxTabClicked" />
+        </StackPanel>
+        <DropDownButton x:Name="ChatSteps" HorizontalAlignment="Right" Content="Steps">
             <DropDownButton.Flyout>
                 <MenuFlyout>
                     <RadioMenuFlyoutItem x:Name="ShowStepsItem" Text="Show" GroupName="ChatSteps" Click="StepsClicked" />
@@ -17,6 +24,15 @@
                 </MenuFlyout>
             </DropDownButton.Flyout>
         </DropDownButton>
+        </Grid>
+        <TextBlock x:Name="ReviewClipName" TextTrimming="CharacterEllipsis" />
+        <StackPanel Orientation="Horizontal" Spacing="4" AutomationProperties.Name="Check with me">
+            <TextBlock Text="Check with me" VerticalAlignment="Center" />
+            <primitives:ToggleButton x:Name="ReviewLess" Content="Less" Click="ReviewLevelClicked" />
+            <primitives:ToggleButton x:Name="ReviewBalanced" Content="Balanced" Click="ReviewLevelClicked" />
+            <primitives:ToggleButton x:Name="ReviewMore" Content="More" Click="ReviewLevelClicked" />
+        </StackPanel>
+        </StackPanel>
         <ScrollViewer Grid.Row="1" x:Name="ThreadScroll" Padding="12,4,12,16"
                       HorizontalScrollMode="Disabled" AutomationProperties.Name="Chat thread">
             <StackPanel Spacing="12">
@@ -41,6 +57,10 @@
                 <StackPanel x:Name="WorkingWorkers" Spacing="4" />
             </StackPanel>
             </StackPanel>
+        </ScrollViewer>
+        <ScrollViewer Grid.Row="1" x:Name="ReviewScroll" Padding="12,4,12,16" Visibility="Collapsed"
+                      HorizontalScrollMode="Disabled" AutomationProperties.Name="Changes">
+            <StackPanel x:Name="ReviewPanel" Spacing="6" />
         </ScrollViewer>
         <StackPanel Grid.Row="2" Margin="12,4,12,8" Spacing="5">
             <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"

@@ -21,6 +21,31 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    [Fact]
+    public void ChangesViewKeepsItsSelectionAndKeepsOnlySafeRows()
+    {
+        var fixture = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/pending-turn.voxclip"));
+        var project = fixture with { AgentThread = null };
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        Assert.False(chat.ShowChanges);
+        Assert.Empty(chat.ReviewRows);
+        chat.ShowChanges = true;
+
+        var thread = fixture.AgentThread!;
+        var turn = Assert.Single(thread.Turns);
+        var safe = Assert.Single(turn.Changes);
+        var flagged = safe with { Id = "flagged", Check = "Listen for a rough join.", Review = AgentReviewState.NeedsYou };
+        project = fixture with { AgentThread = thread with { Turns = [turn with { Changes = [safe, flagged] }] } };
+        Assert.True(chat.ShowChanges);
+        var row = Assert.Single(chat.ReviewRows, row => row.State == AgentReviewState.NeedsYou);
+        AgentProposalChange? revealed = null;
+        chat.ReviewRequested += (entry, _) => revealed = entry;
+        chat.OpenReviewRow(row);
+        Assert.Equal(flagged.Id, revealed?.Change.Id);
+        chat.KeepSafeReviewRows();
+        Assert.Equal([AgentReviewState.Kept, AgentReviewState.NeedsYou], chat.ReviewRows.Select(row => row.State));
+    }
+
     private sealed class ChipControl(AgentSuggestions.Chip chip)
     {
         internal AgentSuggestions.Chip Chip { get; set; } = chip;

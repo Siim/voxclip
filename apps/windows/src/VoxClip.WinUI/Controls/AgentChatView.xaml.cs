@@ -57,6 +57,7 @@ public sealed partial class AgentChatView : UserControl
         RefreshComposer();
         RefreshWorkingActivity();
         RefreshSuggestions();
+        RefreshReviewInbox();
         var stickToBottom = ThreadScroll.ScrollableHeight - ThreadScroll.VerticalOffset < 24;
         ShowStepsItem.IsChecked = model.Steps == AgentChatSteps.Show;
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
@@ -199,12 +200,7 @@ public sealed partial class AgentChatView : UserControl
                 RenderTurn(panel, row);
                 break;
             case AgentChatSession.Question question:
-                panel.Children.Add(Line(question.Text, strong: true));
-                for (var index = 0; index < question.Answers.Count; index++)
-                {
-                    var answer = question.Answers[index];
-                    panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.SendReason, () => _ = send(new(answer, []), false)));
-                }
+                RenderReviewQuestion(panel, question, false);
                 break;
             case AgentChatNotice notice:
                 panel.Children.Add(Line(notice.Text));

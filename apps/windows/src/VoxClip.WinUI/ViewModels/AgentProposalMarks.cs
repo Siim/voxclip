@@ -51,6 +51,13 @@ internal sealed record AgentProposalChange(AgentTurn Turn, AgentChange Change)
         return state.Transcript.Words.Where(word => words.Contains(word.Id)).Select(word => (double?)word.Start)
             .Concat(state.Pauses.Where(pause => pauses.Contains(pause.Id)).Select(pause => (double?)pause.Start)).Min();
     }
+
+    internal double CutSeconds(EditState? state)
+    {
+        if (state is null) return 0;
+        var cuts = ChangedIds("/edits/cutWordIds").ToHashSet(StringComparer.Ordinal);
+        return state.Transcript.Words.Where(word => cuts.Contains(word.Id)).Sum(word => word.End - word.Start);
+    }
     private static bool Within(string path, string root) => path == root || path.StartsWith(root + "/", StringComparison.Ordinal) || path.StartsWith(root + "[", StringComparison.Ordinal);
     private bool Touches(string path, string? id = null) => Change.Patch.Any(patch => patch.Path == path || Within(patch.Path, id is null ? path : Member(path, id)));
     private bool Part(string clip, string part)
