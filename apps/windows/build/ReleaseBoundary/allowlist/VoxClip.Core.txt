@@ -4890,8 +4890,25 @@ member VoxClip.Core.Domain.Clips.AiResult :: method public set_Language(string)
 member VoxClip.Core.Domain.Clips.AiResult :: method public set_Model(string)
 member VoxClip.Core.Domain.Clips.AiResult :: method public set_Preset(VoxClip.Core.Domain.Clips.ClipPreset)
 member VoxClip.Core.Domain.Clips.AiResult :: method public set_Provider(string)
+member VoxClip.Core.Domain.Clips.CameraLog :: field private Rec709FromBlue
+member VoxClip.Core.Domain.Clips.CameraLog :: field private Rec709FromGreen
+member VoxClip.Core.Domain.Clips.CameraLog :: field private Rec709FromRed
+member VoxClip.Core.Domain.Clips.CameraLog :: method private .cctor()
+member VoxClip.Core.Domain.Clips.CameraLog :: method private Decode(double)
+member VoxClip.Core.Domain.Clips.CameraLog :: method private DisplayByte(float)
+member VoxClip.Core.Domain.Clips.CameraLog :: method public AppleLogBytesToDisplay(byte,byte,byte)
 member VoxClip.Core.Domain.Clips.CameraLog :: method public AppleLogToDisplay(System.Numerics.Vector3)
 member VoxClip.Core.Domain.Clips.CameraLog :: method public Detect(string,string,string)
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal Blue
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal Display
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal DisplayScale
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal Green
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal NearBlack
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal NearBlackScale
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: field internal Red
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: method private .cctor()
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: method private Contributions(System.ValueTuple`3<double,double,double>)
+member VoxClip.Core.Domain.Clips.CameraLog+ByteTables :: method private DisplayCodes(int,int)
 member VoxClip.Core.Domain.Clips.ClipAudioMix :: method public FadeFactor(double,double,double,double)
 member VoxClip.Core.Domain.Clips.ClipAudioMix :: method public Gain(double,double,VoxClip.Core.Domain.Clips.ProjectClipControls)
 member VoxClip.Core.Domain.Clips.ClipAudioMix :: method public LinearGain(VoxClip.Core.Domain.Clips.ProjectClipControls)
@@ -5819,7 +5836,10 @@ member VoxClip.Core.Domain.Clips.CubeLut :: field private _size
 member VoxClip.Core.Domain.Clips.CubeLut :: field private _volume
 member VoxClip.Core.Domain.Clips.CubeLut :: method private .ctor(string,int,bool,System.Numerics.Vector3,System.Numerics.Vector3,System.Numerics.Vector3[])
 member VoxClip.Core.Domain.Clips.CubeLut :: method private Axis(float)
-member VoxClip.Core.Domain.Clips.CubeLut :: method private Triple(System.ReadOnlySpan`1<string>,int)
+member VoxClip.Core.Domain.Clips.CubeLut :: method private HasField(System.ReadOnlySpan`1<char>)
+member VoxClip.Core.Domain.Clips.CubeLut :: method private TakeField(System.ReadOnlySpan`1<char>&)
+member VoxClip.Core.Domain.Clips.CubeLut :: method private TakeLine(System.ReadOnlySpan`1<char>&)
+member VoxClip.Core.Domain.Clips.CubeLut :: method private Triple(System.ReadOnlySpan`1<char>,System.ReadOnlySpan`1<char>,int)
 member VoxClip.Core.Domain.Clips.CubeLut :: method private ValidDomain(System.Numerics.Vector3,System.Numerics.Vector3)
 member VoxClip.Core.Domain.Clips.CubeLut :: method private WithoutComment(System.ReadOnlySpan`1<char>)
 member VoxClip.Core.Domain.Clips.CubeLut :: method public Apply(System.Numerics.Vector3,float)
@@ -6019,6 +6039,7 @@ member VoxClip.Core.Domain.Clips.RawClipPart :: method public set_Start(double)
 member VoxClip.Core.Domain.Clips.RawClipPart :: method public set_TakeReason(string)
 member VoxClip.Core.Domain.Clips.RecordingLogChoice :: field private Key
 member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method private CopyExtensions(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
+member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public DisplayLabel(string,string,string)
 member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Read(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
 member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Resolve(string,string,string)
 member VoxClip.Core.Domain.Clips.RecordingLogChoice :: method public Restore(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Text.Json.JsonElement>)
@@ -24146,6 +24167,7 @@ type VoxClip.Core.Domain.Captions.SolidPaint
 type VoxClip.Core.Domain.Clips.AiClip
 type VoxClip.Core.Domain.Clips.AiResult
 type VoxClip.Core.Domain.Clips.CameraLog
+type VoxClip.Core.Domain.Clips.CameraLog+ByteTables
 type VoxClip.Core.Domain.Clips.ClipAudioMix
 type VoxClip.Core.Domain.Clips.ClipAutoMeasure
 type VoxClip.Core.Domain.Clips.ClipCandidate

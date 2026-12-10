@@ -1056,6 +1056,27 @@ member VoxClip.Media.Ffmpeg.PacketSink :: method public .ctor(object,nint)
 member VoxClip.Media.Ffmpeg.PacketSink :: method public BeginInvoke(FFmpeg.AutoGen.AVPacket*,System.AsyncCallback,object)
 member VoxClip.Media.Ffmpeg.PacketSink :: method public EndInvoke(System.IAsyncResult)
 member VoxClip.Media.Ffmpeg.PacketSink :: method public Invoke(FFmpeg.AutoGen.AVPacket*)
+member VoxClip.Media.Ffmpeg.QuickTimeLog :: method internal Read(string,int)
+member VoxClip.Media.Ffmpeg.QuickTimeLog :: method private Child(System.IO.Stream,VoxClip.Media.Ffmpeg.QuickTimeLog+Atom,System.ReadOnlySpan`1<byte>)
+member VoxClip.Media.Ffmpeg.QuickTimeLog :: method private Children(System.IO.Stream,long,long)
+member VoxClip.Media.Ffmpeg.QuickTimeLog :: method private Code(System.ReadOnlySpan`1<byte>)
+member VoxClip.Media.Ffmpeg.QuickTimeLog :: method private ReadCode(System.IO.Stream)
+member VoxClip.Media.Ffmpeg.QuickTimeLog :: method private TrackId(System.IO.Stream,VoxClip.Media.Ffmpeg.QuickTimeLog+Atom)
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public .ctor(uint,long,long)
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public Deconstruct(uint&,long&,long&)
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public Equals(VoxClip.Media.Ffmpeg.QuickTimeLog+Atom)
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public Equals(object)
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public GetHashCode()
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public ToString()
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public get_End()
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public get_Start()
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public get_Type()
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public op_Equality(VoxClip.Media.Ffmpeg.QuickTimeLog+Atom,VoxClip.Media.Ffmpeg.QuickTimeLog+Atom)
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public op_Inequality(VoxClip.Media.Ffmpeg.QuickTimeLog+Atom,VoxClip.Media.Ffmpeg.QuickTimeLog+Atom)
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public set_End(long)
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public set_Start(long)
+member VoxClip.Media.Ffmpeg.QuickTimeLog+Atom :: method public set_Type(uint)
 member VoxClip.Media.Ffmpeg.ToneMapper :: field private graph
 member VoxClip.Media.Ffmpeg.ToneMapper :: field private output
 member VoxClip.Media.Ffmpeg.ToneMapper :: field private sink
@@ -1085,7 +1106,8 @@ member VoxClip.Media.Ffmpeg.VideoDecoder :: field private toneMapper
 member VoxClip.Media.Ffmpeg.VideoDecoder :: field private toneWidth
 member VoxClip.Media.Ffmpeg.VideoDecoder :: field private transfer
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal .ctor(string,bool,bool)
-member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal DetectCameraLog(VoxClip.Media.Ffmpeg.DecodeSession)
+member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal DetectCameraLog(VoxClip.Media.Ffmpeg.DecodeSession,string)
+member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal DetectCameraLog(string,int,string,string,string)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal ReadAt(double,bool,System.Threading.CancellationToken)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal ReadNear(double,double,System.Threading.CancellationToken)
 member VoxClip.Media.Ffmpeg.VideoDecoder :: method internal Seek(double)
@@ -1360,7 +1382,7 @@ member VoxClip.Media.Pipeline.ClipPicture :: field private BlockRows
 member VoxClip.Media.Pipeline.ClipPicture :: field private ImportedTables
 member VoxClip.Media.Pipeline.ClipPicture :: field private Unit
 member VoxClip.Media.Pipeline.ClipPicture :: method internal Finish(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Clips.ClipGradeRecipe,uint,VoxClip.Core.Domain.Clips.ClipGrain+Hole,System.Threading.CancellationToken,bool)
-member VoxClip.Media.Pipeline.ClipPicture :: method internal Grade(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Clips.ClipGradeRecipe,System.Threading.CancellationToken,VoxClip.Core.Domain.Clips.CubeLut)
+member VoxClip.Media.Pipeline.ClipPicture :: method internal Grade(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Clips.ClipGradeRecipe,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal Motion(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.ContextDemo.MotionCropTransform,bool,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal NormalizeCameraLog(VoxClip.Core.Domain.Captions.PixelBuffer,string,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal Orient(VoxClip.Core.Domain.Captions.PixelBuffer,System.Span`1<byte>,VoxClip.Core.Domain.Clips.ProjectClipControls,System.Threading.CancellationToken)
@@ -3774,6 +3796,8 @@ type VoxClip.Media.Ffmpeg.NativeHandle
 type VoxClip.Media.Ffmpeg.NativeKind
 type VoxClip.Media.Ffmpeg.OwnerCommand`1
 type VoxClip.Media.Ffmpeg.PacketSink
+type VoxClip.Media.Ffmpeg.QuickTimeLog
+type VoxClip.Media.Ffmpeg.QuickTimeLog+Atom
 type VoxClip.Media.Ffmpeg.ToneMapper
 type VoxClip.Media.Ffmpeg.VideoDecoder
 type VoxClip.Media.Frames.DecodedFrame
