@@ -63,6 +63,32 @@ public sealed class AgentChatReviewTests
         Assert.Equal([AgentReviewState.NeedsYou, AgentReviewState.NeedsYou, AgentReviewState.NeedsYou], turn.Changes.Select(turn.ReviewState));
     }
 
+    [Fact]
+    public async Task RevisedStoryKeepsTheMovedPartCheck()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-parts.json"))!;
+        var entry = replay["reorderedRevision"]!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector(entry["setup"]!.AsArray()), "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new("Set up two parts.", []), cancellation);
+        await session.SendAsync(new("Name the story.", []), cancellation);
+        var turnId = session.Project.AgentThread!.Turns.Last().Id;
+        var reply = entry["reply"]!;
+        reply["calls"]![0]!["args"]!["revises"] = turnId;
+        var revision = new AgentChatSession(session.Project, FixtureLoader.SharedRoot, new ScriptedConnector([reply]), "fixture");
+        await revision.SendAsync(new("Switch the order.", []), cancellation);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(revision.Project));
+        var turn = saved.AgentThread!.Turns.Single(turn => turn.Id == turnId);
+        Assert.True(saved.AgentThread.Turns.Last().Steps.FirstOrDefault()?.Ok == true);
+        var change = Assert.Single(turn.Changes);
+        Assert.Equal((entry["check"]!.GetValue<string>(), entry["version"]!.GetValue<int>(), AgentReviewState.NeedsYou),
+            (change.Check, change.ReviewVersion, turn.ReviewState(change)));
+        Assert.Equal(entry["starts"]!.AsArray().Select(part => part!.GetValue<string>()),
+            saved.Edits.Clips[0].PlayParts.Select(part => part.StartWordId));
+    }
+
     [Theory]
     [InlineData("cut")]
     [InlineData("range")]

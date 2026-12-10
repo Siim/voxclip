@@ -27,11 +27,20 @@ import VoxClipTestSupport
             let restoredStarts: [String]?
         }
 
+        struct Revision: Decodable {
+            let setup: [JSONValue]
+            let reply: JSONValue
+            let check: String
+            let version: Int
+            let starts: [String]
+        }
+
         let project: JSONValue
         let request: String
         let storyReply: JSONValue
         let checkedStoryReply: JSONValue
         let doubleCheckedStretchReply: JSONValue
+        let reorderedRevision: Revision
         let cases: [Case]
     }
 
@@ -136,6 +145,33 @@ import VoxClipTestSupport
         let undone = try AgentTurns.undo(kept, plan: AgentTurns.planUndo(kept, turnId: turn.id, changeId: flagged.id))
         #expect(undone.edits.clips.first?.title == "The paper desk")
         #expect(!undone.edits.cutWordIds.contains("w3"))
+    }
+
+    @Test func revisedStoryKeepsTheMovedPartCheck() async throws {
+        let replay = try FixtureLoader.decode(PartsReplay.self, at: "fixtures/agent-chat/replays/review-parts.json")
+        let entry = replay.reorderedRevision
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let connector = ScriptedConnector(replies: entry.setup)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: "Set up two parts."))
+        await session.send(.init(text: "Name the story."))
+        let turnID = try #require(session.project.agentThread?.turns.last?.id)
+        var reply = try #require(entry.reply.aiObject)
+        var call = try #require(reply["calls"]?.aiArray.first?.aiObject)
+        var args = try #require(call["args"]?.aiObject)
+        args["revises"] = .string(turnID)
+        call["args"] = .object(args)
+        reply["calls"] = .array([.object(call)])
+        await connector.append(.object(reply))
+        await session.send(.init(text: "Switch the order."))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turn = try #require(saved.agentThread?.turns.first { $0.id == turnID })
+        try #require(saved.agentThread?.turns.last?.steps.first?.ok == true)
+        #expect(turn.changes.map(\.check) == [entry.check])
+        #expect(turn.changes.map(\.reviewVersion) == [entry.version])
+        #expect(turn.changes.map { turn.reviewState(for: $0) } == [.needsYou])
+        #expect(saved.edits.clips.first?.playParts.map(\.startWordId) == entry.starts)
     }
 
     @Test(arguments: ["cut", "range", "new clip"]) func revisedRowCarriesTheNewCheckAndVersion(scenario: String) async throws {

@@ -323,10 +323,18 @@ public sealed partial class AgentChatSession
                 if (edited.Edits.Clips.FirstOrDefault(candidate => candidate.Id == clipId) is not { } clip) continue;
                 var prior = checkpoint.Edits.Clips.FirstOrDefault(candidate => candidate.Id == clipId);
                 if (prior is null && checks.TryGetValue("clip", out var clipCheck)) return clipCheck;
+                var priorParts = prior?.PlayParts.ToArray() ?? [];
                 var parts = clip.PlayParts;
+                var survivingIds = priorParts.Select(part => part.Id).Intersect(parts.Select(part => part.Id)).ToHashSet();
                 for (var index = 0; index < parts.Count; index++)
-                    if (checks.TryGetValue(PartKey(index), out var partCheck) && prior?.PlayParts.Contains(parts[index]) != true)
-                        return partCheck;
+                {
+                    if (!checks.TryGetValue(PartKey(index), out var partCheck)) continue;
+                    var priorIndex = Array.IndexOf(priorParts, parts[index]);
+                    if (priorIndex < 0) return partCheck;
+                    var priorPredecessors = priorParts.Take(priorIndex).Select(part => part.Id).Intersect(survivingIds).ToHashSet();
+                    var newPredecessors = parts.Take(index).Select(part => part.Id).Intersect(survivingIds);
+                    if (!priorPredecessors.SetEquals(newPredecessors)) return partCheck;
+                }
             }
             return revisionCheck;
         }

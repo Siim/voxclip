@@ -263,8 +263,14 @@ extension AgentChatSession {
                 let prior = basis.edits.clips.first { $0.id == clipID }
                 if prior == nil, let check = checks["clip"] { return check }
                 let priorParts = prior?.playParts ?? []
-                for (index, part) in clip.playParts.enumerated() where !priorParts.contains(part) {
-                    if let check = checks["part-\(index)"] { return check }
+                let parts = clip.playParts
+                let survivingIDs = Set(priorParts.map(\.id)).intersection(parts.map(\.id))
+                for (index, part) in parts.enumerated() {
+                    guard let check = checks["part-\(index)"] else { continue }
+                    guard let priorIndex = priorParts.firstIndex(of: part) else { return check }
+                    let priorPredecessors = survivingIDs.intersection(priorParts.prefix(priorIndex).map(\.id))
+                    let newPredecessors = survivingIDs.intersection(parts.prefix(index).map(\.id))
+                    if priorPredecessors != newPredecessors { return check }
                 }
             }
             return revisionCheck

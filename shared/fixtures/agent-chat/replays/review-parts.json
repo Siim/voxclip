@@ -311,6 +311,77 @@
     ],
     "done": true
   },
+  "reorderedRevision": {
+    "setup": [
+      {
+        "say": "Set up two parts.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "reason": "Set up two parts.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 1
+                },
+                {
+                  "startWord": 8,
+                  "endWord": 9
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      },
+      {
+        "say": "Named the story.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "reason": "Name the story.",
+              "title": "A paper desk"
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "reply": {
+      "say": "Switch the order.",
+      "calls": [
+        {
+          "tool": "propose_timeline",
+          "args": {
+            "clipId": "clip-main",
+            "reason": "Switch the order.",
+            "parts": [
+              {
+                "startWord": 8,
+                "endWord": 9,
+                "check": "Does the new opening work?"
+              },
+              {
+                "startWord": 0,
+                "endWord": 1
+              }
+            ]
+          }
+        }
+      ],
+      "done": true
+    },
+    "check": "Does the new opening work?",
+    "version": 2,
+    "starts": [
+      "w9",
+      "w1"
+    ]
+  },
   "checkedStoryReply": {
     "say": "Chose a new story.",
     "calls": [

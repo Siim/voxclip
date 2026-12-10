@@ -310,8 +310,15 @@ def story_edit(reason, parts):
     return step(reason, call("propose_timeline", clipId="clip-main", reason=reason, parts=parts))
 
 
+reorder_check = "Does the new opening work?"
 write(replays / "review-parts.json", dict(project=clean, request="Choose the story parts.",
     storyReply=story_edit("Set up the story.", story_parts((0, 1), (4, 5), (12, 13))),
+    reorderedRevision=dict(
+        setup=[story_edit("Set up two parts.", story_parts((0, 1), (8, 9))),
+               step("Named the story.", call("propose_timeline", clipId="clip-main",
+                                             reason="Name the story.", title="A paper desk"))],
+        reply=story_edit("Switch the order.", story_parts((8, 9, reorder_check), (0, 1))),
+        check=reorder_check, version=2, starts=["w9", "w1"]),
     checkedStoryReply=step("Chose a new story.", call(
         "propose_timeline", newClip=dict(kind="story", title="A paper desk", check="Does this story belong?"),
         reason="Choose a new story.", parts=story_parts((0, 1, "Check the opening."), (8, 9, "Check the ending.")))),

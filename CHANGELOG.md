@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Revising the order of a story keeps the moved part's check in Needs you.
 - Undoing a checked story replacement restores the previous part only if it occupied the same playback slot; undoing a new part just removes it.
 - Each story part Claude asks you to check appears on its own row in Changes.
 - Chat's Changes tab separates decisions that need you from safe edits you can keep together.
