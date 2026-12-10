@@ -157,6 +157,7 @@ struct TimelineContent: Equatable {
     let pictures = TimelineConnectedLane(.pictures)
     let sounds = TimelineConnectedLane(.sounds)
     let trackClip = TimelineTrackClip()
+    private var storyJoinButtons: [NSButton] = []
     let headers = TimelineItemLane.allCases.map { TrackHeaderView(id: $0.rawValue, name: $0.title) }
     var trackLanes: [TimelineLane] { [captions, effects, pictures, motion, video, audio, sounds, music] }
     var connectedLanes: [TimelineConnectedLane] { [effects, pictures, motion, sounds, music] }
@@ -532,6 +533,35 @@ struct TimelineContent: Equatable {
         placePlayhead()
         layoutAccessibility()
         layoutItemAccessibility()
+        layoutStoryJoinMarkers()
+    }
+
+    private func layoutStoryJoinMarkers() {
+        let markers = content.partMarkers.filter { $0.position > 0 }
+        while storyJoinButtons.count > markers.count { storyJoinButtons.removeLast().removeFromSuperview() }
+        while storyJoinButtons.count < markers.count {
+            let button = NSButton(title: "◇", target: self, action: #selector(openStoryJoin(_:)))
+            button.bezelStyle = .accessoryBarAction
+            button.controlSize = .small
+            trackClip.addSubview(button)
+            storyJoinButtons.append(button)
+        }
+        let lane = trackLanes[TimelineItemLane.voice.index].frame
+        for (marker, button) in zip(markers, storyJoinButtons) {
+            let name = "Join into part \(marker.position + 1)"
+            let left = headerWidth + viewport.x(marker.range.lowerBound)
+            button.tag = marker.position
+            button.setAccessibilityLabel(name)
+            button.toolTip = name
+            button.frame = NSRect(x: max(headerWidth, left - 11), y: lane.minY + 2, width: 22, height: 20)
+            button.isHidden = left < headerWidth || left > bounds.width || !button.frame.intersects(trackClip.bounds)
+        }
+    }
+
+    @objc private func openStoryJoin(_ sender: NSButton) {
+        guard let parts = model.activeClip?.parts, parts.indices.contains(sender.tag), sender.tag > 0 else { return }
+        let id = parts[sender.tag].id
+        model.storyJoinPartID = model.storyJoinPartID == id ? nil : id
     }
 
     /// In and Out on the axis, with the edge being dragged at the word it would land on.
@@ -748,7 +778,8 @@ struct TimelineContent: Equatable {
             }
             return [header(lane)] + (itemAXGroups[lane].map { [$0] } ?? []) + ghosts
         }
-        return times + [selectionElement] + lanes + [horizontalScroller, verticalScroller].filter { !$0.isHidden }
+        return times + [selectionElement] + lanes + storyJoinButtons.filter { !$0.isHidden }
+            + [horizontalScroller, verticalScroller].filter { !$0.isHidden }
     }
 }
 

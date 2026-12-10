@@ -60,6 +60,7 @@ struct EditorRenderSnapshot {
     @ObservationIgnored var previewStopArmed = false
     var storyPartPlaybackEnd: Double?
     var selectedStoryPartID: String?
+    var storyJoinPartID: String?
     var draggedStoryPartID: String?
     var storyPartError: String?
     var playhead: Double = 0
@@ -1176,6 +1177,7 @@ struct EditorRenderSnapshot {
             recordingTranscriptChoice = nil
             partPickKey = nil
             selectedStoryPartID = nil
+            storyJoinPartID = nil
             draggedStoryPartID = nil
             storyPartError = nil
             storyPartPlaybackEnd = nil

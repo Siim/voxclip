@@ -107,6 +107,18 @@ extension EditorModel {
         }
     }
 
+    var selectedStoryJoin: ClipPart? {
+        guard let id = storyJoinPartID else { return nil }
+        return activeClip?.parts?.dropFirst().first { $0.id == id }
+    }
+
+    func updateStoryJoin(_ part: ClipPart) {
+        guard capabilities.edit, let clip = activeClip, var parts = clip.parts,
+              let index = parts.indices.dropFirst().first(where: { parts[$0].id == part.id }), parts[index] != part else { return }
+        parts[index] = part
+        apply(.setClipParts(id: clip.id, parts: parts), name: "Edit join")
+    }
+
     func trimStoryPart(start: Bool, at position: Int) {
         guard let clip = activeClip, let parts = clip.parts, words.indices.contains(position),
               let ranges = clip.playPartIndices(in: words) else { return }
