@@ -49,12 +49,15 @@ internal sealed partial class AgentChatViewModel
         set
         {
             if (draft == value) return;
+            var previous = HighlightedStyleKit?.Id;
             if (value.StartsWith('/') && !draft.StartsWith('/')) skillLibrary = LoadSkills();
             if (!value.StartsWith('/')) skillsDismissed = false;
             draft = value;
             skillIndex = 0;
             styleKitIndex = 0;
             mentionsDismissed = false;
+            if (HighlightedStyleKit is { } kit && kit.Id != previous)
+                Announced?.Invoke(this, new(StyleKitAccessibilityName(kit), "chat.style-kit"));
         }
     }
     internal ResolvedSkill? ChosenSkill { get; private set; }

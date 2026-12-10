@@ -1599,7 +1599,19 @@ private struct ChatTestKeys: ProviderKeyStore {
         #if DEBUG
         #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(current))
         #endif
-        chat.moveStyleKitHighlight(1)
+        #if DEBUG
+        let announcementCount = editor.announcements.count
+        #endif
+        chat.draft = "Edit @Week"
+        #expect(chat.highlightedStyleKit?.id == other.id)
+        #if DEBUG
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(other))
+        #expect(editor.announcements.count == announcementCount + 1)
+        #endif
+        chat.draft = "Edit @Weeke"
+        #if DEBUG
+        #expect(editor.announcements.count == announcementCount + 1)
+        #endif
         #expect(chat.pickHighlightedStyleKit())
         #expect(chat.chosenStyleKit?.id == kits.last?.id && chat.draft == "Edit ")
         chat.draft = "Edit @"

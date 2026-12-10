@@ -318,9 +318,6 @@ import VoxClipCore
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 160).scrollBounceBehavior(.basedOnSize)
-            .onAppear {
-                if let highlighted { chat.editor.announce(chat.styleKitAccessibilityName(highlighted)) }
-            }
             .onChange(of: highlighted?.id) { _, id in
                 if let id { proxy.scrollTo(id) }
             }

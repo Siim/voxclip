@@ -42,11 +42,15 @@ import VoxClipCore
     var draft = "" {
         didSet {
             guard draft != oldValue else { return }
+            let previous = highlightedStyleKit(in: oldValue)?.id
             skillIndex = 0
             styleKitIndex = 0
             mentionsDismissed = false
             if !draft.hasPrefix("/") { skillsDismissed = false }
             if draft.hasPrefix("/"), !oldValue.hasPrefix("/") { skillLibrary = loadSkills() }
+            if let kit = highlightedStyleKit, kit.id != previous {
+                editor.announce(styleKitAccessibilityName(kit))
+            }
         }
     }
     private var skillLibrary = SkillLibrary(shipped: [:], creator: [:])
@@ -168,15 +172,19 @@ import VoxClipCore
     func dismissSkills() { skillsDismissed = true }
     func removeSkill() { chosenSkill = nil }
 
-    var mentionQuery: String? {
-        guard !mentionsDismissed, !skillPickerOpen, let at = draft.lastIndex(of: "@"),
-              at == draft.startIndex || draft[draft.index(before: at)].isWhitespace else { return nil }
-        let query = draft[draft.index(after: at)...]
+    var mentionQuery: String? { mentionQuery(in: draft) }
+
+    private func mentionQuery(in text: String) -> String? {
+        guard !mentionsDismissed, !skillPickerOpen, let at = text.lastIndex(of: "@"),
+              at == text.startIndex || text[text.index(before: at)].isWhitespace else { return nil }
+        let query = text[text.index(after: at)...]
         return query.contains(where: \.isNewline) ? nil : String(query)
     }
 
-    var highlightedStyleKit: StyleKit? {
-        mentionQuery.flatMap { styleKitMatches($0).dropFirst(styleKitIndex).first }
+    var highlightedStyleKit: StyleKit? { highlightedStyleKit(in: draft) }
+
+    private func highlightedStyleKit(in text: String) -> StyleKit? {
+        mentionQuery(in: text).flatMap { styleKitMatches($0).dropFirst(styleKitIndex).first }
     }
 
     @discardableResult

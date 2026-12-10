@@ -104,7 +104,12 @@ public sealed class AgentChatTests
             Assert.Equal(kits[0].Id, chat.HighlightedStyleKit?.Id);
             Assert.Equal($"{kits[0].Name}, Current kit, {kits[0].Summary()}", chat.StyleKitAccessibilityName(kits[0]));
             Assert.Equal(chat.StyleKitAccessibilityName(kits[0]), spoken.Last());
-            chat.MoveStyleKitHighlight(1);
+            spoken.Clear();
+            chat.Draft = "Edit @Week";
+            Assert.Equal(kits[1].Id, chat.HighlightedStyleKit?.Id);
+            Assert.Equal(chat.StyleKitAccessibilityName(kits[1]), Assert.Single(spoken));
+            chat.Draft = "Edit @Weeke";
+            Assert.Single(spoken);
             var kit = chat.HighlightedStyleKit!;
             chat.PickStyleKit(kit);
             Assert.Equal("Edit ", chat.Draft);
