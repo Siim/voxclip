@@ -19,7 +19,7 @@ namespace VoxClip.App;
 
 public sealed partial class SettingsWindow : Window
 {
-    private readonly SkillsSettingsModel skills = new() { LibraryChanged = App.NotifySkillLibraryChanged };
+    private static readonly SkillsSettingsModel skills = new() { LibraryChanged = App.NotifySkillLibraryChanged };
     private SkillsSettingsPane? skillsPane;
     private readonly CancellationTokenSource lifetime = new();
     private readonly InfoBar notice = Ui.Notice();

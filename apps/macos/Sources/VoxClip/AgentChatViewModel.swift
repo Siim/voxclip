@@ -185,6 +185,11 @@ import VoxClipCore
         return editor.app.shared == nil ? "The skill library is unavailable." : nil
     }
 
+    func skillDraftReason(for turn: AgentTurn) -> String? {
+        guard AgentSkillDraft.canDraft(turn) else { return "Only finished turns can be saved as a skill." }
+        return skillDraftReason
+    }
+
     var skillDraftPriceReason: String? {
         guard let amount = skillDraftQuote?.maximumUSD, let left = capLeft, left >= amount else {
             return "This request would exceed the video's cap."
@@ -192,12 +197,15 @@ import VoxClipCore
         return isRunning ? "Wait until the running turn finishes." : nil
     }
 
-    func prepareSkillDraft(_ turn: AgentTurn) {
-        guard !closed, skillDraftReason == nil, let shared = editor.app.shared else { return }
+    @ObservationIgnored var showSkillSettings: @MainActor () -> Void = { openVoxClipSettings(pane: "skills") }
+
+    @discardableResult
+    func prepareSkillDraft(_ turn: AgentTurn) -> Task<Void, Never>? {
+        guard !closed, skillDraftReason(for: turn) == nil, let shared = editor.app.shared else { return nil }
         skillDraftTurn = turn.id
         skillDraftError = nil
         skillDraftBusy = true
-        skillDraftTask = Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self else { return }
             defer { skillDraftBusy = false; skillDraftTask = nil }
             do {
@@ -207,6 +215,8 @@ import VoxClipCore
                 else { try await openSkillDraft(prepared, approved: false) }
             } catch { showSkillDraftError(error) }
         }
+        skillDraftTask = task
+        return task
     }
 
     func confirmSkillDraft() {
@@ -241,7 +251,7 @@ import VoxClipCore
         editor.app.skillsSettings.load(store)
         editor.app.skillsSettings.openDraft(markdown)
         skillDraftTurn = nil
-        openVoxClipSettings(pane: "skills")
+        showSkillSettings()
     }
 
     private func showSkillDraftError(_ error: Error) {

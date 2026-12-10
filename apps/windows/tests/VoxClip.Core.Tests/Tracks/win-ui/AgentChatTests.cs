@@ -21,6 +21,52 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    [Fact]
+    public async Task SaveAsSkillOpensAnUnsavedRecipeOnlyForAFinishedTurn()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/save-as-skill.json"))!;
+        string Text(string key) => fixture[key]!.GetValue<string>();
+        var connector = new ScriptedConnector(new JsonNode?[] { new JsonObject { ["markdown"] = Text("recipe") } });
+        var running = Turn() with { Id = "running", State = AgentTurnState.Running };
+        var finished = Turn() with { Request = new(Text("message"), []), Summary = Text("reply"), CompletedAt = DateTimeOffset.UnixEpoch };
+        var project = Basis() with { AgentThread = new("thread", AgentMode.Propose, [running, finished]) };
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var settings = new SkillsSettingsModel();
+            var store = new SkillEditorStore(FixtureLoader.SharedRoot, directory.FullName);
+            settings.Load(store);
+            var chat = new AgentChatViewModel(() => project, (_, _) => false)
+            {
+                PrepareSkill = (turn, ct) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, ct),
+                OpenSkill = settings.OpenDraft,
+            };
+            chat.Refresh();
+            var runningRow = chat.Turns.Single(row => row.Turn.Id == running.Id);
+            var finishedRow = chat.Turns.Single(row => row.Turn.Id == finished.Id);
+            Assert.NotNull(runningRow.SkillDraft?.Reason);
+            Assert.Null(Assert.IsType<AgentSkillDraftRow>(finishedRow.SkillDraft).Reason);
+            var cancellation = TestContext.Current.CancellationToken;
+            await chat.PrepareSkillAsync(running, cancellation);
+            Assert.Empty(connector.Requests);
+            await chat.PrepareSkillAsync(finished, cancellation);
+            Assert.Single(connector.Requests);
+            Assert.True(settings.IsEditing && settings.HasUnsaved);
+            Assert.Equal(Text("recipe"), settings.Markdown);
+            Assert.Null(settings.Selected);
+            Assert.False(Directory.Exists(Path.Combine(directory.FullName, "skills")));
+            var source = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.xaml.cs"));
+            Assert.Contains("ActionRow(\"Save as skill\", skill.Reason, () => _ = model.PrepareSkillAsync(turn, lifetime)", source);
+            var editor = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.AgentChat.cs"));
+            Assert.Contains("OpenSkill = OpenSkillDraft", editor);
+            Assert.Contains("App.Settings?.ShowSkillDraft(markdown);", editor);
+            var window = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/SettingsWindow.xaml.cs"));
+            Assert.Contains("skills.OpenDraft(markdown);", window);
+            Assert.Contains("ShowSection(\"Skills\");", window);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private sealed class ChipControl(AgentSuggestions.Chip chip)
     {
         internal AgentSuggestions.Chip Chip { get; set; } = chip;

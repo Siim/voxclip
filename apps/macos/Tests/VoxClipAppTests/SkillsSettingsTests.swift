@@ -4,6 +4,39 @@ import VoxClipCore
 @testable import VoxClip
 
 @MainActor struct SkillsSettingsTests {
+    @Test func saveAsSkillOpensAnUnsavedRecipeOnlyForAFinishedTurn() async throws {
+        struct Replay: Decodable { let message: String; let reply: String; let recipe: String }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shared = try SharedResources.locate()
+        let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: shared.root.appending(path: "fixtures/agent-chat/replays/save-as-skill.json")))
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        app.connectorOverride = { _ in SkillDraftReplayConnector(markdown: replay.recipe) }
+        let project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appending(path: "fixtures/projects/clip-from-long-take.voxclip")))
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        let chat = editor.agentChat
+        var settingsOpened = false
+        chat.showSkillSettings = { settingsOpened = true }
+        var turn = AgentTurn(id: "save-test", createdAt: Date(timeIntervalSince1970: 0), request: .init(text: replay.message),
+                             connector: ConnectorID.claudeCode.rawValue, model: "fixture", summary: replay.reply)
+        #expect(chat.skillDraftReason(for: turn) != nil)
+        #expect(chat.prepareSkillDraft(turn) == nil)
+        #expect(!settingsOpened)
+        turn.state = .pending
+        turn.completedAt = turn.createdAt
+        #expect(chat.skillDraftReason(for: turn) == nil)
+        let task = try #require(chat.prepareSkillDraft(turn))
+        await task.value
+        #expect(settingsOpened && app.skillsSettings.hasUnsaved)
+        #expect(app.skillsSettings.markdown == replay.recipe)
+        #expect(app.skillsSettings.selected == nil)
+        #expect(!FileManager.default.fileExists(atPath: root.appending(path: "skills").path))
+        let viewFile = shared.root.deletingLastPathComponent().appending(path: "apps/macos/Sources/VoxClip/AgentChatView.swift")
+        let view = try String(contentsOf: viewFile, encoding: .utf8)
+        #expect(view.contains("ChatAction(title: \"Save as skill\", reason: chat.skillDraftReason(for: turn)) { chat.prepareSkillDraft(turn) }"))
+    }
+
     @Test func keepsAnEditWhenStartingAnotherDraft() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -68,5 +101,17 @@ import VoxClipCore
         model.reset()
         #expect(model.entry?.isOverride == false)
         #expect(model.versions.count == 3)
+    }
+}
+
+private struct SkillDraftReplayConnector: LLMConnector {
+    let id = ConnectorID.claudeCode
+    let markdown: String
+    func status() async -> ConnectorStatus { .ready }
+    func knownCLIAuthMethod() async -> String? { "claude.ai" }
+    func models(refresh: Bool) async throws -> [LLMModel] { [] }
+    func contextTokens(model: String) async -> Int? { nil }
+    func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
+        RawCompletion(object: .object(["markdown": .string(markdown)]), model: model, stop: .complete)
     }
 }

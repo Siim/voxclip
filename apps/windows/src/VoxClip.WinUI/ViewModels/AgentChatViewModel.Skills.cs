@@ -25,15 +25,19 @@ internal sealed partial class AgentChatViewModel
 
     private AgentSkillDraftRow? SkillDraftRow(AgentTurn turn)
     {
-        if (!AgentSkillDraft.CanDraft(turn)) return null;
+        if (turn.Kind != AgentTurnKind.Agent) return null;
+        var reason = SkillReasonFor(turn);
         return turn.Id == skillDraftTurn
-            ? new(SkillReason, skillDraftQuote?.MaximumUsd, SkillPriceReason, skillDraftBusy, skillDraftError)
-            : new(SkillReason, null, null, false, null);
+            ? new(reason, skillDraftQuote?.MaximumUsd, SkillPriceReason, skillDraftBusy, skillDraftError)
+            : new(reason, null, null, false, null);
     }
+
+    private string? SkillReasonFor(AgentTurn turn) => AgentSkillDraft.CanDraft(turn)
+        ? SkillReason : "Only finished turns can be saved as a skill.";
 
     internal async Task PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)
     {
-        if (SkillReason is not null || PrepareSkill is not { } prepare) return;
+        if (SkillReasonFor(turn) is not null || PrepareSkill is not { } prepare) return;
         skillDraftTurn = turn.Id;
         skillDraftError = null;
         await RunSkillDraftAsync(async () =>

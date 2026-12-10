@@ -155,7 +155,7 @@ import VoxClipCore
                 }
             }
             if !turn.changes.isEmpty || !turn.offers.isEmpty || turn.check != nil { proposal }
-            if AgentSkillDraft.canDraft(turn) { skillDraftActions }
+            if turn.kind == .agent { skillDraftActions }
             ForEach(Array(turn.events.enumerated()), id: \.offset) { index, event in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(eventCopy(event)).font(.caption).foregroundStyle(.secondary)
@@ -263,7 +263,7 @@ import VoxClipCore
 
     private var skillDraftActions: some View {
         VStack(alignment: .leading, spacing: 5) {
-            ChatAction(title: "Save as skill", reason: chat.skillDraftReason) { chat.prepareSkillDraft(turn) }
+            ChatAction(title: "Save as skill", reason: chat.skillDraftReason(for: turn)) { chat.prepareSkillDraft(turn) }
                 .accessibilityIdentifier("voxclip.chat.save-as-skill")
             if chat.skillDraftTurn == turn.id {
                 if chat.skillDraftBusy { Text("Drafting skill…").font(.caption).foregroundStyle(.secondary) }
