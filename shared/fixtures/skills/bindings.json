@@ -1,0 +1,14 @@
+{
+  "runs": ["Claude mode", "Find clips", "Showreel shape", "Single stretch shape", "Make it postable", "Look choices"],
+  "shipped": {
+    "default-recipe": "---\nname: default-recipe\ndescription: A shipped recipe.\ncategory: Clips\nruns: Claude mode, Find clips\n---\nKeep the first payoff."
+  },
+  "cases": [
+    {"creator": {}, "action": "Claude mode", "text": "Keep the first payoff.", "fallback": false},
+    {"creator": {"default-recipe": "---\nname: default-recipe\ndescription: An override.\ncategory: Clips\nruns: Claude mode, Find clips\n---\nKeep the final payoff."}, "action": "Find clips", "text": "Keep the final payoff.", "fallback": false},
+    {"creator": {"default-recipe": "---\nname: default-recipe\ndescription: A broken override.\ncategory: Clips\nruns: Unknown action\n---\nDo not send this."}, "action": "Claude mode", "text": "Keep the first payoff.", "fallback": true, "invalid": "default-recipe"},
+    {"creator": {"my-recipe": "---\nname: my-recipe\ndescription: My alternate recipe.\ncategory: Clips\nruns: Claude mode\n---\nKeep both payoffs."}, "action": "Claude mode", "preferred": "my-recipe", "text": "Keep both payoffs.", "fallback": false},
+    {"creator": {}, "action": "Claude mode", "preferred": "deleted-recipe", "text": "Keep the first payoff.", "fallback": true},
+    {"creator": {}, "action": "Unknown action", "fallback": false}
+  ]
+}

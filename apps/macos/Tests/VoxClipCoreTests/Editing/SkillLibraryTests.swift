@@ -3,6 +3,36 @@ import VoxClipCore
 import VoxClipTestSupport
 
 @Suite(.offlineFixtures) struct SkillLibraryTests {
+    @Test func resolvesBoundSkills() throws {
+        struct Vector: Decodable {
+            let runs: [String]
+            let shipped: [String: String]
+            let cases: [Example]
+        }
+        struct Example: Decodable {
+            let creator: [String: String]
+            let action: String
+            let preferred: String?
+            let text: String?
+            let fallback: Bool
+            let invalid: String?
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/bindings.json")
+        #expect(Set(SkillLibrary.Run.allCases.map(\.rawValue)) == Set(vector.runs))
+        for example in vector.cases {
+            let library = SkillLibrary(shipped: vector.shipped, creator: example.creator)
+            let binding = SkillLibrary.Run(rawValue: example.action).flatMap {
+                library.binding(for: $0, preferred: example.preferred)
+            }
+            #expect(binding?.skill.text == example.text)
+            #expect((binding?.notice != nil) == example.fallback)
+            if let invalid = example.invalid {
+                let entry = try #require(library.entries.first { $0.name == invalid })
+                #expect(entry.reason != nil)
+            }
+        }
+    }
+
     @Test func resolvesTheEffectiveLibrary() throws {
         struct Vector: Decodable {
             let shipped: [String: String]

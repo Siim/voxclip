@@ -8,11 +8,20 @@ public sealed record ResolvedSkill(string Name, string Text);
 
 public sealed partial class SkillLibrary
 {
+    public const string ClaudeMode = "Claude mode";
+    public const string FindClips = "Find clips";
+    public const string ShowreelShape = "Showreel shape";
+    public const string SingleStretchShape = "Single stretch shape";
+    public const string MakeItPostable = "Make it postable";
+    public const string LookChoices = "Look choices";
+    public static IReadOnlyList<string> Runs { get; } = Array.AsReadOnly(new[] { ClaudeMode, FindClips, ShowreelShape, SingleStretchShape, MakeItPostable, LookChoices });
+    public sealed record Binding(ResolvedSkill Skill, string? Notice);
     public static IReadOnlyList<string> Categories { get; } = Array.AsReadOnly(new[] { "Clips", "Story and pacing", "Sound", "Picture and captions", "Posting" });
     public sealed record Entry(string Name, string Description, string Category, string? Runs, ResolvedSkill? Resolved, string? Reason);
     private sealed record Source(string Name, string Description, string Category, string? Runs, string[] Bases, string Body, bool Valid);
     private sealed record Resolution(string? Text, string? Reason, HashSet<string>? Cycle = null);
     public IReadOnlyList<Entry> Entries { get; }
+    private readonly IReadOnlyList<Entry> shippedEntries;
 
     public static SkillLibrary Load(string shared, string data) => new(Read(Path.Combine(shared, "skills")), Read(Path.Combine(data, "skills")));
 
@@ -33,6 +42,36 @@ public sealed partial class SkillLibrary
     }
 
     public SkillLibrary(IReadOnlyDictionary<string, string> shipped, IReadOnlyDictionary<string, string> creator)
+    {
+        shippedEntries = ResolveEntries(shipped, new Dictionary<string, string>());
+        Entries = creator.Count == 0 ? shippedEntries : ResolveEntries(shipped, creator);
+    }
+
+    public IReadOnlyList<ResolvedSkill> Choices(string run) => !Runs.Contains(run) ? [] :
+        EffectiveChoices(Entries, run).Concat(EffectiveChoices(shippedEntries, run))
+            .DistinctBy(skill => skill.Name, StringComparer.Ordinal).OrderBy(skill => skill.Name, StringComparer.Ordinal).ToArray();
+
+    public Binding? Bind(string run, string? preferred = null)
+    {
+        if (!Runs.Contains(run)) return null;
+        var choices = Choices(run);
+        var shipped = EffectiveChoices(shippedEntries, run).ToArray();
+        var skill = choices.FirstOrDefault(choice => choice.Name == preferred)
+            ?? choices.FirstOrDefault(choice => choice.Name == shipped.FirstOrDefault()?.Name) ?? choices.FirstOrDefault();
+        if (skill is null) return null;
+        var effective = EffectiveChoices(Entries, run).Any(choice => choice.Name == skill.Name);
+        if (!effective || (preferred is not null && preferred != skill.Name))
+        {
+            var fallback = shipped.FirstOrDefault(choice => choice.Name == skill.Name) ?? shipped.FirstOrDefault();
+            if (fallback is not null) return new(fallback, $"Using the shipped skill {fallback.Name} because your skill is unavailable.");
+        }
+        return new(skill, null);
+    }
+
+    private static IEnumerable<ResolvedSkill> EffectiveChoices(IEnumerable<Entry> entries, string run) =>
+        entries.Where(entry => Actions(entry.Runs).Contains(run)).Select(entry => entry.Resolved).OfType<ResolvedSkill>();
+
+    private static IReadOnlyList<Entry> ResolveEntries(IReadOnlyDictionary<string, string> shipped, IReadOnlyDictionary<string, string> creator)
     {
         var sources = new Dictionary<string, Source>(StringComparer.Ordinal);
         foreach (var (folder, markdown) in shipped.OrderBy(pair => pair.Key, StringComparer.Ordinal)
@@ -68,7 +107,7 @@ public sealed partial class SkillLibrary
             return resolved[name] = new(string.Join("\n\n---\n\n", parts), null);
         }
 
-        Entries = sources.Values.OrderBy(source => source.Name, StringComparer.Ordinal).Select(source =>
+        return sources.Values.OrderBy(source => source.Name, StringComparer.Ordinal).Select(source =>
         {
             var result = Resolve(source.Name, []);
             return new Entry(source.Name, source.Description, source.Category, source.Runs,
@@ -115,8 +154,11 @@ public sealed partial class SkillLibrary
         var named = SkillName().IsMatch(name);
         var categorized = Categories.Contains(category, StringComparer.Ordinal);
         return new(named ? name : folder, description, categorized ? category : Categories[0], fields.GetValueOrDefault("runs"), bases, body,
-            valid && named && categorized && description.Length > 0 && body.Length > 0 && bases.All(SkillName().IsMatch));
+            valid && named && categorized && description.Length > 0 && body.Length > 0 && bases.All(SkillName().IsMatch)
+            && Actions(fields.GetValueOrDefault("runs")).All(Runs.Contains));
     }
+
+    private static string[] Actions(string? runs) => runs?.Split(',', StringSplitOptions.TrimEntries) ?? [];
 
     private static Dictionary<string, string> Read(string root)
     {

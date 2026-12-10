@@ -8,6 +8,23 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 public sealed class SkillLibraryTests
 {
     [Fact]
+    public void ResolvesBoundSkills()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/bindings.json"))!;
+        static Dictionary<string, string> Read(JsonNode node) => node.AsObject().ToDictionary(pair => pair.Key, pair => pair.Value!.GetValue<string>());
+        Assert.Equal(vector["runs"]!.AsArray().Select(value => (string?)value).Order(), SkillLibrary.Runs.Order());
+        foreach (var example in vector["cases"]!.AsArray())
+        {
+            var library = new SkillLibrary(Read(vector["shipped"]!), Read(example!["creator"]!));
+            var binding = library.Bind((string)example["action"]!, (string?)example["preferred"]);
+            Assert.Equal((string?)example["text"], binding?.Skill.Text);
+            Assert.Equal((bool)example["fallback"]!, binding?.Notice is not null);
+            if ((string?)example["invalid"] is { } invalid)
+                Assert.NotNull(Assert.Single(library.Entries, entry => entry.Name == invalid).Reason);
+        }
+    }
+
+    [Fact]
     public void ResolvesTheEffectiveLibrary()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/library.json"))!;

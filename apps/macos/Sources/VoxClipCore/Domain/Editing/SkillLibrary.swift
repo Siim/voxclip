@@ -6,6 +6,20 @@ public struct ResolvedSkill: Codable, Equatable, Sendable {
 }
 
 public struct SkillLibrary: Sendable {
+    public enum Run: String, CaseIterable, Sendable {
+        case claudeMode = "Claude mode"
+        case findClips = "Find clips"
+        case showreelShape = "Showreel shape"
+        case singleStretchShape = "Single stretch shape"
+        case makeItPostable = "Make it postable"
+        case lookChoices = "Look choices"
+    }
+
+    public struct Binding: Sendable, Equatable {
+        public let skill: ResolvedSkill
+        public let notice: String?
+    }
+
     public enum Category: String, CaseIterable, Sendable {
         case clips = "Clips"
         case story = "Story and pacing"
@@ -40,6 +54,7 @@ public struct SkillLibrary: Sendable {
     }
 
     public let entries: [Entry]
+    private let shippedEntries: [Entry]
 
     public static func load(shared: URL, data: URL) -> Self {
         Self(shipped: read(shared.appending(path: "skills")), creator: read(data.appending(path: "skills")))
@@ -51,6 +66,36 @@ public struct SkillLibrary: Sendable {
     }
 
     public init(shipped: [String: String], creator: [String: String]) {
+        shippedEntries = Self.resolveEntries(shipped: shipped, creator: [:])
+        entries = creator.isEmpty ? shippedEntries : Self.resolveEntries(shipped: shipped, creator: creator)
+    }
+
+    public func choices(for run: Run) -> [ResolvedSkill] {
+        let effective = entries.filter { Self.actions($0.runs).contains(run.rawValue) }.compactMap(\.resolved)
+        let names = Set(effective.map(\.name))
+        return (effective + shippedChoices(for: run).filter { !names.contains($0.name) }).sorted { $0.name < $1.name }
+    }
+
+    public func binding(for run: Run, preferred: String? = nil) -> Binding? {
+        let choices = choices(for: run)
+        let shipped = shippedChoices(for: run)
+        guard let skill = choices.first(where: { $0.name == preferred })
+            ?? choices.first(where: { $0.name == shipped.first?.name }) ?? choices.first else { return nil }
+        let effective = entries.contains { $0.name == skill.name && $0.resolved != nil && Self.actions($0.runs).contains(run.rawValue) }
+        if !effective || (preferred != nil && preferred != skill.name) {
+            let fallback = shipped.first(where: { $0.name == skill.name }) ?? shipped.first
+            if let fallback {
+                return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")
+            }
+        }
+        return Binding(skill: skill, notice: nil)
+    }
+
+    private func shippedChoices(for run: Run) -> [ResolvedSkill] {
+        shippedEntries.filter { Self.actions($0.runs).contains(run.rawValue) }.compactMap(\.resolved)
+    }
+
+    private static func resolveEntries(shipped: [String: String], creator: [String: String]) -> [Entry] {
         var sources: [String: Source] = [:]
         for (folder, markdown) in shipped.sorted(by: { $0.key < $1.key }) + creator.sorted(by: { $0.key < $1.key }) {
             let source = Self.parse(folder: folder, markdown: markdown)
@@ -79,7 +124,7 @@ public struct SkillLibrary: Sendable {
             return .resolved(text)
         }
 
-        entries = sources.values.sorted(by: { $0.name < $1.name }).map { source in
+        return sources.values.sorted(by: { $0.name < $1.name }).map { source in
             let skill: ResolvedSkill?
             let reason: String?
             switch resolve(source, path: []) {
@@ -141,8 +186,11 @@ public struct SkillLibrary: Sendable {
         let named = isSkillName(name)
         return Source(name: named ? name : folder, description: description, category: category ?? .clips,
                       runs: fields["runs"], bases: bases, body: body,
-                      valid: valid && named && category != nil && !description.isEmpty && !body.isEmpty && bases.allSatisfy(isSkillName))
+                      valid: valid && named && category != nil && !description.isEmpty && !body.isEmpty
+                          && bases.allSatisfy(isSkillName) && actions(fields["runs"]).allSatisfy { Run(rawValue: $0) != nil })
     }
+
+    private static func actions(_ runs: String?) -> [String] { runs?.components(separatedBy: ",").map(trim) ?? [] }
 
     private static func isSkillName(_ name: String) -> Bool {
         name.range(of: #"^[a-z0-9]+(?:-[a-z0-9]+)*\z"#, options: .regularExpression) != nil
