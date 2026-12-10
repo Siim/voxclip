@@ -14,6 +14,8 @@ prompt = sys.stdin.read()
 assert 'PROJECT DIGEST' not in prompt
 assert '127.0.0.1' in os.environ['NO_PROXY'].split(',')
 assert all(flag in args for flag in fixture['requiredFlags'])
+# Like Claude Code 2.1.341: safe mode turns off --mcp-config servers too.
+assert not any(flag in args for flag in fixture['forbiddenFlags'])
 assert all(args[args.index(flag) + 1] == '' for flag in fixture['disabledValueFlags'])
 assert args[args.index('--output-format') + 1] == 'stream-json'
 assert 'calls' not in json.loads(args[args.index('--json-schema') + 1])['properties']
@@ -44,6 +46,8 @@ def send(method, params):
 send('initialize', {'protocolVersion': '2025-11-25'})
 listed = send('tools/list', {})['tools']
 assert {tool['name'] for tool in listed} == set(fixture['toolNames'])
+# Like Claude Code 2.1.341: one tool whose input schema root isn't an object hides the server's whole tool list.
+assert all(tool['inputSchema'].get('type') == 'object' and not {'oneOf', 'anyOf', 'allOf'} & tool['inputSchema'].keys() for tool in listed)
 assert set(args[args.index('--allowedTools') + 1].split(',')) == {f"mcp__voxclip__{tool['name']}" for tool in listed}
 stop = 'Stop the fixture.' in prompt
 if stop:

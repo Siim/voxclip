@@ -818,7 +818,7 @@ claude -p --output-format json
        [--fallback-model {fallback}]     first fallbackOrder entry ≠ model, if --fallback-model is supported;
                                          never for a voiceRewrite send (§12.8)
        [--effort {effort}]               if supported; the resolved level (§4.4.1), xhigh for AI decisions
-       --safe-mode                       always (required flag)
+       --safe-mode                       always (required flag), except in a live harness session (ADR-R58)
        [--strict-mcp-config]             if supported
        [--disable-slash-commands]        if supported
 stdin: {cachedBlock}\n\n{instruction}

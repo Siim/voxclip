@@ -3,6 +3,21 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct HarnessHTTPTests {
+    /// Claude Code drops a server's whole tool list when one input schema's root is not an object (Claude Code 2.1.341
+    /// saw no VoxClip tools at all while propose_timeline's schema root was a bare oneOf).
+    @Test func everyLiveToolSchemaIsOneRootObject() throws {
+        let tools = try HarnessTool.mcpDefinitions(shared: SharedResources.locate())
+        #expect(tools.count == HarnessTool.allCases.count)
+        for tool in tools {
+            let schema = tool[ai: "inputSchema"]
+            #expect(schema[ai: "type"].aiString == "object", "\(tool[ai: "name"].aiString ?? "?")")
+            for combinator in ["oneOf", "anyOf", "allOf"] { #expect(schema[ai: combinator] == .null, "\(tool[ai: "name"].aiString ?? "?") \(combinator)") }
+        }
+        let proposal = try #require(tools.first { $0[ai: "name"].aiString == "propose_timeline" })
+        #expect(proposal[ai: "inputSchema"][ai: "properties"][ai: "timelines"] != .null)
+        #expect(proposal[ai: "inputSchema"][ai: "properties"][ai: "parts"] != .null)
+    }
+
     @Test func authenticatedLiveToolsAndShutdown() async throws {
         let shared = try SharedResources.locate()
         let tools = try HarnessTool.agentDefinitions(shared: shared)

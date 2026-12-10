@@ -352,7 +352,7 @@ import Foundation
     private func completeHarness(_ run: inout Run) async throws -> RawCompletion {
         let state = HarnessRun(run, project: project)
         let projectID = project.id
-        let tools = try HarnessTool.agentDefinitions(shared: shared)
+        let tools = try HarnessTool.mcpDefinitions(shared: shared)
         let rpc = HarnessRPC(tools: tools, allowed: HarnessTool.allCases,
                              instructions: "Read the open VoxClip project. Only the creator can spend, export, or post.",
                              requireToolDiscovery: true) {

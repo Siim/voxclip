@@ -10,6 +10,26 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 
 public sealed class HarnessHttpTests
 {
+    /// <summary>
+    /// Claude Code drops a server's whole tool list when one input schema's root is not an object (Claude Code 2.1.341
+    /// saw no VoxClip tools at all while propose_timeline's schema root was a bare oneOf).
+    /// </summary>
+    [Fact]
+    public void EveryLiveToolSchemaIsOneRootObject()
+    {
+        var tools = HarnessToolDefinition.McpDefinitions(FixtureLoader.SharedRoot);
+        Assert.Equal(HarnessToolDefinition.AgentTools.Count, tools.Count);
+        foreach (var tool in tools.OfType<JsonObject>())
+        {
+            var schema = Assert.IsType<JsonObject>(tool["inputSchema"]);
+            Assert.Equal("object", (string?)schema["type"]);
+            foreach (var combinator in new[] { "oneOf", "anyOf", "allOf" }) Assert.False(schema.ContainsKey(combinator), $"{tool["name"]} {combinator}");
+        }
+        var proposal = tools.OfType<JsonObject>().Single(tool => (string?)tool["name"] == "propose_timeline");
+        Assert.NotNull(proposal["inputSchema"]!["properties"]!["timelines"]);
+        Assert.NotNull(proposal["inputSchema"]!["properties"]!["parts"]);
+    }
+
     [Fact]
     public async Task AuthenticLiveToolsAndShutdown()
     {

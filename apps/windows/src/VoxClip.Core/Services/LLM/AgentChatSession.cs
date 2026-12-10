@@ -373,7 +373,7 @@ public sealed partial class AgentChatSession
         var projectId = snapshot.Id;
         var tools = HarnessToolDefinition.AgentTools;
         var names = tools.ToDictionary(pair => pair.Value, pair => pair.Key);
-        var rpc = new HarnessRpc(tools, HarnessToolDefinition.AgentDefinitions(sharedRoot),
+        var rpc = new HarnessRpc(tools, HarnessToolDefinition.McpDefinitions(sharedRoot),
             "Read the open VoxClip project. Only the creator can spend, export, or post.", Dispatch);
         using var host = new HarnessHttp(rpc);
         activeHarness = host;

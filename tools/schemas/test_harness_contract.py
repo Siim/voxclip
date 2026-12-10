@@ -38,6 +38,7 @@ class ProposalSchema(unittest.TestCase):
         self.assertLessEqual(set(definitions), set(LIVE_REPLAY["toolNames"]))
         self.assertIn("--tools", LIVE_REPLAY["disabledValueFlags"])
         self.assertIn("--strict-mcp-config", LIVE_REPLAY["requiredFlags"])
+        self.assertIn("--safe-mode", LIVE_REPLAY["forbiddenFlags"])
 
         def property_names(schema):
             if isinstance(schema, dict):

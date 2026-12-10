@@ -619,7 +619,9 @@ public actor CLIConnector: LLMConnector {
         }
         if detected.flags.contains("--effort"),
            let effort = Effort.resolved(request.effort, supported: catalog.effortLevels(for: id)) { arguments += ["--effort", effort.rawValue] }
-        arguments.append("--safe-mode")
+        // Safe mode also disables --mcp-config servers, so a live session relies on empty setting sources and the
+        // strict MCP config instead (ADR-R58).
+        if request.harnessConnection == nil { arguments.append("--safe-mode") }
         for flag in ["--strict-mcp-config", "--disable-slash-commands"] where detected.flags.contains(flag) {
             arguments.append(flag)
         }

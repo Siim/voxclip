@@ -238,7 +238,9 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 if (model != "default") args.AddRange(new[] { "--model", model });
                 if (request.Feature != LlmFeature.VoiceRewrite && catalog.Fallback(id, model) is { } fallback && Supports(detection.Help, "--fallback-model")) args.AddRange(new[] { "--fallback-model", fallback });
                 if (Supports(detection.Help, "--effort") && EffortLevel.Resolve(request.Effort, catalog.EffortLevels(id)) is { } claudeEffort) args.AddRange(new[] { "--effort", claudeEffort.Wire() });
-                args.Add("--safe-mode");
+                // Safe mode also disables --mcp-config servers, so a live session relies on empty setting sources and the
+                // strict MCP config instead (ADR-R58).
+                if (request.HarnessConnection is null) args.Add("--safe-mode");
                 foreach (var optional in new[] { "--strict-mcp-config", "--disable-slash-commands" }) if (Supports(detection.Help, optional)) args.Add(optional);
                 if (request.HarnessConnection is { } connection)
                 {
