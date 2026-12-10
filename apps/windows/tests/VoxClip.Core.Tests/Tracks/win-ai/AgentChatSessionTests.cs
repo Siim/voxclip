@@ -57,6 +57,29 @@ public sealed class AgentChatSessionTests
         Assert.Null(AgentTurns.Undo(session.Project, AgentTurns.PlanUndo(session.Project, turn.Id)).StyleKit);
     }
 
+    [Fact]
+    public async Task LookCardKeepsAndUndoesOnlyTheLookWhenSpeedAlsoChanges()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var connector = new ScriptedConnector([Reply("Softened the light and sped up the tip.", true, replay["lookAndSpeedTool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        Assert.Empty(session.Project.ClipControls);
+        await session.SendAsync(new AgentRequest("Soften the light and speed up the tip.", []), Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var card = Assert.Single(AgentEffectCard.ForTurn(turn, session.Project));
+        var applied = Assert.Single(session.Project.ClipControls);
+        Assert.Equal(1.25, applied.Speed);
+        Assert.Equal("softSkin", applied.ColorGrade?.Preset);
+        var removed = AgentTurns.UndoEffects(session.Project, [card]);
+        Assert.Equal(applied.Speed, removed.ClipControls.FirstOrDefault()?.Speed);
+        Assert.Null(Assert.Single(removed.ClipControls).ColorGrade);
+        var kept = AgentTurns.KeepEffect(session.Project, card);
+        Assert.True(Assert.Single(kept.AgentThread!.Turns).IsPending);
+        var remaining = AgentTurns.Undo(kept, AgentTurns.PlanUndo(kept, turn.Id));
+        Assert.Equal(1, Assert.Single(remaining.ClipControls).Speed);
+        Assert.Equal(applied.ColorGrade, Assert.Single(remaining.ClipControls).ColorGrade);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

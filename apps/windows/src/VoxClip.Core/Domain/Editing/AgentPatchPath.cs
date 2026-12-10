@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Core.Domain.Editing;
 
@@ -141,6 +143,18 @@ internal static class AgentPatchPath
                 if (oldPositions.TryGetValue(id, out var oldIndex)) Diff(oldArray[oldIndex], true, newArray[index], true, member, patches);
                 else
                 {
+                    if (path == "/clipControls")
+                    {
+                        var fields = new List<AgentPatch>();
+                        Diff(DefaultControls(id), true, newArray[index], true, member, fields);
+                        if (fields.Any(patch => AgentEffectCard.CatalogueLookClip(patch) is not null) &&
+                            fields.Any(patch => AgentEffectCard.CatalogueLookClip(patch) is null))
+                        {
+                            patches.AddRange(fields);
+                            order.Add(id);
+                            continue;
+                        }
+                    }
                     var position = Math.Min(index, order.Count);
                     patches.Add(new(member, Null, Element(newArray[index]), BeforeMissing: true, AfterIndex: position,
                         PreviousId: position > 0 ? order[position - 1] : null, NextId: position < order.Count ? order[position] : null));
@@ -166,6 +180,9 @@ internal static class AgentPatchPath
     }
 
     private static JsonArray Names(IEnumerable<string> values) => new(values.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
+
+    private static JsonNode DefaultControls(string clipId) =>
+        JsonSerializer.SerializeToNode(ClipControlsProject.DefaultControls(clipId), ProjectJsonContext.Default.ProjectClipControls)!;
 
     internal static void Apply(AgentPatch patch, JsonObject document, bool reverse, bool force = false, bool rebaseOrder = false)
     {
@@ -227,6 +244,15 @@ internal static class AgentPatchPath
             var index = Array.IndexOf(ids, token.Name);
             if (!last)
             {
+                if (IdentityKey(tokens.AsSpan(0, position)) == "clipId")
+                {
+                    var defaults = DefaultControls(token.Name);
+                    var control = index < 0 ? defaults.DeepClone() : array[index];
+                    Replace(control, position + 1);
+                    if (index < 0 && !JsonNode.DeepEquals(control, defaults)) array.Add(control);
+                    else if (index >= 0 && JsonNode.DeepEquals(control, defaults)) array.RemoveAt(index);
+                    return;
+                }
                 if (index < 0) throw Conflict();
                 Replace(array[index], position + 1);
                 return;

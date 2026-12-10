@@ -234,7 +234,9 @@ public static class ClipControlsProject
 
     /// <summary>The clip's controls, its defaults when none are stored; null for no clip.</summary>
     public static ProjectClipControls? Controls(string? clipId, Project project) => clipId is null ? null
-        : project.ClipControls.FirstOrDefault(entry => entry.ClipId == clipId) ?? new(clipId, 1, null, ClipLook.Original, 0, 0, 0, false, false, 0);
+        : project.ClipControls.FirstOrDefault(entry => entry.ClipId == clipId) ?? DefaultControls(clipId);
+
+    internal static ProjectClipControls DefaultControls(string clipId) => new(clipId, 1, null, ClipLook.Original, 0, 0, 0, false, false, 0);
 
     /// <summary>A speed clamped to 0.5–2 and rounded to hundredths (Mac <c>normalizedSpeed</c>); 1 when not finite.</summary>
     public static double NormalizedSpeed(double rate) =>

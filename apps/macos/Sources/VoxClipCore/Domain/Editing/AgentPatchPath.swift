@@ -100,6 +100,16 @@ enum AgentPatchPath {
             for index in new.indices {
                 let id = newIDs[index], member = "\(path)[id=\(escape(id))]"
                 if added.contains(id) {
+                    if path == "/clipControls", let defaults = defaultControls(id) {
+                        var fields: [AgentPatch] = []
+                        diff(defaults, new[index], path: member, into: &fields)
+                        if fields.contains(where: { AgentEffectCard.catalogueLookClip($0) != nil }),
+                           fields.contains(where: { AgentEffectCard.catalogueLookClip($0) == nil }) {
+                            patches += fields
+                            order.append(id)
+                            continue
+                        }
+                    }
                     let position = min(index, order.count)
                     patches.append(AgentPatch(path: member, before: .null, after: new[index], beforeMissing: true,
                                               afterIndex: position, previousId: position > 0 ? order[position - 1] : nil,
@@ -121,6 +131,11 @@ enum AgentPatchPath {
     private static func identities(_ values: [JSONValue], key: String) -> [String]? {
         let ids = values.compactMap { id($0, key: key) }
         return ids.count == values.count && Set(ids).count == ids.count ? ids : nil
+    }
+
+    private static func defaultControls(_ clipID: String) -> JSONValue? {
+        guard let data = try? ProjectJSON.encoder().encode(ProjectClipControls(clipId: clipID)) else { return nil }
+        return try? JSONDecoder().decode(JSONValue.self, from: data)
     }
 
     static func apply(_ patch: AgentPatch, to document: inout JSONValue, reverse: Bool, force: Bool = false) throws {
@@ -149,6 +164,16 @@ enum AgentPatchPath {
                 }
             case (.member(let member), .array(var items)):
                 guard let ids = identities(items, key: key) else { break }
+                if key == "clipId", !tail.isEmpty, let defaults = defaultControls(member) {
+                    let index = ids.firstIndex(of: member)
+                    let current = index.map { items[$0] } ?? defaults
+                    if let result = try replace(current, tail), result != defaults {
+                        if let index { items[index] = result } else { items.append(result) }
+                    } else if let index {
+                        items.remove(at: index)
+                    }
+                    return .array(items)
+                }
                 if let index = ids.firstIndex(of: member) {
                     if let result = try replace(items[index], tail) { items[index] = result } else { items.remove(at: index) }
                     return .array(items)

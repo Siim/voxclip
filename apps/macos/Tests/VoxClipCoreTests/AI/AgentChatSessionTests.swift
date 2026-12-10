@@ -158,6 +158,28 @@ import VoxClipTestSupport
         #expect(try AgentTurns.undo(session.project, plan: plan).styleKit == nil)
     }
 
+    @Test func lookCardKeepsAndUndoesOnlyTheLookWhenSpeedAlsoChanges() async throws {
+        struct Replay: Decodable { let lookAndSpeedTool: JSONValue }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/style-kit-request.json")
+        let connector = ScriptedConnector(replies: [reply("Softened the light and sped up the tip.", calls: [replay.lookAndSpeedTool])])
+        let session = try syntheticSession(connector)
+        #expect(session.project.clipControls.isEmpty)
+        await session.send(.init(text: "Soften the light and speed up the tip."))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        let card = try #require(AgentEffectCard.cards(for: turn, in: session.project).first)
+        let applied = try #require(session.project.clipControls.first)
+        #expect(applied.speed == 1.25 && applied.colorGrade?.preset == "softSkin")
+        let removed = try AgentTurns.undoEffects([card], in: session.project)
+        #expect(removed.clipControls.first?.speed == applied.speed)
+        #expect(removed.clipControls.first?.colorGrade == nil)
+        let kept = try AgentTurns.keepEffect(card, in: session.project)
+        #expect(kept.agentThread?.turns.last?.isPending == true)
+        let undo = try AgentTurns.planUndo(kept, turnId: turn.id)
+        let remaining = try AgentTurns.undo(kept, plan: undo)
+        #expect(remaining.clipControls.first?.speed == 1)
+        #expect(remaining.clipControls.first?.colorGrade == applied.colorGrade)
+    }
+
     @Test(arguments: [false, true]) func catalogueLookCanBeSavedFromAnEffectCard(existingLook: Bool) async throws {
         struct Replay: Decodable {
             let request: AgentTurn.Request
