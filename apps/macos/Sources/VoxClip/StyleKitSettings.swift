@@ -65,10 +65,10 @@ extension AppModel {
             HStack {
                 Button("Save changes") {
                     run { library in
-                        var next = kit
-                        next.name = kitName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        next.musicTaste = musicTaste.isEmpty ? nil : musicTaste
-                        select(try library.update(next))
+                        let result = try Self.save(kit, name: kitName, music: musicTaste, in: library)
+                        select(result.kit)
+                        kitName = result.name
+                        notice = result.notice
                     }
                 }.disabled(kitName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Duplicate") {
@@ -92,12 +92,26 @@ extension AppModel {
     private func run(_ action: (StyleKitLibrary) throws -> Void) {
         do {
             let library = try app.openStyleKitLibrary()
+            notice = nil
             try action(library)
             entries = library.list()
             defaultID = library.defaultID
             app.styleKitRevision += 1
-            notice = nil
         } catch { notice = error.localizedDescription }
+    }
+
+    static func save(_ loaded: StyleKit, name: String, music: String, in library: StyleKitLibrary) throws
+        -> (kit: StyleKit, name: String, notice: String?) {
+        var next = loaded
+        next.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        next.musicTaste = music.isEmpty ? nil : music
+        do {
+            let saved = try library.update(next)
+            return (saved, saved.name, nil)
+        } catch let error as StyleKitError where error.field == "version" {
+            guard let latest = try library.kit(id: loaded.id), latest.version != loaded.version else { throw error }
+            return (latest, name, "This kit changed elsewhere. Reloaded it.")
+        }
     }
 
     private func select(_ kit: StyleKit) { selection = kit; kitName = kit.name; musicTaste = kit.musicTaste ?? "" }

@@ -27,6 +27,28 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void StaleStyleKitSaveReloadsAndKeepsTheTypedName()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            var loaded = new StyleKit("weekend", "Weekend", 1, new ClipStyle("auto", "auto", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            library.Save(loaded);
+            var latest = library.Update(loaded with { MusicTaste = "Soft bells" });
+            var result = StyleKitSettingsModel.Save(library, loaded, "  Evening  ", "");
+            Assert.Equal(latest.Version, result.Kit.Version);
+            Assert.Equal("  Evening  ", result.Name);
+            Assert.Equal("This kit changed elsewhere. Reloaded it.", result.Notice);
+            var saved = StyleKitSettingsModel.Save(library, result.Kit, result.Name, result.Kit.MusicTaste!);
+            Assert.Equal("Evening", saved.Kit.Name);
+            Assert.Equal("Soft bells", saved.Kit.MusicTaste);
+            Assert.Equal(latest.Version + 1, saved.Kit.Version);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void StyleKitMentionSelectsAndSendsTheSavedVersion()
     {
         var (editor, _) = AskClaudeAppTests.Open();

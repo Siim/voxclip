@@ -27,6 +27,23 @@ private actor PickFixtureConnector: LLMConnector {
 /// Stub connectors only, settings in memory, nothing shown on screen.
 @Suite("Clip style", .serialized, .offlineFixtures)
 @MainActor final class ClipStyleTests {
+    @Test func staleStyleKitSaveReloadsAndKeepsTheTypedName() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = StyleKitLibrary(data: directory)
+        let style = ClipStyle(preset: .auto, captions: .auto, music: .auto, maxLengthSec: 30, shapes: [.portrait], rewording: .fixOnly)
+        let loaded = StyleKit(id: "weekend", name: "Weekend", clipStyle: style)
+        try library.save(loaded)
+        var changed = loaded
+        changed.musicTaste = "Soft bells"
+        let latest = try library.update(changed)
+        let result = try StyleKitSettings.save(loaded, name: "  Evening  ", music: "", in: library)
+        #expect(result.kit == latest && result.name == "  Evening  ")
+        #expect(result.notice == "This kit changed elsewhere. Reloaded it.")
+        let saved = try StyleKitSettings.save(result.kit, name: result.name, music: result.kit.musicTaste ?? "", in: library)
+        #expect(saved.kit.name == "Evening" && saved.kit.musicTaste == "Soft bells" && saved.kit.version == latest.version + 1)
+    }
+
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
 

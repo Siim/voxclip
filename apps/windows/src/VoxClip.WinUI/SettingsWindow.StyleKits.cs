@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using VoxClip.App.Controls;
+using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Services.Settings;
 using Windows.Storage.Pickers;
@@ -32,7 +33,7 @@ public sealed partial class SettingsWindow
             return button;
         }
 
-        void Refresh()
+        void Refresh(string? typedName = null)
         {
             list.Children.Clear();
             foreach (var kit in library.List().Where(item => item.Name.Contains(search.Text, StringComparison.CurrentCultureIgnoreCase)))
@@ -43,14 +44,26 @@ public sealed partial class SettingsWindow
             details.Children.Clear();
             if (selected is not { } current) return;
             details.Children.Add(Ui.Text($"@{current.MentionName()} · Version {current.Version}"));
-            var nameField = new TextBox { Header = "Kit name", Text = current.Name };
+            var nameField = new TextBox { Header = "Kit name", Text = typedName ?? current.Name };
             var music = new TextBox { Header = "Music taste", Text = current.MusicTaste ?? "" };
             details.Children.Add(nameField);
             details.Children.Add(music);
             details.Children.Add(Ui.Text($"Captions: {current.ClipStyle.Captions} · {string.Join(", ", current.ClipStyle.Shapes)} · {current.ClipStyle.MaxLengthSec} s"));
             details.Children.Add(Ui.Text($"Look: {current.Look ?? "Not set"} · Title: {current.TitleTemplateId ?? "Not set"} · Motion: {current.MotionTemplateId ?? "Not set"}"));
             details.Children.Add(Ui.Text($"Sounds: {string.Join(", ", current.SoundEffectIds ?? [])} · Intro: {current.Intro ?? "Not set"} · Outro: {current.Outro ?? "Not set"}"));
-            details.Children.Add(Action("Save changes", () => selected = library.Update(current with { Name = nameField.Text.Trim(), MusicTaste = music.Text.Length == 0 ? null : music.Text })));
+            var save = new Button { Content = "Save changes" };
+            save.Click += (_, _) =>
+            {
+                try
+                {
+                    var result = StyleKitSettingsModel.Save(library, current, nameField.Text, music.Text);
+                    selected = result.Kit;
+                    feedback.Text = result.Notice ?? "";
+                    Refresh(result.Name);
+                }
+                catch (Exception error) { feedback.Text = error.Message; }
+            };
+            details.Children.Add(save);
             details.Children.Add(Action("Duplicate", () =>
             {
                 var copy = current with { Id = $"kit-{Guid.NewGuid():D}", Name = string.Concat(current.Name.EnumerateRunes().Take(75).Select(rune => rune.ToString())) + " copy", Version = 1 };
