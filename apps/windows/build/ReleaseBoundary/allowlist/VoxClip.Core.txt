@@ -14,7 +14,10 @@ attribute VoxClip.Core.Domain.Autopilot.ClipAutopilotSeries :: property InputInd
 attribute VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private FamilyWithWeight() @ System.Text.RegularExpressions.GeneratedRegexAttribute("\\A(.+?)\\s+([1-9]00)\\z",512)
 attribute VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Link() @ System.Text.RegularExpressions.GeneratedRegexAttribute("https?://",513)
 attribute VoxClip.Core.Domain.Autopilot.ClipProposal :: property TextCase @ System.Text.Json.Serialization.JsonPropertyNameAttribute("case")
+attribute VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: property AudioOffsetSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: property TakeReason @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: property Transition @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: property TransitionSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Captions.CaptionAnimation :: method public .ctor(VoxClip.Core.Domain.Captions.CaptionAnimationSpec,VoxClip.Core.Domain.Captions.CaptionAnimationSpec,VoxClip.Core.Domain.Captions.CaptionAnimationSpec,VoxClip.Core.Domain.Captions.CaptionAnimationSpec) @ System.Text.Json.Serialization.JsonConstructorAttribute()
 attribute VoxClip.Core.Domain.Captions.CaptionAnimation :: property ActiveIn @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Captions.CaptionAnimation :: property ActiveIn @ System.Text.Json.Serialization.JsonPropertyNameAttribute("activeIn")
@@ -458,8 +461,11 @@ attribute VoxClip.Core.Domain.Editing.CaptionWord :: property StartsPart @ Syste
 attribute VoxClip.Core.Domain.Editing.ClipOrigin :: field public Ai @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("ai")
 attribute VoxClip.Core.Domain.Editing.ClipOrigin :: field public Manual @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("manual")
 attribute VoxClip.Core.Domain.Editing.ClipOrigin @ System.Text.Json.Serialization.JsonConverterAttribute("System.Text.Json.Serialization.JsonStringEnumConverter`1[VoxClip.Core.Domain.Editing.ClipOrigin], System.Text.Json")
+attribute VoxClip.Core.Domain.Editing.ClipPart :: property AudioOffsetSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipPart :: property Reframe @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipPart :: property TakeReason @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.ClipPart :: property Transition @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.ClipPart :: property TransitionSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property DisplacedVersions @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property Kind @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property LeadInSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -480,6 +486,13 @@ attribute VoxClip.Core.Domain.Editing.EditingAlgorithms :: method private Filler
 attribute VoxClip.Core.Domain.Editing.ItemShape :: property FadeInSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ItemShape :: property FadeOutSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ItemShape :: property GainPoints @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.JoinTransition :: field public Cut @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("cut")
+attribute VoxClip.Core.Domain.Editing.JoinTransition :: field public DipBlack @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("dipBlack")
+attribute VoxClip.Core.Domain.Editing.JoinTransition :: field public DipWhite @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("dipWhite")
+attribute VoxClip.Core.Domain.Editing.JoinTransition :: field public Dissolve @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("dissolve")
+attribute VoxClip.Core.Domain.Editing.JoinTransition :: field public Push @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("push")
+attribute VoxClip.Core.Domain.Editing.JoinTransition :: field public Whip @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("whip")
+attribute VoxClip.Core.Domain.Editing.JoinTransition @ System.Text.Json.Serialization.JsonConverterAttribute("System.Text.Json.Serialization.JsonStringEnumConverter`1[VoxClip.Core.Domain.Editing.JoinTransition], System.Text.Json")
 attribute VoxClip.Core.Domain.Editing.StoryClipKind :: field public Showreel @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("showreel")
 attribute VoxClip.Core.Domain.Editing.StoryClipKind :: field public Story @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("story")
 attribute VoxClip.Core.Domain.Editing.StoryClipKind @ System.Text.Json.Serialization.JsonConverterAttribute("System.Text.Json.Serialization.JsonStringEnumConverter`1[VoxClip.Core.Domain.Editing.StoryClipKind], System.Text.Json")
@@ -848,6 +861,7 @@ literal "/absolutePath"
 literal "/aiClipIndex"
 literal "/aiResultId"
 literal "/audio"
+literal "/audioOffsetSeconds"
 literal "/by"
 literal "/cancel"
 literal "/candidates"
@@ -928,6 +942,8 @@ literal "/text"
 literal "/timing"
 literal "/title"
 literal "/transcript"
+literal "/transition"
+literal "/transitionSeconds"
 literal "/usd"
 literal "/verbatim"
 literal "/video"
@@ -1132,6 +1148,8 @@ literal "segment_input_index"
 literal "segment_time_order"
 literal "segment_voice"
 literal "segments_missing_or_empty"
+literal "shortened_audio_join"
+literal "shortened_transition"
 literal "similarity_boost"
 literal "sound_effect"
 literal "speaker_id"
@@ -2858,7 +2876,7 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal S
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private .cctor()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Bounds(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.WordSpan>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Brightened(string)
-member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private CanonicalParts(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.WordSpan>,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,System.Collections.Generic.IReadOnlySet`1<string>,System.Func`2<VoxClip.Core.Domain.Autopilot.WordSpan,string>)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private CanonicalParts(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.WordSpan>,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,System.Collections.Generic.IReadOnlySet`1<string>,System.Text.Json.Nodes.JsonNode,System.Func`2<VoxClip.Core.Domain.Autopilot.WordSpan,string>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private CaptionStyle(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,string,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Captions(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private ContainsCompleteSentence(VoxClip.Core.Domain.Autopilot.WordSpan,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,System.Collections.Generic.IReadOnlySet`1<string>)
@@ -3036,20 +3054,26 @@ member VoxClip.Core.Domain.Autopilot.ClipProposal+NewClip :: method public set_T
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method private .ctor(VoxClip.Core.Domain.Autopilot.ClipProposal+Part)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method private get_EqualityContract()
-member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public .ctor(int,int,string)
-member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public Deconstruct(int&,int&,string&)
+member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public .ctor(int,int,string,System.Nullable`1<VoxClip.Core.Domain.Editing.JoinTransition>,System.Nullable`1<double>,System.Nullable`1<double>)
+member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public Deconstruct(int&,int&,string&,System.Nullable`1<VoxClip.Core.Domain.Editing.JoinTransition>&,System.Nullable`1<double>&,System.Nullable`1<double>&)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public Equals(VoxClip.Core.Domain.Autopilot.ClipProposal+Part)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public Equals(object)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public GetHashCode()
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public ToString()
+member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public get_AudioOffsetSeconds()
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public get_EndWord()
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public get_StartWord()
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public get_TakeReason()
+member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public get_Transition()
+member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public get_TransitionSeconds()
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public op_Equality(VoxClip.Core.Domain.Autopilot.ClipProposal+Part,VoxClip.Core.Domain.Autopilot.ClipProposal+Part)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public op_Inequality(VoxClip.Core.Domain.Autopilot.ClipProposal+Part,VoxClip.Core.Domain.Autopilot.ClipProposal+Part)
+member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public set_AudioOffsetSeconds(System.Nullable`1<double>)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public set_EndWord(int)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public set_StartWord(int)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public set_TakeReason(string)
+member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public set_Transition(System.Nullable`1<VoxClip.Core.Domain.Editing.JoinTransition>)
+member VoxClip.Core.Domain.Autopilot.ClipProposal+Part :: method public set_TransitionSeconds(System.Nullable`1<double>)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+TargetChoice :: method private .ctor(VoxClip.Core.Domain.Autopilot.ClipProposal+TargetChoice)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+TargetChoice :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Autopilot.ClipProposal+TargetChoice :: method private get_EqualityContract()
@@ -7241,24 +7265,30 @@ member VoxClip.Core.Domain.Editing.ClipOrigin :: field public value__
 member VoxClip.Core.Domain.Editing.ClipPart :: method private .ctor(VoxClip.Core.Domain.Editing.ClipPart)
 member VoxClip.Core.Domain.Editing.ClipPart :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.ClipPart :: method private get_EqualityContract()
-member VoxClip.Core.Domain.Editing.ClipPart :: method public .ctor(string,string,string,VoxClip.Core.Domain.Shared.ReframeSettings,string)
-member VoxClip.Core.Domain.Editing.ClipPart :: method public Deconstruct(string&,string&,string&,VoxClip.Core.Domain.Shared.ReframeSettings&,string&)
+member VoxClip.Core.Domain.Editing.ClipPart :: method public .ctor(string,string,string,VoxClip.Core.Domain.Shared.ReframeSettings,string,System.Nullable`1<VoxClip.Core.Domain.Editing.JoinTransition>,System.Nullable`1<double>,System.Nullable`1<double>)
+member VoxClip.Core.Domain.Editing.ClipPart :: method public Deconstruct(string&,string&,string&,VoxClip.Core.Domain.Shared.ReframeSettings&,string&,System.Nullable`1<VoxClip.Core.Domain.Editing.JoinTransition>&,System.Nullable`1<double>&,System.Nullable`1<double>&)
 member VoxClip.Core.Domain.Editing.ClipPart :: method public Equals(VoxClip.Core.Domain.Editing.ClipPart)
 member VoxClip.Core.Domain.Editing.ClipPart :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.ClipPart :: method public GetHashCode()
 member VoxClip.Core.Domain.Editing.ClipPart :: method public ToString()
+member VoxClip.Core.Domain.Editing.ClipPart :: method public get_AudioOffsetSeconds()
 member VoxClip.Core.Domain.Editing.ClipPart :: method public get_EndWordId()
 member VoxClip.Core.Domain.Editing.ClipPart :: method public get_Id()
 member VoxClip.Core.Domain.Editing.ClipPart :: method public get_Reframe()
 member VoxClip.Core.Domain.Editing.ClipPart :: method public get_StartWordId()
 member VoxClip.Core.Domain.Editing.ClipPart :: method public get_TakeReason()
+member VoxClip.Core.Domain.Editing.ClipPart :: method public get_Transition()
+member VoxClip.Core.Domain.Editing.ClipPart :: method public get_TransitionSeconds()
 member VoxClip.Core.Domain.Editing.ClipPart :: method public op_Equality(VoxClip.Core.Domain.Editing.ClipPart,VoxClip.Core.Domain.Editing.ClipPart)
 member VoxClip.Core.Domain.Editing.ClipPart :: method public op_Inequality(VoxClip.Core.Domain.Editing.ClipPart,VoxClip.Core.Domain.Editing.ClipPart)
+member VoxClip.Core.Domain.Editing.ClipPart :: method public set_AudioOffsetSeconds(System.Nullable`1<double>)
 member VoxClip.Core.Domain.Editing.ClipPart :: method public set_EndWordId(string)
 member VoxClip.Core.Domain.Editing.ClipPart :: method public set_Id(string)
 member VoxClip.Core.Domain.Editing.ClipPart :: method public set_Reframe(VoxClip.Core.Domain.Shared.ReframeSettings)
 member VoxClip.Core.Domain.Editing.ClipPart :: method public set_StartWordId(string)
 member VoxClip.Core.Domain.Editing.ClipPart :: method public set_TakeReason(string)
+member VoxClip.Core.Domain.Editing.ClipPart :: method public set_Transition(System.Nullable`1<VoxClip.Core.Domain.Editing.JoinTransition>)
+member VoxClip.Core.Domain.Editing.ClipPart :: method public set_TransitionSeconds(System.Nullable`1<double>)
 member VoxClip.Core.Domain.Editing.ClipRange :: method internal get_ManualPacingRecutIds()
 member VoxClip.Core.Domain.Editing.ClipRange :: method internal get_PlaybackPacingPauseCuts()
 member VoxClip.Core.Domain.Editing.ClipRange :: method internal get_StoryPartPacingPauseCuts()
@@ -7857,6 +7887,7 @@ member VoxClip.Core.Domain.Editing.EditPlan :: method public Equals(VoxClip.Core
 member VoxClip.Core.Domain.Editing.EditPlan :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.EditPlan :: method public GetHashCode()
 member VoxClip.Core.Domain.Editing.EditPlan :: method public JoinGain(long)
+member VoxClip.Core.Domain.Editing.EditPlan :: method public JoinGain(long,System.Collections.Generic.IReadOnlySet`1<long>)
 member VoxClip.Core.Domain.Editing.EditPlan :: method public MapTime(double)
 member VoxClip.Core.Domain.Editing.EditPlan :: method public SourceTime(double)
 member VoxClip.Core.Domain.Editing.EditPlan :: method public ToString()
@@ -8181,6 +8212,13 @@ member VoxClip.Core.Domain.Editing.Join :: method public op_Inequality(VoxClip.C
 member VoxClip.Core.Domain.Editing.Join :: method public set_FadeInLen(long)
 member VoxClip.Core.Domain.Editing.Join :: method public set_FadeOutLen(long)
 member VoxClip.Core.Domain.Editing.Join :: method public set_OutSample(long)
+member VoxClip.Core.Domain.Editing.JoinTransition :: field public Cut
+member VoxClip.Core.Domain.Editing.JoinTransition :: field public DipBlack
+member VoxClip.Core.Domain.Editing.JoinTransition :: field public DipWhite
+member VoxClip.Core.Domain.Editing.JoinTransition :: field public Dissolve
+member VoxClip.Core.Domain.Editing.JoinTransition :: field public Push
+member VoxClip.Core.Domain.Editing.JoinTransition :: field public Whip
+member VoxClip.Core.Domain.Editing.JoinTransition :: field public value__
 member VoxClip.Core.Domain.Editing.MediaInterval :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.MediaInterval :: method public .ctor(long,long)
 member VoxClip.Core.Domain.Editing.MediaInterval :: method public Deconstruct(long&,long&)
@@ -8659,6 +8697,56 @@ member VoxClip.Core.Domain.Editing.StoryClips :: method internal Validate(VoxCli
 member VoxClip.Core.Domain.Editing.StoryClips :: method internal ValidatePlacement(VoxClip.Core.Domain.Editing.ClipRange,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>)
 member VoxClip.Core.Domain.Editing.StoryClips :: method private .cctor()
 member VoxClip.Core.Domain.Editing.StoryClips :: method private Require(bool,string)
+member VoxClip.Core.Domain.Editing.StoryJoins :: method private Quiet(long,bool,long,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<long,bool>>,double)
+member VoxClip.Core.Domain.Editing.StoryJoins :: method public Resolve(VoxClip.Core.Domain.Editing.ClipRange,VoxClip.Core.Domain.Editing.ProjectClock,VoxClip.Core.Domain.Editing.EditPlan)
+member VoxClip.Core.Domain.Editing.StoryJoins :: method public ResolveAudio(VoxClip.Core.Domain.Editing.ClipRange,VoxClip.Core.Domain.Editing.ProjectClock,VoxClip.Core.Domain.Editing.EditPlan,VoxClip.Core.Domain.Shared.ProjectEdits)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method private .ctor(VoxClip.Core.Domain.Editing.StoryJoins+Audio)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public .ctor(long,long,long,VoxClip.Core.Domain.Editing.MediaInterval)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public Deconstruct(long&,long&,long&,VoxClip.Core.Domain.Editing.MediaInterval&)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public Equals(VoxClip.Core.Domain.Editing.StoryJoins+Audio)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public Gains(long,double)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public ToString()
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public Warning(double)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public get_End()
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public get_Handle()
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public get_Offset()
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public get_RequestedOffset()
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public get_Seam()
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public get_Start()
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public op_Equality(VoxClip.Core.Domain.Editing.StoryJoins+Audio,VoxClip.Core.Domain.Editing.StoryJoins+Audio)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public op_Inequality(VoxClip.Core.Domain.Editing.StoryJoins+Audio,VoxClip.Core.Domain.Editing.StoryJoins+Audio)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public set_Handle(VoxClip.Core.Domain.Editing.MediaInterval)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public set_Offset(long)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public set_RequestedOffset(long)
+member VoxClip.Core.Domain.Editing.StoryJoins+Audio :: method public set_Seam(long)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method internal Warning(double)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method private .ctor(VoxClip.Core.Domain.Editing.StoryJoins+Picture)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public .ctor(VoxClip.Core.Domain.Editing.JoinTransition,long,long,long,VoxClip.Core.Domain.Editing.MediaInterval,VoxClip.Core.Domain.Editing.MediaInterval)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public Deconstruct(VoxClip.Core.Domain.Editing.JoinTransition&,long&,long&,long&,VoxClip.Core.Domain.Editing.MediaInterval&,VoxClip.Core.Domain.Editing.MediaInterval&)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public Equals(VoxClip.Core.Domain.Editing.StoryJoins+Picture)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public ToString()
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public get_HalfLength()
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public get_Incoming()
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public get_Kind()
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public get_Outgoing()
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public get_RequestedHalfLength()
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public get_Seam()
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public op_Equality(VoxClip.Core.Domain.Editing.StoryJoins+Picture,VoxClip.Core.Domain.Editing.StoryJoins+Picture)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public op_Inequality(VoxClip.Core.Domain.Editing.StoryJoins+Picture,VoxClip.Core.Domain.Editing.StoryJoins+Picture)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public set_HalfLength(long)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public set_Incoming(VoxClip.Core.Domain.Editing.MediaInterval)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public set_Kind(VoxClip.Core.Domain.Editing.JoinTransition)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public set_Outgoing(VoxClip.Core.Domain.Editing.MediaInterval)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public set_RequestedHalfLength(long)
+member VoxClip.Core.Domain.Editing.StoryJoins+Picture :: method public set_Seam(long)
 member VoxClip.Core.Domain.Editing.TakeMatch :: field internal ClauseBreaks
 member VoxClip.Core.Domain.Editing.TakeMatch :: field internal FalseStartSeconds
 member VoxClip.Core.Domain.Editing.TakeMatch :: field internal IsolatedTailGapWords
@@ -12022,6 +12110,8 @@ member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public get_Motion()
 member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public get_Music()
 member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public get_PartReframes()
 member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public get_ReduceMotionInPreview()
+member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public get_StoryAudioJoins()
+member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public get_StoryPictureJoins()
 member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public op_Equality(VoxClip.Core.Domain.Shared.ClipRenderInput,VoxClip.Core.Domain.Shared.ClipRenderInput)
 member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public op_Inequality(VoxClip.Core.Domain.Shared.ClipRenderInput,VoxClip.Core.Domain.Shared.ClipRenderInput)
 member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public set_Controls(VoxClip.Core.Domain.Clips.ProjectClipControls)
@@ -12030,6 +12120,8 @@ member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public set_Motion(Sy
 member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public set_Music(VoxClip.Core.Domain.Music.MusicRenderInput)
 member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public set_PartReframes(System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<VoxClip.Core.Domain.Shared.TimeRange,VoxClip.Core.Domain.Shared.ReframeSettings>>)
 member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public set_ReduceMotionInPreview(bool)
+member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public set_StoryAudioJoins(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.StoryJoins+Audio>)
+member VoxClip.Core.Domain.Shared.ClipRenderInput :: method public set_StoryPictureJoins(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.StoryJoins+Picture>)
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: field private recordingSources
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: field private spanSources
 member VoxClip.Core.Domain.Shared.ComposeSnapshot :: method private .ctor(VoxClip.Core.Domain.Shared.ComposeSnapshot)
@@ -22202,6 +22294,7 @@ member VoxClip.Core.Services.Project.HarnessTimeline :: method private Items(Sys
 member VoxClip.Core.Services.Project.HarnessTimeline :: method private ReadCut(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.HarnessTimeline :: method private ReadEffect(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.HarnessTimeline :: method private ReadItems`1(System.Text.Json.JsonElement,string,int,string[],System.Func`2<System.Text.Json.JsonElement,!!0>)
+member VoxClip.Core.Services.Project.HarnessTimeline :: method private ReadPart(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.HarnessTimeline :: method private Reason(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.HarnessTimeline :: method private Text(System.Text.Json.JsonElement,string,System.Nullable`1<int>)
 member VoxClip.Core.Services.Project.HarnessTimeline :: method private set_Edits(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TimelineEditRequest>)
@@ -24283,6 +24376,7 @@ type VoxClip.Core.Domain.Editing.EditingSession
 type VoxClip.Core.Domain.Editing.GainPoint
 type VoxClip.Core.Domain.Editing.ItemShape
 type VoxClip.Core.Domain.Editing.Join
+type VoxClip.Core.Domain.Editing.JoinTransition
 type VoxClip.Core.Domain.Editing.MediaInterval
 type VoxClip.Core.Domain.Editing.Pause
 type VoxClip.Core.Domain.Editing.ProjectClock
@@ -24315,6 +24409,9 @@ type VoxClip.Core.Domain.Editing.SpokenEditCommands
 type VoxClip.Core.Domain.Editing.SpokenEditCommands+Proposal
 type VoxClip.Core.Domain.Editing.StoryClipKind
 type VoxClip.Core.Domain.Editing.StoryClips
+type VoxClip.Core.Domain.Editing.StoryJoins
+type VoxClip.Core.Domain.Editing.StoryJoins+Audio
+type VoxClip.Core.Domain.Editing.StoryJoins+Picture
 type VoxClip.Core.Domain.Editing.TakeMatch
 type VoxClip.Core.Domain.Editing.TakeMatch+AlignedSpan
 type VoxClip.Core.Domain.Editing.TakeMatch+Beat
