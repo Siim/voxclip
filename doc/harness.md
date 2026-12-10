@@ -169,6 +169,8 @@ Both commands exit `2` for invalid command-line arguments. Close the project in 
 
 ## In-app tool surface
 
+The live host can serve the same MCP protocol on `127.0.0.1` for one chat request. The port and bearer secret are generated for that request. The endpoint accepts JSON-RPC over Streamable HTTP, not an external project's path or a request to switch projects. Stdio remains the transport for a separately launched CLI.
+
 Both hosts dispatch through Core's `HarnessTools`. The live host supplies the open project snapshot; the CLI still reads one saved file and is the only host that stages a `.voxclip.proposal.json` sidecar. The CLI's tool list and timeline schema do not change.
 
 - In live `propose_timeline` calls, `label` names the changes on each timeline and `revises` names a pending turn. For a series, put `revises` next to `timelines` and each `label` on its own timeline. New clips have distinct IDs by their original position in the series, even if their edits match. The live reply returns `clipIds` matching the applied proposal and `changes` with their IDs, labels, and affected paths. The CLI refuses `revises` with “Revising is only for the in-app chat.”
