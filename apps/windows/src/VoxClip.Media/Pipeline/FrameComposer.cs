@@ -197,7 +197,8 @@ public sealed class FrameComposer : IFrameComposer
         ct.ThrowIfCancellationRequested();
         Validate(decoded); Validate(output);
         // Callers that decode pass the rotation of the recording they read; the rest infer it from the edited time.
-        var rotation = renderedVoicePicture ? 0 : sourceRotation ?? snapshot.RecordingAtTime(snapshot.Timeline.SourceTime(editedTime))?.RotationDegrees
+        var recording = renderedVoicePicture ? null : snapshot.RecordingAtTime(snapshot.Timeline.SourceTime(editedTime));
+        var rotation = renderedVoicePicture ? 0 : sourceRotation ?? recording?.RotationDegrees
             ?? snapshot.Media.Video?.RotationDegrees ?? 0;
         var controls = snapshot.Clip?.Controls;
         byte[]? normalized = null;
@@ -205,15 +206,17 @@ public sealed class FrameComposer : IFrameComposer
         byte[]? turned = null;
         try
         {
-            if (decoded.CameraLogProfile == "apple-log" && !renderedVoicePicture)
+            var recordingKey = recording?.ContentKey ?? snapshot.PrimaryRecordingKey;
+            var choice = recordingKey is null ? null : snapshot.RecordingLogChoices.GetValueOrDefault(recordingKey);
+            var conversion = renderedVoicePicture ? null : RecordingLogChoice.Resolve(choice, decoded.CameraLogProfile, snapshot.DLogMLut);
+            if (conversion is not null)
             {
                 var length = checked(decoded.Stride * decoded.Height);
                 normalized = ArrayPool<byte>.Shared.Rent(length);
                 var pixels = normalized.AsMemory(0, length);
                 decoded.Pixels[..length].CopyTo(pixels);
-                var profile = decoded.CameraLogProfile;
                 decoded = new PixelBuffer(pixels, decoded.Width, decoded.Height, decoded.Stride);
-                ClipPicture.NormalizeCameraLog(decoded, profile, ct);
+                ClipPicture.NormalizeCameraLog(decoded, conversion, ct);
             }
             if (rotation != 0)
             {

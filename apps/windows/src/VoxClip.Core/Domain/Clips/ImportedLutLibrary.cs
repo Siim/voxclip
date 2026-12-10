@@ -17,6 +17,30 @@ public sealed class ImportedLutLibrary(string dataDirectory)
     /// <summary>A Look reference and its display label.</summary>
     public sealed record Entry(string Id, string Label);
 
+    private string DLogMPreference => Path.Combine(_directory, "d-log-m-default");
+
+    /// <summary>The creator's verified D-Log M conversion LUT ID, if configured.</summary>
+    public string? DLogMDefault
+    {
+        get
+        {
+            try
+            {
+                var id = File.ReadAllText(DLogMPreference);
+                return IsId(id) ? id : null;
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+    }
+
+    /// <summary>Remember a library LUT as the creator's default for D-Log M.</summary>
+    public void SetDLogMDefault(string id)
+    {
+        _ = Load(id);
+        Write(DLogMPreference, Encoding.UTF8.GetBytes(id));
+    }
+
     /// <summary>Validates an external Cube and saves a copy.</summary>
     public Entry ImportFile(string path)
     {

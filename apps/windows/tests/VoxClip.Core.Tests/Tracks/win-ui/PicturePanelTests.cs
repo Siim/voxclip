@@ -15,6 +15,18 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 public sealed class PicturePanelTests
 {
     [Fact]
+    public void RecordingLogPickerPersistsTheChoiceAndUndoesInOneStep()
+    {
+        var (editor, _, _) = Open();
+        var key = editor.Project.Media.Source.ContentKey;
+        Assert.True(editor.SetRecordingLog(key, "apple-log"));
+        Assert.Equal("apple-log", editor.RecordingLogFor(key));
+        Assert.Equal("Change recording color", editor.UndoActionName);
+        editor.Undo();
+        Assert.Null(editor.RecordingLogFor(key));
+    }
+
+    [Fact]
     public async Task ImportedLookAppearsAsATileWithAmountAndUndo()
     {
         var (editor, picture, _) = Open();

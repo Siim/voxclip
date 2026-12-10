@@ -1,8 +1,10 @@
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
 using VoxClip.Media.Ffmpeg;
+using FFmpeg.AutoGen;
 
 namespace VoxClip.Media.Pipeline;
 
@@ -24,6 +26,13 @@ public sealed class RecordingSourceMissingException(string sourceKey, string lab
 /// <summary>Bind a planned story to verified files for both preview and export.</summary>
 public static class RecordingRendering
 {
+    /// <summary>Read the same recorded profile that the video decoder uses.</summary>
+    public static string? DetectCameraLog(string localPath)
+    {
+        using var session = new DecodeSession(localPath, AVMediaType.AVMEDIA_TYPE_VIDEO);
+        return VideoDecoder.DetectCameraLog(session);
+    }
+
     /// <summary>Verified local files for clock-addressed caches; a missing file has no cache input.</summary>
     public static Task<IReadOnlyDictionary<string, MediaReference>> AvailableAsync(Project project, IProjectStore store,
         string projectPath, CancellationToken ct, string? primaryPath = null) => Task.Run<IReadOnlyDictionary<string, MediaReference>>(async () =>
@@ -47,6 +56,12 @@ public static class RecordingRendering
     public static async Task<ComposeSnapshot> BindAsync(Project project, ComposeSnapshot snapshot, IProjectStore store,
         string projectPath, CancellationToken ct, IReadOnlyDictionary<MediaReference, RecordingMediaResolution>? recordingMedia = null)
     {
+        snapshot = snapshot with
+        {
+            PrimaryRecordingKey = project.Media.Source.ContentKey,
+            RecordingLogChoices = RecordingLogChoice.Read(project.Extensions),
+            DLogMLut = new ImportedLutLibrary().DLogMDefault,
+        };
         if (project.Media.SpokenSources is not { Count: > 0 }) return snapshot;
         var clock = ProjectClock.Build(project);
         var primary = project.Media.Source;

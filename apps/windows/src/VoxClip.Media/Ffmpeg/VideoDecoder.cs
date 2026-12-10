@@ -73,7 +73,7 @@ internal sealed unsafe class VideoDecoder : IDisposable
     private PixelBuffer Current => new(current.AsMemory(0, Width * Height * 4), Width, Height, Width * 4)
         { CameraLogProfile = cameraLogProfile };
 
-    private static string? DetectCameraLog(DecodeSession session)
+    internal static string? DetectCameraLog(DecodeSession session)
     {
         string? Read(string key)
         {

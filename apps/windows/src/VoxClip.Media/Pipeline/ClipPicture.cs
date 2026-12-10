@@ -33,7 +33,8 @@ internal static class ClipPicture
 
     internal static void NormalizeCameraLog(PixelBuffer frame, string? profile, CancellationToken ct)
     {
-        if (profile != "apple-log") return;
+        if (profile != "apple-log" && !ImportedLutLibrary.IsId(profile)) return;
+        var table = profile == "apple-log" ? null : ImportedTable(profile!);
         Parallel.For(0, (frame.Height + BlockRows - 1) / BlockRows, new ParallelOptions { CancellationToken = ct }, block =>
         {
             for (var row = block * BlockRows; row < Math.Min(frame.Height, (block + 1) * BlockRows); row++)
@@ -42,7 +43,7 @@ internal static class ClipPicture
                 for (var offset = 0; offset < line.Length; offset += 4)
                 {
                     var encoded = new Vector3(line[offset + 2], line[offset + 1], line[offset]) / 255;
-                    var normalized = CameraLog.AppleLogToDisplay(encoded);
+                    var normalized = table is null ? CameraLog.AppleLogToDisplay(encoded) : table.Apply(encoded);
                     line[offset + 2] = Encode(normalized.X);
                     line[offset + 1] = Encode(normalized.Y);
                     line[offset] = Encode(normalized.Z);
