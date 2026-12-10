@@ -640,6 +640,48 @@
           "done": true
         }
       ]
+    },
+    {
+      "setupStory": true,
+      "checks": [
+        "Does the ending work first?"
+      ],
+      "restoredStarts": [
+        "w1",
+        "w5",
+        "w13"
+      ],
+      "replies": [
+        {
+          "say": "Flip the story.",
+          "calls": [
+            {
+              "tool": "propose_timeline",
+              "args": {
+                "clipId": "clip-main",
+                "reason": "Flip the story.",
+                "parts": [
+                  {
+                    "startWord": 11,
+                    "endWord": 13,
+                    "check": "Does the ending work first?"
+                  },
+                  {
+                    "startWord": 3,
+                    "endWord": 5
+                  },
+                  {
+                    "startWord": 1,
+                    "endWord": 1,
+                    "check": "Does the short opening work last?"
+                  }
+                ]
+              }
+            }
+          ],
+          "done": true
+        }
+      ]
     }
   ]
 }

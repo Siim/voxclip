@@ -183,6 +183,16 @@ public sealed partial class AgentChatSession
             staged[index] = overlapping.FirstOrDefault() ??
                 (priorParts.Count == parts.Count && unmatched.Length == 1 ? candidates.FirstOrDefault() : null);
         }
+        // Replacements sharing a slot must keep the old parts' order; otherwise Undo could restore one at the wrong end.
+        var lastInSlot = new Dictionary<(string?, string?), int>();
+        foreach (var index in pending)
+        {
+            if (staged[index] is not { } prior || prior.Id == parts[index].Id) continue;
+            var priorIndex = priorParts.Select((part, position) => (part.Id, position)).First(entry => entry.Id == prior.Id).position;
+            var key = Slot(parts, index);
+            if (lastInSlot.TryGetValue(key, out var last) && last >= priorIndex) return AppendCombined();
+            lastInSlot[key] = priorIndex;
+        }
 
         if (!Capture(checks.GetValueOrDefault("clip"))) return AppendCombined();
         foreach (var index in pending)

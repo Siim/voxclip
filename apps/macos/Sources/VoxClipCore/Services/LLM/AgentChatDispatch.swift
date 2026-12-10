@@ -158,6 +158,16 @@ extension AgentChatSession {
             staged[index] = overlapping.first ??
                 (priorParts.count == parts.count && unmatched.count == 1 ? candidates.first : nil)
         }
+        // Replacements sharing a slot must keep the old parts' order; otherwise Undo could restore one at the wrong end.
+        var lastInSlot: [[String]: Int] = [:]
+        for index in pending {
+            guard let prior = staged[index], prior.id != parts[index].id,
+                  let priorIndex = priorParts.firstIndex(where: { $0.id == prior.id }) else { continue }
+            let (lead, trail) = slot(parts, at: index)
+            let key = [lead ?? "", trail ?? ""]
+            if let last = lastInSlot[key], last >= priorIndex { try appendCombined(); return }
+            lastInSlot[key] = priorIndex
+        }
 
         func capture(_ check: String?) -> Bool {
             let subset = staged.compactMap { $0 }

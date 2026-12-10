@@ -44,7 +44,7 @@ import VoxClipTestSupport
         let cases: [Case]
     }
 
-    @Test(arguments: [0, 1, 2, 3, 4]) func checkedPartsKeepTheirOwnRows(index: Int) async throws {
+    @Test(arguments: [0, 1, 2, 3, 4, 5]) func checkedPartsKeepTheirOwnRows(index: Int) async throws {
         let replay = try FixtureLoader.decode(PartsReplay.self, at: "fixtures/agent-chat/replays/review-parts.json")
         let entry = replay.cases[index]
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
