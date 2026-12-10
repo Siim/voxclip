@@ -36,5 +36,6 @@
       "done": true
     }
   ],
-  "warning": "Not enough footage for a dissolve at 0:00; used "
+  "warning": "Not enough footage for a dissolve at 0:00; used ",
+  "audioWarning": "Not enough quiet audio for a J cut at 0:00; used "
 }

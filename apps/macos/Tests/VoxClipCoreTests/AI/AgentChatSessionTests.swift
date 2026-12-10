@@ -11,6 +11,7 @@ import VoxClipTestSupport
             let request: String
             let replies: [JSONValue]
             let warning: String
+            let audioWarning: String
         }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/story-join.json"))
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
@@ -23,6 +24,7 @@ import VoxClipTestSupport
         #expect(turn.steps.contains { $0.tool == "propose_timeline" && $0.ok })
         #expect(turn.steps.contains { $0.tool == "check" && $0.ok })
         #expect(turn.check?.lines.contains { $0.hasPrefix(replay.warning) } == true)
+        #expect(turn.check?.lines.contains { $0.hasPrefix(replay.audioWarning) } == true)
         let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         let part = try #require(saved.edits.clips.first?.playParts.last)
         #expect(part.transition == .dissolve)

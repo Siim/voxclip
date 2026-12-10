@@ -279,4 +279,5 @@ write(replays / "story-join.json", dict(
         ], reason="The story moves to a different moment."),
         call("check", clipId=join_clip, targets=[]))],
     warning="Not enough footage for a dissolve at 0:00; used ",
+    audioWarning="Not enough quiet audio for a J cut at 0:00; used ",
 ))

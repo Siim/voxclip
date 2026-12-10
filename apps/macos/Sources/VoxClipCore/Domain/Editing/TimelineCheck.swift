@@ -87,6 +87,9 @@ public enum TimelineCheck {
             for join in StoryJoins.resolve(clip, clock: clock, plan: plan) {
                 if let warning = join.warning(rate: plan.sampleRate) { add("shortened_transition", warning, "Shorten the transition", severity: .note) }
             }
+            for join in StoryJoins.audio(clip, clock: clock, plan: plan, edits: project.edits) {
+                if let warning = join.warning(rate: plan.sampleRate) { add("shortened_audio_join", warning, "Shorten the audio offset", severity: .note) }
+            }
         }
         if let limit = project.clipStyle?.maxLengthSec, duration > Double(limit) {
             add("style_length", "The edited clip is longer than the \(limit)-second clip style limit.", "Shorten the clip", severity: .note)

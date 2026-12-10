@@ -28,6 +28,7 @@ public sealed class AgentChatSessionTests
         Assert.Contains(turn.Steps, item => item.Tool == "propose_timeline" && item.Ok);
         Assert.Contains(turn.Steps, item => item.Tool == "check" && item.Ok);
         Assert.Contains(turn.Check!.Lines, item => item.StartsWith(fixture["warning"]!.GetValue<string>(), StringComparison.Ordinal));
+        Assert.Contains(turn.Check.Lines, item => item.StartsWith(fixture["audioWarning"]!.GetValue<string>(), StringComparison.Ordinal));
         var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
         Assert.Equal(JoinTransition.Dissolve, Assert.Single(saved.Edits.Clips).PlayParts[1].Transition);
         Assert.Equal(1, Assert.Single(saved.Edits.Clips).PlayParts[1].TransitionSeconds);
