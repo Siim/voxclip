@@ -423,6 +423,7 @@ attribute VoxClip.Core.Domain.Editing.AgentAim :: property End @ System.Text.Jso
 attribute VoxClip.Core.Domain.Editing.AgentAim :: property RecordingKey @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentAim :: property Seconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentAim :: property Shape @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentAim :: property SourceSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentAim :: property Start @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentAim :: property TurnId @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentAim :: property WordIds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -954,6 +955,7 @@ literal "/recipe"
 literal "/recordingHash"
 literal "/refined"
 literal "/reframe"
+literal "/region"
 literal "/relativePath"
 literal "/replace"
 literal "/roomTone"
@@ -6757,22 +6759,27 @@ member VoxClip.Core.Domain.ContextDemo.MotionKeyframe :: method public set_Ancho
 member VoxClip.Core.Domain.ContextDemo.MotionKeyframe :: method public set_AnchorY(double)
 member VoxClip.Core.Domain.ContextDemo.MotionKeyframe :: method public set_Progress(double)
 member VoxClip.Core.Domain.ContextDemo.MotionKeyframe :: method public set_Scale(double)
+member VoxClip.Core.Domain.Editing.AgentAim :: field internal MarkFrameTolerance
+member VoxClip.Core.Domain.Editing.AgentAim :: method internal Timeline(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Domain.Editing.AgentAim :: method private .ctor(VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.Core.Domain.Editing.AgentAim :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.AgentAim :: method private WordLabel(string,int)
 member VoxClip.Core.Domain.Editing.AgentAim :: method private get_EqualityContract()
-member VoxClip.Core.Domain.Editing.AgentAim :: method public .ctor(VoxClip.Core.Domain.Editing.AgentAimKind,string,System.Nullable`1<double>,System.Nullable`1<double>,System.Nullable`1<double>,string,System.Collections.Generic.IReadOnlyList`1<string>,string,string,VoxClip.Core.Domain.Editing.FrameMark)
+member VoxClip.Core.Domain.Editing.AgentAim :: method public .ctor(VoxClip.Core.Domain.Editing.AgentAimKind,string,System.Nullable`1<double>,System.Nullable`1<double>,System.Nullable`1<double>,string,System.Collections.Generic.IReadOnlyList`1<string>,string,string,VoxClip.Core.Domain.Editing.FrameMark,System.Nullable`1<double>)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Change(string,string)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Clip(string)
-member VoxClip.Core.Domain.Editing.AgentAim :: method public Deconstruct(VoxClip.Core.Domain.Editing.AgentAimKind&,string&,System.Nullable`1<double>&,System.Nullable`1<double>&,System.Nullable`1<double>&,string&,System.Collections.Generic.IReadOnlyList`1<string>&,string&,string&,VoxClip.Core.Domain.Editing.FrameMark&)
+member VoxClip.Core.Domain.Editing.AgentAim :: method public Deconstruct(VoxClip.Core.Domain.Editing.AgentAimKind&,string&,System.Nullable`1<double>&,System.Nullable`1<double>&,System.Nullable`1<double>&,string&,System.Collections.Generic.IReadOnlyList`1<string>&,string&,string&,VoxClip.Core.Domain.Editing.FrameMark&,System.Nullable`1<double>&)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Equals(VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.AgentAim :: method public IsSameMark(VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Label(string,string,string)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Mark(string,double,VoxClip.Core.Domain.Editing.FrameMark)
+member VoxClip.Core.Domain.Editing.AgentAim :: method public Mark(string,double,VoxClip.Core.Domain.Editing.FrameMark,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Moment(string,double)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Normalized(double,double,double)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Range(string,double,double)
+member VoxClip.Core.Domain.Editing.AgentAim :: method public ResolvingMark(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Span(double,double)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public Time(double)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public ToString()
@@ -6784,6 +6791,7 @@ member VoxClip.Core.Domain.Editing.AgentAim :: method public get_Kind()
 member VoxClip.Core.Domain.Editing.AgentAim :: method public get_RecordingKey()
 member VoxClip.Core.Domain.Editing.AgentAim :: method public get_Seconds()
 member VoxClip.Core.Domain.Editing.AgentAim :: method public get_Shape()
+member VoxClip.Core.Domain.Editing.AgentAim :: method public get_SourceSeconds()
 member VoxClip.Core.Domain.Editing.AgentAim :: method public get_Start()
 member VoxClip.Core.Domain.Editing.AgentAim :: method public get_TurnId()
 member VoxClip.Core.Domain.Editing.AgentAim :: method public get_WordIds()
@@ -6796,6 +6804,7 @@ member VoxClip.Core.Domain.Editing.AgentAim :: method public set_Kind(VoxClip.Co
 member VoxClip.Core.Domain.Editing.AgentAim :: method public set_RecordingKey(string)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public set_Seconds(System.Nullable`1<double>)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public set_Shape(VoxClip.Core.Domain.Editing.FrameMark)
+member VoxClip.Core.Domain.Editing.AgentAim :: method public set_SourceSeconds(System.Nullable`1<double>)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public set_Start(System.Nullable`1<double>)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public set_TurnId(string)
 member VoxClip.Core.Domain.Editing.AgentAim :: method public set_WordIds(System.Collections.Generic.IReadOnlyList`1<string>)
@@ -10297,6 +10306,7 @@ member VoxClip.Core.Domain.Effects.ClipEffects :: field private Identifier
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private Positions
 member VoxClip.Core.Domain.Effects.ClipEffects :: field private SoundFile
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal RectIsValid(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Effects.ClipEffects :: method internal RegionIsValid(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal UsesTimelineEditFields(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method internal ValidateWire(System.Text.Json.JsonElement,bool)
 member VoxClip.Core.Domain.Effects.ClipEffects :: method private .cctor()
@@ -20204,6 +20214,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private FinishActivi
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private History(string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private MakeRequestAsync(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private MarkImageAsync(VoxClip.Core.Domain.Editing.AgentAim,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private NewMarkImageAsync(VoxClip.Core.Services.LLM.AgentChatSession+Run,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private PartKey(int)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private PerformAsync(VoxClip.Core.Services.LLM.AgentChatReply+Call,VoxClip.Core.Services.LLM.AgentChatSession+Run,VoxClip.Core.Domain.Shared.Project,System.Threading.CancellationToken,bool)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private PreflightAsync(System.Threading.CancellationToken)
@@ -20214,6 +20225,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private Retarget(Vox
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SameValue`1(!!0,!!0)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Save(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Domain.Shared.Project,bool)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SendWithThoughtsAsync(VoxClip.Core.Services.LLM.LlmRequest,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private Sendable(VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SetPreflightStatus(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SetStatus(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Unordered(VoxClip.Core.Domain.Shared.ProjectEdits)
@@ -20316,6 +20328,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Feedback
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Images
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Refusal
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal RefusedTool
+member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal SentMark
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: field internal Turn
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method internal get_Claims()
 member VoxClip.Core.Services.LLM.AgentChatSession+Run :: method internal get_Results()

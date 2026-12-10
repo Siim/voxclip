@@ -1851,7 +1851,9 @@ member VoxClip.Media.Pipeline.FrameComposer :: method public Compose(VoxClip.Cor
 member VoxClip.Media.Pipeline.FrameComposer+ScaleState :: field internal Handle
 member VoxClip.Media.Pipeline.FrameComposer+ScaleState :: field internal Key
 member VoxClip.Media.Pipeline.FrameComposer+ScaleState :: method public .ctor()
+member VoxClip.Media.Pipeline.FrameStill :: method internal get_EditedTime()
 member VoxClip.Media.Pipeline.FrameStill :: method internal get_MarkGeometry()
+member VoxClip.Media.Pipeline.FrameStill :: method internal set_EditedTime(System.Nullable`1<double>)
 member VoxClip.Media.Pipeline.FrameStill :: method internal set_MarkGeometry(System.Action`2<VoxClip.Core.Domain.Clips.ProjectClipControls,VoxClip.Core.Domain.Effects.ClipEffectRect>)
 member VoxClip.Media.Pipeline.FrameStill :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Media.Pipeline.FrameStill :: method public .ctor(bool,VoxClip.Core.Domain.Clips.ProjectClipControls)
@@ -1941,6 +1943,7 @@ member VoxClip.Media.Pipeline.PreviewEngine :: field private preparedPart
 member VoxClip.Media.Pipeline.PreviewEngine :: field private recordingWorkers
 member VoxClip.Media.Pipeline.PreviewEngine :: field private seekRequest
 member VoxClip.Media.Pipeline.PreviewEngine :: field private snapshot
+member VoxClip.Media.Pipeline.PreviewEngine :: field private snapshotRevision
 member VoxClip.Media.Pipeline.PreviewEngine :: field private stagedMusic
 member VoxClip.Media.Pipeline.PreviewEngine :: field private stopped
 member VoxClip.Media.Pipeline.PreviewEngine :: field private storyVideo
@@ -1982,11 +1985,13 @@ member VoxClip.Media.Pipeline.PreviewEngine :: method public .ctor()
 member VoxClip.Media.Pipeline.PreviewEngine :: method public .ctor(bool)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public DisposeAsync()
 member VoxClip.Media.Pipeline.PreviewEngine :: method public LoadAsync(VoxClip.Core.Domain.Shared.ComposeSnapshot,System.IProgress`1<VoxClip.Core.Domain.Shared.MediaProgress>,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.PreviewEngine :: method public MarkFramingAsync(System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public MarkPictureAsync(string,double,VoxClip.Core.Domain.Editing.FrameMark,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public PauseAsync(System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public PlayAsync(System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public ReadFrameLeasesAsync(System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public ReadFramesAsync(System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.PreviewEngine :: method public RecaptureMarkAsync(double,VoxClip.Core.Domain.Editing.FrameMark,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public SeekAsync(double,bool,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public StillAsync(VoxClip.Core.Domain.Clips.ProjectClipControls,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public StillBeforeGradeAsync(System.Threading.CancellationToken)
@@ -1997,6 +2002,7 @@ member VoxClip.Media.Pipeline.PreviewEngine :: method public add_CompositorFaile
 member VoxClip.Media.Pipeline.PreviewEngine :: method public add_PlaybackFaulted(System.EventHandler`1<System.Exception>)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public get_MusicDuckingGainsDb()
 member VoxClip.Media.Pipeline.PreviewEngine :: method public get_Position()
+member VoxClip.Media.Pipeline.PreviewEngine :: method public get_SnapshotRevision()
 member VoxClip.Media.Pipeline.PreviewEngine :: method public remove_AudioStatusChanged(System.EventHandler`1<VoxClip.Core.Services.Media.PreviewAudioStatus>)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public remove_CompositorFailed(System.EventHandler`1<VoxClip.Core.Services.Media.PreviewFailureReason>)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public remove_PlaybackFaulted(System.EventHandler`1<System.Exception>)
