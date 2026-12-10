@@ -152,13 +152,20 @@ public struct StyleKit: Codable, Equatable, Sendable, Identifiable {
 
     public func updateNotice(from snapshot: Self, before: Project, after: Project) -> String {
         let clipID = before.edits.activeClipId
-        var updated: [String] = []
-        if before.captionSettings(forClip: clipID).styleId != after.captionSettings(forClip: clipID).styleId { updated.append("captions") }
-        if before.clipStyle?.settingsDefault != after.clipStyle?.settingsDefault { updated.append("clip settings") }
-        if ClipControlsProject.controls(for: clipID, in: before) != ClipControlsProject.controls(for: clipID, in: after) { updated.append("look") }
-        let names = updated.dropLast().joined(separator: ", ")
-        let summary = updated.last.map { names.isEmpty ? $0 : "\(names) and \($0)" }
-        var sentences = [summary.map { "Updated \($0)." } ?? "Updated to \(name)."]
+        let captionsChanged = before.captionSettings(forClip: clipID).styleId != after.captionSettings(forClip: clipID).styleId
+        let settingsChanged = before.clipStyle?.settingsDefault != after.clipStyle?.settingsDefault
+        let lookChanged = ClipControlsProject.controls(for: clipID, in: before) != ClipControlsProject.controls(for: clipID, in: after)
+        let summary = switch (captionsChanged, settingsChanged, lookChanged) {
+        case (true, true, true): "Updated captions, clip settings and look."
+        case (true, true, false): "Updated captions and clip settings."
+        case (true, false, true): "Updated captions and look."
+        case (true, false, false): "Updated captions."
+        case (false, true, true): "Updated clip settings and look."
+        case (false, true, false): "Updated clip settings."
+        case (false, false, true): "Updated look."
+        case (false, false, false): "Updated to \(name)."
+        }
+        var sentences = [summary]
         if titleTemplateId != snapshot.titleTemplateId || ["title", "overlay-text"].contains(where: { effectTemplates?[$0] != snapshot.effectTemplates?[$0] }) {
             let hasTitle = titleTemplateId != nil || effectTemplates?["title"] != nil || effectTemplates?["overlay-text"] != nil
             sentences.append(hasTitle ? "New title template applies to the next title." : "Cleared the title template.")

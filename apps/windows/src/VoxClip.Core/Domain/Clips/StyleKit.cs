@@ -136,15 +136,19 @@ public sealed record StyleKit(string Id, string Name, int Version, ClipStyle Cli
     public string UpdateNotice(StyleKit snapshot, Project before, Project after)
     {
         var clipId = before.Edits.ActiveClipId;
-        var updated = new List<string>();
-        if (before.CaptionsFor(clipId).StyleId != after.CaptionsFor(clipId).StyleId) updated.Add("captions");
-        if (before.ClipStyle?.SettingsDefault.SameAs(after.ClipStyle?.SettingsDefault) != true) updated.Add("clip settings");
-        if (ClipControlsProject.Controls(clipId, before) != ClipControlsProject.Controls(clipId, after)) updated.Add("look");
-        var summary = updated.Count switch
+        var captionsChanged = before.CaptionsFor(clipId).StyleId != after.CaptionsFor(clipId).StyleId;
+        var settingsChanged = before.ClipStyle?.SettingsDefault.SameAs(after.ClipStyle?.SettingsDefault) != true;
+        var lookChanged = ClipControlsProject.Controls(clipId, before) != ClipControlsProject.Controls(clipId, after);
+        var summary = (captionsChanged, settingsChanged, lookChanged) switch
         {
-            0 => $"Updated to {Name}.",
-            1 => $"Updated {updated[0]}.",
-            _ => $"Updated {string.Join(", ", updated.SkipLast(1))} and {updated[^1]}."
+            (true, true, true) => "Updated captions, clip settings and look.",
+            (true, true, false) => "Updated captions and clip settings.",
+            (true, false, true) => "Updated captions and look.",
+            (true, false, false) => "Updated captions.",
+            (false, true, true) => "Updated clip settings and look.",
+            (false, true, false) => "Updated clip settings.",
+            (false, false, true) => "Updated look.",
+            _ => $"Updated to {Name}."
         };
         var sentences = new List<string> { summary };
         bool Changed(string key)
