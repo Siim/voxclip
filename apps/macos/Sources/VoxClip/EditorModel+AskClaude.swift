@@ -50,7 +50,8 @@ extension EditorModel {
 
     func chatRangeAim(_ range: ClosedRange<Double>, clipID: String?) -> AgentAim? {
         guard range.lowerBound.isFinite, range.upperBound.isFinite,
-              let timeline = try? RenderCallerInputs.timeline(project: project, clipID: clipID) else { return nil }
+              let timeline = (clipID == renderedActiveClipID && project.edits.activeClipId == renderedActiveClipID ? renderTimeline : nil)
+                  ?? (try? RenderCallerInputs.timeline(project: project, clipID: clipID)) else { return nil }
         let start = timeline.mapTime(max(0, range.lowerBound))
         let end = timeline.mapEndTime(max(0, range.upperBound))
         return AgentAim.range(clipID, start: start, end: end).normalized(duration: timeline.duration, frameRate: timelineFrameRate, sampleRate: timeline.sampleRate)
