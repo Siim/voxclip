@@ -2586,6 +2586,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         func close() { isPlaying = false; installedTimeline = nil; continuation.finish() }
     }
 
+    #if DEBUG
     @Test func switchingToClipOneWhileClipTwoSavesReschedulesInvalidatedPreview() async throws {
         let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
         let clip2InFlight = ParallelGate()
@@ -2652,6 +2653,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(abs(installedDuration - expectedClip1Duration) < 0.01)
         #expect(preview.updateStartControlsCounts.last == 1)
     }
+    #endif
 
     @Test func chatRangeAimMatchesCorePlanAfterRestoringStoryPacingPause() async throws {
         // Single-recording transcript with a 0.8s pacing pause inside part 1 of a 2-part story clip.
@@ -2801,6 +2803,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         chat.stop()
     }
 
+    #if DEBUG
     @Test func composerStopReadsStopAllAndAnnouncesWhenMultipleRequestsRun() async throws {
         let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
         let clip1In = ParallelGate(), clip2In = ParallelGate()
@@ -2854,4 +2857,5 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(source.contains("Button(chat.composerStopLabel) { chat.stopFromComposer() }"))
         #expect(source.contains("chat.stopFromComposer()"))
     }
+    #endif
 }
