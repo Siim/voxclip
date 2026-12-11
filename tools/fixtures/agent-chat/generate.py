@@ -878,6 +878,20 @@ write(replays / "alternates.json", dict(
         receipt=dict(assetId="take-b", usd="0.04"),
         expectedSpentUSD="0.04",
     ),
+    # T4: a Revise turn aimed at a version row protects it while it runs. If the row is kept anyway before the revision
+    # arrives (the apps disable Keep, so only a race gets here), the revision is refused as stale and the kept row stays.
+    reviseAfterKeep=dict(
+        initialRequest="Give me two ways to open this clip.",
+        initialReplies=[step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)],
+        reviseRequest="Open on the simple takeaway instead.",
+        reviseReplies=[step("Opened on the simple takeaway.",
+                            call("propose_timeline", clipId="clip-main", label="Hook", reason="Open on the takeaway.",
+                                 parts=[dict(startWord=18, endWord=23), dict(startWord=6, endWord=11)]), done=True)],
+        keep="A",
+        expectedStartWordId="w1",
+        expectedRefusal="stale: the aimed change was kept or undone while this turn ran. Nothing changed.",
+        expectedWait="Wait for this turn to finish.",
+    ),
     # S6: no choosing while the turn can still publish. The run parks on a question after publishing A/B.
     chooseWhileParked=dict(
         request="Give me two ways to open this clip.",

@@ -899,6 +899,82 @@
     },
     "expectedSpentUSD": "0.04"
   },
+  "reviseAfterKeep": {
+    "initialRequest": "Give me two ways to open this clip.",
+    "initialReplies": [
+      {
+        "say": "Two hooks are on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook",
+              "reason": "Open with the client result.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 5
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Open with the partner twist.",
+                  "parts": [
+                    {
+                      "startWord": 12,
+                      "endWord": 17
+                    },
+                    {
+                      "startWord": 6,
+                      "endWord": 11
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "reviseRequest": "Open on the simple takeaway instead.",
+    "reviseReplies": [
+      {
+        "say": "Opened on the simple takeaway.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook",
+              "reason": "Open on the takeaway.",
+              "parts": [
+                {
+                  "startWord": 18,
+                  "endWord": 23
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "keep": "A",
+    "expectedStartWordId": "w1",
+    "expectedRefusal": "stale: the aimed change was kept or undone while this turn ran. Nothing changed.",
+    "expectedWait": "Wait for this turn to finish."
+  },
   "chooseWhileParked": {
     "request": "Give me two ways to open this clip.",
     "replies": [

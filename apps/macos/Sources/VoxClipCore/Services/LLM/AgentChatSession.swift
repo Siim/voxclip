@@ -39,6 +39,7 @@ import Foundation
     }
     private let agentWorkers: AgentChatWorkers
     private var activityTurnID: String?
+    private var activeAim: AgentAim?
     private var activityStartedAt: Date?
     private var activityEndedAt: Date?
     private var activeStep: AgentChatActivity.Step?
@@ -131,6 +132,14 @@ import Foundation
         var sentMarks: [AgentAim] = []
         /// The marks on the messages going out with the next request, in order: the turn's own, then each steer's.
         var outgoingMarks: [AgentAim] = []
+        /// The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen or
+        /// undone since then is stale (#114 T4).
+        var aimedChange: AgentChange?
+    }
+
+    nonisolated static func aimedChange(_ aim: AgentAim?, in project: Project) -> AgentChange? {
+        guard let aim, aim.kind == .change, let turnID = aim.turnId, let changeID = aim.changeId else { return nil }
+        return project.agentThread?.turns.first { $0.id == turnID }?.changes.first { $0.id == changeID }
     }
 
     public init(project: Project, shared: SharedResources, connector: any LLMConnector, model: String,
@@ -247,7 +256,9 @@ import Foundation
             let turns = project.agentThread?.turns ?? []
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
             let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
-            await execute(Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project)))
+            var run = Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project))
+            run.aimedChange = Self.aimedChange(request.aim, in: project)
+            await execute(run)
         }
     }
 
@@ -279,6 +290,7 @@ import Foundation
         var run = initial
         if run.sentMarks.isEmpty, run.outgoingMarks.isEmpty, let aim = run.turn.request.aim, aim.kind == .mark { run.outgoingMarks = [aim] }
         next = []
+        activeAim = run.turn.request.aim
         if activityTurnID != run.turn.id {
             activityTurnID = run.turn.id
             activityStartedAt = now()
@@ -592,6 +604,14 @@ import Foundation
     /// rewrites its rows, so a version chosen on them now would be lost or brought back (#114 S6).
     public var publishingTurnID: String? { active ? activityTurnID : suspended?.turn.id }
 
+    /// The change a Revise turn that can still publish is aimed at (#114 T4). Its revision replaces that row, so the row's
+    /// Keep, choose and Undo wait for the turn (`AgentTurns.waitForTurn`).
+    public var revisingAim: AgentAim? {
+        guard publishingTurnID != nil, let aim = active ? activeAim : suspended?.turn.request.aim,
+              aim.kind == .change, aim.turnId != nil, aim.changeId != nil else { return nil }
+        return aim
+    }
+
     var openClipID: String? { context.clipID ?? project.edits.clips.first(where: \.selected)?.id }
 
     private func setPreflightStatus(_ value: Status) {
@@ -644,6 +664,8 @@ import Foundation
         guard aim != run.turn.request.aim else { return }
         run.turn.request.aim = aim
         run.range = AgentAimBounds.resolveRange(aim, project: project)
+        run.aimedChange = Self.aimedChange(aim, in: project)
+        if active { activeAim = aim }
         if publish { try save(run.turn) }
     }
 

@@ -276,6 +276,8 @@ public static class AgentTurns
 
     /// <summary>Why a version can't be chosen while its turn can still publish (<c>AgentChatSession.PublishingTurnId</c>).</summary>
     public const string WaitForTurn = "Wait for this turn to finish.";
+    /// <summary>Why a revision is refused when its aimed change was kept, chosen or undone while the turn ran (#114 T4).</summary>
+    public const string StaleRevision = "stale: the aimed change was kept or undone while this turn ran. Nothing changed.";
 
     public static Project ChooseAlternate(Project project, string turnId, string changeId, string alternateId, string? publishingTurnId = null)
     {

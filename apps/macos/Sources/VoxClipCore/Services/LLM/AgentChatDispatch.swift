@@ -75,6 +75,7 @@ extension AgentChatSession {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
                 }
             }
+            try Self.requireAimedChange(run.aimedChange, aim: aim, in: snapshot)
             /// The revision's new effects and cues take the aimed change's ids; others get ids outside it.
             func revisionIDs(_ applied: Project, basis: Project) -> (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? {
                 guard let revision, let changeID = aim?.changeId,
@@ -98,6 +99,7 @@ extension AgentChatSession {
             guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
+            try Self.requireAimedChange(run.aimedChange, aim: aim, in: live)
             if let timeline {
                 try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0,
                                            revision: revision, appliesStyleKit: turn.request.styleKit != nil)
@@ -177,6 +179,13 @@ extension AgentChatSession {
             return Self.proposalInputsMatch(snapshot, candidate) ? saved : snapshot
         }
         return appliedProposal ? saved : nil
+    }
+
+    /// A revision replaces its aimed row, so the row must still be as it was when the turn took aim: one kept, chosen or
+    /// undone meanwhile is the creator's decision, and the revision is refused with no change (#114 T4).
+    nonisolated static func requireAimedChange(_ expected: AgentChange?, aim: AgentAim?, in project: Project) throws {
+        guard aim?.changeId != nil else { return }
+        guard let expected, aimedChange(aim, in: project) == expected else { throw HarnessError.invalid(AgentTurns.staleRevision) }
     }
 
     private func appendReviewChange(from before: Project, to after: Project, label: String, check: String?, turn: inout AgentTurn) throws {

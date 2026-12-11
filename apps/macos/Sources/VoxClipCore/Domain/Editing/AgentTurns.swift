@@ -173,6 +173,8 @@ public enum AgentTurns {
 
     /// Why a version can't be chosen while its turn can still publish (`AgentChatSession.publishingTurnID`).
     public static let waitForTurn = "Wait for this turn to finish."
+    /// Why a revision is refused when its aimed change was kept, chosen or undone while the turn ran (#114 T4).
+    public static let staleRevision = "stale: the aimed change was kept or undone while this turn ran. Nothing changed."
 
     public static func chooseAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String,
                                        publishingTurnID: String? = nil) throws -> Project {

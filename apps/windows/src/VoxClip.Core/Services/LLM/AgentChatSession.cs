@@ -99,6 +99,19 @@ public sealed partial class AgentChatSession
     /// save rewrites its rows, so a version chosen on them now would be lost or brought back (#114 S6).</summary>
     public string? PublishingTurnId => active ? activityTurnId : suspended?.Turn.Id;
 
+    /// <summary>The change a Revise turn that can still publish is aimed at (#114 T4). Its revision replaces that row, so
+    /// the row's Keep, choose and Undo wait for the turn (<c>AgentTurns.WaitForTurn</c>).</summary>
+    public AgentAim? RevisingAim => PublishingTurnId is not null &&
+        (active ? activeAim : suspended?.Turn.Request.Aim) is { Kind: AgentAimKind.Change, TurnId: not null, ChangeId: not null } aim
+            ? aim : null;
+
+    private AgentAim? activeAim;
+
+    internal static AgentChange? AimedChange(AgentAim? aim, ClipProject project) =>
+        aim is { Kind: AgentAimKind.Change, TurnId: { } turnId, ChangeId: { } changeId }
+            ? project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == turnId)?.Changes.FirstOrDefault(change => change.Id == changeId)
+            : null;
+
     private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range)
     {
         public AgentAimBounds.Range? Range { get; set; } = range;
@@ -118,6 +131,9 @@ public sealed partial class AgentChatSession
         internal List<AgentAim> SentMarks { get; } = [];
         /// <summary>The marks on the messages going out with the next request, in order: the turn's own, then each steer's.</summary>
         internal List<AgentAim> OutgoingMarks { get; } = [];
+        /// <summary>The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen
+        /// or undone since then is stale (#114 T4).</summary>
+        internal AgentChange? AimedChange;
     }
 
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
@@ -263,7 +279,7 @@ public sealed partial class AgentChatSession
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
-                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)), ct);
+                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)) { AimedChange = AimedChange(request.Aim, Project) }, ct);
             }
         }
         finally { active = false; }
@@ -278,6 +294,7 @@ public sealed partial class AgentChatSession
         var usage = new List<LlmUsage?>();
         LastRequestMetrics = null;
         Next = [];
+        activeAim = run.Turn.Request.Aim;
         if (activityTurnId != run.Turn.Id)
         {
             activityTurnId = run.Turn.Id;
@@ -669,6 +686,8 @@ public sealed partial class AgentChatSession
         if (aim == run.Turn.Request.Aim) return;
         run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
         run.Range = AgentAimBounds.ResolveRange(aim, Project);
+        run.AimedChange = AimedChange(aim, Project);
+        if (active) activeAim = aim;
         if (publish) Save(run.Turn);
     }
 

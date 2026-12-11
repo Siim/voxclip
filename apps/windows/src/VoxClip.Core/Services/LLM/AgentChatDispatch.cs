@@ -36,6 +36,15 @@ public sealed partial class AgentChatSession
         CutPauseIds = [.. edits.CutPauseIds.Order(StringComparer.Ordinal)],
     };
 
+    /// <summary>A revision replaces its aimed row, so the row must still be as it was when the turn took aim: one kept,
+    /// chosen or undone meanwhile is the creator's decision, and the revision is refused with no change (#114 T4).</summary>
+    private static void RequireAimedChange(AgentChange? expected, AgentAim? aim, ClipProject project)
+    {
+        if (aim?.ChangeId is null) return;
+        if (expected is null || AimedChange(aim, project) is not { } current || !SameValue(expected, current))
+            throw new HarnessException(AgentTurns.StaleRevision);
+    }
+
     private static bool SameValue<T>(T snapshot, T current) =>
         ReferenceEquals(snapshot, current) || JsonElement.DeepEquals(
             JsonSerializer.SerializeToElement(snapshot, typeof(T), ProjectJsonContext.Default),
@@ -109,6 +118,7 @@ public sealed partial class AgentChatSession
                 if (aim is null && original?.IsPending != true)
                     throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
             }
+            RequireAimedChange(run.AimedChange, aim, snapshot);
             // The revision's new effects and cues take the aimed change's ids; others get ids outside it.
             Func<IReadOnlyList<ClipAutopilotOperation>, ClipProject, IReadOnlyList<ClipAutopilotOperation>>? RevisionIds(ClipProject applied, ClipProject without) =>
                 revision is not null && aim?.ChangeId is { } changeId && applied.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?
@@ -126,6 +136,7 @@ public sealed partial class AgentChatSession
             var live = Project;
             if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, live))
                 throw new HarnessException("stale: the words changed");
+            RequireAimedChange(run.AimedChange, aim, live);
             if (tool == HarnessTool.ProposeTimeline)
             {
                 var currentAim = turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;

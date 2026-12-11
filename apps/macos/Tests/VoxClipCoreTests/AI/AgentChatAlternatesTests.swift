@@ -62,6 +62,7 @@ import VoxClipTestSupport
         let chooseWhileParked: JSONValue
         let lateReceiptOnDeclinedOffer: JSONValue
         let musicBedQuote: JSONValue
+        let reviseAfterKeep: JSONValue
         let reviseIntoPaidVersions: JSONValue
         let proposeHooks: ProposeHooks
         let claudePicksFirst: ClaudeFirst
@@ -282,6 +283,55 @@ import VoxClipTestSupport
             event.undoName.lastIndex(of: "$").flatMap { Decimal(string: String(event.undoName[event.undoName.index(after: $0)...])) }
         }.reduce(0, +)
         #expect(spent == section[ai: "expectedSpentUSD"].aiString.flatMap { Decimal(string: $0) })
+    }
+
+    /// #114 T4: a Revise turn aimed at a version row protects it while it runs (`revisingAim`). A revision whose row was
+    /// kept anyway before it arrived is refused as stale, and the kept row stays as the creator left it.
+    @Test func aRevisionOfARowKeptWhileItRanIsRefusedAsStale() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.reviseAfterKeep
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let revision = try #require(section[ai: "reviseReplies"].aiArray.first)
+        var script: [ScriptedConnector.Reply] = section[ai: "initialReplies"].aiArray.map { reply in
+            { _, model in RawCompletion(object: reply, model: model, stop: .complete) }
+        }
+        script.append { _, model in
+            started.yield(())
+            for await _ in released { break }
+            return RawCompletion(object: revision, model: model, stop: .complete)
+        }
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(script: script), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let row = try #require(turn.changes.first)
+        #expect(row.alternates?.count == 2)
+
+        let reviseText = try #require(section[ai: "reviseRequest"].aiString)
+        let revising = Task { await session.send(.init(text: reviseText, aim: .change(turn.id, change: row.id))) }
+        for await _ in entered { break }
+        // While T2 runs, the row it revises is protected; the apps disable its Keep, choose and Undo with this reason.
+        #expect(session.revisingAim?.turnId == turn.id)
+        #expect(session.revisingAim?.changeId == row.id)
+        #expect(section[ai: "expectedWait"].aiString == AgentTurns.waitForTurn)
+        // A race the guard prevents: the creator keeps A before the revision arrives.
+        let kept = try AgentTurns.chooseAlternate(session.project, turnId: turn.id, changeId: row.id,
+                                                  alternateId: try #require(section[ai: "keep"].aiString))
+        session.updateProject(kept)
+        release.yield(())
+        await revising.value
+
+        let after = try #require(session.project.agentThread?.turns.first?.changes.first)
+        #expect(after == kept.agentThread?.turns.first?.changes.first)
+        #expect(after.alternates == nil)
+        #expect(after.review == .kept)
+        #expect(session.project.edits.clips.first?.parts?.first?.startWordId == section[ai: "expectedStartWordId"].aiString)
+        let refusal = try #require(section[ai: "expectedRefusal"].aiString)
+        let steps = session.project.agentThread?.turns.last?.steps ?? []
+        #expect(steps.contains { !$0.ok && $0.digest.contains(refusal) })
+        #expect(session.revisingAim == nil)
     }
 
     @Test func choosingWaitsWhileTheTurnCanStillPublish() async throws {
