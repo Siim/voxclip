@@ -126,6 +126,16 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
                                   shape="/agentThread/turns/0/request/aim/shape"),
                       cases=[dict(name="a clip aim with a leftover source time", keep=["sourceSeconds"], writes=10),
                              dict(name="a clip aim with a leftover shape", keep=["shape"], writes=10)]),
+    # Malformed version sets at v10 (#114 S7): the schema and both readers refuse each one.
+    malformed=dict(project="agent-chat/v10-project.voxclip", cases=[
+        dict(name="versions without a chosen one", remove=["/agentThread/turns/0/changes/0/chosenAlternate"], set={}),
+        dict(name="a chosen version without versions", remove=["/agentThread/turns/0/changes/0/alternates"], set={}),
+        dict(name="a chosen version that is not in the set", remove=[],
+             set={"/agentThread/turns/0/changes/0/chosenAlternate": "C"}),
+        dict(name="versions out of order", remove=[],
+             set={"/agentThread/turns/0/changes/0/alternates/0/id": "B", "/agentThread/turns/0/changes/0/alternates/1/id": "A"}),
+        dict(name="a skipped version letter", remove=[], set={"/agentThread/turns/0/changes/0/alternates/1/id": "C"}),
+    ]),
 ))
 
 write(ROOT / "agent-chat/review-wire-cases.json", [

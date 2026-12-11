@@ -6172,12 +6172,54 @@
         },
         "alternates": {
           "type": "array",
-          "items": {
-            "$ref": "#/$defs/agentChangeAlternate"
-          },
           "minItems": 2,
           "maxItems": 3,
-          "description": "Schema v10 and later (ADR-R60, ADR-R61)."
+          "prefixItems": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/agentChangeAlternate"
+                },
+                {
+                  "properties": {
+                    "id": {
+                      "const": "A"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/agentChangeAlternate"
+                },
+                {
+                  "properties": {
+                    "id": {
+                      "const": "B"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/agentChangeAlternate"
+                },
+                {
+                  "properties": {
+                    "id": {
+                      "const": "C"
+                    }
+                  }
+                }
+              ]
+            }
+          ],
+          "items": false,
+          "description": "Schema v10 and later (ADR-R60, ADR-R61). A, B, then C, in that order."
         },
         "chosenAlternate": {
           "enum": [
@@ -6185,7 +6227,35 @@
             "B",
             "C"
           ],
-          "description": "Schema v10 and later (ADR-R60, ADR-R61)."
+          "description": "Schema v10 and later (ADR-R60, ADR-R61). One of the IDs in alternates."
+        }
+      },
+      "dependentRequired": {
+        "alternates": [
+          "chosenAlternate"
+        ],
+        "chosenAlternate": [
+          "alternates"
+        ]
+      },
+      "if": {
+        "required": [
+          "alternates"
+        ],
+        "properties": {
+          "alternates": {
+            "maxItems": 2
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "chosenAlternate": {
+            "enum": [
+              "A",
+              "B"
+            ]
+          }
         }
       }
     },

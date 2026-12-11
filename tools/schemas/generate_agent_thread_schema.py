@@ -89,15 +89,24 @@ def populate(schema):
         {'id': choice('A', 'B', 'C'), 'label': text, 'patch': patch},
         {'check': {'type': 'string', 'minLength': 1, 'maxLength': 140}, 'offerId': identifier},
     )
+    # A version set is modelled whole: A, B, then C in that order, and a chosen version from the set. JSON Schema can't
+    # compare chosenAlternate with the IDs present, but the IDs are fixed by position, so the set's length decides which
+    # letters it may name.
+    lettered = lambda letter: {'allOf': [ref('agentChangeAlternate'), {'properties': {'id': {'const': letter}}}]}
+    alternates = {'type': 'array', 'minItems': 2, 'maxItems': 3, 'prefixItems': [lettered('A'), lettered('B'), lettered('C')],
+                  'items': False}
     defs['agentChange'] = obj({'id': identifier, 'label': text, 'undoName': text, 'state': choice('applied', 'undone'), 'patch': patch}, {
         'check': {'type': 'string', 'minLength': 1, 'maxLength': 140},
         'review': choice('needsYou', 'applied', 'kept', 'undone', 'revising'),
         'version': positive,
         'previousLabel': {**nullable(text), 'description': 'Schema v10 and later (ADR-R60).'},
         'clipId': {**nullable(identifier), 'description': 'Schema v10 and later (ADR-R60).'},
-        'alternates': {**arr(ref('agentChangeAlternate'), minItems=2, maxItems=3), 'description': 'Schema v10 and later (ADR-R60, ADR-R61).'},
-        'chosenAlternate': {**choice('A', 'B', 'C'), 'description': 'Schema v10 and later (ADR-R60, ADR-R61).'},
+        'alternates': {**alternates, 'description': 'Schema v10 and later (ADR-R60, ADR-R61). A, B, then C, in that order.'},
+        'chosenAlternate': {**choice('A', 'B', 'C'), 'description': 'Schema v10 and later (ADR-R60, ADR-R61). One of the IDs in alternates.'},
     })
+    defs['agentChange']['dependentRequired'] = {'alternates': ['chosenAlternate'], 'chosenAlternate': ['alternates']}
+    defs['agentChange']['if'] = {'required': ['alternates'], 'properties': {'alternates': {'maxItems': 2}}}
+    defs['agentChange']['then'] = {'properties': {'chosenAlternate': choice('A', 'B')}}
     defs['agentPatch'] = obj({'path': path, 'before': {}, 'after': {}}, {
         'beforeMissing': nullable({'const': True}), 'afterMissing': nullable({'const': True}),
         'beforeIndex': nullable(integer), 'afterIndex': nullable(integer), 'previousId': nullable(text), 'nextId': nullable(text),
