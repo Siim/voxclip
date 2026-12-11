@@ -53,12 +53,7 @@ public sealed class LearningsStore(string data)
         }
     }
 
-    public void Save(IReadOnlyList<Learning> learnings) => Serialized(() =>
-    {
-        Write(learnings);
-        return true;
-    });
-
+    /// <summary>Replaces the file. Only the store's own writes call this, under the lock and after reading the row they change.</summary>
     private void Write(IReadOnlyList<Learning> learnings)
     {
         Directory.CreateDirectory(data);

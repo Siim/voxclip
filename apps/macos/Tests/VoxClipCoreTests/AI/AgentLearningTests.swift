@@ -170,7 +170,8 @@ import VoxClipTestSupport
         #expect(learnings[1].evidence.map(\.changeId) == ["t2-c1", "t3-c1"])
         #expect(learnings[3].reason == "Claude quoted a passage that isn’t in the skill.")
         #expect(learnings.filter { $0.state == .offered }.count == LearningsStore.offeredCount(learnings))
-        try store.save(learnings)
+        // An unchanged row rewrites the whole file through the store's writer; there is no bulk save (P6).
+        _ = try store.update(learnings[0].id) { _ in }
         let written = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: store.file))
         #expect(written == (try JSONDecoder().decode(JSONValue.self, from: sample)))
 

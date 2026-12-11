@@ -126,6 +126,12 @@ public sealed class AgentLearningTests
         }
     }
 
+    /// <summary>P6: every write reads the file and checks its row under the lock, so no bulk save can put back a stale list.</summary>
+    [Fact]
+    public void TheStoreHasNoBulkSave() => Assert.DoesNotContain(
+        typeof(LearningsStore).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance),
+        method => method.Name == "Save");
+
     [Fact]
     public void ReadsAndWritesTheLearningsFile()
     {
@@ -142,7 +148,8 @@ public sealed class AgentLearningTests
             Assert.Equal(["t2-c1", "t3-c1"], learnings[1].Evidence.Select(item => item.ChangeId));
             Assert.Equal("Claude quoted a passage that isn’t in the skill.", learnings[3].Reason);
             Assert.Equal(1, LearningsStore.OfferedCount(learnings));
-            store.Save(learnings);
+            // An unchanged row rewrites the whole file through the store's writer.
+            store.Update(learnings[0].Id, learning => learning);
             Assert.True(JsonNode.DeepEquals(JsonNode.Parse(sample), JsonNode.Parse(File.ReadAllText(store.FilePath))));
 
             File.WriteAllText(store.FilePath, """{"schema":"voxclip-learnings/2","learnings":[]}""");

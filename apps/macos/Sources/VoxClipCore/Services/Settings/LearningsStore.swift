@@ -58,10 +58,7 @@ public struct LearningsStore: Sendable {
         return read.learnings
     }
 
-    public func save(_ learnings: [Learning]) throws {
-        try serialized { try write(learnings) }
-    }
-
+    /// Replaces the file. Only the store's own writes call this, under the lock and after reading the row they change.
     private func write(_ learnings: [Learning]) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
