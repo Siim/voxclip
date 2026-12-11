@@ -3251,6 +3251,66 @@ public sealed class AgentChatTests
         Assert.DoesNotContain("ChangeCardHost.Child = layout;", editCard);
     }
 
+    /// <summary>#114 A5: at a 220 px narrow stage (640 px window in Two-Pane Focus) and below 360 px, the change card's
+    /// action row wraps with zero overlap or overflow, and version text wraps inside a star-column Grid.</summary>
+    [Fact]
+    public void NarrowStageChangeCardWrapsActionsAndVersionTextAt220Px()
+    {
+        // Five padded actions on a two-version card: Before·After, Tab next version, Revise, Undo, Keep A.
+        (double Width, double Height)[] items = [(112, 26), (116, 26), (76, 26), (68, 26), (76, 26)];
+
+        static void AssertNoOverlapOrOverflow(ChangeCardPresentation.CardItemRect[] rects, double maxWidth)
+        {
+            foreach (var rect in rects)
+            {
+                Assert.True(rect.X >= 0, $"Rect X={rect.X} is negative");
+                Assert.True(rect.X + rect.Width <= maxWidth + 0.01, $"Rect right edge {rect.X + rect.Width} exceeds {maxWidth}");
+            }
+            for (var i = 0; i < rects.Length; i++)
+                for (var j = i + 1; j < rects.Length; j++)
+                {
+                    var a = rects[i];
+                    var b = rects[j];
+                    var overlaps = a.X < b.X + b.Width && a.X + a.Width > b.X && a.Y < b.Y + b.Height && a.Y + a.Height > b.Y;
+                    Assert.False(overlaps, $"Items {i} and {j} overlap");
+                }
+        }
+
+        // At 220 px stage width (204 px inside ChangeCardHost's 8 px horizontal padding), actions wrap into rows without clipping.
+        const double narrow220Inner = 220 - 16;
+        var narrow = ChangeCardPresentation.WrapControls(items, narrow220Inner, spacing: 6, trailingStart: 2);
+        Assert.True(narrow.Width <= narrow220Inner + 0.01);
+        Assert.True(narrow.Rects.Select(rect => rect.Y).Distinct().Count() >= 3);
+        AssertNoOverlapOrOverflow(narrow.Rects, narrow220Inner);
+
+        // Below 360 px stage width (344 px inner), the compare/cycle cluster and Revise/Undo/Keep wrap onto two clean rows.
+        const double compact360Inner = 360 - 16;
+        var compact = ChangeCardPresentation.WrapControls(items, compact360Inner, spacing: 6, trailingStart: 2);
+        Assert.True(compact.Width <= compact360Inner + 0.01);
+        Assert.Equal(2, compact.Rects.Select(rect => rect.Y).Distinct().Count());
+        Assert.Equal(compact.Rects[0].Y, compact.Rects[1].Y);
+        Assert.True(compact.Rects[2].Y > compact.Rects[0].Y);
+        Assert.Equal(compact.Rects[2].Y, compact.Rects[4].Y);
+        AssertNoOverlapOrOverflow(compact.Rects, compact360Inner);
+
+        // On a wide stage (600 px), all five fit on one row with Revise/Undo/Keep aligned to the trailing edge.
+        const double wideInner = 600 - 16;
+        var wide = ChangeCardPresentation.WrapControls(items, wideInner, spacing: 6, trailingStart: 2);
+        Assert.Single(wide.Rects.Select(rect => rect.Y).Distinct());
+        Assert.Equal(wideInner, wide.Rects[^1].X + wide.Rects[^1].Width, 2);
+        AssertNoOverlapOrOverflow(wide.Rects, wideInner);
+
+        // Verify EditorPage.EditCard.cs uses the wrapping panel for actions/offers and a Star-column Grid for version text.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("CardActionsPanel", editCard);
+        Assert.Contains("FlowPanel OfferActionsPanel", editCard);
+        Assert.Contains("FlowPanel UndoButtonsPanel", editCard);
+        Assert.DoesNotContain("LeftControlsPanel", editCard);
+        Assert.Contains("HorizontalContentAlignment = HorizontalAlignment.Stretch", editCard);
+        Assert.Contains("lineGrid.ColumnDefinitions", editCard);
+    }
+
     [Fact]
     public void AgentToolDefinitionsInlineEffectSchemasAndIncludeBlurGuidance()
     {
