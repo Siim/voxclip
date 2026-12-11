@@ -2945,8 +2945,8 @@ public sealed class AgentChatTests
         var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
         var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
         Assert.Contains("VirtualKey.Tab => \"tab\"", editCard);
-        Assert.Contains("CardButton($\"Version.{alt.Id}\"", editCard);
-        Assert.Contains("Chat.ChangeCard.VersionRow.", editCard);
+        Assert.Contains("ChangeCardPresentation.PillAutomationId", editCard);
+        Assert.Contains("ChangeCardPresentation.VersionRowAutomationId", editCard);
         Assert.Contains("Next version, Tab", editCard);
         Assert.Contains("chat.KeepCardTitle(row)", editCard);
         Assert.Contains("chat.ShowingAlternateOfferRow(row)", editCard);
@@ -3183,6 +3183,72 @@ public sealed class AgentChatTests
         Assert.False(chat.ComparingBefore);
         Assert.False(chat.UsesTemporaryPreview);
         Assert.Equal(2, previewEnded);
+    }
+
+    /// <summary>#114 A4: cycling versions updates keyed card parts in place and moves focus to the selected version pill
+    /// (falling back to Next version) when the previously focused action becomes disabled.</summary>
+    [Fact]
+    public void ChangeCardUpdatesPartsInPlaceAndFallsBackFocusWhenCyclingDisablesAction()
+    {
+        // Reconciling card sections and buttons keeps identical instances across version cycles.
+        var sections = new List<object>();
+        var sectionParts = new Dictionary<string, object>(StringComparer.Ordinal);
+        KeyedParts.Reconcile(sections, sectionParts,
+            ChangeCardPresentation.SectionKeys(hasAlternates: true, hasVersionWait: false, hasOffer: false, hasOfferReason: false,
+                hasCheck: false, hasDisabled: false, hasUndoConfirmation: false),
+            _ => new object(), (_, _) => { });
+        var headerInstance = sectionParts["header"];
+        var versionsInstance = sectionParts["versions"];
+        var controlsInstance = sectionParts["controls"];
+
+        // Cycling from free A to paid B inserts offerActions without recreating header, versions, or controls.
+        KeyedParts.Reconcile(sections, sectionParts,
+            ChangeCardPresentation.SectionKeys(hasAlternates: true, hasVersionWait: false, hasOffer: true, hasOfferReason: false,
+                hasCheck: false, hasDisabled: true, hasUndoConfirmation: false),
+            _ => new object(), (_, _) => { });
+        Assert.Same(headerInstance, sectionParts["header"]);
+        Assert.Same(versionsInstance, sectionParts["versions"]);
+        Assert.Same(controlsInstance, sectionParts["controls"]);
+        Assert.True(sectionParts.ContainsKey("offerActions"));
+
+        // Focused Compare or Keep on free A -> cycle to ungenerated paid B where Compare & Keep are disabled:
+        // focus moves to the selected version pill B.
+        var paidBEnabled = new Dictionary<string, bool>(StringComparer.Ordinal)
+        {
+            [ChangeCardPresentation.PillAutomationId("A")] = true,
+            [ChangeCardPresentation.PillAutomationId("B")] = true,
+            [ChangeCardPresentation.ControlAutomationId("GenerateToHear")] = true,
+            [ChangeCardPresentation.ControlAutomationId("Compare")] = false,
+            [ChangeCardPresentation.NextVersionAutomationId] = true,
+            [ChangeCardPresentation.ControlAutomationId("Revise")] = true,
+            [ChangeCardPresentation.ControlAutomationId("Undo")] = true,
+            [ChangeCardPresentation.ControlAutomationId("Keep")] = false,
+        };
+        Assert.Equal(ChangeCardPresentation.PillAutomationId("B"),
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Compare"), paidBEnabled, "B"));
+        Assert.Equal(ChangeCardPresentation.PillAutomationId("B"),
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Keep"), paidBEnabled, "B"));
+
+        // When the selected pill is also disabled (e.g. turn still publishing), focus falls back to Next version.
+        var waitingEnabled = new Dictionary<string, bool>(paidBEnabled, StringComparer.Ordinal)
+        {
+            [ChangeCardPresentation.PillAutomationId("A")] = false,
+            [ChangeCardPresentation.PillAutomationId("B")] = false,
+        };
+        Assert.Equal(ChangeCardPresentation.NextVersionAutomationId,
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Keep"), waitingEnabled, "B"));
+
+        // An enabled focused control stays focused; focus outside the card is never stolen.
+        Assert.Equal(ChangeCardPresentation.ControlAutomationId("Revise"),
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Revise"), paidBEnabled, "B"));
+        Assert.Null(ChangeCardPresentation.ResolveFocusTarget(null, paidBEnabled, "B"));
+
+        // EditorPage.EditCard.cs updates in place via KeyedParts rather than replacing ChangeCardHost.Child every refresh.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("KeyedParts.Reconcile", editCard);
+        Assert.Contains("ChangeCardPresentation.ResolveFocusTarget", editCard);
+        Assert.DoesNotContain("ChangeCardHost.Child = layout;", editCard);
     }
 
     [Fact]

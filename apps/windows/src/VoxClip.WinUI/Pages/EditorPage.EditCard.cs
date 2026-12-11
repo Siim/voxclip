@@ -13,6 +13,69 @@ namespace VoxClip.App.Pages;
 
 public sealed partial class EditorPage
 {
+    private ChangeCardView? changeCardView;
+
+    private sealed class ChangeCardView
+    {
+        internal StackPanel Root { get; } = new() { Spacing = 3 };
+        internal Dictionary<string, UIElement> Sections { get; } = new(StringComparer.Ordinal);
+        internal Grid Header { get; }
+        internal TextBlock Heading { get; }
+        internal Grid HeaderTrailing { get; } = new();
+        internal Dictionary<string, UIElement> HeaderTrailingParts { get; } = new(StringComparer.Ordinal);
+        internal StackPanel PillsPanel { get; } = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
+        internal Dictionary<string, UIElement> PillParts { get; } = new(StringComparer.Ordinal);
+        internal TextBlock HintText { get; } = new() { Text = "↑ ↓ step · Esc closes", FontSize = 12 };
+        internal StackPanel VersionsPanel { get; } = new() { Spacing = 3 };
+        internal Dictionary<string, UIElement> VersionRowParts { get; } = new(StringComparer.Ordinal);
+        internal TextBlock VersionWaitText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        internal StackPanel OfferActionsPanel { get; } = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+        internal Dictionary<string, UIElement> OfferActionParts { get; } = new(StringComparer.Ordinal);
+        internal TextBlock OfferReasonText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        internal TextBlock BeforeText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
+        internal TextBlock AfterText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
+        internal TextBlock CheckText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        internal Grid ControlsGrid { get; }
+        internal StackPanel LeftControlsPanel { get; } = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+        internal Dictionary<string, UIElement> LeftControlParts { get; } = new(StringComparer.Ordinal);
+        internal StackPanel ActionControlsPanel { get; } = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+        internal Dictionary<string, UIElement> ActionControlParts { get; } = new(StringComparer.Ordinal);
+        internal TextBlock DisabledText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        internal TextBlock UndoExplanationText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        internal StackPanel UndoButtonsPanel { get; } = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+        internal Dictionary<string, UIElement> UndoButtonParts { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, Action> Actions { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, Button> ButtonsById { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, (TextBlock Letter, TextBlock Label)> VersionRowTexts { get; } = new(StringComparer.Ordinal);
+        internal Run CompareBeforeRun { get; } = new() { Text = "Before" };
+        internal Run CompareAfterRun { get; } = new() { Text = "After" };
+
+        internal ChangeCardView()
+        {
+            Header = new Grid { ColumnSpacing = 8 };
+            Header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+            Header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            Heading = new TextBlock { FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+            AutomationProperties.SetHeadingLevel(Heading, AutomationHeadingLevel.Level2);
+            Header.Children.Add(Heading);
+            Grid.SetColumn(HeaderTrailing, 1);
+            Header.Children.Add(HeaderTrailing);
+            AutomationProperties.SetAutomationId(VersionWaitText, "Chat.ChangeCard.VersionWait");
+
+            ControlsGrid = new Grid { ColumnSpacing = 6 };
+            ControlsGrid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+            ControlsGrid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            ControlsGrid.Children.Add(LeftControlsPanel);
+            Grid.SetColumn(ActionControlsPanel, 1);
+            ControlsGrid.Children.Add(ActionControlsPanel);
+        }
+
+        internal void Invoke(string automationId)
+        {
+            if (Actions.TryGetValue(automationId, out var action)) action();
+        }
+    }
+
     private void RefreshChangeCard(AgentChatViewModel chat)
     {
         if (chat.OpenChange is not { } row)
@@ -20,10 +83,21 @@ public sealed partial class EditorPage
             if (ChangeCardHost.Child is not null) Timeline.FocusProposal(null);
             ChangeCardHost.Visibility = Visibility.Collapsed;
             ChangeCardHost.Child = null;
+            changeCardView = null;
             return;
         }
+        var card = changeCardView ??= new ChangeCardView();
+        if (!ReferenceEquals(ChangeCardHost.Child, card.Root)) ChangeCardHost.Child = card.Root;
+        ChangeCardHost.Visibility = Visibility.Visible;
+
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+        var focusedRaw = focused is not null && InputState.DescendsFrom(focused, ChangeCardHost)
+            ? AutomationProperties.GetAutomationId(focused) : null;
+        var focusedId = string.IsNullOrEmpty(focusedRaw) ? null : focusedRaw;
+
         var alternates = row.Change.Alternates;
-        var hasAlternates = alternates is { Count: > 1 };
+        var altList = alternates ?? [];
+        var hasAlternates = altList.Count > 1;
         var activeAlt = chat.ActiveAlternate(row);
         var activeId = activeAlt?.Id;
         var (time, marker) = chat.ReviewRowDetails(row);
@@ -43,169 +117,319 @@ public sealed partial class EditorPage
         }
         if (row.DisplayState == AgentReviewState.Revising) title += " · Revising…";
         if (row.Change.ReviewVersion > 1) title += $" · v{row.Change.ReviewVersion}";
-        var layout = new StackPanel { Spacing = 3 };
-        var focused = FocusManager.GetFocusedElement(XamlRoot) as Button;
-        var focusedName = focused is not null && InputState.DescendsFrom(focused, ChangeCardHost) ? AutomationProperties.GetAutomationId(focused) : null;
-        var buttons = new List<Button>();
-        var header = new Grid { ColumnSpacing = 8 };
-        header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var heading = new TextBlock { Text = title, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
-        header.Children.Add(heading);
-        var versionWait = chat.VersionWaitReason(row);
-        if (hasAlternates)
-        {
-            var pills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-            foreach (var alt in alternates!)
-            {
-                var selected = alt.Id == activeId;
-                var spoken = AgentChatViewModel.VersionSpoken(alt, alternates.Count);
-                var pill = CardButton($"Version.{alt.Id}", alt.Id, spoken, versionWait, () => chat.SelectChangeAlternate(row, alt.Id));
-                pill.CornerRadius = new(12);
-                pill.Padding = new(8, 2, 8, 2);
-                pill.FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
-                if (selected) pill.Background = Ui.ThemeBrush(this, "VcBgElevatedBrush");
-                ToolTipService.SetToolTip(pill, versionWait ?? $"Version {alt.Id} of {alternates.Count}");
-                pills.Children.Add(pill);
-            }
-            Grid.SetColumn(pills, 1);
-            header.Children.Add(pills);
-        }
-        else
-        {
-            var hint = new TextBlock { Text = "↑ ↓ step · Esc closes", FontSize = 12, Foreground = Ui.ThemeBrush(this, "VcTextSecondaryBrush") };
-            Grid.SetColumn(hint, 1);
-            header.Children.Add(hint);
-        }
-        layout.Children.Add(header);
-        if (hasAlternates)
-        {
-            foreach (var alt in alternates!)
-            {
-                var selected = alt.Id == activeId;
-                var spoken = AgentChatViewModel.VersionSpoken(alt, alternates.Count);
-                var linePanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-                var letter = new TextBlock { Text = alt.Id, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Width = 14 };
-                var label = new TextBlock { Text = alt.Label, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
-                if (!selected)
-                {
-                    var secondary = Ui.ThemeBrush(this, "VcTextSecondaryBrush");
-                    letter.Foreground = secondary;
-                    label.Foreground = secondary;
-                }
-                linePanel.Children.Add(letter);
-                linePanel.Children.Add(label);
-                var versionRow = new Button
-                {
-                    Content = linePanel,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Left,
-                    Padding = new(4, 2, 4, 2),
-                    IsEnabled = versionWait is null,
-                };
-                if (selected) versionRow.Background = Ui.ThemeBrush(this, "VcBgElevatedBrush");
-                AutomationProperties.SetAutomationId(versionRow, $"Chat.ChangeCard.VersionRow.{alt.Id}");
-                AutomationProperties.SetName(versionRow, spoken);
-                versionRow.Click += (_, _) => chat.SelectChangeAlternate(row, alt.Id);
-                buttons.Add(versionRow);
-                layout.Children.Add(versionRow);
-            }
-            if (versionWait is not null)
-            {
-                var wait = new TextBlock { Text = versionWait, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Ui.ThemeBrush(this, "VcTextSecondaryBrush") };
-                AutomationProperties.SetAutomationId(wait, "Chat.ChangeCard.VersionWait");
-                layout.Children.Add(wait);
-            }
-            if (chat.ShowingAlternateOfferRow(row) is { } offerRow)
-            {
-                var offerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-                offerActions.Children.Add(CardButton("GenerateToHear", offerRow.Label, offerRow.Label, offerRow.Reason,
-                    () => _ = chat.BuyAsync(offerRow.Offer, lifetime.Token)));
-                if (offerRow.TopUpLabel is { } topUp && offerRow.TopUpUSD is { } amount)
-                    offerActions.Children.Add(CardButton("GenerateToHearTopUp", topUp, topUp, null,
-                        () => _ = chat.ContinueOfferAsync(offerRow.Offer, amount, lifetime.Token)));
-                layout.Children.Add(offerActions);
-                if (offerRow.Reason is not null)
-                    layout.Children.Add(new TextBlock { Text = offerRow.Reason, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Ui.ThemeBrush(this, "VcTextSecondaryBrush") });
-            }
-        }
-        else
-        {
-            var context = AgentChangeContext.Build(row.Change, ViewModel.Project);
-            layout.Children.Add(ContextLine("Before", context.Before));
-            layout.Children.Add(ContextLine("After", context.After));
-        }
-        var check = chat.CardCheckReason(row);
-        if (check is not null)
-            layout.Children.Add(new TextBlock { Text = $"Review: {check}", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Ui.ThemeBrush(this, "VcStatusWarningBrush") });
 
-        var controls = new Grid { ColumnSpacing = 6 };
-        controls.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        controls.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var versionWait = chat.VersionWaitReason(row);
+        var offerRow = hasAlternates ? chat.ShowingAlternateOfferRow(row) : null;
+        var check = chat.CardCheckReason(row);
         var before = chat.ChangeShowingBefore;
         var compareReason = chat.ChangeCompareReason(row);
-        var compare = CardButton("Compare", "Before · After  \\",
-            $"Before and After, {(before ? "Before" : "After")} selected, backslash", compareReason, () => chat.CompareChangeCard(row));
-        var sides = new TextBlock();
-        sides.Inlines.Add(new Run { Text = "Before", FontWeight = before ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal });
-        sides.Inlines.Add(new Run { Text = " · " });
-        sides.Inlines.Add(new Run { Text = "After", FontWeight = before ? Microsoft.UI.Text.FontWeights.Normal : Microsoft.UI.Text.FontWeights.SemiBold });
-        sides.Inlines.Add(new Run { Text = "   \\" });
-        compare.Content = sides;
-        compare.CornerRadius = new(12);
-        compare.HorizontalAlignment = HorizontalAlignment.Left;
-        var leftControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        leftControls.Children.Add(compare);
-        if (hasAlternates)
-        {
-            var nextVersion = CardButton("NextVersion", "Tab  next version", "Next version, Tab", null, () => chat.CycleChangeAlternate(row));
-            ToolTipService.SetToolTip(nextVersion, "Switch to the next version (Tab)");
-            leftControls.Children.Add(nextVersion);
-        }
-        controls.Children.Add(leftControls);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var reviseReason = chat.ReviseCardReason(row);
         var undo = chat.UndoAction(row.Entry.Turn.Id, row.Change.Id);
-        actions.Children.Add(CardButton("Revise", "Revise  R", "Revise, R", chat.ReviseCardReason(row), () => chat.ReviseChangeCard(row)));
-        actions.Children.Add(CardButton("Undo", "Undo  X", "Undo, X", undo.Reason, () => chat.UndoChangeCard(row)));
-        actions.Children.Add(CardButton("Keep", chat.KeepCardTitle(row), chat.KeepCardSpoken(row), chat.KeepCardReason(row), () => chat.KeepChangeCard(row)));
-        Grid.SetColumn(actions, 1);
-        controls.Children.Add(actions);
-        layout.Children.Add(controls);
-        var disabled = new[] { compareReason, chat.ReviseCardReason(row), undo.Reason, chat.KeepCardReason(row) }
+        var keepReason = chat.KeepCardReason(row);
+        var disabled = new[] { compareReason, reviseReason, undo.Reason, keepReason }
             .OfType<string>().Distinct().ToArray();
-        if (disabled.Length > 0) layout.Children.Add(new TextBlock { Text = string.Join(" · ", disabled), FontSize = 12,
-            TextWrapping = TextWrapping.Wrap, Foreground = Ui.ThemeBrush(this, "VcTextSecondaryBrush") });
-        if (chat.ChangeUndoConfirmation is { } plan)
-        {
-            var displayed = new AgentChatViewModel.ReviewUndo("Undo Both", null, plan);
-            layout.Children.Add(new TextBlock { Text = displayed.Explanation ?? "Undo also restores later edits.", FontSize = 12, TextWrapping = TextWrapping.Wrap });
-            var confirmation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            confirmation.Children.Add(CardButton("UndoBoth", "Undo Both", "Undo Both", chat.EditReason, () => chat.ResolveChangeUndo(true)));
-            confirmation.Children.Add(CardButton("Cancel", "Cancel", "Cancel undo", null, () => chat.ResolveChangeUndo(false)));
-            layout.Children.Add(confirmation);
-        }
-        ChangeCardHost.Child = layout;
-        ChangeCardHost.Visibility = Visibility.Visible;
-        if (buttons.FirstOrDefault(button => AutomationProperties.GetAutomationId(button) == focusedName) is { IsEnabled: true } next)
-            next.Focus(FocusState.Programmatic);
+        var confirmation = chat.ChangeUndoConfirmation;
 
-        Button CardButton(string id, string label, string spoken, string? reason, Action action)
+        card.ButtonsById.Clear();
+        var enabledById = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var pendingEnabled = new List<(Button Control, bool Enabled)>();
+
+        card.Heading.Text = title;
+        var secondaryBrush = Ui.ThemeBrush(this, "VcTextSecondaryBrush");
+        var elevatedBrush = Ui.ThemeBrush(this, "VcBgElevatedBrush");
+
+        var sectionKeys = ChangeCardPresentation.SectionKeys(hasAlternates, versionWait is not null, offerRow is not null,
+            offerRow?.Reason is not null, check is not null, disabled.Length > 0, confirmation is not null);
+        KeyedParts.Reconcile(card.Root.Children, card.Sections, sectionKeys, key => key switch
         {
-            var button = new Button { Content = label, IsEnabled = reason is null, FontSize = 12, Padding = new(8, 3, 8, 3) };
-            AutomationProperties.SetAutomationId(button, $"Chat.ChangeCard.{id}");
-            AutomationProperties.SetName(button, spoken);
-            AutomationProperties.SetHelpText(button, reason ?? spoken);
-            ToolTipService.SetToolTip(button, reason ?? spoken);
-            button.Click += (_, _) => action();
-            buttons.Add(button);
-            return button;
-        }
+            "header" => card.Header,
+            "versions" => card.VersionsPanel,
+            "versionWait" => card.VersionWaitText,
+            "offerActions" => card.OfferActionsPanel,
+            "offerReason" => card.OfferReasonText,
+            "before" => card.BeforeText,
+            "after" => card.AfterText,
+            "check" => card.CheckText,
+            "controls" => card.ControlsGrid,
+            "disabled" => card.DisabledText,
+            "undoExplanation" => card.UndoExplanationText,
+            "undoButtons" => card.UndoButtonsPanel,
+            _ => throw new InvalidOperationException($"Unknown change card section {key}"),
+        }, (key, section) =>
+        {
+            switch (key)
+            {
+                case "header":
+                    KeyedParts.Reconcile(card.HeaderTrailing.Children, card.HeaderTrailingParts,
+                        ChangeCardPresentation.HeaderTrailingKeys(hasAlternates),
+                        partKey => partKey == "pills" ? card.PillsPanel : card.HintText,
+                        (partKey, part) =>
+                        {
+                            if (partKey == "pills")
+                            {
+                                var pillKeys = altList.Select(alt => alt.Id).ToArray();
+                                KeyedParts.Reconcile(card.PillsPanel.Children, card.PillParts, pillKeys,
+                                    altId => CreateCardButton(card, ChangeCardPresentation.PillAutomationId(altId), cornerRadius: 12, padding: new(8, 2, 8, 2)),
+                                    (altId, element) =>
+                                    {
+                                        var alt = altList.First(item => item.Id == altId);
+                                        var pill = (Button)element;
+                                        var selected = alt.Id == activeId;
+                                        var spoken = AgentChatViewModel.VersionSpoken(alt, altList.Count);
+                                        UpdateCardButton(card, pill, ChangeCardPresentation.PillAutomationId(alt.Id), alt.Id, spoken,
+                                            versionWait, versionWait ?? $"Version {alt.Id} of {altList.Count}",
+                                            () => chat.SelectChangeAlternate(row, alt.Id), enabledById, pendingEnabled);
+                                        pill.FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+                                        if (selected) pill.Background = elevatedBrush;
+                                        else pill.ClearValue(Control.BackgroundProperty);
+                                    });
+                            }
+                            else
+                            {
+                                card.HintText.Foreground = secondaryBrush;
+                            }
+                        });
+                    break;
+                case "versions":
+                    var versionKeys = altList.Select(alt => alt.Id).ToArray();
+                    KeyedParts.Reconcile(card.VersionsPanel.Children, card.VersionRowParts, versionKeys,
+                        altId => CreateVersionRowButton(card, altId),
+                        (altId, element) =>
+                        {
+                            var alt = altList.First(item => item.Id == altId);
+                            var versionRow = (Button)element;
+                            var selected = alt.Id == activeId;
+                            var spoken = AgentChatViewModel.VersionSpoken(alt, altList.Count);
+                            var automationId = ChangeCardPresentation.VersionRowAutomationId(alt.Id);
+                            var (letter, label) = card.VersionRowTexts[alt.Id];
+                            letter.Text = alt.Id;
+                            label.Text = alt.Label;
+                            if (selected)
+                            {
+                                letter.ClearValue(TextBlock.ForegroundProperty);
+                                label.ClearValue(TextBlock.ForegroundProperty);
+                                versionRow.Background = elevatedBrush;
+                            }
+                            else
+                            {
+                                letter.Foreground = secondaryBrush;
+                                label.Foreground = secondaryBrush;
+                                versionRow.ClearValue(Control.BackgroundProperty);
+                            }
+                            RegisterButton(card, versionRow, automationId, spoken, versionWait, versionWait ?? spoken,
+                                () => chat.SelectChangeAlternate(row, alt.Id), enabledById, pendingEnabled);
+                        });
+                    break;
+                case "versionWait":
+                    card.VersionWaitText.Text = versionWait!;
+                    card.VersionWaitText.Foreground = secondaryBrush;
+                    break;
+                case "offerActions":
+                    var hasTopUp = offerRow!.TopUpLabel is not null && offerRow.TopUpUSD is not null;
+                    KeyedParts.Reconcile(card.OfferActionsPanel.Children, card.OfferActionParts,
+                        ChangeCardPresentation.OfferActionKeys(hasTopUp),
+                        buttonKey => CreateCardButton(card, ChangeCardPresentation.ControlAutomationId(buttonKey)),
+                        (buttonKey, element) =>
+                        {
+                            var button = (Button)element;
+                            if (buttonKey == "GenerateToHear")
+                            {
+                                UpdateCardButton(card, button, ChangeCardPresentation.ControlAutomationId(buttonKey),
+                                    offerRow.Label, offerRow.Label, offerRow.Reason, offerRow.Reason ?? offerRow.Label,
+                                    () => { _ = chat.BuyAsync(offerRow.Offer, lifetime.Token); }, enabledById, pendingEnabled);
+                            }
+                            else
+                            {
+                                var topUp = offerRow.TopUpLabel!;
+                                var amount = offerRow.TopUpUSD!.Value;
+                                UpdateCardButton(card, button, ChangeCardPresentation.ControlAutomationId(buttonKey),
+                                    topUp, topUp, null, topUp,
+                                    () => { _ = chat.ContinueOfferAsync(offerRow.Offer, amount, lifetime.Token); }, enabledById, pendingEnabled);
+                            }
+                        });
+                    break;
+                case "offerReason":
+                    card.OfferReasonText.Text = offerRow!.Reason!;
+                    card.OfferReasonText.Foreground = secondaryBrush;
+                    break;
+                case "before":
+                    var beforeContext = AgentChangeContext.Build(row.Change, ViewModel.Project);
+                    UpdateContextLine(card.BeforeText, "Before", beforeContext.Before);
+                    break;
+                case "after":
+                    var afterContext = AgentChangeContext.Build(row.Change, ViewModel.Project);
+                    UpdateContextLine(card.AfterText, "After", afterContext.After);
+                    break;
+                case "check":
+                    card.CheckText.Text = $"Review: {check}";
+                    card.CheckText.Foreground = Ui.ThemeBrush(this, "VcStatusWarningBrush");
+                    break;
+                case "controls":
+                    KeyedParts.Reconcile(card.LeftControlsPanel.Children, card.LeftControlParts,
+                        ChangeCardPresentation.LeftControlKeys(hasAlternates),
+                        buttonKey => buttonKey == "Compare"
+                            ? CreateCompareButton(card)
+                            : CreateCardButton(card, ChangeCardPresentation.ControlAutomationId(buttonKey)),
+                        (buttonKey, element) =>
+                        {
+                            var button = (Button)element;
+                            if (buttonKey == "Compare")
+                            {
+                                card.CompareBeforeRun.FontWeight = before ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+                                card.CompareAfterRun.FontWeight = before ? Microsoft.UI.Text.FontWeights.Normal : Microsoft.UI.Text.FontWeights.SemiBold;
+                                var spoken = $"Before and After, {(before ? "Before" : "After")} selected, backslash";
+                                RegisterButton(card, button, ChangeCardPresentation.ControlAutomationId("Compare"),
+                                    spoken, compareReason, compareReason ?? spoken,
+                                    () => chat.CompareChangeCard(row), enabledById, pendingEnabled);
+                            }
+                            else
+                            {
+                                UpdateCardButton(card, button, ChangeCardPresentation.NextVersionAutomationId,
+                                    "Tab  next version", "Next version, Tab", null, "Switch to the next version (Tab)",
+                                    () => chat.CycleChangeAlternate(row), enabledById, pendingEnabled);
+                            }
+                        });
+                    KeyedParts.Reconcile(card.ActionControlsPanel.Children, card.ActionControlParts,
+                        ChangeCardPresentation.ActionControlKeys(),
+                        buttonKey => CreateCardButton(card, ChangeCardPresentation.ControlAutomationId(buttonKey)),
+                        (buttonKey, element) =>
+                        {
+                            var button = (Button)element;
+                            switch (buttonKey)
+                            {
+                                case "Revise":
+                                    UpdateCardButton(card, button, ChangeCardPresentation.ControlAutomationId("Revise"),
+                                        "Revise  R", "Revise, R", reviseReason, reviseReason ?? "Revise, R",
+                                        () => chat.ReviseChangeCard(row), enabledById, pendingEnabled);
+                                    break;
+                                case "Undo":
+                                    UpdateCardButton(card, button, ChangeCardPresentation.ControlAutomationId("Undo"),
+                                        "Undo  X", "Undo, X", undo.Reason, undo.Reason ?? "Undo, X",
+                                        () => chat.UndoChangeCard(row), enabledById, pendingEnabled);
+                                    break;
+                                case "Keep":
+                                    var keepSpoken = chat.KeepCardSpoken(row);
+                                    UpdateCardButton(card, button, ChangeCardPresentation.ControlAutomationId("Keep"),
+                                        chat.KeepCardTitle(row), keepSpoken, keepReason, keepReason ?? keepSpoken,
+                                        () => chat.KeepChangeCard(row), enabledById, pendingEnabled);
+                                    break;
+                            }
+                        });
+                    break;
+                case "disabled":
+                    card.DisabledText.Text = string.Join(" · ", disabled);
+                    card.DisabledText.Foreground = secondaryBrush;
+                    break;
+                case "undoExplanation":
+                    var displayed = new AgentChatViewModel.ReviewUndo("Undo Both", null, confirmation!);
+                    card.UndoExplanationText.Text = displayed.Explanation ?? "Undo also restores later edits.";
+                    break;
+                case "undoButtons":
+                    KeyedParts.Reconcile(card.UndoButtonsPanel.Children, card.UndoButtonParts,
+                        ChangeCardPresentation.UndoConfirmationKeys(),
+                        buttonKey => CreateCardButton(card, ChangeCardPresentation.ControlAutomationId(buttonKey)),
+                        (buttonKey, element) =>
+                        {
+                            var button = (Button)element;
+                            if (buttonKey == "UndoBoth")
+                            {
+                                UpdateCardButton(card, button, ChangeCardPresentation.ControlAutomationId("UndoBoth"),
+                                    "Undo Both", "Undo Both", chat.EditReason, chat.EditReason ?? "Undo Both",
+                                    () => chat.ResolveChangeUndo(true), enabledById, pendingEnabled);
+                            }
+                            else
+                            {
+                                UpdateCardButton(card, button, ChangeCardPresentation.ControlAutomationId("Cancel"),
+                                    "Cancel", "Cancel undo", null, "Cancel undo",
+                                    () => chat.ResolveChangeUndo(false), enabledById, pendingEnabled);
+                            }
+                        });
+                    break;
+            }
+        });
+
+        // Enable targets first, move focus before disabling the previously focused button so focus never jumps out of the card.
+        foreach (var (control, isEnabled) in pendingEnabled)
+            if (isEnabled) control.IsEnabled = true;
+
+        var targetId = ChangeCardPresentation.ResolveFocusTarget(focusedId, enabledById, activeId);
+        if (focusedId is not null && targetId is not null && targetId != focusedId && card.ButtonsById.TryGetValue(targetId, out var nextFocus))
+            nextFocus.Focus(FocusState.Programmatic);
+
+        foreach (var (control, isEnabled) in pendingEnabled)
+            if (!isEnabled) control.IsEnabled = false;
+
+        if (focusedId is not null && targetId is not null && card.ButtonsById.TryGetValue(targetId, out var finalFocus) &&
+            !ReferenceEquals(XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot), finalFocus))
+            finalFocus.Focus(FocusState.Programmatic);
     }
 
-    private TextBlock ContextLine(string label, IReadOnlyList<AgentChangeContext.Segment> segments)
+    private static Button CreateCardButton(ChangeCardView card, string automationId, double cornerRadius = 4, Thickness? padding = null)
     {
-        var line = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
+        var button = new Button { FontSize = 12, Padding = padding ?? new(8, 3, 8, 3), CornerRadius = new(cornerRadius) };
+        AutomationProperties.SetAutomationId(button, automationId);
+        button.Click += (_, _) => card.Invoke(automationId);
+        return button;
+    }
+
+    private static Button CreateCompareButton(ChangeCardView card)
+    {
+        var automationId = ChangeCardPresentation.ControlAutomationId("Compare");
+        var button = CreateCardButton(card, automationId, cornerRadius: 12);
+        var sides = new TextBlock();
+        sides.Inlines.Add(card.CompareBeforeRun);
+        sides.Inlines.Add(new Run { Text = " · " });
+        sides.Inlines.Add(card.CompareAfterRun);
+        sides.Inlines.Add(new Run { Text = "   \\" });
+        button.Content = sides;
+        button.HorizontalAlignment = HorizontalAlignment.Left;
+        return button;
+    }
+
+    private static Button CreateVersionRowButton(ChangeCardView card, string altId)
+    {
+        var automationId = ChangeCardPresentation.VersionRowAutomationId(altId);
+        var linePanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var letter = new TextBlock { FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Width = 14 };
+        var label = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
+        linePanel.Children.Add(letter);
+        linePanel.Children.Add(label);
+        card.VersionRowTexts[altId] = (letter, label);
+        var versionRow = new Button
+        {
+            Content = linePanel,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = new(4, 2, 4, 2),
+        };
+        AutomationProperties.SetAutomationId(versionRow, automationId);
+        versionRow.Click += (_, _) => card.Invoke(automationId);
+        return versionRow;
+    }
+
+    private static void UpdateCardButton(ChangeCardView card, Button button, string automationId, string label, string spoken,
+        string? reason, string tooltip, Action action, Dictionary<string, bool> enabledById, List<(Button Control, bool Enabled)> pendingEnabled)
+    {
+        button.Content = label;
+        RegisterButton(card, button, automationId, spoken, reason, tooltip, action, enabledById, pendingEnabled);
+    }
+
+    private static void RegisterButton(ChangeCardView card, Button button, string automationId, string spoken, string? reason,
+        string tooltip, Action action, Dictionary<string, bool> enabledById, List<(Button Control, bool Enabled)> pendingEnabled)
+    {
+        var isEnabled = reason is null;
+        AutomationProperties.SetName(button, spoken);
+        AutomationProperties.SetHelpText(button, reason ?? spoken);
+        ToolTipService.SetToolTip(button, tooltip);
+        card.Actions[automationId] = action;
+        card.ButtonsById[automationId] = button;
+        enabledById[automationId] = isEnabled;
+        pendingEnabled.Add((button, isEnabled));
+    }
+
+    private void UpdateContextLine(TextBlock line, string label, IReadOnlyList<AgentChangeContext.Segment> segments)
+    {
+        line.Inlines.Clear();
         line.Inlines.Add(new Run { Text = $"{label}:", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         if (segments.Count == 0) line.Inlines.Add(new Run { Text = " —" });
         foreach (var segment in segments)
@@ -218,7 +442,6 @@ public sealed partial class EditorPage
         {
             AgentChangeContext.Mark.Removed => $"removed {segment.Text}", AgentChangeContext.Mark.Added => $"added {segment.Text}", _ => segment.Text,
         })));
-        return line;
     }
 
     private void ChangeCardPreviewKeyDown(object sender, KeyRoutedEventArgs args)
