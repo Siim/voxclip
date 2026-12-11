@@ -12,12 +12,14 @@ public struct AgentChangeContext: Equatable, Sendable {
     public private(set) var sourceSpan: ClosedRange<Double>?
     public static let previewPadding = 1.5
 
-    public static func previewSpan(_ change: AgentChange, in project: Project, on timeline: RenderTimeline,
+    /// `project` is the version that plays on `timeline`; `before` is the project before the change (its checkpoint), where an
+    /// item the change deleted still has its place.
+    public static func previewSpan(_ change: AgentChange, in project: Project, before: Project? = nil, on timeline: RenderTimeline,
                                    clipID: String?) -> ClosedRange<Double> {
         func padded(_ first: Double, _ last: Double) -> ClosedRange<Double> {
             max(0, min(first, last) - previewPadding)...min(timeline.duration, max(first, last) + previewPadding)
         }
-        let source = build(change, in: project).sourceSpan
+        let source = build(change, in: project).sourceSpan ?? before.flatMap { build(change, in: $0).sourceSpan }
         if let source { return padded(timeline.mapTime(source.lowerBound), timeline.mapTime(source.upperBound)) }
         let seams: [Int64] = switch timeline {
         case .legacy(let plan): plan.partSeams
@@ -37,9 +39,6 @@ public struct AgentChangeContext: Equatable, Sendable {
                 }
             }
         }
-        let items: [TimelineItem] = (try? RenderCallerInputs.editPlan(project: project, clipID: clipID)).map {
-            TimelineItems.layout(project: project, plan: $0, scope: clipID, axis: .edited).items
-        } ?? []
         func touches(_ item: TimelineItemID, _ tokens: [AgentPatchPath.Token]) -> Bool {
             let prefix: [AgentPatchPath.Token]
             switch item {
@@ -57,8 +56,13 @@ public struct AgentChangeContext: Equatable, Sendable {
             }
             return tokens.starts(with: prefix) || prefix.starts(with: tokens)
         }
-        let anchor = items.filter { item in patches.contains { touches(item.id, $0.1) } }
-            .map { timeline.mapTime($0.sourceAnchor) }.min() ?? 0
+        func anchor(in layout: Project) -> Double? {
+            let items: [TimelineItem] = (try? RenderCallerInputs.editPlan(project: layout, clipID: clipID)).map {
+                TimelineItems.layout(project: layout, plan: $0, scope: clipID, axis: .edited).items
+            } ?? []
+            return items.filter { item in patches.contains { touches(item.id, $0.1) } }.map { timeline.mapTime($0.sourceAnchor) }.min()
+        }
+        let anchor = anchor(in: project) ?? before.flatMap { anchor(in: $0) } ?? 0
         return padded(anchor, anchor)
     }
 

@@ -147,6 +147,22 @@ import VoxClipTestSupport
         }
     }
 
+    @Test func deletedOverlayPreviewPlaysAroundWhereItWas() throws {
+        struct Vector: Decodable { let project: String; let effect: ClipEffect; let at: Double; let within: Double }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/agent-chat/deleted-item-preview.json")
+        var prior = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(FixtureLoader.data(vector.project)))
+        prior.clipEffects = [vector.effect]
+        var after = prior
+        after.clipEffects = []
+        let change = try #require(try AgentTurns.change(from: prior, to: after, id: "delete", label: "Remove title", undoName: "Remove title"))
+        for played in [prior, after] {
+            let timeline = try RenderCallerInputs.timeline(project: played, clipID: nil)
+            let span = AgentChangeContext.previewSpan(change, in: played, before: prior, on: timeline, clipID: nil)
+            let at = timeline.mapTime(vector.at)
+            #expect(span.contains(at) && span.lowerBound >= at - vector.within, "\(span)")
+        }
+    }
+
     @Test func reorderPreviewCoversTheFirstChangedJoin() throws {
         struct Vector: Decodable { let parts: [ClipPart]; let after: [Int]; let start: Double; let end: Double }
         let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/agent-chat/replays/reorder-preview.json")

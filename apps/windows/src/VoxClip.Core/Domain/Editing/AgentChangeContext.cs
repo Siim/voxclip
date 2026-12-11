@@ -13,11 +13,15 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
     IReadOnlyList<AgentChangeContext.Segment> After, (double Start, double End)? SourceSpan)
 {
     /// <summary>Find the affected span with context on the installed playback clock.</summary>
-    public static (double Start, double End) PreviewSpan(AgentChange change, Project project, RenderTimeline timeline, string? clipId)
+    /// <summary>The span Before/After plays. <paramref name="project"/> is the version on <paramref name="timeline"/>;
+    /// <paramref name="before"/> is the project before the change (its checkpoint), where an item the change deleted still has its place.</summary>
+    public static (double Start, double End) PreviewSpan(AgentChange change, Project project, RenderTimeline timeline, string? clipId,
+        Project? before = null)
     {
         (double, double) Padded(double first, double last) =>
             (Math.Max(0, Math.Min(first, last) - PreviewPadding), Math.Min(timeline.Duration, Math.Max(first, last) + PreviewPadding));
-        if (Build(change, project).SourceSpan is { } span) return Padded(timeline.MapTime(span.Start), timeline.MapTime(span.End));
+        if ((Build(change, project).SourceSpan ?? (before is null ? null : Build(change, before).SourceSpan)) is { } span)
+            return Padded(timeline.MapTime(span.Start), timeline.MapTime(span.End));
         var seams = timeline switch
         {
             RenderTimeline.Legacy legacy => legacy.Plan.PartSeams,
@@ -40,12 +44,16 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
                 return Padded(time, time);
             }
         }
-        if (clipId is not null && !project.Edits.Clips.Any(clip => clip.Id == clipId)) return Padded(0, 0);
-        var plan = RenderCallerInputs.PlacementPlan(project, clipId);
-        var items = TimelineItems.Layout(project, plan, clipId, TimelineAxis.Edited).Items;
-        var anchor = items.Where(item => patches.Any(patch => Touches(item.Id, patch.Tokens!)))
-            .Select(item => timeline.MapTime(item.SourceAnchor)).DefaultIfEmpty(0).Min();
+        var anchor = Anchor(project) ?? (before is null ? null : Anchor(before)) ?? 0;
         return Padded(anchor, anchor);
+
+        double? Anchor(Project layout)
+        {
+            if (clipId is not null && !layout.Edits.Clips.Any(clip => clip.Id == clipId)) return null;
+            var items = TimelineItems.Layout(layout, RenderCallerInputs.PlacementPlan(layout, clipId), clipId, TimelineAxis.Edited).Items;
+            var anchors = items.Where(item => patches.Any(patch => Touches(item.Id, patch.Tokens!))).Select(item => timeline.MapTime(item.SourceAnchor)).ToArray();
+            return anchors.Length == 0 ? null : anchors.Min();
+        }
 
         bool Touches(TimelineItemId item, AgentPatchPath.Token[] tokens)
         {

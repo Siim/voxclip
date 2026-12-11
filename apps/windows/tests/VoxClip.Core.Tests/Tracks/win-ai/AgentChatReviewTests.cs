@@ -29,6 +29,26 @@ public sealed class AgentChatReviewTests
     }
 
     [Fact]
+    public void DeletedOverlayPreviewPlaysAroundWhereItWas()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/deleted-item-preview.json"))!;
+        var source = ProjectSerialization.Deserialize(FixtureLoader.ReadText(vector["project"]!.GetValue<string>()));
+        var prior = VoxClip.Core.Domain.ContextDemo.ContextDemoProject.UpgradeToV4(source) with
+            { ClipEffects = [JsonSerializer.SerializeToElement(vector["effect"])] };
+        var after = prior with { ClipEffects = [] };
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(prior, after, "delete", "Remove title", "Remove title"));
+        var at = vector["at"]!.GetValue<double>();
+        var within = vector["within"]!.GetValue<double>();
+        foreach (var played in new[] { prior, after })
+        {
+            var timeline = RenderCallerInputs.Timeline(played, null);
+            var span = AgentChangeContext.PreviewSpan(change, played, timeline, null, prior);
+            var mapped = timeline.MapTime(at);
+            Assert.True(span.Start <= mapped && mapped <= span.End && span.Start >= mapped - within, $"{span}");
+        }
+    }
+
+    [Fact]
     public void ReorderPreviewCoversTheFirstChangedJoin()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/reorder-preview.json"))!;
