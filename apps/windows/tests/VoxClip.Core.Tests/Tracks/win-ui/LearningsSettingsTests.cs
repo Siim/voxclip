@@ -351,6 +351,20 @@ public sealed class LearningsSettingsTests
         Assert.Null(fixture.Model.ApproveReason(row));
     }
 
+    /// <summary>N10: Approve saves the draft shown first. A draft that won't save stops Approve: the error stays and nothing is sent.</summary>
+    [Fact]
+    public async Task ADraftThatWontSaveStopsApprove()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!;
+        using var fixture = Open();
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[] { (_, model, _) => Task.FromResult(Edit(replay["approve"]!["edit"]!, model)) });
+        fixture.Model.Connector = _ => connector;
+        await fixture.Model.ApproveDraftAsync(fixture.Learning.Id, "Use Roboto. Never use Arial.", Cancellation);
+        Assert.Empty(connector.Requests);
+        Assert.Equal("Write the rule as one sentence on one line, in at most 200 characters.", fixture.Model.RowErrors.GetValueOrDefault(fixture.Learning.Id));
+        Assert.Equal((LearningState.Offered, fixture.Learning.Rule), (fixture.Model.Learnings.Single().State, fixture.Model.Learnings.Single().Rule));
+    }
+
     [Fact]
     public async Task DeclineWhileTheConnectorWaitsEndsDeclined()
     {

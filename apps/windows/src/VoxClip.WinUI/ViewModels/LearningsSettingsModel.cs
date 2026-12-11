@@ -156,16 +156,19 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         Change(id, () => store.Retarget(id, skill, new SkillEditorStore(sharedRoot, store.Data).Library()));
     }
 
-    private void Change(string id, Func<Learning> apply)
+    private bool Change(string id, Func<Learning> apply)
     {
+        var saved = false;
         try
         {
             apply();
             rowErrors.Remove(id);
+            saved = true;
         }
         catch (IOException error) { rowErrors[id] = error.Message; }
         catch (UnauthorizedAccessException) { rowErrors[id] = UnsavedLearnings; }
         Reload();
+        return saved;
     }
 
     internal const string UnsavedLearnings = "VoxClip couldn’t save your learnings. Nothing was sent.";
@@ -306,6 +309,27 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         approval = source;
         return source;
+    }
+
+    /// <summary>Approve sends the wording shown: the draft is saved first. If it can't be saved, the row says why and nothing is sent.</summary>
+    internal async Task ApproveDraftAsync(string id, string draft, CancellationToken cancellationToken)
+    {
+        if (SaveDraft(id, draft) && Learnings.FirstOrDefault(item => item.Id == id) is { } current) await ApproveAsync(current, cancellationToken);
+    }
+
+    /// <summary>The priced Approve or Try again, after saving the draft shown. A changed rule needs a new price, so nothing is sent then.</summary>
+    internal async Task ConfirmDraftAsync(string id, string draft, CancellationToken cancellationToken)
+    {
+        if (SaveDraft(id, draft)) await ConfirmQuoteAsync(cancellationToken);
+    }
+
+    /// <summary>Saves a changed draft. False when it couldn't be saved; the row then shows why.</summary>
+    private bool SaveDraft(string id, string draft)
+    {
+        if (Learnings.FirstOrDefault(item => item.Id == id)?.Rule == draft.Trim()) return true;
+        if (Quote?.Id == id) Quote = null;
+        held.Remove(id);
+        return Change(id, () => store.Reword(id, draft));
     }
 
     internal void CancelQuote()

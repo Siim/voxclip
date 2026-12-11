@@ -181,8 +181,7 @@ internal sealed class LearningsSettingsPane : UserControl
             reason = model.PriceReason(learning);
             buttons.Children.Add(Button(model.ApproveTitle(learning), () =>
             {
-                model.Reword(learning.Id, rule.Text);
-                _ = Run(model.ConfirmQuoteAsync(lifetime));
+                _ = Run(model.ConfirmDraftAsync(learning.Id, rule.Text, lifetime));
             },
                 $"{verb} the rule for {learning.Skill}, up to {LearningsSettingsModel.Price(price)}", reason));
             buttons.Children.Add(Button("Not now", () => { model.CancelQuote(); Refresh(); }));
@@ -192,8 +191,7 @@ internal sealed class LearningsSettingsPane : UserControl
             reason = model.ApproveReason(learning);
             buttons.Children.Add(Button(model.ApproveTitle(learning), () =>
             {
-                model.Reword(learning.Id, rule.Text);
-                if (model.Learnings.FirstOrDefault(item => item.Id == learning.Id) is { } current) _ = Run(model.ApproveAsync(current, lifetime));
+                _ = Run(model.ApproveDraftAsync(learning.Id, rule.Text, lifetime));
             }, $"{verb} the rule for {learning.Skill}", reason));
             if (learning.State != LearningState.Declined)
                 buttons.Children.Add(Button("Decline", () => { model.Decline(learning.Id); Refresh(); }, $"Decline the rule for {learning.Skill}"));
