@@ -1356,6 +1356,30 @@ private final class ClaudeCalls: Sendable {
         #expect(editor.findSkillNotices.isEmpty)
     }
 
+    @Test(arguments: [false, true]) func aQueueThatDrainsAfterReloadLeavesTheNewCardAlone(startsAgain: Bool) async throws {
+        let fixture = try fixture(cap: 1) { _, _ in MakeItRewriteOutcome(result: .overCap(nextUSD: Decimal(string: "1.40")), spent: Decimal(string: "0.10")!) }
+        defer { close(fixture) }
+        let editor = fixture.editor
+        let saved = editor.project
+        await editor.makeIt.refreshVoiceReady(editor)
+        editor.armClaudeMode()
+        editor.claudeModeFindEnded(); await editor.claudeMode.afterFind?.value
+        try await waitAtCap(editor)
+        let stale = try #require(editor.claudeMode.task)
+
+        editor.document.replaceProject(saved)
+        editor.reloadFromDocument(previousProjectID: saved.id)
+        #expect(editor.claudeMode.phase == .idle)
+        if startsAgain {
+            editor.armClaudeMode()
+            try #require(editor.claudeMode.phase == .waiting)
+        }
+        editor.stopMakeIt()
+        await stale.value
+        #expect(editor.claudeMode.phase == (startsAgain ? .waiting : .idle))
+        #expect(editor.claudeMode.clipIDs.isEmpty)
+    }
+
     // MARK: D · Export all
 
     @Test(arguments: [false, true])
