@@ -88,7 +88,7 @@ extension AgentChatViewModel {
     /// While a Revise turn that can still publish is aimed at this row (or, with no change named, at a row of this turn), its
     /// revision replaces the row: the row's Keep, choose and Undo wait for the turn (#114 T4).
     func revisionWaitReason(_ turnID: String, change changeID: String?) -> String? {
-        guard let aim = revisingAim, aim.turnId == turnID, changeID == nil || aim.changeId == changeID else { return nil }
+        guard revisingAims.contains(where: { $0.turnId == turnID && (changeID == nil || $0.changeId == changeID) }) else { return nil }
         return AgentTurns.waitForTurn
     }
 

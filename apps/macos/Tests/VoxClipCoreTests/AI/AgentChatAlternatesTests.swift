@@ -63,6 +63,7 @@ import VoxClipTestSupport
         let lateReceiptOnDeclinedOffer: JSONValue
         let musicBedQuote: JSONValue
         let reviseAfterKeep: JSONValue
+        let steerAfterKeep: JSONValue
         let reviseIntoPaidVersions: JSONValue
         let proposeHooks: ProposeHooks
         let claudePicksFirst: ClaudeFirst
@@ -285,7 +286,7 @@ import VoxClipTestSupport
         #expect(spent == section[ai: "expectedSpentUSD"].aiString.flatMap { Decimal(string: $0) })
     }
 
-    /// #114 T4: a Revise turn aimed at a version row protects it while it runs (`revisingAim`). A revision whose row was
+    /// #114 T4: a Revise turn aimed at a version row protects it while it runs (`revisingAims`). A revision whose row was
     /// kept anyway before it arrived is refused as stale, and the kept row stays as the creator left it.
     @Test func aRevisionOfARowKeptWhileItRanIsRefusedAsStale() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
@@ -313,8 +314,7 @@ import VoxClipTestSupport
         let revising = Task { await session.send(.init(text: reviseText, aim: .change(turn.id, change: row.id))) }
         for await _ in entered { break }
         // While T2 runs, the row it revises is protected; the apps disable its Keep, choose and Undo with this reason.
-        #expect(session.revisingAim?.turnId == turn.id)
-        #expect(session.revisingAim?.changeId == row.id)
+        #expect(session.revisingAims == [.change(turn.id, change: row.id)])
         #expect(section[ai: "expectedWait"].aiString == AgentTurns.waitForTurn)
         // A race the guard prevents: the creator keeps A before the revision arrives.
         let kept = try AgentTurns.chooseAlternate(session.project, turnId: turn.id, changeId: row.id,
@@ -331,7 +331,7 @@ import VoxClipTestSupport
         let refusal = try #require(section[ai: "expectedRefusal"].aiString)
         let steps = session.project.agentThread?.turns.last?.steps ?? []
         #expect(steps.contains { !$0.ok && $0.digest.contains(refusal) })
-        #expect(session.revisingAim == nil)
+        #expect(session.revisingAims.isEmpty)
     }
 
     @Test func choosingWaitsWhileTheTurnCanStillPublish() async throws {
@@ -359,6 +359,117 @@ import VoxClipTestSupport
         let kept = try AgentTurns.chooseAlternate(session.project, turnId: turn.id, changeId: change.id, alternateId: "B",
                                                   publishingTurnID: session.publishingTurnID)
         #expect(kept.edits.clips.first?.parts?.first?.startWordId == section[ai: "hookBStartWordId"].aiString)
+    }
+
+    /// #114 V1: a Revise turn that fails holds nothing, even though it is saved for a retry. A retry after the row was kept is
+    /// refused as stale, and the kept row stays.
+    @Test func aFailedRevisionHoldsNothingAndItsRetryAfterAKeepIsRefused() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.reviseAfterKeep
+        let revision = try #require(section[ai: "reviseReplies"].aiArray.first)
+        var script: [ScriptedConnector.Reply] = section[ai: "initialReplies"].aiArray.map { reply in
+            { _, model in RawCompletion(object: reply, model: model, stop: .complete) }
+        }
+        script.append { _, _ in throw LLMError.server(status: 500) }
+        script.append { _, model in RawCompletion(object: revision, model: model, stop: .complete) }
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(script: script), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let row = try #require(turn.changes.first)
+
+        await session.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: row.id)))
+        guard case .failed = session.status else { Issue.record("Expected the revision to fail, got \(session.status)"); return }
+        // The failed turn can't publish until it is retried, so the row is free.
+        #expect(session.publishingTurnID == nil)
+        #expect(session.revisingAims.isEmpty)
+        let kept = try AgentTurns.chooseAlternate(session.project, turnId: turn.id, changeId: row.id,
+                                                  alternateId: try #require(section[ai: "keep"].aiString),
+                                                  publishingTurnID: session.publishingTurnID)
+        session.updateProject(kept)
+
+        await session.resume()
+        let after = try #require(session.project.agentThread?.turns.first?.changes.first)
+        #expect(after == kept.agentThread?.turns.first?.changes.first)
+        #expect(after.review == .kept)
+        let refusal = try #require(section[ai: "expectedRefusal"].aiString)
+        #expect((session.project.agentThread?.turns.last?.steps ?? []).contains { !$0.ok && $0.digest.contains(refusal) })
+    }
+
+    /// #114 V1: Stop on a Revise turn parked on a question ends the turn and its hold; the turn's transcript stays.
+    @Test func stopOnAParkedRevisionEndsItsHold() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.reviseAfterKeep
+        let replies = section[ai: "initialReplies"].aiArray + [section[ai: "reviseQuestion"]]
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: replies), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let row = try #require(turn.changes.first)
+        await session.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: row.id)))
+        guard case .question = session.status else { Issue.record("Expected a waiting question, got \(session.status)"); return }
+        let parked = try #require(session.project.agentThread?.turns.last)
+        #expect(session.revisingAims == [.change(turn.id, change: row.id)])
+
+        session.stop()
+        #expect(session.status == .stopped)
+        #expect(session.publishingTurnID == nil)
+        #expect(session.revisingAims.isEmpty)
+        let stopped = try #require(session.project.agentThread?.turns.last)
+        #expect(stopped.id == parked.id)
+        #expect(stopped.summary == parked.summary)
+        #expect(stopped.state == .stopped)
+        _ = try AgentTurns.chooseAlternate(session.project, turnId: turn.id, changeId: row.id, alternateId: "B",
+                                           publishingTurnID: session.publishingTurnID)
+    }
+
+    /// #114 V3: a steer holds its new row from the moment it is accepted. Keeping that row before the steer goes out makes
+    /// the steered revision stale: it is refused and the kept row stays.
+    @Test func aRowKeptBetweenSteerAcceptanceAndConsumptionIsNotRevised() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.steerAfterKeep
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let revise = section[ai: "reviseReplies"].aiArray
+        var script: [ScriptedConnector.Reply] = (section[ai: "initialReplies"].aiArray + section[ai: "musicReplies"].aiArray).map { reply in
+            { _, model in RawCompletion(object: reply, model: model, stop: .complete) }
+        }
+        script.append { _, model in
+            started.yield(())
+            for await _ in released { break }
+            return RawCompletion(object: revise[0], model: model, stop: .complete)
+        }
+        script.append { _, model in RawCompletion(object: revise[1], model: model, stop: .complete) }
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(script: script), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+        await session.send(.init(text: try #require(section[ai: "musicRequest"].aiString)))
+        let turns = try #require(session.project.agentThread?.turns)
+        let hook = try #require(turns.first?.changes.first)
+        let musicTurn = try #require(turns.last)
+        let music = try #require(musicTurn.changes.first)
+
+        let revising = Task {
+            await session.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(turns[0].id, change: hook.id)))
+        }
+        for await _ in entered { break }
+        await session.steer(.init(text: try #require(section[ai: "steerRequest"].aiString), aim: .change(musicTurn.id, change: music.id)))
+        // Until the steer goes out, both the current aim and the steered row are held.
+        #expect(session.revisingAims == [.change(turns[0].id, change: hook.id), .change(musicTurn.id, change: music.id)])
+        // A race the hold prevents: the creator keeps the steered row before the steer goes out.
+        let kept = try AgentTurns.keepChange(session.project, turnId: musicTurn.id, changeId: music.id)
+        session.updateProject(kept)
+        release.yield(())
+        try await revising.value
+
+        let after = try #require(session.project.agentThread?.turns.first { $0.id == musicTurn.id }?.changes.first)
+        #expect(after == kept.agentThread?.turns.first { $0.id == musicTurn.id }?.changes.first)
+        #expect(after.review == .kept)
+        let refusal = try #require(section[ai: "expectedRefusal"].aiString)
+        #expect((session.project.agentThread?.turns.last?.steps ?? []).contains { !$0.ok && $0.digest.contains(refusal) })
     }
 
     @Test func claudeModeRevisionKeepsOnlyTheRevisedRow() async throws {

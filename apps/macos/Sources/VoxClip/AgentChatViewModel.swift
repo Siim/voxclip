@@ -174,7 +174,7 @@ import VoxClipMedia
     /// The turn that can still publish a checkpoint (running, or parked on a question). Read with `status` so views
     /// update when it finishes.
     var publishingTurnID: String? { _ = status; return session?.publishingTurnID }
-    var revisingAim: AgentAim? { _ = status; return session?.revisingAim }
+    var revisingAims: [AgentAim] { _ = status; return session?.revisingAims ?? [] }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0

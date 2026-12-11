@@ -973,7 +973,113 @@
     "keep": "A",
     "expectedStartWordId": "w1",
     "expectedRefusal": "stale: the aimed change was kept or undone while this turn ran. Nothing changed.",
-    "expectedWait": "Wait for this turn to finish."
+    "expectedWait": "Wait for this turn to finish.",
+    "reviseQuestion": {
+      "say": "Should it open on the takeaway or the result?",
+      "calls": [],
+      "done": false,
+      "question": {
+        "text": "Open on the takeaway or the result?",
+        "answers": [
+          "Takeaway",
+          "Result"
+        ]
+      }
+    }
+  },
+  "steerAfterKeep": {
+    "initialRequest": "Give me two ways to open this clip.",
+    "initialReplies": [
+      {
+        "say": "Two hooks are on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook",
+              "reason": "Open with the client result.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 5
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Open with the partner twist.",
+                  "parts": [
+                    {
+                      "startWord": 12,
+                      "endWord": 17
+                    },
+                    {
+                      "startWord": 6,
+                      "endWord": 11
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "musicRequest": "Add a warm music bed.",
+    "musicReplies": [
+      {
+        "say": "Added a warm music bed.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Music",
+              "reason": "Warm acoustic bed.",
+              "music": {
+                "trackId": "track-warm",
+                "duckDb": -12
+              }
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "reviseRequest": "Open on the simple takeaway instead.",
+    "reviseReplies": [
+      {
+        "say": "Looking at the opening.",
+        "calls": [],
+        "done": false
+      },
+      {
+        "say": "Switched to the upbeat bed.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "reason": "Upbeat pulse bed.",
+              "music": {
+                "trackId": "track-pulse",
+                "duckDb": -12
+              },
+              "label": "Music"
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "steerRequest": "Use the upbeat bed instead.",
+    "expectedRefusal": "stale: the aimed change was kept or undone while this turn ran. Nothing changed."
   },
   "chooseWhileParked": {
     "request": "Give me two ways to open this clip.",

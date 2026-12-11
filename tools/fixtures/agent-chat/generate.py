@@ -908,6 +908,22 @@ write(replays / "alternates.json", dict(
         expectedStartWordId="w1",
         expectedRefusal="stale: the aimed change was kept or undone while this turn ran. Nothing changed.",
         expectedWait="Wait for this turn to finish.",
+        # V1: the revision parks on a question; Stop ends the turn and its hold, keeping its transcript.
+        reviseQuestion=dict(step("Should it open on the takeaway or the result?", done=False),
+                            question=dict(text="Open on the takeaway or the result?", answers=["Takeaway", "Result"])),
+    ),
+    # V3: a steer to another row holds that row from the moment it is accepted. If the row is kept anyway before the steer
+    # goes out, the steered revision is refused as stale and the kept row stays.
+    steerAfterKeep=dict(
+        initialRequest="Give me two ways to open this clip.",
+        initialReplies=[step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)],
+        musicRequest="Add a warm music bed.",
+        musicReplies=[step("Added a warm music bed.", call("propose_timeline", **music_a), done=True)],
+        reviseRequest="Open on the simple takeaway instead.",
+        reviseReplies=[step("Looking at the opening.", done=False),
+                       step("Switched to the upbeat bed.", call("propose_timeline", **dict(music_b, label="Music")), done=True)],
+        steerRequest="Use the upbeat bed instead.",
+        expectedRefusal="stale: the aimed change was kept or undone while this turn ran. Nothing changed.",
     ),
     # S6: no choosing while the turn can still publish. The run parks on a question after publishing A/B.
     chooseWhileParked=dict(

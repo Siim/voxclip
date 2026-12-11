@@ -99,9 +99,22 @@ import Foundation
     private let prompt: AgentChatPrompt
     var active = false
     var stopping = false
-    private var queue: [(request: AgentTurn.Request, startsNewTurn: Bool)] = []
-    private var steering: [AgentTurn.Request] = []
+    /// Requests waiting for a turn. A steer that didn't go out before its run ended waits here with its held row.
+    private var queue: [(request: AgentTurn.Request, startsNewTurn: Bool, steer: Steer?)] = []
+    private var steering: [Steer] = []
+    /// The retry snapshot of a turn that parked on a question, ran out of steps, was blocked or failed. It holds nothing by
+    /// itself: `parkedTurnID` is the live hold (#114 V1).
     private var suspended: Run?
+    /// The turn parked on a question that an answer resumes. Like a running turn it can still publish, so its rows are held.
+    /// A failed, stopped or cancelled turn holds nothing, even when it is saved for a retry (#114 V1).
+    private var parkedTurnID: String?
+
+    /// An accepted steer and its aimed row as it was then. The row is held until the steer goes out or is dropped, and the
+    /// steered revision is checked against it: a row kept, chosen or undone meanwhile makes the revision stale (#114 V3).
+    struct Steer {
+        var request: AgentTurn.Request
+        var row: AgentChange?
+    }
 
     struct CheckInput: Equatable {
         private let project: Project
@@ -179,29 +192,41 @@ import Foundation
                 return
             }
         }
-        queue.append((request, startsNewTurn))
+        queue.append((request, startsNewTurn, nil))
         onAccepted()
         await drain()
     }
 
-    private func stopWaitingTurn() -> Bool {
+    private func stopWaitingTurn(status: Status = .idle) -> Bool {
         if var last = project.agentThread?.turns.last, last.id == suspended?.turn.id, last.state == .running {
             last.state = .stopped
             do { try save(last) }
             catch { setStatus(.failed("Couldn't save the chat turn. The project and paid output are intact.")); return false }
         }
         suspended = nil
-        setStatus(.idle)
+        setStatus(status)
         return true
     }
 
     public func steer(_ request: AgentTurn.Request) async {
-        if active && !stopping { steering.append(request) }
+        if active && !stopping { accept(steer: request) }
         else { await send(request) }
     }
 
+    /// Takes the steer's aimed row now, while the creator can still act on it, not when the steer goes out (#114 V3).
+    private func accept(steer request: AgentTurn.Request) {
+        steering.append(.init(request: request, row: Self.aimedChange(request.aim, in: project)))
+    }
+
     public func stop() {
-        guard active else { return }
+        guard active else {
+            // Stop on a parked question ends the turn, keeping its transcript: it can no longer publish, so its rows and any
+            // steers that were waiting for it are released (#114 V1).
+            guard parkedTurnID != nil else { return }
+            queue.removeAll { $0.steer != nil }
+            _ = stopWaitingTurn(status: .stopped)
+            return
+        }
         stopping = true
         activeHarness?.stop()
         harnessTask?.cancel()
@@ -220,7 +245,7 @@ import Foundation
               let last = thread.turns.last, last.id == run.turn.id else { return }
         if case .question = status, answer == nil { return }
         run.turn = last
-        if let answer { steering.append(answer) }
+        if let answer { accept(steer: answer) }
         active = true; stopping = false
         if let blocker = await preflight() { setStatus(blocker); active = false; return }
         suspended = nil
@@ -254,13 +279,15 @@ import Foundation
                 setPreflightStatus(blocker)
                 break
             }
-            var request = outgoing(queue.removeFirst().request)
+            let next = queue.removeFirst()
+            var request = outgoing(next.request)
             if request.aim == nil { request.aim = .clip(openClipID) }
             let turns = project.agentThread?.turns ?? []
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
             let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
             var run = Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project))
-            run.aimedChange = Self.aimedChange(request.aim, in: project)
+            // A steer that waited here keeps the row it held since it was accepted (#114 V3).
+            run.aimedChange = next.steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
             await execute(run)
         }
     }
@@ -287,7 +314,7 @@ import Foundation
                                        cacheReadTokens: total(\.cacheRead, missingAsZero: true),
                                        cacheWriteTokens: total(\.cacheWrite, missingAsZero: true),
                                        inputIncludesCache: connector.id == .codex)
-            if !steering.isEmpty { queue.insert(contentsOf: steering.map { ($0, false) }, at: 0) }
+            if !steering.isEmpty { queue.insert(contentsOf: steering.map { ($0.request, false, $0) }, at: 0) }
             steering.removeAll()
         }
         var run = initial
@@ -311,7 +338,7 @@ import Foundation
                     return
                 }
                 try retarget(&run)
-                let steers = steering.map(outgoing)
+                let steers = steering.map { outgoing($0.request) }
                 steering.removeAll()
                 run.steering += steers
                 run.outgoingMarks += steers.compactMap(\.aim).filter { $0.kind == .mark }
@@ -578,6 +605,7 @@ import Foundation
         }
         try save(run.turn)
         if resumable { suspended = run }
+        if case .question = outcome { parkedTurnID = run.turn.id }
         setStatus(outcome)
     }
 
@@ -606,14 +634,19 @@ import Foundation
 
     /// The turn that can still publish a checkpoint: the one running, or the one parked on a question. Its next save
     /// rewrites its rows, so a version chosen on them now would be lost or brought back (#114 S6).
-    public var publishingTurnID: String? { active ? activityTurnID : suspended?.turn.id }
+    public var publishingTurnID: String? { active ? activityTurnID : parkedTurnID }
 
-    /// The change a Revise turn that can still publish is aimed at (#114 T4). Its revision replaces that row, so the row's
-    /// Keep, choose and Undo wait for the turn (`AgentTurns.waitForTurn`).
-    public var revisingAim: AgentAim? {
-        guard publishingTurnID != nil, let aim = active ? activeAim : suspended?.turn.request.aim,
-              aim.kind == .change, aim.turnId != nil, aim.changeId != nil else { return nil }
-        return aim
+    /// The changes a Revise turn that can still publish is aimed at (#114 T4): its current aim, and the row of each steer
+    /// accepted but not yet gone out (#114 V3). A revision replaces its row, so the row's Keep, choose and Undo wait for the
+    /// turn (`AgentTurns.waitForTurn`).
+    public var revisingAims: [AgentAim] {
+        var aims: [AgentAim?] = []
+        if publishingTurnID != nil { aims.append(active ? activeAim : suspended?.turn.request.aim) }
+        aims += steering.map(\.request.aim) + queue.map { $0.steer?.request.aim }
+        return aims.compactMap { aim in
+            guard let aim, aim.kind == .change, aim.turnId != nil, aim.changeId != nil else { return nil }
+            return aim
+        }
     }
 
     var openClipID: String? { context.clipID ?? project.edits.clips.first(where: \.selected)?.id }
@@ -628,6 +661,7 @@ import Foundation
     }
 
     private func setStatus(_ value: Status) {
+        if case .question = value {} else { parkedTurnID = nil }
         if case .running = value { activityEndedAt = nil }
         else if activityStartedAt != nil, activityEndedAt == nil { activityEndedAt = now() }
         status = value
@@ -663,12 +697,13 @@ import Foundation
     }
 
     func retarget(_ run: inout Run, publish: Bool = true) throws {
-        guard let steered = steering.reversed().compactMap(\.aim).first else { return }
-        let aim = sendable(steered)
+        guard let steered = steering.last(where: { $0.request.aim != nil }), let requested = steered.request.aim else { return }
+        let aim = sendable(requested)
         guard aim != run.turn.request.aim else { return }
         run.turn.request.aim = aim
         run.range = AgentAimBounds.resolveRange(aim, project: project)
-        run.aimedChange = Self.aimedChange(aim, in: project)
+        // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
+        run.aimedChange = steered.row
         if active { activeAim = aim }
         if publish { try save(run.turn) }
     }

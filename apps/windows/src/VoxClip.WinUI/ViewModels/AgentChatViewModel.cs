@@ -222,12 +222,12 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal AgentChatSession.Question? Question => (session?.Status as Status.Waiting)?.Question;
     /// <summary>The turn that can still publish a checkpoint (running, or parked on a question).</summary>
     internal string? PublishingTurnId => session?.PublishingTurnId;
-    internal AgentAim? RevisingAim => session?.RevisingAim;
+    internal IReadOnlyList<AgentAim> RevisingAims => session?.RevisingAims ?? [];
 
     /// <summary>While a Revise turn that can still publish is aimed at this row (or, with no change named, at a row of this
     /// turn), its revision replaces the row: the row's Keep, choose and Undo wait for the turn (#114 T4).</summary>
     internal string? RevisionWaitReason(string turnId, string? changeId) =>
-        RevisingAim is { } aim && aim.TurnId == turnId && (changeId is null || aim.ChangeId == changeId) ? AgentTurns.WaitForTurn : null;
+        RevisingAims.Any(aim => aim.TurnId == turnId && (changeId is null || aim.ChangeId == changeId)) ? AgentTurns.WaitForTurn : null;
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;

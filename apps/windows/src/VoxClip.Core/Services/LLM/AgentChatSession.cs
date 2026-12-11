@@ -95,21 +95,37 @@ public sealed partial class AgentChatSession
     private readonly AgentChatPrompt prompt;
     private readonly (decimal Minimum, decimal Maximum)? estimatedUSD;
     private readonly HashSet<string> keyApprovedThreads = [];
-    private Queue<(AgentRequest Request, bool StartsNewTurn)> queue = [];
-    private readonly List<AgentRequest> steering = [];
+    /// <summary>Requests waiting for a turn. A steer that didn't go out before its run ended waits here with its held row.</summary>
+    private Queue<(AgentRequest Request, bool StartsNewTurn, Steer? Steer)> queue = [];
+    private readonly List<Steer> steering = [];
     private bool active;
     private bool stopping;
+    /// <summary>The retry snapshot of a turn that parked on a question, ran out of steps, was blocked or failed. It holds
+    /// nothing by itself: <c>parkedTurnId</c> is the live hold (#114 V1).</summary>
     private Run? suspended;
+    /// <summary>The turn parked on a question that an answer resumes. Like a running turn it can still publish, so its rows
+    /// are held. A failed, stopped or cancelled turn holds nothing, even when it is saved for a retry (#114 V1).</summary>
+    private string? parkedTurnId;
+
+    /// <summary>An accepted steer and its aimed row as it was then. The row is held until the steer goes out or is dropped,
+    /// and the steered revision is checked against it: a row kept, chosen or undone meanwhile makes the revision stale
+    /// (#114 V3).</summary>
+    private sealed record Steer(AgentRequest Request, AgentChange? Row);
 
     /// <summary>The turn that can still publish a checkpoint: the one running, or the one parked on a question. Its next
     /// save rewrites its rows, so a version chosen on them now would be lost or brought back (#114 S6).</summary>
-    public string? PublishingTurnId => active ? activityTurnId : suspended?.Turn.Id;
+    public string? PublishingTurnId => active ? activityTurnId : parkedTurnId;
 
-    /// <summary>The change a Revise turn that can still publish is aimed at (#114 T4). Its revision replaces that row, so
-    /// the row's Keep, choose and Undo wait for the turn (<c>AgentTurns.WaitForTurn</c>).</summary>
-    public AgentAim? RevisingAim => PublishingTurnId is not null &&
-        (active ? activeAim : suspended?.Turn.Request.Aim) is { Kind: AgentAimKind.Change, TurnId: not null, ChangeId: not null } aim
-            ? aim : null;
+    /// <summary>The changes a Revise turn that can still publish is aimed at (#114 T4): its current aim, and the row of each
+    /// steer accepted but not yet gone out (#114 V3). A revision replaces its row, so the row's Keep, choose and Undo wait
+    /// for the turn (<c>AgentTurns.WaitForTurn</c>).</summary>
+    public IReadOnlyList<AgentAim> RevisingAims =>
+        new[] { PublishingTurnId is null ? null : active ? activeAim : suspended?.Turn.Request.Aim }
+            .Concat(steering.Select(steer => steer.Request.Aim))
+            .Concat(queue.Select(item => item.Steer?.Request.Aim))
+            .OfType<AgentAim>()
+            .Where(aim => aim is { Kind: AgentAimKind.Change, TurnId: not null, ChangeId: not null })
+            .ToArray();
 
     private AgentAim? activeAim;
 
@@ -186,29 +202,41 @@ public sealed partial class AgentChatSession
                 return;
             }
         }
-        queue.Enqueue((request, startsNewTurn));
+        queue.Enqueue((request, startsNewTurn, null));
         onAccepted?.Invoke();
         if (!active && Status is not SessionStatus.ApprovalRequired) await DrainAsync(ct);
     }
 
-    private void StopWaitingTurn()
+    private void StopWaitingTurn(SessionStatus? status = null)
     {
         if (Project.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } last && last.Id == suspended?.Turn.Id)
             Save(last with { State = AgentTurnState.Stopped });
         suspended = null;
-        SetStatus(new SessionStatus.Idle());
+        SetStatus(status ?? new SessionStatus.Idle());
     }
 
     public Task SteerAsync(AgentRequest request, CancellationToken ct = default)
     {
         if (!active || stopping) return SendAsync(request, ct);
-        steering.Add(request);
+        Accept(request);
         return Task.CompletedTask;
     }
 
+    /// <summary>Takes the steer's aimed row now, while the creator can still act on it, not when the steer goes out
+    /// (#114 V3).</summary>
+    private void Accept(AgentRequest steer) => steering.Add(new(steer, AimedChange(steer.Aim, Project)));
+
     public void Stop()
     {
-        if (!active) return;
+        if (!active)
+        {
+            // Stop on a parked question ends the turn, keeping its transcript: it can no longer publish, so its rows and any
+            // steers that were waiting for it are released (#114 V1).
+            if (parkedTurnId is null) return;
+            queue = new(queue.Where(item => item.Steer is null));
+            StopWaitingTurn(new SessionStatus.Stopped());
+            return;
+        }
         stopping = true;
         activeHarness?.Dispose();
         harnessCancellation?.Cancel();
@@ -234,7 +262,7 @@ public sealed partial class AgentChatSession
     {
         if (active || suspended is not { } run || Project.AgentThread?.Turns.LastOrDefault() is not { } last || last.Id != run.Turn.Id ||
             (Status is SessionStatus.Waiting && answer is null)) return;
-        if (answer is not null) steering.Add(answer);
+        if (answer is not null) Accept(answer);
         active = true;
         stopping = false;
         try
@@ -280,12 +308,15 @@ public sealed partial class AgentChatSession
                     break;
                 }
                 if (ct.IsCancellationRequested) break;
-                var request = Outgoing(queue.Dequeue().Request);
+                var next = queue.Dequeue();
+                var request = Outgoing(next.Request);
                 if (request.Aim is null) request = request with { Aim = AgentAim.Clip(OpenClipId) };
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
-                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)) { AimedChange = AimedChange(request.Aim, Project) }, ct);
+                // A steer that waited here keeps the row it held since it was accepted (#114 V3).
+                var aimedChange = next.Steer is { } steer ? steer.Row : AimedChange(request.Aim, Project);
+                await ExecuteAsync(new(turn, AgentAimBounds.ResolveRange(request.Aim, Project)) { AimedChange = aimedChange }, ct);
             }
         }
         finally { active = false; }
@@ -318,7 +349,7 @@ public sealed partial class AgentChatSession
                 if (stopping || ct.IsCancellationRequested) break;
                 if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
                 Retarget(run);
-                var steers = steering.Select(Outgoing).ToArray();
+                var steers = steering.Select(steer => Outgoing(steer.Request)).ToArray();
                 steering.Clear();
                 run.Steering.AddRange(steers);
                 run.OutgoingMarks.AddRange(steers.Select(addition => addition.Aim).OfType<AgentAim>().Where(aim => aim.Kind == AgentAimKind.Mark));
@@ -433,7 +464,7 @@ public sealed partial class AgentChatSession
                 Total(item => item.Input), Total(item => item.Output),
                 Total(item => item.CacheRead, missingAsZero: true), Total(item => item.CacheWrite, missingAsZero: true),
                 InputIncludesCache: connector.Id == ConnectorId.Codex);
-            if (steering.Count > 0) queue = new(steering.Select(request => (request, false)).Concat(queue));
+            if (steering.Count > 0) queue = new(steering.Select(steer => (steer.Request, false, (Steer?)steer)).Concat(queue));
             steering.Clear();
         }
     }
@@ -616,6 +647,7 @@ public sealed partial class AgentChatSession
         run.Turn = run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
         Save(run.Turn);
         if (resumable) suspended = run;
+        if (outcome is SessionStatus.Waiting) parkedTurnId = run.Turn.Id;
         SetStatus(outcome);
     }
 
@@ -654,6 +686,7 @@ public sealed partial class AgentChatSession
 
     private void SetStatus(SessionStatus value)
     {
+        if (value is not SessionStatus.Waiting) parkedTurnId = null;
         if (value is SessionStatus.Running) activityEndedAt = null;
         else if (activityStartedAt is not null && activityEndedAt is null) activityEndedAt = now();
         Status = value;
@@ -688,12 +721,13 @@ public sealed partial class AgentChatSession
 
     private void Retarget(Run run, bool publish = true)
     {
-        if (steering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } steered) return;
-        var aim = Sendable(steered);
+        if (steering.LastOrDefault(steer => steer.Request.Aim is not null) is not { Request.Aim: { } requested } steered) return;
+        var aim = Sendable(requested);
         if (aim == run.Turn.Request.Aim) return;
         run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
         run.Range = AgentAimBounds.ResolveRange(aim, Project);
-        run.AimedChange = AimedChange(aim, Project);
+        // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
+        run.AimedChange = steered.Row;
         if (active) activeAim = aim;
         if (publish) Save(run.Turn);
     }
