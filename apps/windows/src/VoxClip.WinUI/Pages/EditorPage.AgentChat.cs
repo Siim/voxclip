@@ -235,26 +235,30 @@ public sealed partial class EditorPage
         }
         return RunChatAsync((current, ct) =>
         {
-            if (current.OpenQuestions.Count == 0 && current.Question is null)
-            {
-                if (App.Services.SharedRoot is not { } root || ChatProvider is not { } provider || !SupportsChat(provider)) return Task.CompletedTask;
-                var model = ChatModel(provider);
-                var key = ChatProviderKey(provider);
-                if (current.Session is null || agentChatProvider != key)
-                {
-                    var connector = App.Services.Connector(provider.Id);
-                    (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
-                    var budget = ViewModel.VideoSpendBudget;
-                    BindChatSpendBudget(budget);
-                    current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
-                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers,
-                        spendBudget: ViewModel.VideoSpendBudget), root);
-                    agentChatProvider = key;
-                }
-            }
+            if (current.OpenQuestions.Count == 0 && current.Question is null && !EnsureChatSession(current))
+                return Task.CompletedTask;
             UpdateChatContext(current);
             return current.SendAsync(request, steer, ct);
         });
+    }
+
+    private bool EnsureChatSession(AgentChatViewModel current)
+    {
+        if (App.Services.SharedRoot is not { } root || ChatProvider is not { } provider || !SupportsChat(provider)) return false;
+        var model = ChatModel(provider);
+        var key = ChatProviderKey(provider);
+        if (current.Session is null || agentChatProvider != key)
+        {
+            var connector = App.Services.Connector(provider.Id);
+            (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
+            var budget = ViewModel.VideoSpendBudget;
+            BindChatSpendBudget(budget);
+            current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
+                estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers,
+                spendBudget: ViewModel.VideoSpendBudget), root);
+            agentChatProvider = key;
+        }
+        return true;
     }
 
     private Task RespondToChatAsync(AgentChatApproval approval, bool allow) => RunChatAsync((chat, ct) =>
@@ -270,6 +274,15 @@ public sealed partial class EditorPage
         if (action == "Set Up Claude Code…") return SelectChatAgentAsync(ConnectorId.ClaudeCode, setup: true);
         if (action == "Set Up Codex…") return SelectChatAgentAsync(ConnectorId.Codex, setup: true);
         if (action == "Switch to Claude Code") return SelectChatAgentAsync(ConnectorId.ClaudeCode);
+        if (action == "Resume")
+        {
+            return RunChatAsync((chat, ct) =>
+            {
+                if (!EnsureChatSession(chat)) return Task.CompletedTask;
+                UpdateChatContext(chat);
+                return chat.ResumeQueuedAsync(ct);
+            });
+        }
         return RunChatAsync((chat, ct) =>
         {
             UpdateChatContext(chat);

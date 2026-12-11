@@ -110,8 +110,11 @@ public sealed partial class AgentChatView : UserControl
         AutomationProperties.SetName(WorkingTitle, header.SpokenLabel ?? "");
         WorkingTurns.Children.Clear();
         var runningRows = model.WorkingRows;
+        var queuedRows = model.QueuedBubbles;
         foreach (var row in runningRows) WorkingTurns.Children.Add(RenderWorkingTurnRow(row));
-        foreach (var queued in model.QueuedBubbles) WorkingTurns.Children.Add(RenderQueuedWorkingRow(queued));
+        foreach (var queued in queuedRows) WorkingTurns.Children.Add(RenderQueuedWorkingRow(queued));
+        if (model.NeedsResumeQueued && queuedRows.Count > 0)
+            WorkingTurns.Children.Add(ActionButton("Resume", model.SendReason, () => _ = act("Resume"), "Resume queued requests", "Chat.Working.resume"));
         WorkingTurns.Visibility = WorkingTurns.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         SetLine(WorkingStep, runningRows.Count == 0 ? header.Step : null);
         SetLine(WorkingThought, header.Thought);

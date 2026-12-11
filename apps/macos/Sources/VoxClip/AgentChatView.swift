@@ -121,6 +121,12 @@ import VoxClipCore
                 ForEach(queuedRows) { item in
                     AgentQueuedWorkingRowView(chat: chat, item: item)
                 }
+                if chat.needsResumeQueued, !queuedRows.isEmpty {
+                    ChatAction(title: "Resume", reason: chat.disabledReason) {
+                        chat.resumeQueued()
+                    }
+                    .accessibilityIdentifier("voxclip.chat.working.resume")
+                }
             }
         }
     }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.LLM;
 
 namespace VoxClip.App.ViewModels;
@@ -47,22 +48,32 @@ internal sealed partial class AgentChatViewModel
         return new AgentWorkingTurnRow(run.Id, ScopeLabel(run.Scope), label, run.Stopping);
     }).ToArray();
 
-    internal IReadOnlyList<AgentQueuedBubble> QueuedBubbles => Activity.QueuedTurns.Select(item =>
-    {
-        var scopeLabel = ScopeLabel(item.Scope);
-        var (statusLabel, detail, workingPrefix) = item.Placement switch
+    internal IReadOnlyList<AgentQueuedBubble> QueuedBubbles => session is null
+        ? (project().AgentThread?.Turns ?? [])
+            .Where(turn => turn.State == AgentTurnState.Queued)
+            .Select(turn =>
+            {
+                var scope = AgentChatScope.Resolve(turn.Request, project(), project().Edits.ActiveClipId);
+                var scopeLabel = ScopeLabel(scope);
+                return new AgentQueuedBubble(turn.Id, turn.Request.Text, scopeLabel, "Queued", null,
+                    $"Queued · {scopeLabel}", turn.Request.Skill?.Name, turn.Request.StyleKit?.MentionName());
+            }).ToArray()
+        : Activity.QueuedTurns.Select(item =>
         {
-            AgentChatScheduler.QueuePlacement.UpNext => ("Up next", (string?)null, "Queued"),
-            AgentChatScheduler.QueuePlacement.Queued => ("Queued", (string?)null, "Queued"),
-            AgentChatScheduler.QueuePlacement.WaitingForCap wait => (
-                "Waiting for cap",
-                $"Needs {Dollars(item.SpendQuoteUsd)} · {Dollars(wait.RemainingUsd)} left of {Dollars(wait.CapUsd)} cap",
-                "Waiting for cap"),
-            _ => ("Queued", (string?)null, "Queued"),
-        };
-        return new AgentQueuedBubble(item.Id, item.Request.Text, scopeLabel, statusLabel, detail,
-            $"{workingPrefix} · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName());
-    }).ToArray();
+            var scopeLabel = ScopeLabel(item.Scope);
+            var (statusLabel, detail, workingPrefix) = item.Placement switch
+            {
+                AgentChatScheduler.QueuePlacement.UpNext => ("Up next", (string?)null, "Queued"),
+                AgentChatScheduler.QueuePlacement.Queued => ("Queued", (string?)null, "Queued"),
+                AgentChatScheduler.QueuePlacement.WaitingForCap wait => (
+                    "Waiting for cap",
+                    $"Needs {Dollars(item.SpendQuoteUsd)} · {Dollars(wait.RemainingUsd)} left of {Dollars(wait.CapUsd)} cap",
+                    "Waiting for cap"),
+                _ => ("Queued", (string?)null, "Queued"),
+            };
+            return new AgentQueuedBubble(item.Id, item.Request.Text, scopeLabel, statusLabel, detail,
+                $"{workingPrefix} · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName());
+        }).ToArray();
 
     internal IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions => Activity.PausedQuestions;
 
@@ -74,7 +85,7 @@ internal sealed partial class AgentChatViewModel
         var running = parallel || IsRunning || snapshot.RunningTurns.Count > 0;
         var workers = snapshot.Workers.Where(worker => worker.EndedAt is null || workerActivityTurnId == snapshot.TurnId)
             .Select(worker => WorkerRow(worker, time)).ToArray();
-        if (!running && workers.Length == 0 && snapshot.QueuedTurns.Count == 0) return null;
+        if (!running && workers.Length == 0 && QueuedBubbles.Count == 0) return null;
         var elapsed = Seconds(IsRunning && snapshot.StartedAt is not null ? ElapsedTime(time) :
             time - (parallel ? snapshot.Workers.Min(worker => worker.StartedAt) : time));
         var thought = snapshot.ThoughtSummary.Trim();

@@ -15,7 +15,7 @@ public struct AgentThread: Codable, Sendable, Equatable {
 
 public struct AgentTurn: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable { case agent, run, outside }
-    public enum State: String, Codable, Sendable { case running, pending, kept, undone, partial, stopped, failed }
+    public enum State: String, Codable, Sendable { case queued, running, pending, kept, undone, partial, stopped, failed }
     public var id: String
     public var kind: Kind
     public var createdAt: Date

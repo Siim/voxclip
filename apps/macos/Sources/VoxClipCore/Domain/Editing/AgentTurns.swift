@@ -42,11 +42,30 @@ public enum AgentTurns {
         turn.summary = String(String.UnicodeScalarView(turn.summary.unicodeScalars.prefix(600)))
         turn.steps = Array(turn.steps.suffix(24))
         if let index = thread.turns.firstIndex(where: { $0.id == turn.id }) {
-            guard thread.turns[index].state == .running else { throw Refusal.notPending }
-            thread.turns[index] = turn
-        } else {
+            let previousState = thread.turns[index].state
+            guard [.running, .queued].contains(previousState) else { throw Refusal.notPending }
+            if previousState == .queued && turn.state != .queued {
+                thread.turns.remove(at: index)
+                let insertAt = thread.turns.firstIndex(where: { $0.state == .queued }) ?? thread.turns.endIndex
+                thread.turns.insert(turn, at: insertAt)
+            } else {
+                thread.turns[index] = turn
+            }
+        } else if turn.state == .queued {
             thread.turns.append(turn)
+        } else {
+            let insertAt = thread.turns.firstIndex(where: { $0.state == .queued }) ?? thread.turns.endIndex
+            thread.turns.insert(turn, at: insertAt)
         }
+        return try finish(project, thread)
+    }
+
+    public static func removeQueued(_ project: Project, turnId: String) throws -> Project {
+        guard var thread = project.agentThread,
+              let index = thread.turns.firstIndex(where: { $0.id == turnId && $0.state == .queued }) else {
+            return project
+        }
+        thread.turns.remove(at: index)
         return try finish(project, thread)
     }
 
@@ -439,14 +458,14 @@ public enum AgentTurns {
     private static func finish(_ project: Project, _ source: AgentThread) throws -> Project {
         var thread = source
         while thread.turns.count > AgentThreadWire.maxTurns {
-            guard let index = thread.turns.firstIndex(where: { !$0.isPending && $0.state != .running }) else { throw Refusal.threadFull }
+            guard let index = thread.turns.firstIndex(where: { !$0.isPending && $0.state != .running && $0.state != .queued }) else { throw Refusal.threadFull }
             thread.turns.remove(at: index)
         }
         let kept = thread.turns.indices.filter { thread.turns[$0].state == .kept || thread.turns[$0].wasKept == true }
         for index in kept.dropLast(min(kept.count, AgentThreadWire.maxKeptCheckpoints)) { prune(&thread.turns[index]) }
         for index in thread.turns.indices where try AgentThreadWire.size(thread) > AgentThreadWire.maxBytes {
             thread.turns[index].steps = []
-            if !thread.turns[index].isPending && thread.turns[index].state != .running { prune(&thread.turns[index]) }
+            if !thread.turns[index].isPending && thread.turns[index].state != .running && thread.turns[index].state != .queued { prune(&thread.turns[index]) }
         }
         guard try AgentThreadWire.size(thread) <= AgentThreadWire.maxBytes else { throw Refusal.threadFull }
         var result = project

@@ -133,7 +133,9 @@ public sealed partial class AgentChatSession
     private readonly AgentChatScheduler scheduler;
     private int nextRequestOrdinal;
     private int nextTurnOrdinal;
-    private readonly Dictionary<string, (AgentRequest Request, decimal SpendQuoteUsd)> pendingRequests = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (AgentRequest Request, decimal SpendQuoteUsd, string? TurnId)> pendingRequests = new(StringComparer.Ordinal);
+    private bool awaitingResume;
+    public bool NeedsResume { get { lock (gate) return awaitingResume && scheduler.Queued.Count > 0; } }
     private readonly Dictionary<string, LiveRun> activeRuns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveRun> pausedRuns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveRun> resumingRuns = new(StringComparer.Ordinal);
@@ -213,6 +215,41 @@ public sealed partial class AgentChatSession
         this.now = now ?? (() => DateTimeOffset.UtcNow);
         this.delay = delay ?? Task.Delay;
         prompt = new(sharedRoot);
+        RestorePersistedQueuedTurns();
+    }
+
+    private void RestorePersistedQueuedTurns()
+    {
+        var queuedTurns = (project.AgentThread?.Turns ?? []).Where(turn => turn.State == AgentTurnState.Queued).ToArray();
+        if (queuedTurns.Length == 0) return;
+        foreach (var turn in queuedTurns)
+        {
+            var scope = AgentChatScope.Resolve(turn.Request, project, OpenClipIdLocked);
+            var quote = Math.Max(0m, spendQuote?.Invoke(turn.Request) ?? 0m);
+            pendingRequests[turn.Id] = (turn.Request, quote, turn.Id);
+            scheduler.EnqueueWithoutScheduling(new(turn.Id, scope, quote));
+        }
+        awaitingResume = true;
+    }
+
+    private void RemovePersistedQueuedTurn(string turnId)
+    {
+        lock (commitGate)
+        {
+            lock (gate)
+            {
+                try
+                {
+                    var updated = AgentTurns.RemoveQueued(project, turnId);
+                    if (!ReferenceEquals(updated, project))
+                    {
+                        project = updated;
+                        projectRevision++;
+                    }
+                }
+                catch (Exception) { }
+            }
+        }
     }
 
     public void UpdateProject(ClipProject live)
@@ -230,6 +267,7 @@ public sealed partial class AgentChatSession
         bool shouldWait;
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
         string? answerTurnId = null;
+        AgentTurn? queuedTurnToSave = null;
 
         lock (gate)
         {
@@ -248,15 +286,22 @@ public sealed partial class AgentChatSession
             {
                 var quote = Math.Max(0m, spendQuoteUsd ?? this.spendQuote?.Invoke(stamped) ?? 0m);
                 var requestId = AllocateRequestIdLocked();
-                pendingRequests[requestId] = (stamped, quote);
+                pendingRequests[requestId] = (stamped, quote, null);
                 var entry = new AgentChatScheduler.Entry(requestId, scope, quote);
-                if (pendingApproval is not null)
+                if (pendingApproval is not null || awaitingResume)
                 {
                     scheduler.EnqueueWithoutScheduling(entry);
                 }
                 else
                 {
                     started = scheduler.Enqueue(entry);
+                }
+                if (!started.Any(item => item.Id == requestId))
+                {
+                    var turnId = AllocateTurnIdLocked();
+                    queuedTurnToSave = new AgentTurn(turnId, AgentTurnKind.Agent, now(), stamped,
+                        LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], [], []);
+                    pendingRequests[requestId] = (stamped, quote, turnId);
                 }
             }
         }
@@ -267,6 +312,10 @@ public sealed partial class AgentChatSession
             return;
         }
 
+        if (queuedTurnToSave is not null)
+        {
+            try { Save(queuedTurnToSave); } catch (Exception) { }
+        }
         Launch(started);
         RefreshStatusAndNotify();
         if (shouldWait && started.Count > 0) await WaitUntilIdleAsync(cancelStopsActive: true, ct);
@@ -291,16 +340,52 @@ public sealed partial class AgentChatSession
     public bool RemoveQueued(string id)
     {
         IReadOnlyList<AgentChatScheduler.Entry> started;
+        string? removedTurnId = null;
         lock (gate)
         {
-            var result = scheduler.RemoveQueued(id);
-            if (!result.Removed) return false;
-            pendingRequests.Remove(id);
-            started = result.Started;
+            bool removed;
+            if (awaitingResume)
+            {
+                removed = scheduler.RemoveQueuedWithoutScheduling(id);
+                started = [];
+            }
+            else
+            {
+                var result = scheduler.RemoveQueued(id);
+                removed = result.Removed;
+                started = result.Started;
+            }
+            if (!removed) return false;
+            if (pendingRequests.Remove(id, out var pending)) removedTurnId = pending.TurnId;
+            if (scheduler.Queued.Count == 0) awaitingResume = false;
         }
+        if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
         Launch(started);
         RefreshStatusAndNotify();
         return true;
+    }
+
+    public void ResumeQueued()
+    {
+        IReadOnlyList<AgentChatScheduler.Entry> started = [];
+        lock (gate)
+        {
+            if (!awaitingResume) return;
+            awaitingResume = false;
+            foreach (var item in scheduler.Queued.ToArray())
+            {
+                if (pendingRequests.TryGetValue(item.Id, out var pending))
+                {
+                    var scope = AgentChatScope.Resolve(pending.Request, project, OpenClipIdLocked);
+                    var quote = Math.Max(0m, spendQuote?.Invoke(pending.Request) ?? pending.SpendQuoteUsd);
+                    pendingRequests[item.Id] = (pending.Request, quote, pending.TurnId);
+                    scheduler.UpdateQueuedEntry(item.Id, scope, quote);
+                }
+            }
+            if (pendingApproval is null) started = scheduler.Schedule();
+        }
+        Launch(started);
+        RefreshStatusAndNotify();
     }
 
     public void Stop() => StopInternal(cancelActiveStepTokens: false);
@@ -396,6 +481,7 @@ public sealed partial class AgentChatSession
     {
         LiveRun? resumable = null;
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
+        string[] droppedTurnIds = [];
         lock (gate)
         {
             if (IsRunningLocked || pendingApproval != approval || approval.ThreadId != ThreadIdLocked) return;
@@ -404,7 +490,9 @@ public sealed partial class AgentChatSession
             if (!allow)
             {
                 scheduler.ClearQueued();
+                droppedTurnIds = pendingRequests.Values.Select(item => item.TurnId).OfType<string>().ToArray();
                 pendingRequests.Clear();
+                awaitingResume = false;
                 resumingRuns.Clear();
                 resumableRun = null;
             }
@@ -424,6 +512,7 @@ public sealed partial class AgentChatSession
         }
         if (!allow)
         {
+            foreach (var turnId in droppedTurnIds) RemovePersistedQueuedTurn(turnId);
             RefreshStatusAndNotify();
             return;
         }
@@ -473,7 +562,7 @@ public sealed partial class AgentChatSession
         IReadOnlyList<AgentChatScheduler.Entry> started;
         lock (gate)
         {
-            if (pendingApproval is not null) return;
+            if (pendingApproval is not null || awaitingResume) return;
             started = scheduler.Schedule();
         }
         if (started.Count > 0) Launch(started);
@@ -633,13 +722,15 @@ public sealed partial class AgentChatSession
 
             if (wasStopping || cts.IsCancellationRequested)
             {
+                string? removedTurnId = null;
                 lock (gate)
                 {
                     scheduler.StopWithoutScheduling(entry.Id);
-                    pendingRequests.Remove(entry.Id);
+                    if (pendingRequests.Remove(entry.Id, out var pending)) removedTurnId = pending.TurnId;
                     resumingRuns.Remove(entry.Id);
                     entryCancellations.Remove(entry.Id);
                 }
+                if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
                 SetPreflightStatus(new SessionStatus.Stopped());
                 FinishIdleIfNeeded();
                 return;
@@ -647,6 +738,7 @@ public sealed partial class AgentChatSession
 
             if (blocker is not null)
             {
+                string? removedTurnId = null;
                 lock (gate)
                 {
                     if (blocker is SessionStatus.ApprovalRequired approval)
@@ -665,17 +757,19 @@ public sealed partial class AgentChatSession
                     else
                     {
                         scheduler.StopWithoutScheduling(entry.Id);
-                        pendingRequests.Remove(entry.Id);
+                        if (pendingRequests.Remove(entry.Id, out var pending)) removedTurnId = pending.TurnId;
                         resumingRuns.Remove(entry.Id);
                     }
                     entryCancellations.Remove(entry.Id);
                 }
+                if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
                 SetPreflightStatus(blocker);
                 FinishIdleIfNeeded();
                 return;
             }
 
             LiveRun? live = null;
+            AgentTurn? transitionTurn = null;
             lock (gate)
             {
                 if (resumingRuns.Remove(entry.Id, out var resuming))
@@ -698,8 +792,13 @@ public sealed partial class AgentChatSession
                 }
                 else if (pendingRequests.Remove(entry.Id, out var pending))
                 {
-                    var turn = new AgentTurn(AllocateTurnIdLocked(), AgentTurnKind.Agent, now(), pending.Request,
+                    var turnId = pending.TurnId ?? AllocateTurnIdLocked();
+                    var createdAt = pending.TurnId is { } persistedId
+                        ? project.AgentThread?.Turns.FirstOrDefault(item => item.Id == persistedId)?.CreatedAt ?? now()
+                        : now();
+                    var turn = new AgentTurn(turnId, AgentTurnKind.Agent, createdAt, pending.Request,
                         LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Running, [], [], []);
+                    if (pending.TurnId is not null) transitionTurn = turn;
                     var run = new Run(turn, AgentAimBounds.ResolveRange(pending.Request.Aim, project), entry.Id, entry.Scope);
                     live = new LiveRun(run, now(), pending.SpendQuoteUsd) { RunCancellation = cts };
                 }
@@ -709,6 +808,11 @@ public sealed partial class AgentChatSession
                     entryCancellations.Remove(entry.Id);
                 }
                 if (live is not null) activeRuns[entry.Id] = live;
+            }
+
+            if (transitionTurn is not null)
+            {
+                try { Save(transitionTurn); } catch (Exception) { }
             }
 
             if (live is null)
@@ -959,7 +1063,7 @@ public sealed partial class AgentChatSession
                             var scope = AgentChatScope.Resolve(stamped, project, open);
                             var quote = Math.Max(0m, spendQuote?.Invoke(stamped) ?? 0m);
                             var reqId = AllocateRequestIdLocked();
-                            pendingRequests[reqId] = (stamped, quote);
+                            pendingRequests[reqId] = (stamped, quote, null);
                             scheduler.EnqueueFrontWithoutScheduling(new(reqId, scope, quote));
                         }
                     }

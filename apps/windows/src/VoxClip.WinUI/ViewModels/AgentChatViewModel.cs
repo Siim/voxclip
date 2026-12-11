@@ -291,13 +291,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var sameProject = ReferenceEquals(presentedProject, current);
         RefreshReview(current);
         presentedProject = current;
-        var turns = current.AgentThread?.Turns ?? [];
+        var turns = (current.AgentThread?.Turns ?? []).Where(turn => turn.State != AgentTurnState.Queued).ToArray();
         var previousRows = Turns.ToDictionary(row => row.Turn.Id);
         var bulkTurnId = turns.Count(turn => turn.IsPending) > 1 ? turns.Last(turn => turn.IsPending).Id : null;
         Turns = turns.Select((turn, index) =>
         {
             var previous = previousRows.GetValueOrDefault(turn.Id);
-            var next = Present(turn, index, turns.Count, turn.Id == bulkTurnId, sameProject ? previous : null);
+            var next = Present(turn, index, turns.Length, turn.Id == bulkTurnId, sameProject ? previous : null);
             return previous is not null && next.SameCard(previous) ? previous : next;
         }).ToArray();
         var chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next), SkillBindings.Value).ToList();
@@ -504,7 +504,33 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return DispatchAsync(() => current.SendAsync(request, ct, spendQuoteUsd: spendQuoteUsd));
     }
 
-    internal bool RemoveQueued(string id) => session?.RemoveQueued(id) ?? false;
+    internal bool NeedsResumeQueued => session?.NeedsResume ??
+        (project().AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) == true);
+
+    internal bool RemoveQueued(string id)
+    {
+        if (session is { } active) return active.RemoveQueued(id);
+        var current = project();
+        if (current.AgentThread?.Turns.Any(turn => turn.Id == id && turn.State == AgentTurnState.Queued) != true)
+            return false;
+        var updated = AgentTurns.RemoveQueued(current, id);
+        if (!replaceProject(updated, "Remove queued request")) return false;
+        Refresh();
+        return true;
+    }
+
+    internal Task ResumeQueuedAsync(CancellationToken ct = default)
+    {
+        if (SendReason is not null || session is not { } active || !active.NeedsResume) return Task.CompletedTask;
+        active.ReviewLevel = ReadReviewLevel();
+        localNotice = null;
+        showAimResetNotice = false;
+        return DispatchAsync(async () =>
+        {
+            active.ResumeQueued();
+            await active.WaitUntilIdleAsync(ct);
+        });
+    }
 
     internal void Stop(string turnId) => session?.Stop(turnId);
 

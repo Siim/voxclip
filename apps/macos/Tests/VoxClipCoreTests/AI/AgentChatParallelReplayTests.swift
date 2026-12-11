@@ -679,4 +679,73 @@ import VoxClipTestSupport
         #expect(!session.project.clipControls.contains { $0.clipId == fixture.clip1 && ($0.speed ?? 1.0) > 1.0 })
         #expect(session.project.clipControls.first(where: { $0.clipId == fixture.clip2 })?.colorGrade?.preset == "softSkin")
     }
+
+    @Test func queuedSkillBehindQuestionSurvivesCloseAndReopen() async throws {
+        let fixture = try FixtureLoader.decode(SkillQuestionFixture.self, at: "fixtures/agent-chat/replays/skill-queued-question.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let connector1 = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: fixture.firstQuestion, model: model, stop: .complete) }
+        ])
+
+        let session1 = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector1, model: "fixture")
+        await session1.send(.init(text: fixture.firstMessage, aim: .clip(fixture.clip1)))
+        #expect(session1.openQuestions.count == 1)
+
+        let skill = ResolvedSkill(name: fixture.skillName, text: "Apply \(fixture.skillName).")
+        await session1.send(.init(text: fixture.skillMessage, aim: .clip(fixture.clip1), skill: skill))
+        #expect(session1.queuedRequests.count == 1)
+        let persistedTurn = try #require(session1.project.agentThread?.turns.first { $0.state == .queued })
+        #expect(persistedTurn.request.text == fixture.skillMessage)
+        #expect(persistedTurn.request.skill?.name == fixture.skillName)
+        #expect(persistedTurn.request.aim == .clip(fixture.clip1))
+
+        // Queued turns write schema v10 and are refused by v9 readers and by v8 wire.
+        let encoded = try ProjectJSON.encode(session1.project)
+        let raw = try ProjectJSON.decoder().decode(JSONValue.self, from: encoded)
+        #expect(raw[ai: "schemaVersion"] == .number(10))
+        #expect(throws: VoxClipError.projectTooNew) {
+            try ProjectMigrations.checkVersion(raw, maximumSupportedVersion: 9)
+        }
+        var downgraded = try ProjectJSON.decode(encoded)
+        downgraded.schemaVersion = 8
+        #expect(throws: (any Error).self) { try ProjectJSON.validate(downgraded) }
+
+        // Close and reopen: project loader recovers interrupted turns but preserves queued turns, and nothing runs.
+        let reopenedProject = AgentTurns.recoveringAfterRelaunch(try ProjectJSON.decode(encoded))
+        let callsOnReopen = Mutex(0)
+        let skillReply = reply(fixture.skillFinish)
+        let connector2 = ScriptedConnector(script: [
+            { _, model in
+                callsOnReopen.withLock { $0 += 1 }
+                return RawCompletion(object: skillReply, model: model, stop: .complete)
+            }
+        ])
+        let session2 = try AgentChatSession(project: reopenedProject, shared: SharedResources.locate(), connector: connector2, model: "fixture")
+        #expect(session2.queuedRequests.count == 1)
+        #expect(session2.queuedRequests[0].request.text == fixture.skillMessage)
+        #expect(session2.queuedRequests[0].request.skill?.name == fixture.skillName)
+        #expect(session2.queuedRequests[0].request.aim == .clip(fixture.clip1))
+        #expect(session2.needsResume)
+        #expect(callsOnReopen.withLock { $0 } == 0)
+
+        // Removing with × on another reopened copy drops the queued turn without running anything.
+        let sessionRemove = try AgentChatSession(project: reopenedProject, shared: SharedResources.locate(), connector: connector2, model: "fixture")
+        #expect(sessionRemove.removeQueued(id: sessionRemove.queuedRequests[0].id))
+        #expect(sessionRemove.queuedRequests.isEmpty)
+        #expect(!sessionRemove.needsResume)
+        #expect(callsOnReopen.withLock { $0 } == 0)
+        let afterRemoveRaw = try ProjectJSON.decoder().decode(JSONValue.self, from: ProjectJSON.encode(sessionRemove.project))
+        #expect(afterRemoveRaw[ai: "schemaVersion"] == .number(8))
+
+        // Pressing Resume starts the queued /skill and completes it.
+        session2.resumeQueued()
+        await session2.waitUntilIdle()
+        #expect(callsOnReopen.withLock { $0 } == 1)
+        #expect(session2.queuedRequests.isEmpty)
+        #expect(!session2.needsResume)
+        let completedTurn = try #require(session2.project.agentThread?.turns.first { $0.id == persistedTurn.id })
+        #expect(completedTurn.state == .kept)
+        let afterResumeRaw = try ProjectJSON.decoder().decode(JSONValue.self, from: ProjectJSON.encode(session2.project))
+        #expect(afterResumeRaw[ai: "schemaVersion"] == .number(8))
+    }
 }

@@ -163,7 +163,16 @@ extension AgentChatViewModel {
         let running = chat.workingRows
         let queued = chat.queuedBubbles
         if !running.isEmpty || !queued.isEmpty {
-            heading("Working", running.count)
+            HStack {
+                heading("Working", running.count)
+                if chat.needsResumeQueued, !queued.isEmpty {
+                    Spacer()
+                    ChatAction(title: "Resume", reason: chat.disabledReason) {
+                        chat.resumeQueued()
+                    }
+                    .accessibilityIdentifier("voxclip.chat.working.resume")
+                }
+            }
             ForEach(running) { item in
                 AgentWorkingTurnRowView(chat: chat, row: item, reduceMotion: reduceMotion)
             }

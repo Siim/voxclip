@@ -735,4 +735,70 @@ public sealed class AgentChatParallelReplayTests
         Assert.DoesNotContain(session.Project.ClipControls, control => control.ClipId == clip1 && control.Speed > 1.0);
         Assert.Equal("softSkin", session.Project.ClipControls.Single(control => control.ClipId == clip2).ColorGrade!.Preset);
     }
+
+    [Fact]
+    public async Task QueuedSkillBehindQuestionSurvivesCloseAndReopen()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-queued-question.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var firstMessage = fixture["firstMessage"]!.GetValue<string>();
+        var skillName = fixture["skillName"]!.GetValue<string>();
+        var skillMessage = fixture["skillMessage"]!.GetValue<string>();
+        var skillFinish = fixture["skillFinish"]!.GetValue<string>();
+        var firstReply = fixture["firstQuestion"]!;
+        var connector1 = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
+            Task.FromResult(new RawCompletion(null, firstReply.DeepClone(), model, new StopKind.Complete(), null, null)));
+
+        var session1 = new AgentChatSession(project, FixtureLoader.SharedRoot, connector1, "fixture");
+        await session1.SendAsync(new(firstMessage, [], AgentAim.Clip(clip1)), Cancellation);
+        Assert.Single(session1.OpenQuestions);
+
+        var skill = new ResolvedSkill(skillName, $"Apply {skillName}.");
+        await session1.SendAsync(new(skillMessage, [], AgentAim.Clip(clip1), Skill: skill), Cancellation);
+        Assert.Single(session1.QueuedRequests);
+        var persistedTurn = Assert.Single(session1.Project.AgentThread!.Turns, turn => turn.State == AgentTurnState.Queued);
+        Assert.Equal(skillMessage, persistedTurn.Request.Text);
+        Assert.Equal(skillName, persistedTurn.Request.Skill?.Name);
+        Assert.Equal(AgentAim.Clip(clip1), persistedTurn.Request.Aim);
+
+        var json = ProjectSerialization.Serialize(session1.Project);
+        Assert.Equal(10, JsonNode.Parse(json)!["schemaVersion"]!.GetValue<int>());
+        Assert.Equal(VoxClipErrorCode.ProjectTooNew, Assert.Throws<VoxClipException>(() => ProjectSerialization.Deserialize(json, 9)).Code);
+        Assert.Throws<VoxClipException>(() => ProjectSerialization.Validate(ProjectSerialization.Deserialize(json) with { SchemaVersion = 8 }));
+
+        // Close and reopen: interrupted running turns stop, queued turn survives, and nothing runs.
+        var reopenedProject = AgentTurns.RecoveringAfterRelaunch(ProjectSerialization.Deserialize(json));
+        var callsOnReopen = 0;
+        var skillReply = Reply(skillFinish, true);
+        var connector2 = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
+        {
+            Interlocked.Increment(ref callsOnReopen);
+            return Task.FromResult(new RawCompletion(null, skillReply.DeepClone(), model, new StopKind.Complete(), null, null));
+        });
+        var session2 = new AgentChatSession(reopenedProject, FixtureLoader.SharedRoot, connector2, "fixture");
+        Assert.Single(session2.QueuedRequests);
+        Assert.Equal(skillMessage, session2.QueuedRequests[0].Request.Text);
+        Assert.Equal(skillName, session2.QueuedRequests[0].Request.Skill?.Name);
+        Assert.Equal(AgentAim.Clip(clip1), session2.QueuedRequests[0].Request.Aim);
+        Assert.True(session2.NeedsResume);
+        Assert.Equal(0, Volatile.Read(ref callsOnReopen));
+
+        // Removing with × on a reopened session removes the persisted queued turn without running anything.
+        var sessionRemove = new AgentChatSession(reopenedProject, FixtureLoader.SharedRoot, connector2, "fixture");
+        Assert.True(sessionRemove.RemoveQueued(sessionRemove.QueuedRequests[0].Id));
+        Assert.Empty(sessionRemove.QueuedRequests);
+        Assert.False(sessionRemove.NeedsResume);
+        Assert.Equal(0, Volatile.Read(ref callsOnReopen));
+        Assert.Equal(8, JsonNode.Parse(ProjectSerialization.Serialize(sessionRemove.Project))!["schemaVersion"]!.GetValue<int>());
+
+        // Pressing Resume runs the queued /skill and completes it.
+        session2.ResumeQueued();
+        await session2.WaitUntilIdleAsync(Cancellation);
+        Assert.Equal(1, Volatile.Read(ref callsOnReopen));
+        Assert.Empty(session2.QueuedRequests);
+        Assert.False(session2.NeedsResume);
+        Assert.Equal(AgentTurnState.Kept, session2.Project.AgentThread!.Turns.Single(turn => turn.Id == persistedTurn.Id).State);
+        Assert.Equal(8, JsonNode.Parse(ProjectSerialization.Serialize(session2.Project))!["schemaVersion"]!.GetValue<int>());
+    }
 }

@@ -61,7 +61,18 @@ extension AgentChatViewModel {
     }
 
     var queuedBubbles: [QueuedBubble] {
-        activity.queuedTurns.map { item in
+        if !hasLiveSession {
+            return persistedQueuedTurns.map { turn in
+                let scope = AgentChatScope.resolve(request: turn.request, in: editor.project, defaultClipID: editor.renderedActiveClipID)
+                let scopeLabel = self.scopeLabel(scope)
+                return QueuedBubble(id: turn.id, text: turn.request.text, scopeLabel: scopeLabel,
+                                    statusLabel: "Queued", statusDetail: nil,
+                                    workingRowLabel: "Queued · \(scopeLabel)",
+                                    skillName: turn.request.skill?.name,
+                                    styleKitName: turn.request.styleKit?.mentionName)
+            }
+        }
+        return activity.queuedTurns.map { item in
             let scope = scopeLabel(item.scope)
             let statusLabel: String
             let statusDetail: String?
@@ -100,17 +111,18 @@ extension AgentChatViewModel {
     var showsWorkingActivity: Bool { isRunning || !activeWorkerClipIDs.isEmpty || !queuedBubbles.isEmpty }
 
     func workingHeader(at time: Date, reduceMotion: Bool) -> WorkingHeader? {
-        let running = showsWorkingActivity
+        let activelyWorking = isRunning || !activeWorkerClipIDs.isEmpty
         let visibleWorkers = activity.workers.filter { $0.endedAt == nil || workerActivityTurnID == activity.turnID }
-        guard running || !visibleWorkers.isEmpty else { return nil }
+        guard activelyWorking || !visibleWorkers.isEmpty || !queuedBubbles.isEmpty else { return nil }
         let workers = visibleWorkers.map { workerRow($0, at: time) }
         let workerStart = activity.workers.map(\.startedAt).min() ?? time
         let elapsed = Self.seconds(isRunning && activity.startedAt != nil ? elapsedTime(at: time) : time.timeIntervalSince(workerStart))
         let thought = activity.thoughtSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-        return WorkingHeader(title: running ? "Working · \(Self.timerLabel(elapsed))" : nil, spokenLabel: running ? "Working, \(Self.spokenTime(elapsed))" : nil,
+        return WorkingHeader(title: activelyWorking ? "Working · \(Self.timerLabel(elapsed))" : nil,
+                             spokenLabel: activelyWorking ? "Working, \(Self.spokenTime(elapsed))" : nil,
                              step: currentStepLabel, thought: thought.isEmpty ? nil : thought,
                              agentCount: workers.isEmpty ? nil : "\(workers.count) \(workers.count == 1 ? "agent" : "agents") in this turn",
-                             workers: workers, animates: running && !reduceMotion)
+                             workers: workers, animates: activelyWorking && !reduceMotion)
     }
 
     func workerRow(_ worker: AgentChatActivity.Worker, at time: Date) -> WorkerRow {

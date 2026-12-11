@@ -293,6 +293,21 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         return (true, Schedule());
     }
 
+    public bool RemoveQueuedWithoutScheduling(string id)
+    {
+        var index = queued.FindIndex(entry => entry.Id == id && !entry.IsResume);
+        if (index < 0) return false;
+        queued.RemoveAt(index);
+        return true;
+    }
+
+    public void UpdateQueuedEntry(string id, AgentChatScope scope, decimal holdUsd)
+    {
+        var index = queued.FindIndex(entry => entry.Id == id);
+        if (index < 0) return;
+        queued[index] = queued[index] with { Scope = scope, HoldUsd = Math.Max(0m, holdUsd) };
+    }
+
     public IReadOnlyList<Entry> Pause(string id)
     {
         var index = running.FindIndex(entry => entry.Id == id);

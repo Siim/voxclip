@@ -780,7 +780,7 @@ public sealed partial class AgentChatSession
             Add("openClipDecisions", decisions);
         AddRows("recordings", listing?["recordings"] as JsonArray ?? []);
         AddRows("clips", (listing?["clips"] as JsonArray ?? []).OrderByDescending(row => AgentChatPrompt.String(row?["id"]) == clip));
-        var turns = snapshot.AgentThread?.Turns ?? [];
+        var turns = (snapshot.AgentThread?.Turns ?? []).Where(turn => turn.State != AgentTurnState.Queued).ToArray();
         AddRows("pending", turns.Where(turn => turn.IsPending).Select(turn => new JsonObject
             { ["id"] = turn.Id, ["changes"] = new JsonArray([.. turn.Changes.Select(change => JsonValue.Create(change.Label))]) }));
         AddRows("handEdits", turns.TakeLast(2).SelectMany(turn => turn.Events).Where(item => item.Kind == AgentEventKind.Hand)
@@ -796,7 +796,7 @@ public sealed partial class AgentChatSession
 
     private JsonArray History(string currentId)
     {
-        var turns = (Project.AgentThread?.Turns ?? []).Where(turn => turn.Id != currentId).TakeLast(30).ToArray();
+        var turns = (Project.AgentThread?.Turns ?? []).Where(turn => turn.Id != currentId && turn.State != AgentTurnState.Queued).TakeLast(30).ToArray();
         return new(turns.Select((turn, index) =>
         {
             var fields = new JsonObject { ["id"] = turn.Id, ["user"] = turn.Request.Text, ["summary"] = turn.Summary };

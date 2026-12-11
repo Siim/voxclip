@@ -10,7 +10,7 @@ public enum AgentMode { Propose, Claude, AskFirst }
 [JsonConverter(typeof(AgentEnumConverter<AgentTurnKind>))]
 public enum AgentTurnKind { Agent, Run, Outside }
 [JsonConverter(typeof(AgentEnumConverter<AgentTurnState>))]
-public enum AgentTurnState { Running, Pending, Kept, Undone, Partial, Stopped, Failed }
+public enum AgentTurnState { Queued, Running, Pending, Kept, Undone, Partial, Stopped, Failed }
 [JsonConverter(typeof(AgentEnumConverter<AgentContextKind>))]
 public enum AgentContextKind { Clip, Part, Recording, Words, Line, Panel, LaneItem, TimeRange }
 [JsonConverter(typeof(AgentEnumConverter<AgentChangeState>))]

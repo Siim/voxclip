@@ -557,7 +557,7 @@ extension AgentChatSession {
         let clips = listing?.fields["clips"]?.aiArray ?? []
         addRows("recordings", listing?.fields["recordings"]?.aiArray ?? [])
         addRows("clips", clips.filter { $0[ai: "id"].aiString == clip } + clips.filter { $0[ai: "id"].aiString != clip })
-        let turns = snapshot.agentThread?.turns ?? []
+        let turns = (snapshot.agentThread?.turns ?? []).filter { $0.state != .queued }
         addRows("pending", turns.filter(\.isPending).map { turn in
             .object(["id": .string(turn.id), "changes": .array(turn.changes.map { .string($0.label) })])
         })
@@ -568,7 +568,7 @@ extension AgentChatSession {
     }
 
     func history(excluding currentID: String) -> [JSONValue] {
-        let turns = (project.agentThread?.turns ?? []).filter { $0.id != currentID }
+        let turns = (project.agentThread?.turns ?? []).filter { $0.id != currentID && $0.state != .queued }
         return turns.suffix(30).enumerated().map { index, turn in
             var fields: [String: JSONValue] = ["id": .string(turn.id), "user": .string(turn.request.text), "summary": .string(turn.summary)]
             if index >= max(0, min(30, turns.count) - 6) {

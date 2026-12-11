@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Siim/voxclip/main/shared/schemas/project.schema.json",
-  "title": "VoxClip project file (.voxclip), schemaVersion 1, 2, 3, 4, 5, 6, 7 or 8",
+  "title": "VoxClip project file (.voxclip), schemaVersion 1, 2, 3, 4, 5, 6, 7, 8, 9 or 10",
   "description": "One portable UTF-8 JSON document per project, identical on macOS and Windows. It references the source media (never embeds it) and stores the transcript, the edits (cut set, corrections, clip range layer), caption choices, export choices, share captions and cached AI clip results. Caches (levels, thumbnails, proxies) live in the app support directory, never here. Secrets never appear in this file. Semantics that JSON Schema cannot express are normative in doc/spec/editing.md section 10. The apps do not run a JSON Schema engine at runtime; they decode strictly into typed models (doc/architecture.md section 2.1), and tests validate every file the apps write against this schema.",
   "type": "object",
   "additionalProperties": false,
@@ -35,7 +35,9 @@
         5,
         6,
         7,
-        8
+        8,
+        9,
+        10
       ]
     },
     "id": {
@@ -212,7 +214,7 @@
     },
     "agentThread": {
       "$ref": "#/$defs/agentThread",
-      "description": "Schema v8 only, and optional there. Core validates patch semantics, distinct ids, and the 2 MiB thread cap."
+      "description": "Schema v8 and later, optional. Queued turns require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap."
     },
     "styleKit": {
       "$ref": "#/$defs/styleKit"
@@ -261,7 +263,9 @@
               5,
               6,
               7,
-              8
+              8,
+              9,
+              10
             ]
           }
         }
@@ -656,7 +660,7 @@
       "if": {
         "properties": {
           "schemaVersion": {
-            "const": 8
+            "minimum": 8
           }
         }
       },
@@ -716,6 +720,34 @@
           "required": [
             "agentThread"
           ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schemaVersion": {
+            "maximum": 9
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "agentThread": {
+            "properties": {
+              "turns": {
+                "items": {
+                  "properties": {
+                    "state": {
+                      "not": {
+                        "const": "queued"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -5704,6 +5736,7 @@
         },
         "state": {
           "enum": [
+            "queued",
             "running",
             "pending",
             "kept",

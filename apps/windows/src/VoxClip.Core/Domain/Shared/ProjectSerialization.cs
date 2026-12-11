@@ -13,7 +13,9 @@ public static class ProjectSerialization
     internal const int FrameVersion = 8;
     internal const int AgentThreadVersion = FrameVersion;
     internal const int ColorGradeVersion = FrameVersion;
-    internal const int CurrentVersion = FrameVersion;
+    /// <summary>v10: queued turns.</summary>
+    internal const int QueuedTurnsVersion = 10;
+    internal const int CurrentVersion = QueuedTurnsVersion;
     /// <summary>Read a project with source-generated metadata; unknown keys are refused except inside extensions and merge patches.</summary>
     public static Project Deserialize(string json) => Deserialize(json, CurrentVersion);
 
@@ -110,10 +112,11 @@ public static class ProjectSerialization
         return json;
     }
 
-    /// <summary>The version the fields present need: 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken
-    /// recordings, 4 with a recording fingerprint, otherwise none (1); story parts and timeline edit fields promote on their own.</summary>
+    /// <summary>The version the fields present need: 10 with queued chat turns, 8 with cut edges, an agent thread or a clip's
+    /// colour grade, 7 with spoken recordings, 4 with a recording fingerprint, otherwise none (1); story parts and timeline edit fields promote on their own.</summary>
     internal static int RequiredVersion(Project project) =>
-        project.AgentThread is not null || project.Edits.CutEdges is { Count: > 0 } || project.ClipControls.Any(entry => entry.ColorGrade is not null) ? FrameVersion
+        project.AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) == true ? QueuedTurnsVersion
+        : project.AgentThread is not null || project.Edits.CutEdges is { Count: > 0 } || project.ClipControls.Any(entry => entry.ColorGrade is not null) ? FrameVersion
         : project.Media.SpokenSources is not null ? SpokenSourcesVersion : project.Media.Source.RecordingHash is not null ? 4 : 1;
 
     /// <summary>The version written: raised to <see cref="RequiredVersion"/>, and lowered from 7 or 8 once those fields are gone,
@@ -161,6 +164,8 @@ public static class ProjectSerialization
         ProjectClock.Validate(project);
         if (project.AgentThread is not null && project.SchemaVersion < FrameVersion)
             throw new VoxClipException(VoxClipErrorCode.ProjectUnreadable, "Agent threads require project version 8.");
+        if (project.AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) == true && project.SchemaVersion < QueuedTurnsVersion)
+            throw new VoxClipException(VoxClipErrorCode.ProjectUnreadable, "Queued chat turns require project version 10.");
         CutEdges.Validate(project);
         if (project.AgentThread is { } thread) AgentThreadWire.Validate(thread);
         project.StyleKit?.Validate();

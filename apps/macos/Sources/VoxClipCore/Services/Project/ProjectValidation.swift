@@ -33,11 +33,15 @@ enum ProjectValidation {
         try ProjectMigrations.checkVersion(raw)
         let fields = try map(raw, at: "/")
         let wireVersion = fields["schemaVersion"]
-        let isV8 = wireVersion == .number(8)
-        let hasSpokenSources = wireVersion == .number(7) || (isV8 && (try? map(fields["media"], at: "media")["spokenSources"]) != nil)
-        let isV6 = isV8 || hasSpokenSources || wireVersion == .number(6)
-        let isV5 = isV6 || wireVersion == .number(5)
-        let isV4 = isV5 || wireVersion == .number(4)
+        let versionNumber: Int = {
+            if case .number(let n) = wireVersion { return Int(n) }
+            return 0
+        }()
+        let isV8 = versionNumber >= ProjectMigrations.frameVersion
+        let hasSpokenSources = versionNumber == ProjectMigrations.spokenSourcesVersion || (isV8 && (try? map(fields["media"], at: "media")["spokenSources"]) != nil)
+        let isV6 = isV8 || hasSpokenSources || versionNumber == 6
+        let isV5 = isV6 || versionNumber == 5
+        let isV4 = isV5 || versionNumber == 4
         let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle styleKit" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : ""), at: "/")
         if let kit = root["styleKit"] { _ = try StyleKit.read(JSONEncoder().encode(kit)) }
         if let thread = root["agentThread"] { try AgentThreadWire.validate(thread) }

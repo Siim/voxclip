@@ -158,7 +158,9 @@ import Foundation
     var scheduler: AgentChatScheduler
     private var nextRequestOrdinal = 0
     private var nextTurnOrdinal = 0
-    private var pendingRequests: [String: (request: AgentTurn.Request, spendQuoteUSD: Decimal)] = [:]
+    private var pendingRequests: [String: (request: AgentTurn.Request, spendQuoteUSD: Decimal, turnID: String?)] = [:]
+    private var awaitingResume = false
+    public var needsResume: Bool { awaitingResume && !scheduler.queued.isEmpty }
     private var activeRuns: [String: LiveRun] = [:]
     private var pausedRuns: [String: LiveRun] = [:]
     private var resumingRuns: [String: LiveRun] = [:]
@@ -251,6 +253,34 @@ import Foundation
         self.projectURL = projectURL; self.decodeFrames = decodeFrames
         self.music = music; self.check = check; self.delay = delay; self.now = now
         prompt = try AgentChatPrompt(shared: shared)
+        restorePersistedQueuedTurns()
+    }
+
+    private func restorePersistedQueuedTurns() {
+        let queuedTurns = (project.agentThread?.turns ?? []).filter { $0.state == .queued }
+        guard !queuedTurns.isEmpty else { return }
+        for turn in queuedTurns {
+            let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
+            let quote = max(0, spendQuote?(turn.request) ?? 0)
+            pendingRequests[turn.id] = (turn.request, quote, turn.id)
+            scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope, holdUSD: quote))
+        }
+        awaitingResume = true
+    }
+
+    private func persistQueuedTurn(requestID: String, request: AgentTurn.Request, quote: Decimal) {
+        let turnID = allocateTurnID()
+        let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: request,
+                                   connector: connector.id.rawValue, model: model, state: .queued)
+        pendingRequests[requestID] = (request, quote, turnID)
+        _ = try? save(queuedTurn)
+    }
+
+    private func removePersistedQueuedTurn(_ turnID: String) {
+        guard let nextProject = try? AgentTurns.removeQueued(project, turnId: turnID),
+              nextProject != project else { return }
+        project = nextProject
+        projectRevision &+= 1
     }
 
     public func updateProject(_ live: Project) {
@@ -275,17 +305,21 @@ import Foundation
 
         let quote = max(0, spendQuote ?? self.spendQuote?(stamped) ?? 0)
         let requestID = allocateRequestID()
-        pendingRequests[requestID] = (stamped, quote)
+        pendingRequests[requestID] = (stamped, quote, nil)
         let entry = AgentChatScheduler.Entry(id: requestID, scope: scope, holdUSD: quote)
-        if pendingApproval != nil {
+        let started: [AgentChatScheduler.Entry]
+        if pendingApproval != nil || awaitingResume {
             scheduler.enqueueWithoutScheduling(entry)
-            refreshStatusAndNotify()
-            return
+            started = []
+        } else {
+            started = scheduler.enqueue(entry)
         }
-        let started = scheduler.enqueue(entry)
+        if !started.contains(where: { $0.id == requestID }) {
+            persistQueuedTurn(requestID: requestID, request: stamped, quote: quote)
+        }
         launch(started)
         refreshStatusAndNotify()
-        if shouldWait { await waitUntilIdle(cancelStopsActive: true) }
+        if shouldWait && !started.isEmpty { await waitUntilIdle(cancelStopsActive: true) }
     }
 
     public func steer(_ request: AgentTurn.Request) async {
@@ -301,12 +335,44 @@ import Foundation
 
     @discardableResult
     public func removeQueued(id: String) -> Bool {
-        let result = scheduler.removeQueued(id: id)
-        guard result.removed else { return false }
-        pendingRequests.removeValue(forKey: id)
-        launch(result.started)
+        let removed: Bool
+        let started: [AgentChatScheduler.Entry]
+        if awaitingResume {
+            removed = scheduler.removeQueuedWithoutScheduling(id: id)
+            started = []
+        } else {
+            let result = scheduler.removeQueued(id: id)
+            removed = result.removed
+            started = result.started
+        }
+        guard removed else { return false }
+        if let pending = pendingRequests.removeValue(forKey: id), let turnID = pending.turnID {
+            removePersistedQueuedTurn(turnID)
+        }
+        if scheduler.queued.isEmpty { awaitingResume = false }
+        launch(started)
         refreshStatusAndNotify()
         return true
+    }
+
+    public func resumeQueued() {
+        guard awaitingResume else { return }
+        awaitingResume = false
+        for item in scheduler.queued {
+            if let pending = pendingRequests[item.id] {
+                let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
+                let quote = max(0, spendQuote?(pending.request) ?? pending.spendQuoteUSD)
+                pendingRequests[item.id] = (pending.request, quote, pending.turnID)
+                scheduler.updateQueuedEntry(id: item.id, scope: scope, holdUSD: quote)
+            }
+        }
+        guard pendingApproval == nil else {
+            refreshStatusAndNotify()
+            return
+        }
+        let started = scheduler.schedule()
+        launch(started)
+        refreshStatusAndNotify()
     }
 
     public func stop() {
@@ -365,7 +431,10 @@ import Foundation
         lastTerminalStatus = .idle
         if !allow {
             scheduler.clearQueued()
+            let dropped = pendingRequests.values.compactMap(\.turnID)
             pendingRequests.removeAll()
+            for turnID in dropped { removePersistedQueuedTurn(turnID) }
+            awaitingResume = false
             resumingRuns.removeAll()
             resumableRun = nil
             refreshStatusAndNotify()
@@ -399,7 +468,7 @@ import Foundation
     }
 
     public func recheckQueue() {
-        guard pendingApproval == nil else { return }
+        guard pendingApproval == nil, !awaitingResume else { return }
         let started = scheduler.schedule()
         if !started.isEmpty {
             launch(started)
@@ -499,7 +568,9 @@ import Foundation
 
         if wasStopping || Task.isCancelled {
             scheduler.stopWithoutScheduling(id: entry.id)
-            pendingRequests.removeValue(forKey: entry.id)
+            if let pending = pendingRequests.removeValue(forKey: entry.id), let turnID = pending.turnID {
+                removePersistedQueuedTurn(turnID)
+            }
             resumingRuns.removeValue(forKey: entry.id)
             setPreflightStatus(.stopped)
             finishIdleIfNeeded()
@@ -517,7 +588,9 @@ import Foundation
                 pendingApproval = approval
             } else {
                 scheduler.stopWithoutScheduling(id: entry.id)
-                pendingRequests.removeValue(forKey: entry.id)
+                if let pending = pendingRequests.removeValue(forKey: entry.id), let turnID = pending.turnID {
+                    removePersistedQueuedTurn(turnID)
+                }
                 resumingRuns.removeValue(forKey: entry.id)
             }
             setPreflightStatus(blocker)
@@ -538,8 +611,11 @@ import Foundation
             }
             live = resuming
         } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
-            let turn = AgentTurn(id: allocateTurnID(), createdAt: now(), request: pending.request,
+            let turnID = pending.turnID ?? allocateTurnID()
+            let createdAt = pending.turnID.flatMap { id in project.agentThread?.turns.first(where: { $0.id == id })?.createdAt } ?? now()
+            let turn = AgentTurn(id: turnID, createdAt: createdAt, request: pending.request,
                                  connector: connector.id.rawValue, model: model)
+            if pending.turnID != nil { _ = try? save(turn) }
             let run = Run(requestID: entry.id, scope: entry.scope, turn: turn,
                           range: AgentAimBounds.resolveRange(pending.request.aim, project: project))
             live = LiveRun(run: run, startedAt: now(), spendQuoteUSD: pending.spendQuoteUSD)
@@ -617,7 +693,7 @@ import Foundation
                         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
                         let quote = max(0, self.spendQuote?(stamped) ?? 0)
                         let reqID = allocateRequestID()
-                        pendingRequests[reqID] = (stamped, quote)
+                        pendingRequests[reqID] = (stamped, quote, nil)
                         scheduler.enqueueFrontWithoutScheduling(.init(id: reqID, scope: scope, holdUSD: quote))
                     }
                 }

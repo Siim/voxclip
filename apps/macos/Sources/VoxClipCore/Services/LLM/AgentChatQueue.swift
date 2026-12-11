@@ -274,6 +274,21 @@ public struct AgentChatScheduler {
     }
 
     @discardableResult
+    public mutating func removeQueuedWithoutScheduling(id: String) -> Bool {
+        guard let index = queued.firstIndex(where: { $0.id == id && !$0.isResume }) else {
+            return false
+        }
+        queued.remove(at: index)
+        return true
+    }
+
+    public mutating func updateQueuedEntry(id: String, scope: AgentChatScope, holdUSD: Decimal) {
+        guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
+        let existing = queued[index]
+        queued[index] = Entry(id: existing.id, scope: scope, holdUSD: max(0, holdUSD), isResume: existing.isResume)
+    }
+
+    @discardableResult
     public mutating func pause(id: String) -> [Entry] {
         guard let index = running.firstIndex(where: { $0.id == id }) else { return [] }
         let entry = running.remove(at: index)

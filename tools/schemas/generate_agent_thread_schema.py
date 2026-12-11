@@ -28,14 +28,15 @@ def nullable(value):
 
 
 def populate(schema):
-    versions = sorted(set(schema['properties']['schemaVersion']['enum']) | {8})
+    # v10: queued turns
+    versions = sorted(set(schema['properties']['schemaVersion']['enum']) | {8, 9, 10})
     schema['properties']['schemaVersion']['enum'] = versions
     populate_spoken_sources(schema)
     for rule in schema['allOf']:
         voice = rule.get('then', {}).get('properties', {}).get('voiceLab', {})
         if voice.get('$ref') == '#/$defs/voiceLabV3':
             supported = rule['if']['properties']['schemaVersion']['enum']
-            rule['if']['properties']['schemaVersion']['enum'] = sorted(set(supported) | {8})
+            rule['if']['properties']['schemaVersion']['enum'] = sorted(set(supported) | {8, 9, 10})
 
     text = {'type': 'string'}
     boolean = {'type': 'boolean'}
@@ -56,7 +57,7 @@ def populate(schema):
                        {'aim': ref('agentAim'), 'skill': obj({'name': text, 'text': text}), 'styleKit': ref('styleKit')}),
         'connector': text, 'model': text, 'summary': {**text, 'maxLength': 600},
         'steps': arr(obj({'tool': text, 'ok': boolean, 'digest': text, 'ms': integer}), maxItems=24),
-        'state': choice('running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),
+        'state': choice('queued', 'running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),
         'changes': arr(ref('agentChange')), 'offers': arr(ref('agentOffer')), 'events': arr(ref('agentEvent')),
     }, {'completedAt': ref('timestamp'), 'revisionOf': nullable(text),
         'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
@@ -92,19 +93,32 @@ def populate(schema):
     })
     defs['agentEvent'] = obj({'kind': choice('hand', 'keep', 'undo', 'redo', 'bought'), 'undoName': text,
                               'target': text, 'at': ref('timestamp')}, {'patch': nullable(patch)})
-    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Schema v8 only, and optional there. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
+    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Schema v8 and later, optional. Queued turns require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
 
     legacy_parts = {'items': {'not': {'required': ['takeReason']}}}
     without_spoken = {'properties': {'edits': {'properties': {'clips': {'items': {
         'not': {'required': ['displacedVersions']}, 'properties': {'parts': legacy_parts}}}}}}}
     rule = {
-        'if': {'properties': {'schemaVersion': {'const': 8}}},
+        'if': {'properties': {'schemaVersion': {'minimum': 8}}},
         'then': {'if': {'properties': {'media': {'required': ['spokenSources']}}},
                  'then': {'properties': {'media': {'required': ['additionalSources']}, 'transcript': ref('transcript')}},
                  'else': without_spoken},
         'else': {'not': {'required': ['agentThread']}},
     }
-    schema['allOf'] = [existing for existing in schema['allOf'] if existing.get('if') != rule['if']] + [rule]
+    queued_rule = {
+        'if': {'properties': {'schemaVersion': {'maximum': 9}}},
+        'then': {'properties': {'agentThread': {'properties': {'turns': {'items': {
+            'properties': {'state': {'not': {'const': 'queued'}}}}}}}}},
+    }
+    replaced = {
+        json.dumps({'properties': {'schemaVersion': {'const': 8}}}, sort_keys=True),
+        json.dumps(rule['if'], sort_keys=True),
+        json.dumps(queued_rule['if'], sort_keys=True),
+    }
+    schema['allOf'] = [
+        existing for existing in schema['allOf']
+        if json.dumps(existing.get('if'), sort_keys=True) not in replaced
+    ] + [rule, queued_rule]
 
 
 if __name__ == '__main__':

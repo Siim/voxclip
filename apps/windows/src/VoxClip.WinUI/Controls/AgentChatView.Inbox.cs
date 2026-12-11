@@ -86,7 +86,15 @@ public sealed partial class AgentChatView
         var queuedRows = model.QueuedBubbles;
         if (workingRows.Count > 0 || queuedRows.Count > 0)
         {
-            ReviewPanel.Children.Add(ReviewHeading("Working", workingRows.Count));
+            var workingHeader = new Grid();
+            workingHeader.Children.Add(ReviewHeading("Working", workingRows.Count));
+            if (model.NeedsResumeQueued && queuedRows.Count > 0)
+            {
+                var resume = ActionButton("Resume", model.SendReason, () => _ = act("Resume"), "Resume queued requests", "Chat.Working.resume");
+                resume.HorizontalAlignment = HorizontalAlignment.Right;
+                workingHeader.Children.Add(resume);
+            }
+            ReviewPanel.Children.Add(workingHeader);
             foreach (var row in workingRows) ReviewPanel.Children.Add(RenderWorkingTurnRow(row));
             foreach (var item in queuedRows) ReviewPanel.Children.Add(RenderQueuedWorkingRow(item));
         }

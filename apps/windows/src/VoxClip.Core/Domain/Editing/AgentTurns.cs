@@ -138,12 +138,42 @@ public static class AgentTurns
         turn = turn with { Summary = string.Concat(turn.Summary.EnumerateRunes().Take(600)), Steps = turn.Steps.TakeLast(24).ToArray() };
         var turns = thread.Turns.ToList();
         var index = turns.FindIndex(existing => existing.Id == turn.Id);
-        if (index < 0) turns.Add(turn);
+        if (index < 0)
+        {
+            if (turn.State == AgentTurnState.Queued) turns.Add(turn);
+            else
+            {
+                var insertAt = turns.FindIndex(existing => existing.State == AgentTurnState.Queued);
+                if (insertAt < 0) turns.Add(turn);
+                else turns.Insert(insertAt, turn);
+            }
+        }
         else
         {
-            if (turns[index].State != AgentTurnState.Running) throw new AgentTurnException(AgentTurnError.NotPending);
-            turns[index] = turn;
+            var previousState = turns[index].State;
+            if (previousState is not (AgentTurnState.Running or AgentTurnState.Queued)) throw new AgentTurnException(AgentTurnError.NotPending);
+            if (previousState == AgentTurnState.Queued && turn.State != AgentTurnState.Queued)
+            {
+                turns.RemoveAt(index);
+                var insertAt = turns.FindIndex(existing => existing.State == AgentTurnState.Queued);
+                if (insertAt < 0) turns.Add(turn);
+                else turns.Insert(insertAt, turn);
+            }
+            else
+            {
+                turns[index] = turn;
+            }
         }
+        return Finish(project, thread with { Turns = turns });
+    }
+
+    public static Project RemoveQueued(Project project, string turnId)
+    {
+        if (project.AgentThread is not { } thread) return project;
+        var turns = thread.Turns.ToList();
+        var index = turns.FindIndex(existing => existing.Id == turnId && existing.State == AgentTurnState.Queued);
+        if (index < 0) return project;
+        turns.RemoveAt(index);
         return Finish(project, thread with { Turns = turns });
     }
 
@@ -428,7 +458,7 @@ public static class AgentTurns
         var turns = source.Turns.ToList();
         while (turns.Count > AgentThreadWire.MaxTurns)
         {
-            var index = turns.FindIndex(turn => !turn.IsPending && turn.State != AgentTurnState.Running);
+            var index = turns.FindIndex(turn => !turn.IsPending && turn.State is not (AgentTurnState.Running or AgentTurnState.Queued));
             if (index < 0) throw new AgentTurnException(AgentTurnError.ThreadFull);
             turns.RemoveAt(index);
         }
@@ -438,7 +468,7 @@ public static class AgentTurns
         for (var index = 0; index < turns.Count && AgentThreadWire.Size(thread) > AgentThreadWire.MaxBytes; index++)
         {
             var turn = turns[index] with { Steps = [] };
-            turns[index] = !turn.IsPending && turn.State != AgentTurnState.Running ? Prune(turn) : turn;
+            turns[index] = !turn.IsPending && turn.State is not (AgentTurnState.Running or AgentTurnState.Queued) ? Prune(turn) : turn;
         }
         if (AgentThreadWire.Size(thread) > AgentThreadWire.MaxBytes) throw new AgentTurnException(AgentTurnError.ThreadFull);
         return thread with { Turns = turns.AsReadOnly() };

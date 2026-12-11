@@ -88,7 +88,10 @@ import VoxClipMedia
 
     init(editor: EditorModel) { self.editor = editor }
 
-    var turns: [AgentTurn] { _ = editor.projectRevision; return editor.project.agentThread?.turns ?? [] }
+    var turns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state != .queued } }
+    var persistedQueuedTurns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state == .queued } }
+    var hasLiveSession: Bool { session != nil }
+    var needsResumeQueued: Bool { session?.needsResume ?? !persistedQueuedTurns.isEmpty }
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
     var isRunning: Bool {
         if let session, session.isRunning { return true }
@@ -648,7 +651,25 @@ import VoxClipMedia
 
     @discardableResult
     func removeQueued(id: String) -> Bool {
-        session?.removeQueued(id: id) ?? false
+        if let session {
+            let removed = session.removeQueued(id: id)
+            if removed && session.projectRevision != syncedSessionProjectRevision {
+                syncedSessionProjectRevision = session.projectRevision
+                update(session.project, name: "Remove queued request")
+            }
+            return removed
+        }
+        guard persistedQueuedTurns.contains(where: { $0.id == id }),
+              let updated = try? AgentTurns.removeQueued(editor.project, turnId: id) else { return false }
+        update(updated, name: "Remove queued request")
+        return true
+    }
+
+    func resumeQueued() {
+        guard !closed, disabledReason == nil, needsResumeQueued,
+              let session = currentSession() else { return }
+        session.resumeQueued()
+        refreshActivity()
     }
 
     func answerQuestion(turnID: String, answer: String) async {
