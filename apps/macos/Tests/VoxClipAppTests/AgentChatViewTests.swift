@@ -2577,6 +2577,41 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.keepCardReason(after) == nil)
     }
 
+    /// #114 S8: a Rewrite purchase still running for B when the creator keeps A settles against B's declined offer. The
+    /// receipt is recorded by the offer's ID and the asset kept; B does not come back.
+    @Test func lateReceiptForAWithdrawnVersionIsRecorded() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = editor.words
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let voiceOffer = AgentTurn.Offer(id: "t1-o1", kind: .revoice, label: "Revoice in Rewrite", quoteUSD: "0.05",
+                                         state: .offered, target: clipID, brief: "Spoken B", words: [words[0].id])
+        var change = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                 review: .needsYou, version: 1,
+                                 alternates: [.init(id: "A", label: "First hook", patch: patchA),
+                                              .init(id: "B", label: "Spoken B", patch: [], offerId: voiceOffer.id)],
+                                 chosenAlternate: "A")
+        change.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Pick a hook"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change], offers: [voiceOffer])
+        editor.replace(try AgentTurns.record(turn, in: projectA, threadId: "fixture"), name: "Chat proposal", fromAgentChat: true)
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.keepAlternateRow(row, alternateID: "A")
+        #expect(editor.project.agentThread?.turns.first?.offers.first?.state == .declined)
+
+        chat.recordPurchase(offerID: voiceOffer.id, assetID: "take-b", title: voiceOffer.label, usd: Decimal(string: "0.04")!, continuing: true)
+        let after = try #require(editor.project.agentThread?.turns.first)
+        #expect(after.offers.first?.state == .bought)
+        #expect(after.offers.first?.assetId == "take-b")
+        #expect(after.events.contains { $0.kind == .bought })
+        #expect(after.changes.first?.alternates == nil)
+    }
+
     @Test func alternateVersionsCardTabCompareKeepAndDoneRow() throws {
         let editor = try open()
         defer { editor.close() }

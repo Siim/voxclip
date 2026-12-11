@@ -1380,27 +1380,16 @@ import VoxClipMedia
     }
 
     func recordPurchase(offerID: String, assetID: String?, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false) {
-        guard var thread = editor.project.agentThread,
-              let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
-              let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || continuing && $0.state == .bought) }) else { return }
-        if !continuing || assetID != nil { thread.turns[index].offers[offerIndex].state = .bought }
-        if let assetID { thread.turns[index].offers[offerIndex].assetId = assetID }
-        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: Date()))
+        // Matched by the offer's stable ID, also after its version was withdrawn (#114 S8).
+        guard let project = AgentOffers.recordPurchase(editor.project, offerID: offerID, assetID: assetID, title: title, usd: usd,
+                                                       at: Date(), continuing: continuing) else { return }
         let extra = allowedTopUps[offerID] ?? 0
         allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
-        var project = editor.project
-        project.agentThread = thread
         update(project, name: "Record chat purchase")
     }
 
     private func attachPurchase(offerID: String, assetID: String) {
-        var project = editor.project
-        guard var thread = project.agentThread,
-              let turn = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
-              let offer = thread.turns[turn].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || $0.state == .bought) }) else { return }
-        thread.turns[turn].offers[offer].state = .bought
-        thread.turns[turn].offers[offer].assetId = assetID
-        project.agentThread = thread
+        guard let project = AgentOffers.attachPurchase(editor.project, offerID: offerID, assetID: assetID) else { return }
         update(project, name: "Attach chat purchase")
     }
 }
