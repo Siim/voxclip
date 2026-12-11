@@ -16,8 +16,9 @@ public enum AgentTurns {
         })
         if named.count == 1 { return named.first }
         let clips = project.edits.clips
-        if clips.count == 1 { return clips.first?.id }
         let members = change.patch.reduce(into: Set<String>()) { $0.formUnion((AgentPatchPath.cutDelta($1) ?? []).compactMap(\.aiString)) }
+        // A cut belongs only to a clip that contains it, even when that is the last clip left.
+        if clips.count == 1, members.isEmpty { return clips.first?.id }
         guard named.isEmpty, !members.isEmpty else { return nil }
         let clock = ProjectClock.build(project)
         let words = clock.words

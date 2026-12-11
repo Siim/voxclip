@@ -31,8 +31,9 @@ public static class AgentTurns
         }).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
         if (named.Length == 1) return named[0];
         var clips = project.Edits.Clips;
-        if (clips.Count == 1) return clips[0].Id;
         var members = change.Patch.SelectMany(patch => AgentPatchPath.CutDelta(patch) ?? []).ToHashSet(StringComparer.Ordinal);
+        // A cut belongs only to a clip that contains it, even when that is the last clip left.
+        if (clips.Count == 1 && members.Count == 0) return clips[0].Id;
         if (named.Length > 0 || members.Count == 0) return null;
         var clock = ProjectClock.Build(project);
         var words = clock.Words;
