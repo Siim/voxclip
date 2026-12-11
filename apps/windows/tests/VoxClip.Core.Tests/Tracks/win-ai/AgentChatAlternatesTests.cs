@@ -169,6 +169,32 @@ public sealed class AgentChatAlternatesTests
     }
 
     [Fact]
+    public async Task ChoosingWaitsWhileTheTurnCanStillPublish()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["chooseWhileParked"]!;
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        Assert.Equal(2, change.Alternates!.Count);
+        // Parked on a question, the turn can still publish a checkpoint over a choice made now.
+        Assert.Equal(turn.Id, session.PublishingTurnId);
+        var error = Assert.Throws<AgentTurnException>(() =>
+            AgentTurns.ChooseAlternate(session.Project, turn.Id, change.Id, "B", session.PublishingTurnId));
+        Assert.Equal(AgentTurnError.Unavailable, error.Error);
+        Assert.Equal(section["expectedRefusal"]!.GetValue<string>(), error.Message);
+
+        await session.SendAsync(new AgentRequest(section["answer"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        Assert.Null(session.PublishingTurnId);
+        var kept = AgentTurns.ChooseAlternate(session.Project, turn.Id, change.Id, "B", session.PublishingTurnId);
+        Assert.Equal(section["hookBStartWordId"]!.GetValue<string>(), kept.Edits.Clips[0].Parts![0].StartWordId);
+    }
+
+    [Fact]
     public async Task ClaudeModeRevisionKeepsOnlyTheRevisedRow()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;

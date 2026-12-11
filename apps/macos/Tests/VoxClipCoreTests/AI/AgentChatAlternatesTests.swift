@@ -63,6 +63,7 @@ import VoxClipTestSupport
         let project: JSONValue
         let reviseVersionsStayOnChange: JSONValue
         let claudeReviseKeepsOneRow: JSONValue
+        let chooseWhileParked: JSONValue
         let proposeHooks: ProposeHooks
         let claudePicksFirst: ClaudeFirst
         let claudeSkipsFlaggedMusic: ClaudeMusic
@@ -217,6 +218,33 @@ import VoxClipTestSupport
         #expect(revised.previousLabel == section.expectedPreviousLabel)
         #expect(revised.alternates == nil)
         #expect(revised.chosenAlternate == nil)
+    }
+
+    @Test func choosingWaitsWhileTheTurnCanStillPublish() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.chooseWhileParked
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: section[ai: "replies"].aiArray), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+        guard case .question = session.status else { Issue.record("Expected a waiting question"); return }
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        #expect(change.alternates?.count == 2)
+        // Parked on a question, the turn can still publish a checkpoint over a choice made now.
+        #expect(session.publishingTurnID == turn.id)
+        let reason = try #require(section[ai: "expectedRefusal"].aiString)
+        #expect(throws: AgentTurns.Refusal.unavailable(reason)) {
+            try AgentTurns.chooseAlternate(session.project, turnId: turn.id, changeId: change.id, alternateId: "B",
+                                           publishingTurnID: session.publishingTurnID)
+        }
+
+        await session.send(.init(text: try #require(section[ai: "answer"].aiString)))
+        #expect(session.status == .finished)
+        #expect(session.publishingTurnID == nil)
+        let kept = try AgentTurns.chooseAlternate(session.project, turnId: turn.id, changeId: change.id, alternateId: "B",
+                                                  publishingTurnID: session.publishingTurnID)
+        #expect(kept.edits.clips.first?.parts?.first?.startWordId == section[ai: "hookBStartWordId"].aiString)
     }
 
     @Test func claudeModeRevisionKeepsOnlyTheRevisedRow() async throws {

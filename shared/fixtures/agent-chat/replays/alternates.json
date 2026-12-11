@@ -774,6 +774,66 @@
     "expectedVersion": 2,
     "expectedPreviousLabel": "Hook"
   },
+  "chooseWhileParked": {
+    "request": "Give me two ways to open this clip.",
+    "replies": [
+      {
+        "say": "Two hooks are on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook",
+              "reason": "Open with the client result.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 5
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Open with the partner twist.",
+                  "parts": [
+                    {
+                      "startWord": 12,
+                      "endWord": 17
+                    },
+                    {
+                      "startWord": 6,
+                      "endWord": 11
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": false,
+        "question": {
+          "text": "Add music under the clip?",
+          "answers": [
+            "Yes",
+            "No"
+          ]
+        }
+      },
+      {
+        "say": "No music, then. Both hooks are on the card.",
+        "calls": [],
+        "done": true
+      }
+    ],
+    "answer": "No",
+    "expectedRefusal": "Wait for this turn to finish.",
+    "hookBStartWordId": "w13"
+  },
   "claudeReviseKeepsOneRow": {
     "initialRequest": "Open on the result and drop the filler.",
     "initialReplies": [

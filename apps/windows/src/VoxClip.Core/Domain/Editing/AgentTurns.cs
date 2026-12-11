@@ -277,8 +277,13 @@ public static class AgentTurns
         return ProjectFrom(wire);
     }
 
-    public static Project ChooseAlternate(Project project, string turnId, string changeId, string alternateId)
+    /// <summary>Why a version can't be chosen while its turn can still publish (<c>AgentChatSession.PublishingTurnId</c>).</summary>
+    public const string WaitForTurn = "Wait for this turn to finish.";
+
+    public static Project ChooseAlternate(Project project, string turnId, string changeId, string alternateId, string? publishingTurnId = null)
     {
+        if (publishingTurnId is not null && publishingTurnId == turnId)
+            throw new AgentTurnException(AgentTurnError.Unavailable, WaitForTurn);
         var thread = Thread(project);
         var turns = thread.Turns.ToArray();
         var turnIndex = Index(thread, turnId);

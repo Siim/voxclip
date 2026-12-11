@@ -175,7 +175,12 @@ public enum AgentTurns {
         return try Self.project(from: wire, basedOn: project)
     }
 
-    public static func chooseAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String) throws -> Project {
+    /// Why a version can't be chosen while its turn can still publish (`AgentChatSession.publishingTurnID`).
+    public static let waitForTurn = "Wait for this turn to finish."
+
+    public static func chooseAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String,
+                                       publishingTurnID: String? = nil) throws -> Project {
+        if let publishingTurnID, publishingTurnID == turnId { throw Refusal.unavailable(waitForTurn) }
         var thread = try thread(in: project)
         let turnIndex = try index(of: turnId, in: thread)
         var turn = thread.turns[turnIndex]

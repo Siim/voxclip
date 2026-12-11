@@ -588,6 +588,10 @@ import Foundation
 
     var mode: AgentThread.Mode { project.agentThread?.mode ?? defaultMode }
 
+    /// The turn that can still publish a checkpoint: the one running, or the one parked on a question. Its next save
+    /// rewrites its rows, so a version chosen on them now would be lost or brought back (#114 S6).
+    public var publishingTurnID: String? { active ? activityTurnID : suspended?.turn.id }
+
     var openClipID: String? { context.clipID ?? project.edits.clips.first(where: \.selected)?.id }
 
     private func setPreflightStatus(_ value: Status) {

@@ -848,6 +848,16 @@ write(replays / "alternates.json", dict(
         expectedVersion=2,
         expectedPreviousLabel="Hook",
     ),
+    # S6: no choosing while the turn can still publish. The run parks on a question after publishing A/B.
+    chooseWhileParked=dict(
+        request="Give me two ways to open this clip.",
+        replies=[dict(step("Two hooks are on the card.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=False),
+                      question=dict(text="Add music under the clip?", answers=["Yes", "No"])),
+                 step("No music, then. Both hooks are on the card.", done=True)],
+        answer="No",
+        expectedRefusal="Wait for this turn to finish.",
+        hookBStartWordId="w13",
+    ),
     # S5: a Claude-mode revision keeps only the revised row; the flagged row still needs the creator.
     claudeReviseKeepsOneRow=dict(
         initialRequest="Open on the result and drop the filler.",

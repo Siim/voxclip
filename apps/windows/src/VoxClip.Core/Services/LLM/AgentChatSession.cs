@@ -95,6 +95,10 @@ public sealed partial class AgentChatSession
     private bool stopping;
     private Run? suspended;
 
+    /// <summary>The turn that can still publish a checkpoint: the one running, or the one parked on a question. Its next
+    /// save rewrites its rows, so a version chosen on them now would be lost or brought back (#114 S6).</summary>
+    public string? PublishingTurnId => active ? activityTurnId : suspended?.Turn.Id;
+
     private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range)
     {
         public AgentAimBounds.Range? Range { get; set; } = range;
