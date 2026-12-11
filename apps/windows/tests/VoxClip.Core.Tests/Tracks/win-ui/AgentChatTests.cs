@@ -731,6 +731,42 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task QueuedSendIntoAFullChatShowsTheReasonInline()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var basis = Basis();
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
+        var earlier = Enumerable.Range(1, 199).Select(index => new AgentTurn($"t{index}", AgentTurnKind.Agent, at, new($"Earlier request {index}", []),
+            "claude-code", "fixture", "", [], AgentTurnState.Pending, [], [], [])).ToArray();
+        var project = basis with { AgentThread = new AgentThread($"agent-{basis.Id}", AgentMode.Propose, earlier) };
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, cancellation) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(cancellation);
+            return Completion(model);
+        });
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        var announcements = new List<string>();
+        chat.Announced += (_, line) => announcements.Add(line.Text);
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        var sending = chat.SendAsync("Start", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.SendAsync("Follow-up", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal("This chat is full. Start a new chat or remove queued requests.", chat.Notice?.Text);
+            Assert.Equal("This chat is full. Start a new chat or remove queued requests.", announcements[^1]);
+            Assert.DoesNotContain("Message queued.", announcements);
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.DoesNotContain(project.AgentThread!.Turns, turn => turn.Request.Text == "Follow-up");
+    }
+
+    [Fact]
     public async Task ComposerStopWaitsForTheSafePointAndDoesNotSaveTheReply()
     {
         var ct = TestContext.Current.CancellationToken;
