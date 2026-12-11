@@ -432,6 +432,7 @@ public sealed class PreviewEngine : IPreviewEngine
         LlmImage? result = null;
         await Invoke(() =>
         {
+            if (playing) return;
             ClipEffectRect? crop = null;
             ProjectClipControls? controls = null;
             var still = Still(new(false, null) { EditedTime = seconds, MarkGeometry = (framing, window) => { controls = framing; crop = window; } }, ct);

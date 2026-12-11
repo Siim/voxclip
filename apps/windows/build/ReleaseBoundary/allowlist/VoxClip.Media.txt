@@ -1250,7 +1250,6 @@ member VoxClip.Media.Frames.FrameScanKind :: field public value__
 member VoxClip.Media.Frames.HarnessFrameDecoder :: method public Decode(string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken)
 member VoxClip.Media.Frames.IFrameDecoding :: method public Open(string,int,double,System.Threading.CancellationToken)
 member VoxClip.Media.Frames.IFrameReader :: method public Read(double,System.Threading.CancellationToken)
-member VoxClip.Media.Frames.MarkedSourceFrame :: method public Image(string,VoxClip.Core.Domain.Editing.AgentAim,System.Threading.CancellationToken)
 member VoxClip.Media.Frames.OnnxFrameFaces :: field private DetectorOutputs
 member VoxClip.Media.Frames.OnnxFrameFaces :: field private MeshOutputs
 member VoxClip.Media.Frames.OnnxFrameFaces :: field private calibration
@@ -3875,7 +3874,6 @@ type VoxClip.Media.Frames.FrameScanKind
 type VoxClip.Media.Frames.HarnessFrameDecoder
 type VoxClip.Media.Frames.IFrameDecoding
 type VoxClip.Media.Frames.IFrameReader
-type VoxClip.Media.Frames.MarkedSourceFrame
 type VoxClip.Media.Frames.OnnxFrameFaces
 type VoxClip.Media.Frames.RecordingFrameDecoder
 type VoxClip.Media.Frames.RecordingFrameDecoder+Reader

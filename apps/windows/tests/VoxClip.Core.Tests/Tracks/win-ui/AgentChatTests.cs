@@ -128,7 +128,7 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task RestoredMarkRecapturesFromItsRecordingOffClipOrWhilePlaying()
+    public async Task RestoredMarkPicturesComeOnlyFromThePausedViewerOnItsClip()
     {
         var project = Basis();
         var clip = project.Edits.ActiveClipId!;
@@ -136,29 +136,26 @@ public sealed class AgentChatTests
         var shape = FrameMark.Box(new(0.25, 0.25, 0.5, 0.5));
         var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
         var ct = TestContext.Current.CancellationToken;
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var composer = new FrameMarkComposer();
         var calls = new List<string>();
         Task<LlmImage?> Viewer(double seconds, FrameMark _, CancellationToken __) { calls.Add($"viewer {seconds:0.###}"); return Task.FromResult<LlmImage?>(image); }
-        Task<LlmImage?> Source(string path, AgentAim mark, CancellationToken _) { calls.Add($"source {path} {mark.SourceSeconds:0.###}"); return Task.FromResult<LlmImage?>(image); }
-        string? Path(string key) => key == project.Media.Source.ContentKey ? "/synthetic/take.mov" : null;
-        Task<LlmImage?> Recapture(AgentAim mark, bool playing, Func<string, string?> path) =>
-            AgentChatViewModel.RecaptureMarkAsync(mark, project, clip, playing, Viewer, path, Source, ct);
-        // Ask again on a mark from another clip: the viewer shows the active clip, so the recording serves the frame.
+        Task<LlmImage?> Send(AgentAim mark, bool paused = true, bool after = true) => chat.MarkedImageAsync(mark, composer,
+            (aim, token) => AgentChatViewModel.RecaptureMarkAsync(aim, project, clip, paused, after, Viewer, token), ct);
+        // Ask again on a mark from another clip: the viewer shows the active clip, so Claude gets the mark's position. The
+        // recording's raw frame would skip the clip's crop, blur and look, so it is never read (ADR-R48).
         var offClip = Assert.IsType<AgentAim>(AgentAim.Mark(other, 1, shape, project));
-        Assert.Same(image, await Recapture(offClip, false, Path));
-        Assert.Equal($"source /synthetic/take.mov {offClip.SourceSeconds:0.###}", Assert.Single(calls));
-        calls.Clear();
-        // On the active clip while playing: the recording, not the viewer.
-        var onClip = Assert.IsType<AgentAim>(AgentAim.Mark(clip, 1, shape, project));
-        Assert.Same(image, await Recapture(onClip, true, Path));
-        Assert.StartsWith("source ", Assert.Single(calls));
-        calls.Clear();
-        // Paused on the mark's clip: the viewer's still at the mapped edited time.
-        Assert.Same(image, await Recapture(onClip, false, Path));
-        Assert.Equal($"viewer {onClip.FrameTime(project)!.Value.Edited:0.###}", Assert.Single(calls));
-        calls.Clear();
-        // Text only when the recording itself is unavailable.
-        Assert.Null(await Recapture(offClip, false, _ => null));
+        Assert.Null(await Send(offClip));
         Assert.Empty(calls);
+        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+        // On the mark's clip while playing, or while Before shows: text too.
+        var onClip = Assert.IsType<AgentAim>(AgentAim.Mark(clip, 1, shape, project));
+        Assert.Null(await Send(onClip, paused: false));
+        Assert.Null(await Send(onClip, after: false));
+        Assert.Empty(calls);
+        // Paused on the mark's clip in the After state: the viewer's still at the mapped edited time.
+        Assert.Same(image, await Send(onClip));
+        Assert.Equal($"viewer {onClip.FrameTime(project)!.Value.Edited:0.###}", Assert.Single(calls));
     }
 
     [Fact]

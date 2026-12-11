@@ -358,21 +358,16 @@ internal sealed partial class AgentChatViewModel
         return true;
     }
 
-    /// <summary>A restored mark's picture at Send (ADR-R48), whatever clip the viewer shows and whether or not it plays: the
-    /// viewer's paused still when it shows the mark's clip, at the edited time from the Core mapping, otherwise the mark's
-    /// recording at its source frame. Null only when neither can be read, for example when the recording is missing.</summary>
-    internal static async Task<LlmImage?> RecaptureMarkAsync(AgentAim aim, Project project, string? viewerClipId, bool viewerPlaying,
-        Func<double, FrameMark, CancellationToken, Task<LlmImage?>>? viewer, Func<string, string?> recordingPath,
-        Func<string, AgentAim, CancellationToken, Task<LlmImage?>> source, CancellationToken ct)
+    /// <summary>A restored mark's picture at Send (ADR-R48): the viewer's still through the same pipeline and look as the first
+    /// capture, at the edited time from the Core mapping of the project the viewer shows. Only when the viewer shows the mark's
+    /// clip, is paused and shows the After state; otherwise null, and Claude gets the mark's position. A restored mark never
+    /// reads its recording file directly: that frame would skip the clip's crop, blur and look.</summary>
+    internal static async Task<LlmImage?> RecaptureMarkAsync(AgentAim aim, Project? shown, string? viewerClipId, bool viewerPaused,
+        bool showsAfter, Func<double, FrameMark, CancellationToken, Task<LlmImage?>>? viewer, CancellationToken ct)
     {
-        if (aim.Shape is not { } shape || aim.FrameTime(project) is not { } time) return null;
-        if (viewer is not null && !viewerPlaying && aim.ClipId == viewerClipId)
-        {
-            try { if (await viewer(time.Edited, shape, ct) is { } still) return still; }
-            catch (Exception error) when (error is not OperationCanceledException) { }
-        }
-        if (aim.RecordingKey is not { } key || recordingPath(key) is not { } path) return null;
-        try { return await source(path, aim with { Seconds = time.Edited }, ct); }
+        if (viewer is null || !viewerPaused || !showsAfter || shown is null || aim.ClipId != viewerClipId ||
+            aim.Shape is not { } shape || aim.FrameTime(shown) is not { } time) return null;
+        try { return await viewer(time.Edited, shape, ct); }
         catch (Exception error) when (error is not OperationCanceledException) { return null; }
     }
 

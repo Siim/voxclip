@@ -13,7 +13,6 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
-using VoxClip.Media.Frames;
 using VoxClip.Media.Pipeline;
 using Windows.Foundation;
 using Windows.System;
@@ -198,14 +197,12 @@ public sealed partial class EditorPage
         RefreshPictureMark();
     }
 
-    // The still and its label take the edited time from the Core mapping of the mark's source frame (ADR-R48); this viewer's
-    // still reads the edit plan's clock, so the clip's speed doesn't move the frame. Off the mark's clip, or while playing,
-    // the still comes from the mark's recording instead.
+    // The still and its label take the edited time from the Core mapping of the mark's source frame in the project the viewer
+    // has loaded (ADR-R48); this viewer's still reads the edit plan's clock, so the clip's speed doesn't move the frame. Off the
+    // mark's clip, while playing or while Before shows, Claude gets the mark's position instead.
     private Task<LlmImage?> RecaptureMark(AgentAim aim, CancellationToken ct) =>
-        AgentChatViewModel.RecaptureMarkAsync(aim, ViewModel.Project, previewClipId, preview?.Position.IsPlaying == true,
-            preview is PreviewEngine engine ? engine.RecaptureMarkAsync : null,
-            key => ViewModel.RecordingReference(key) is { } reference ? ViewModel.ResolvedRecordingPath(reference) : null,
-            (path, mark, token) => Task.Run(() => MarkedSourceFrame.Image(path, mark, token), token), ct);
+        AgentChatViewModel.RecaptureMarkAsync(aim, previewProject, previewClipId, preview?.Position.IsPlaying == false,
+            agentChat?.ShowsAfter(previewProject) == true, preview is PreviewEngine engine ? engine.RecaptureMarkAsync : null, ct);
 
     private void MarkKeyDown(object sender, KeyRoutedEventArgs args)
     {
