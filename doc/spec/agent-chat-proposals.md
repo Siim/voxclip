@@ -36,7 +36,7 @@ A kept revision keeps its version in the Changes row, for example “Kept · v2�
 
 Open a Needs you or Changes row, a timeline mark, or a change line in a chat turn to see one card above the timeline. A timeline mark can also be focused and invoked from the keyboard or screen reader. The card shows the edited time, the before and after text or values, and the check reason when there is one. Removed words are marked in the before line and announced by VoiceOver and Narrator. The timeline highlights the selected change.
 
-A plain click released inside a timeline mark opens its card. Item handles and drags still edit the timeline, even where they overlap a mark.
+A plain click released inside a timeline mark opens its card. Item handles and drags still edit the timeline, even where they overlap a mark. On a selected audio item, a press becomes a range selection only once it moves past the drag threshold, so a plain click anywhere in the mark away from the handles opens the card.
 
 **Before / After** compares only that change. Before uses a temporary copy with the exact change undone; After uses the working project. Core picks the playback span for both apps. Core gets both projects: the version that plays and the project before the change, from its checkpoint. An item the change deleted takes its span from the project before the change, so both versions play around where it was. A reorder plays through the first join whose order changed, in both versions, with about 1. Joins count only parts that render, so a part whose words are all cut does not move the seam.5 seconds of context on each side. Neither selection saves anything. If the change cannot be restored by itself, the comparison is unavailable.
 

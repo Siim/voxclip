@@ -42,6 +42,25 @@ public sealed class TimelineTests
     }
 
     [Fact]
+    public void SelectedAudioRangePressOpensItsMarkerOnAPlainClick()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/pending-turn.voxclip"));
+        var entry = Assert.Single(AgentProposalChange.Pending(project));
+        var marker = new TimelineReviewGesture();
+        marker.Targets.Add((entry, new RectD(10, 5, 20, 10)));
+
+        marker.Begin(20, 13, TimelineItemGesture.Move);
+        Assert.Same(entry, marker.Release(20, 13));
+        marker.Begin(20, 13, TimelineItemGesture.Move);
+        marker.Move(26, 13);
+        Assert.Null(marker.Release(20, 13));
+        marker.Begin(20, 13, TimelineItemGesture.Duplicate);
+        Assert.Null(marker.Release(20, 13));
+        marker.Begin(20, 13, TimelineItemGesture.Volume);
+        Assert.Null(marker.Release(20, 13));
+    }
+
+    [Fact]
     public void TimelineCanShrinkToItsLaneScrollViewport()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;

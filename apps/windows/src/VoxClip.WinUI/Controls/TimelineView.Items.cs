@@ -441,7 +441,7 @@ public sealed partial class TimelineView
             else if (selected && TimelineItemEditing.CanSlip(hit.Item) && Math.Abs(point.X - (hit.Rect.Left + hit.Rect.Width / 2)) <= 8 && point.Y >= hit.Rect.Bottom - 12)
                 gesture = TimelineItemGesture.Slip;
             else if (selected && audio && local > hit.Rect.Height / 2) band = true;
-            if (mayReview && !band) reviewGesture.Begin(point.X, point.Y, gesture);
+            if (mayReview) reviewGesture.Begin(point.X, point.Y, gesture);
             var ids = gesture is TimelineItemGesture.Move or TimelineItemGesture.Duplicate ? new[] { hit.Item.Id }.Concat(selectedItems.Where(id => id != hit.Item.Id)).ToArray() : [hit.Item.Id];
             if (CanEditItems && TimelineItemEditing.Editable(hit.Item))
                 itemDrag = new(new(model, model.Project.Edits.ActiveClipId), hit, gesture, point, ids, key, add, band, audioBand, audioBandItem);
