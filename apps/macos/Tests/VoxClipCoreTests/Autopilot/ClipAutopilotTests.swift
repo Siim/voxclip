@@ -356,6 +356,35 @@ import Testing
         }
     }
 
+    @Test func tooLongChoiceNamesTheCreatorOverrideItUsed() async throws {
+        struct Vector: Decodable {
+            struct Budget: Decodable { let contextTokens: Int; let tooLongBytes: Int }
+            struct Fallback: Decodable { let choice: String; let override: String; let overrideText: String; let notice: String }
+            let recipeBudget: Budget
+            let recipeBudgetOverride: Fallback
+            let momentsReply: String
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/request.json")
+        let fallback = vector.recipeBudgetOverride
+        let shared = try Self.shared()
+        let shipped = try String(contentsOf: shared.root.appending(path: "skills/story-clip/SKILL.md"), encoding: .utf8)
+        let body = String(repeating: "x", count: vector.recipeBudget.tooLongBytes)
+        let recipe = "---\nname: \(fallback.choice)\ndescription: A long cut.\ncategory: Clips\nruns: Claude mode\n---\n\(body)"
+        let library = SkillLibrary(shipped: ["story-clip": shipped], creator: ["story-clip": fallback.override, fallback.choice: recipe])
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: library)
+        let stub = AutopilotStub(replies: [vector.momentsReply], context: vector.recipeBudget.contextTokens)
+        var input = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .series(nil))
+        input.discoveryRun = .claudeMode
+        input.discoverySkill = fallback.choice
+        let notices = SkillNoticeLog()
+        _ = try await service.pickMoments(input, connector: stub, model: "fixture-style", skillNotice: { await notices.add($0.text) })
+        let block = try #require(await stub.requests.first?.cachedBlock)
+        #expect(block.contains(fallback.overrideText))
+        #expect(!block.contains("Prefer one strong story"))
+        #expect(!block.contains(String(body.prefix(100))))
+        #expect(await notices.lines == [fallback.notice])
+    }
+
     @Test func plannerReportsEverySkillFallback() async throws {
         struct Vector: Decodable {
             struct Example: Decodable { let action: String; let creator: [String: String] }

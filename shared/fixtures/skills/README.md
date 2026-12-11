@@ -9,3 +9,4 @@
 - `request.json`: `movedOverride` tests a valid creator override named `showreel` bound only to `Claude mode`, with an existing showreel suggestion, across discovery, planning and Mac Change.
 - `bindings.json`: with the shipped default still on, a valid creator recipe that binds the action (`Showreel shape`, `Find clips`) runs ahead of it; among several creator recipes the first by name wins.
 - `bindings.json` and `request.json` (`movedBack`): an enabled, valid chosen recipe that no longer declares the action (moved to `Showreel shape`) runs the action as if nothing were chosen, with no notice; only an off, invalid or deleted choice reports a fallback.
+- `bindings.json` (`notice`) and `request.json` (`recipeBudgetOverride`): when an unavailable or too-long choice falls back to the creator's own override of the default, the notice names that recipe ("your default-recipe", "your story-clip") instead of claiming shipped text.

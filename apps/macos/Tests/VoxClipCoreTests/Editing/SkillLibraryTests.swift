@@ -17,6 +17,7 @@ import VoxClipTestSupport
             let preferred: String?
             let text: String?
             let fallback: Bool
+            let notice: String?
             let invalid: String?
         }
         let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/bindings.json")
@@ -28,6 +29,7 @@ import VoxClipTestSupport
             }
             #expect(binding?.skill.text == example.text)
             #expect((binding?.notice != nil) == example.fallback)
+            if let notice = example.notice { #expect(binding?.notice == notice) }
             if let invalid = example.invalid {
                 let entry = try #require(library.entries.first { $0.name == invalid })
                 #expect(entry.reason != nil)

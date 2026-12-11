@@ -572,6 +572,32 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
+    public async Task TooLongChoiceNamesTheCreatorOverrideItUsed()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var budget = vector["recipeBudget"]!;
+        var fallback = vector["recipeBudgetOverride"]!;
+        var choice = (string)fallback["choice"]!;
+        var body = new string('x', (int)budget["tooLongBytes"]!);
+        var recipe = $"---\nname: {choice}\ndescription: A long cut.\ncategory: Clips\nruns: Claude mode\n---\n{body}";
+        using var data = new RecipeData(new Dictionary<string, string> { ["story-clip"] = (string)fallback["override"]!, [choice] = recipe });
+        var stub = Stub((string)vector["momentsReply"]!);
+        stub.ContextTokens = (int)budget["contextTokens"]!;
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null))
+        {
+            DiscoveryRun = SkillLibrary.ClaudeMode,
+            DiscoverySkill = choice
+        };
+        var notices = new List<string>();
+        await data.Service().PickMomentsAsync(input, stub, "fixture-style", TestContext.Current.CancellationToken, notice => notices.Add(notice.Text));
+        var block = Assert.Single(stub.Requests).CachedBlock ?? "";
+        Assert.Contains((string)fallback["overrideText"]!, block, StringComparison.Ordinal);
+        Assert.DoesNotContain("Prefer one strong story", block, StringComparison.Ordinal);
+        Assert.DoesNotContain(body[..100], block, StringComparison.Ordinal);
+        Assert.Equal([(string)fallback["notice"]!], notices);
+    }
+
+    [Fact]
     public async Task PlannerReportsEverySkillFallback()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/bindings.json"))!;

@@ -105,19 +105,22 @@ public sealed partial class SkillLibrary
             // An enabled, valid choice that no longer declares this action has moved: the action runs as if nothing were chosen.
             if (Entries.FirstOrDefault(entry => entry.Name == preferred && entry.IsOverride && entry.Preference.Enabled) is { Resolved: { } chosen } choice)
                 return Actions(choice.Runs).Contains(run) ? new(chosen, null) : Bind(run);
-            var fallback = shipped.FirstOrDefault(choice => choice.Name == preferred) ?? shipped.FirstOrDefault();
-            if (fallback is not null) return new(fallback, $"Using the shipped skill {fallback.Name} because your skill is unavailable.");
-            if (effective.FirstOrDefault(entry => entry.Name == defaultName)?.Resolved is { } overrideDefault)
-                return new(overrideDefault, $"Using the shipped skill {overrideDefault.Name} because your skill is unavailable.");
-            return null;
+            var fallback = shipped.FirstOrDefault(choice => choice.Name == preferred) ?? shipped.FirstOrDefault()
+                ?? effective.FirstOrDefault(entry => entry.Name == defaultName)?.Resolved;
+            return fallback is null ? null : new(fallback, UnavailableNotice(fallback, run));
         }
         var selected = (effective.FirstOrDefault(entry => entry.IsOverride)
             ?? effective.FirstOrDefault(entry => entry.Name == defaultName) ?? effective.FirstOrDefault())?.Resolved;
         if (selected is not null) return new(selected, null);
         if (shipped.FirstOrDefault() is { } fallbackShipped)
-            return new(fallbackShipped, $"Using the shipped skill {fallbackShipped.Name} because your skill is unavailable.");
+            return new(fallbackShipped, UnavailableNotice(fallbackShipped, run));
         return null;
     }
+
+    /// <summary>A fallback notice names the text that went out: the shipped recipe, or the creator's own override of the default.</summary>
+    private string UnavailableNotice(ResolvedSkill fallback, string run) => ShippedChoices(run).Contains(fallback)
+        ? $"Using the shipped skill {fallback.Name} because your skill is unavailable."
+        : $"Using your skill {fallback.Name} because your chosen skill is unavailable.";
 
     internal Binding? Bind(string run, string? preferred, int? contextTokens, Func<string, int> estimate)
     {
@@ -127,11 +130,11 @@ public sealed partial class SkillLibrary
         if (shipped.Contains(binding.Skill)) return binding;
         var overridden = ValidCreatorOverrides;
         var eligible = shipped.Where(skill => skill.Name == binding.Skill.Name || !overridden.Contains(skill.Name)).ToArray();
-        var fallback = eligible.FirstOrDefault(skill => skill.Name == binding.Skill.Name) ?? eligible.FirstOrDefault();
-        if (fallback is not null) return new(fallback, $"Your {binding.Skill.Name} skill is too long for this model, so VoxClip used the shipped one.");
-        if (shipped.FirstOrDefault()?.Name is { } defaultName &&
-            Choices(run).FirstOrDefault(skill => skill.Name == defaultName && estimate(skill.Text) <= context / 4) is { } overrideDefault)
-            return new(overrideDefault, $"Your {binding.Skill.Name} skill is too long for this model, so VoxClip used the shipped one.");
+        var fallback = eligible.FirstOrDefault(skill => skill.Name == binding.Skill.Name) ?? eligible.FirstOrDefault()
+            ?? (shipped.FirstOrDefault()?.Name is { } defaultName
+                ? Choices(run).FirstOrDefault(skill => skill.Name == defaultName && estimate(skill.Text) <= context / 4) : null);
+        if (fallback is not null)
+            return new(fallback, $"Your {binding.Skill.Name} skill is too long for this model, so VoxClip used {(shipped.Contains(fallback) ? "the shipped one" : $"your {fallback.Name}")}.");
         return shipped.Length == 0 ? binding : null;
     }
 

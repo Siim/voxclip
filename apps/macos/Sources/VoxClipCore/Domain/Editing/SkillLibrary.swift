@@ -133,11 +133,9 @@ public struct SkillLibrary: Sendable {
                 if Self.actions(chosen.runs).contains(run.rawValue) { return Binding(skill: skill, notice: nil) }
                 return binding(for: run)
             }
-            if let fallback = shipped.first(where: { $0.name == preferred }) ?? shipped.first {
-                return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")
-            }
-            if let fallback = effective.first(where: { $0.name == defaultName })?.resolved {
-                return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")
+            if let fallback = shipped.first(where: { $0.name == preferred }) ?? shipped.first
+                ?? effective.first(where: { $0.name == defaultName })?.resolved {
+                return Binding(skill: fallback, notice: unavailableNotice(fallback, run: run))
             }
             return nil
         }
@@ -146,9 +144,16 @@ public struct SkillLibrary: Sendable {
             return Binding(skill: skill, notice: nil)
         }
         if let fallback = shipped.first {
-            return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")
+            return Binding(skill: fallback, notice: unavailableNotice(fallback, run: run))
         }
         return nil
+    }
+
+    /// A fallback notice names the text that went out: the shipped recipe, or the creator's own override of the default.
+    private func unavailableNotice(_ fallback: ResolvedSkill, run: Run) -> String {
+        shippedChoices(for: run).contains(fallback)
+            ? "Using the shipped skill \(fallback.name) because your skill is unavailable."
+            : "Using your skill \(fallback.name) because your chosen skill is unavailable."
     }
 
     func binding(for run: Run, preferred: String?, contextTokens: Int?, tokenPolicy: AITokenPolicy) -> Binding? {
@@ -158,12 +163,12 @@ public struct SkillLibrary: Sendable {
               tokenPolicy.estimate(binding.skill.text) > contextTokens / 4 else { return binding }
         let overridden = validCreatorOverrides
         let eligible = shipped.filter { $0.name == binding.skill.name || !overridden.contains($0.name) }
-        if let fallback = eligible.first(where: { $0.name == binding.skill.name }) ?? eligible.first {
-            return Binding(skill: fallback, notice: "Your \(binding.skill.name) skill is too long for this model, so VoxClip used the shipped one.")
-        }
-        if let defaultName = shipped.first?.name,
-           let fallback = choices(for: run).first(where: { $0.name == defaultName && tokenPolicy.estimate($0.text) <= contextTokens / 4 }) {
-            return Binding(skill: fallback, notice: "Your \(binding.skill.name) skill is too long for this model, so VoxClip used the shipped one.")
+        let used = { (fallback: ResolvedSkill) in shipped.contains(fallback) ? "the shipped one" : "your \(fallback.name)" }
+        if let fallback = eligible.first(where: { $0.name == binding.skill.name }) ?? eligible.first
+            ?? shipped.first.flatMap({ defaultSkill in
+                choices(for: run).first { $0.name == defaultSkill.name && tokenPolicy.estimate($0.text) <= contextTokens / 4 }
+            }) {
+            return Binding(skill: fallback, notice: "Your \(binding.skill.name) skill is too long for this model, so VoxClip used \(used(fallback)).")
         }
         return shipped.isEmpty ? binding : nil
     }

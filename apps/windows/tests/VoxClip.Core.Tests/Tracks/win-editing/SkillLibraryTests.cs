@@ -355,6 +355,7 @@ public sealed class SkillLibraryTests
             var binding = library.Bind((string)example["action"]!, (string?)example["preferred"]);
             Assert.Equal((string?)example["text"], binding?.Skill.Text);
             Assert.Equal((bool)example["fallback"]!, binding?.Notice is not null);
+            if ((string?)example["notice"] is { } notice) Assert.Equal(notice, binding?.Notice);
             if ((string?)example["invalid"] is { } invalid)
                 Assert.NotNull(Assert.Single(library.Entries, entry => entry.Name == invalid).Reason);
         }
