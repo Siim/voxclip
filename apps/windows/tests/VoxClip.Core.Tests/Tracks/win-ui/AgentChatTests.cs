@@ -2971,5 +2971,99 @@ public sealed class AgentChatTests
         Assert.DoesNotContain("!ReferenceEquals(previewProject, ViewModel.Project)", editorPage);
         Assert.Contains("ResolveShowCutsSeek(seek, story, previewProject)", editorPage);
     }
+
+    [Fact]
+    public async Task WorkingQueuedAndQuestionRowsUseClipTabOrderRatherThanStorageOrder()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string lateId = "late-clip", earlyId = "early-clip";
+        var lateRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var qReply = new JsonObject
+        {
+            ["say"] = "Which tone?",
+            ["done"] = false,
+            ["calls"] = new JsonArray(),
+            ["question"] = new JsonObject
+            {
+                ["text"] = "Pick a tone",
+                ["answers"] = new JsonArray("Crisp", "Warm"),
+            },
+        };
+        var okReply = new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Ask early", StringComparison.Ordinal))
+                return new RawCompletion(null, qReply, model, new StopKind.Complete(), null, null);
+            if (message.Contains("Work late", StringComparison.Ordinal))
+            {
+                lateRunning.TrySetResult();
+                await releaseLate.Task.WaitAsync(token);
+                return new RawCompletion(null, okReply, model, new StopKind.Complete(), null, null);
+            }
+            return new RawCompletion(null, okReply, model, new StopKind.Complete(), null, null);
+        });
+
+        var baseProject = FiveQuestions();
+        // Store the later clip at index 0 and the earlier clip at index 1.
+        var project = baseProject with
+        {
+            Edits = baseProject.Edits with
+            {
+                Clips =
+                [
+                    baseProject.Edits.Clips.First(c => c.Id == "fq-clip-2") with { Id = lateId, Title = null },
+                    baseProject.Edits.Clips.First(c => c.Id == "fq-clip-1") with { Id = earlyId, Title = null },
+                ],
+                ActiveClipId = earlyId,
+            },
+        };
+        var editor = new EditorViewModel(project);
+        Assert.Equal(1, editor.Clips.First(row => row.Id == earlyId).Number);
+        Assert.Equal(2, editor.Clips.First(row => row.Id == lateId).Number);
+
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        var tempData = Path.Combine(Path.GetTempPath(), "vc-a7-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            chat.SetAim(AgentAim.Clip(earlyId));
+            await chat.SendAsync("Ask early clip", ct);
+            var paused = Assert.Single(chat.OpenQuestions);
+            Assert.Equal("Clip 1", chat.ScopeLabel(paused.Scope));
+
+            chat.SetAim(AgentAim.Clip(lateId));
+            var running = chat.SendAsync("Work late clip", ct);
+            await lateRunning.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var lateRow = Assert.Single(chat.WorkingRows);
+            Assert.Equal("Clip 2", lateRow.ScopeLabel);
+
+            await chat.SendAsync("Follow up late clip", ct);
+            var lateQueued = Assert.Single(chat.QueuedBubbles, item => item.Text == "Follow up late clip");
+            Assert.Equal("Clip 2", lateQueued.ScopeLabel);
+            Assert.Equal("Queued · Clip 2", lateQueued.WorkingRowLabel);
+
+            var library = SkillLibrary.Load(FixtureLoader.SharedRoot, tempData);
+            var skill = Assert.IsType<ResolvedSkill>(library.Entries.First(entry => entry.Resolved is not null).Resolved);
+            chat.SetAim(AgentAim.Clip(earlyId));
+            await chat.SendAsync(new AgentRequest($"/{skill.Name}", [], chat.CurrentAim, Skill: skill), ct: ct);
+            var earlyQueued = Assert.Single(chat.QueuedBubbles, item => item.SkillName == skill.Name);
+            Assert.Equal("Clip 1", earlyQueued.ScopeLabel);
+            Assert.Equal("Queued · Clip 1", earlyQueued.WorkingRowLabel);
+
+            releaseLate.TrySetResult();
+            await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.Stop();
+        }
+        finally
+        {
+            releaseLate.TrySetResult();
+            if (Directory.Exists(tempData)) Directory.Delete(tempData, recursive: true);
+        }
+    }
 }
 #endif

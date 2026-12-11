@@ -108,8 +108,9 @@ import VoxClipMedia
         guard let step = activity.activeStep else { return nil }
         let label = stepLabels[step.labelKey] ?? "Working"
         let clips = editor.project.edits.clips
-        let target = clips.firstIndex { $0.id == step.targetClipID }.map { index in
-            clips[index].title.flatMap { $0.isEmpty ? nil : $0 } ?? "Clip \(index + 1)"
+        let target = step.targetClipID.flatMap { id -> String? in
+            guard let clip = clips.first(where: { $0.id == id }) else { return nil }
+            return clip.title.flatMap { $0.isEmpty ? nil : $0 } ?? editor.clipNumber(id).map { "Clip \($0)" }
         } ?? "the edit"
         return label.replacingOccurrences(of: "{target}", with: target)
     }
@@ -120,7 +121,9 @@ import VoxClipMedia
         return Self.stepSummary(steps.count, seconds: Int(elapsedTime()))
     }
 
-    func workerLabel(_ worker: AgentChatActivity.Worker) -> String { "Clip \(worker.clipNumber)" }
+    func workerLabel(_ worker: AgentChatActivity.Worker) -> String {
+        "Clip \(editor.clipNumber(worker.id) ?? worker.clipNumber)"
+    }
 
     func updateWorkerActivity(_ workers: [AgentChatActivity.Worker]) {
         let previous = workerActivity

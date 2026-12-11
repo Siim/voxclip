@@ -42,9 +42,8 @@ extension AgentChatViewModel {
     }
 
     func scopeLabel(_ scope: AgentChatScope) -> String {
-        if case .clip(let id) = scope,
-           let index = editor.project.edits.clips.firstIndex(where: { $0.id == id }) {
-            return "Clip \(index + 1)"
+        if case .clip(let id) = scope, let number = editor.clipNumber(id) {
+            return "Clip \(number)"
         }
         return "All"
     }

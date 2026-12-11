@@ -28,15 +28,36 @@ internal sealed partial class AgentChatViewModel
         }
     }
 
+    internal int? ClipNumber(string? clipId)
+    {
+        if (string.IsNullOrEmpty(clipId)) return null;
+        if (WorkspaceEditor is { } editor && editor.Clips.FirstOrDefault(row => row.Id == clipId) is { } tab)
+            return tab.Number;
+        var current = project();
+        var words = ClockForProject().Words;
+        var wordIndex = new Dictionary<string, int>(words.Count, StringComparer.Ordinal);
+        for (var i = 0; i < words.Count; i++) wordIndex.TryAdd(words[i].Id, i);
+        int WordPos(string id) => wordIndex.TryGetValue(id, out var pos) ? pos : -1;
+        static bool Suggested(ClipRange clip) => clip.Origin == ClipOrigin.Ai && !clip.Selected;
+        var ranges = current.Edits.Clips
+            .Select((clip, order) => (Clip: clip, First: WordPos(clip.StartWordId), Last: WordPos(clip.EndWordId), Order: order))
+            .Where(range => range.First >= 0 && range.Last >= range.First)
+            .ToArray();
+        var ordered = ranges.Where(range => !Suggested(range.Clip)).OrderBy(range => range.First).ThenBy(range => range.Order)
+            .Concat(ranges.Where(range => Suggested(range.Clip)).OrderBy(range => range.First).ThenBy(range => range.Order));
+        var number = 0;
+        foreach (var range in ordered)
+        {
+            number++;
+            if (range.Clip.Id == clipId) return number;
+        }
+        return null;
+    }
+
     internal string ScopeLabel(AgentChatScope scope)
     {
         if (scope is AgentChatScope.Clip clip)
-        {
-            var clips = project().Edits.Clips;
-            for (var index = 0; index < clips.Count; index++)
-                if (clips[index].Id == clip.ClipId) return $"Clip {index + 1}";
-            return "Clip";
-        }
+            return ClipNumber(clip.ClipId) is { } number ? $"Clip {number}" : "Clip";
         return "All";
     }
 
@@ -94,10 +115,10 @@ internal sealed partial class AgentChatViewModel
             workers, running && !reduceMotion);
     }
 
-    private static AgentWorkerRow WorkerRow(AgentChatActivity.Worker worker, DateTimeOffset time)
+    private AgentWorkerRow WorkerRow(AgentChatActivity.Worker worker, DateTimeOffset time)
     {
         var elapsed = Seconds((worker.EndedAt ?? time) - worker.StartedAt);
-        var label = WorkerLabel(worker);
+        var label = $"Clip {ClipNumber(worker.Id) ?? worker.ClipNumber}";
         var status = worker.State switch
         {
             AgentChatActivity.WorkerState.Planning => "Planning",

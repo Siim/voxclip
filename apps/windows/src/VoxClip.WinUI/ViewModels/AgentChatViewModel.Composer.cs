@@ -184,9 +184,9 @@ internal sealed partial class AgentChatViewModel
     private string StepLabelFor(AgentChatActivity.Step step)
     {
         var label = stepLabels.GetValueOrDefault(step.LabelKey, "Working");
-        var clips = project().Edits.Clips;
-        var match = clips.Select((clip, index) => (clip, index)).FirstOrDefault(item => item.clip.Id == step.TargetClipId);
-        var target = match.clip is not { } clip ? "the edit" : string.IsNullOrEmpty(clip.Title) ? $"Clip {match.index + 1}" : clip.Title;
+        var clip = project().Edits.Clips.FirstOrDefault(item => item.Id == step.TargetClipId);
+        var target = clip is null ? "the edit"
+            : string.IsNullOrEmpty(clip.Title) ? (ClipNumber(clip.Id) is { } number ? $"Clip {number}" : "Clip") : clip.Title;
         return label.Replace("{target}", target, StringComparison.Ordinal);
     }
 
@@ -409,16 +409,8 @@ internal sealed partial class AgentChatViewModel
         _ => aim.Label(),
     };
 
-    private string? AimClipLabel(string? clipId)
-    {
-        var index = 0;
-        foreach (var clip in project().Edits.Clips)
-        {
-            index++;
-            if (clip.Id == clipId) return $"Clip {index}";
-        }
-        return null;
-    }
+    private string? AimClipLabel(string? clipId) =>
+        ClipNumber(clipId) is { } number ? $"Clip {number}" : null;
 
     private string AimedWords(AgentAim aim)
     {
@@ -487,12 +479,8 @@ internal sealed partial class AgentChatViewModel
 
     private string ClipLabel(string? id)
     {
-        var index = 0;
-        foreach (var clip in project().Edits.Clips)
-        {
-            index++;
-            if (clip.Id == id) return string.IsNullOrWhiteSpace(clip.Title) ? $"Clip {index}" : clip.Title;
-        }
+        if (project().Edits.Clips.FirstOrDefault(clip => clip.Id == id) is { } clip)
+            return string.IsNullOrWhiteSpace(clip.Title) ? (ClipNumber(clip.Id) is { } number ? $"Clip {number}" : "Clip") : clip.Title;
         return "Clip";
     }
 

@@ -2606,4 +2606,84 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editorAim == coreAim)
         #expect(editor.renderTimeline?.duration == coreTimeline.duration)
     }
+
+    @Test func workingQueuedAndQuestionRowsUseClipTabOrderRatherThanStorageOrder() async throws {
+        let lateID = "late-clip", earlyID = "early-clip"
+        let lateRunning = ParallelGate()
+        let releaseLate = ParallelGate()
+        let qReply: JSONValue = .object([
+            "say": .string("Which tone?"),
+            "calls": .array([]),
+            "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let okReply = reply([])
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Ask early") {
+                return .init(object: qReply, model: model, stop: .complete)
+            }
+            if message.contains("Work late") {
+                lateRunning.open()
+                await releaseLate.wait()
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+            return .init(object: okReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        // Store the later clip at index 0 and the earlier clip at index 1.
+        project.edits.clips = [
+            ClipRange(id: lateID, startWordId: "fq-23", endWordId: "fq-44"),
+            ClipRange(id: earlyID, startWordId: "fq-1", endWordId: "fq-22"),
+        ]
+        project.edits.activeClipId = earlyID
+
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        defer { editor.close(); releaseLate.open() }
+
+        // Tab numbering: earlier clip is Clip 1, later clip is Clip 2.
+        #expect(editor.clipNumber(earlyID) == 1)
+        #expect(editor.clipNumber(lateID) == 2)
+
+        let chat = editor.agentChat
+        // 1. Pause a question on the earlier clip -> question label must be Clip 1.
+        chat.aim = .clip(earlyID)
+        await chat.send("Ask early clip")
+        let paused = try #require(chat.openQuestions.first)
+        #expect(chat.scopeLabel(paused.scope) == "Clip 1")
+
+        // 2. Start a running turn on the later clip -> Working row must be Clip 2.
+        chat.aim = .clip(lateID)
+        let running = Task { await chat.send("Work late clip") }
+        await lateRunning.wait()
+        let lateRow = try #require(chat.workingRows.first)
+        #expect(lateRow.scopeLabel == "Clip 2")
+
+        // 3. Queue a follow-up on the later clip -> Queued row must be Clip 2, and queue a skill on early clip -> Clip 1.
+        await chat.send("Follow up late clip")
+        let lateQueued = try #require(chat.queuedBubbles.first { $0.text == "Follow up late clip" })
+        #expect(lateQueued.scopeLabel == "Clip 2")
+        #expect(lateQueued.workingRowLabel == "Queued · Clip 2")
+
+        let library = SkillLibrary.load(shared: try SharedResources.locate().root, data: dataRoot)
+        let skill = try #require(library.entries.first { $0.resolved != nil }?.resolved)
+        chat.aim = .clip(earlyID)
+        await chat.send("/\(skill.name)", skill: skill)
+        let earlyQueued = try #require(chat.queuedBubbles.first { $0.skillName == skill.name })
+        #expect(earlyQueued.scopeLabel == "Clip 1")
+        #expect(earlyQueued.workingRowLabel == "Queued · Clip 1")
+
+        releaseLate.open()
+        await running.value
+        chat.stop()
+    }
 }
