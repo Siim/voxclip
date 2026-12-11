@@ -61,6 +61,11 @@ connectors nor the APIs make a request idempotent, so VoxClip never resends
 one silently: a request cut off after it went out shows as Interrupted, and the
 creator retries it with a fresh, priced click. A pending mark with a hash of
 the text being saved lets recovery finish an approval cut off after the skill
-was written, without guessing from history. Stores on one library take turns
-through a lock in the process; separate processes writing the same file are out
-of scope, as with the rest of the same-user data directory.
+was written, without guessing from history. A row with a mark changes only
+after recovery has compared it with a readable skill, so it stays read-only while
+Skills or learnings.json are unavailable. Stores on one library take turns
+through a lock in the process, every write reads the file and checks its row
+(there is no bulk save), and separate processes writing the same file are out
+of scope, as with the rest of the same-user data directory. A paid request is
+recorded as a purchase on the offering turn when it is sent, so the video's cap
+still counts it after a restart.

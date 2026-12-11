@@ -6,6 +6,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 - Claude can offer a rule for one of your skills when you state a preference or keep undoing the same change; review, reword, approve or decline it in Settings → Learnings, and the skill editor marks each approved rule "← learned, approved <day>".
 - An interrupted learning approval says it may have been charged and offers a priced Try again instead of resending, and a learned rule is saved only into the skill text Claude was shown.
+- An interrupted learning approval still counts against the video's cap after you reopen it, a reply already paid for survives a draft that won't save, and a rule whose save is still being checked stays read-only until Skills are available.
 - Recover skill history after an interrupted save without losing the current recipe.
 - Keep Save as skill disabled until the turn’s API key is approved in the current thread, including after reopening or declining.
 - Charge a paid Save as skill request only once the connector starts it.
