@@ -239,6 +239,38 @@ import VoxClipTestSupport
         #expect(try skills.history("music-bed").count == 1)
     }
 
+    /// P5: a rule whose save may already be in its skill changes only after recovery. While recovery can't finish (here
+    /// learnings.json can't be written), the row is read-only with the reason, and Decline and Reword change nothing. Once
+    /// the file is writable again, the next Reword runs recovery first and finds the approval.
+    @Test func aRuleWhoseSaveCantBeCheckedStaysReadOnly() throws {
+        let fixture = try fixture()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.root.path)
+            fixture.editor.close()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let skills = try cutOffAfterTheSkillWasSaved(fixture)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: fixture.root.path)
+        let model = fixture.app.learnings
+        model.reload()
+        let row = try #require(model.learnings.first)
+        #expect(row.state == .approving && row.pending != nil)
+        #expect(model.approveReason(row) == LearningsStore.checking)
+        #expect(model.checkingReason(row) == LearningsStore.checking)
+        model.decline(fixture.learning.id)
+        model.reword(fixture.learning.id, "Keep music low under my voice.")
+        let unchanged = try #require(model.learnings.first)
+        #expect(unchanged.state == .approving && unchanged.pending != nil && unchanged.rule == fixture.learning.rule)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.root.path)
+        model.reword(fixture.learning.id, "Keep music low under my voice.")
+        #expect(model.learnings.first?.state == .approved && model.learnings.first?.pending == nil)
+        #expect(model.learnings.first?.rule == fixture.learning.rule)
+        #expect(model.rowErrors[fixture.learning.id] == LearningsStore.alreadyApproved)
+        #expect(model.checkingReason(try #require(model.learnings.first)) == nil)
+        #expect(try skills.history("music-bed").count == 1)
+    }
+
     /// N7: reopening Learnings finishes an approval cut off after the skill was saved.
     @Test func reopeningFinishesAnApprovalCutOffAfterTheSkillWasSaved() throws {
         let fixture = try fixture()

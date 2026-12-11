@@ -58,7 +58,8 @@ import VoxClipCore
     }
 
     func undoDecline(_ id: String) {
-        change(id) { try $0.restore(id) }
+        let skills = skills
+        change(id) { try $0.restore(id, skills: skills) }
         declinedHere.remove(id)
     }
 
@@ -68,7 +69,8 @@ import VoxClipCore
         guard learnings.first(where: { $0.id == id })?.rule != rule.trimmingCharacters(in: .whitespacesAndNewlines) else { return true }
         if quote?.id == id { cancelQuote() }
         held[id] = nil
-        return change(id) { try $0.reword(id, rule: rule) }
+        let skills = skills
+        return change(id) { try $0.reword(id, rule: rule, skills: skills) }
     }
 
     func retarget(_ id: String, skill: String) {
@@ -108,6 +110,7 @@ import VoxClipCore
     /// Why Approve can't run for this rule, or nil. The open project's chat supplies key approval and the cap for paid connectors.
     func approveReason(_ learning: Learning) -> String? {
         if learning.state == .approved { return "This rule is already in \(learning.skill)." }
+        if let checking = checkingReason(learning) { return checking }
         if learning.state == .declined { return "Undo Decline to approve this rule." }
         if busy != nil { return "VoxClip is working a rule into a skill." }
         if quote != nil { return "Answer the price first." }
@@ -124,6 +127,10 @@ import VoxClipCore
         guard let chat else { return "Open the project this rule came from to approve it with an API key." }
         return chat.learningKeyApproved(connector) ? nil : AgentSkillDraft.keyApprovalReason
     }
+
+    /// A rule whose approval may already be in its skill is read-only until recovery has checked that skill: reloading
+    /// does it when Skills are available and learnings.json can be written.
+    func checkingReason(_ learning: Learning) -> String? { learning.pending == nil ? nil : LearningsStore.checking }
 
     static let interruptedText = "Interrupted. The last try may have been charged."
 
@@ -333,6 +340,7 @@ import VoxClipCore
             if learnings.declinedHere.contains(learning.id) && learning.state == .declined {
                 Text("Declined.").font(.caption).foregroundStyle(.secondary)
                 Button("Undo") { learnings.undoDecline(learning.id) }.buttonStyle(.link).font(.caption)
+                    .disabled(learnings.checkingReason(learning) != nil)
                     .accessibilityLabel("Undo decline for \(learning.skill)")
             } else {
                 (Text("💡 ") + Text(learning.state == .approved ? "Added to " : "Learned for ")
@@ -343,6 +351,8 @@ import VoxClipCore
                     .accessibilityLabel("Review the rule for \(learning.skill)")
                 if learning.state != .approved {
                     Button("Decline") { learnings.decline(learning.id, fromChat: true) }.buttonStyle(.link).font(.caption)
+                        .disabled(learnings.checkingReason(learning) != nil)
+                        .help(learnings.checkingReason(learning) ?? "")
                         .accessibilityLabel("Decline the rule for \(learning.skill)")
                 }
             }
@@ -382,7 +392,7 @@ import VoxClipCore
     @State private var draft = ""
     @FocusState private var editing: Bool
 
-    private var editable: Bool { learning.state != .approved && model.busy != learning.id }
+    private var editable: Bool { learning.state != .approved && model.busy != learning.id && model.checkingReason(learning) == nil }
 
     var body: some View {
         Section {
@@ -430,6 +440,7 @@ import VoxClipCore
             HStack {
                 Text("Declined.").font(.caption).foregroundStyle(.secondary)
                 Button("Undo") { model.undoDecline(learning.id) }.buttonStyle(.link).font(.caption)
+                    .disabled(model.checkingReason(learning) != nil)
             }
         case .notSaved: Text("\(SkillPassages.notSavedPrefix) \(learning.reason ?? "")").font(.caption).foregroundStyle(.secondary)
         case .approving where model.isInterrupted(learning):
@@ -456,6 +467,7 @@ import VoxClipCore
                     }
                     if learning.state != .declined {
                         Button("Decline") { model.decline(learning.id) }.controlSize(.small)
+                            .disabled(model.checkingReason(learning) != nil)
                             .accessibilityLabel("Decline the rule for \(learning.skill)")
                     }
                 }
