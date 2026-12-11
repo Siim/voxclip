@@ -509,14 +509,13 @@ import VoxClipTestSupport
         #expect(session.project.edits.cutWordIds.contains(fixture.overlapUndo.clip2CutWordId))
         let cut1 = try #require(cutTurns.first { $0.request.text == "Cut Clip 1" })
         #expect(cut1.changes.count == 1)
-        withKnownIssue("Tracked by #110: per-member cutWordIds undo on macOS", isIntermittent: true) {
-            let cutPlan = try AgentTurns.planUndo(session.project, turnId: cut1.id)
-            #expect(cutPlan.requiresConfirmation == fixture.overlapUndo.expectedRequiresConfirmation)
-            let afterCutUndo = try AgentTurns.undo(session.project, plan: cutPlan, confirmed: cutPlan.requiresConfirmation)
-            #expect(!afterCutUndo.edits.cutWordIds.contains(fixture.overlapUndo.clip1CutWordId))
-            for kept in fixture.overlapUndo.expectedKeptCutWordIdsAfterUndoClip1 {
-                #expect(afterCutUndo.edits.cutWordIds.contains(kept))
-            }
+        // Undoing Clip 1's cut keeps Clip 2's cut of a different word: per-member cutWordIds undo (#110, ADR-R55).
+        let cutPlan = try AgentTurns.planUndo(session.project, turnId: cut1.id)
+        #expect(cutPlan.requiresConfirmation == fixture.overlapUndo.expectedRequiresConfirmation)
+        let afterCutUndo = try AgentTurns.undo(session.project, plan: cutPlan, confirmed: cutPlan.requiresConfirmation)
+        #expect(!afterCutUndo.edits.cutWordIds.contains(fixture.overlapUndo.clip1CutWordId))
+        for kept in fixture.overlapUndo.expectedKeptCutWordIdsAfterUndoClip1 {
+            #expect(afterCutUndo.edits.cutWordIds.contains(kept))
         }
 
         // Overlapping edits on the same clip's controls require Undo confirmation naming the later turn.
