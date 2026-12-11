@@ -197,8 +197,8 @@ import VoxClipTestSupport
         #expect(added.state == .offered)
         #expect(try store.reword(added.id, rule: "  Keep it under a minute.  ").rule == "Keep it under a minute.")
         #expect(throws: SkillEditorStore.EditError.self) { _ = try store.reword(added.id, rule: String(repeating: "x", count: 201)) }
-        #expect(throws: SkillEditorStore.EditError.self) { _ = try store.retarget(added.id, skill: "missing", library: skills.library()) }
-        #expect(try store.retarget(added.id, skill: "captions", library: skills.library()).skill == "captions")
+        #expect(throws: SkillEditorStore.EditError.self) { _ = try store.retarget(added.id, skill: "missing", skills: skills) }
+        #expect(try store.retarget(added.id, skill: "captions", skills: skills).skill == "captions")
         #expect(try store.decline(added.id).state == .declined)
         #expect(try store.restore(added.id).state == .offered)
         #expect(try store.load().map(\.rule) == ["Keep it under a minute."])
@@ -229,6 +229,7 @@ import VoxClipTestSupport
             let skill: String?
             let request: String?
             let recipe: String?
+            let skills: String?
             let expect: Expect
         }
         struct Hash: Decodable { let text: String; let sha256: String }
@@ -281,22 +282,28 @@ import VoxClipTestSupport
                 let recipe = try #require(skills.library().entries.first { $0.name == before.skill }?.markdown)
                 _ = try skills.save(try SkillPassages.apply(vector.edit, to: recipe), editing: before.skill)
             }
+            // "none": no skill store; "empty": a store whose shipped skills are missing, so only the creator's own copies read.
+            let opSkills: SkillEditorStore? = switch item.skills {
+            case "none": nil
+            case "empty": SkillEditorStore(shared: data.appending(path: "missing-shared"), data: data)
+            default: skills
+            }
             var thrown: String?
             var discarded = false
             do {
                 switch item.op {
                 case "begin":
                     _ = try store.begin(id, rule: item.rule ?? before.rule, skill: item.skill ?? before.skill,
-                                        recipe: item.recipe == "other" ? other : SkillPassages.hash(quoted), skills: skills)
+                                        recipe: item.recipe == "other" ? other : SkillPassages.hash(quoted), skills: try #require(opSkills))
                 case "record": _ = try store.record(id, request: item.request ?? "", reply: vector.edit)
-                case "approve": _ = try store.approve(id, request: item.request ?? "", skills: skills)
+                case "approve": _ = try store.approve(id, request: item.request ?? "", skills: try #require(opSkills))
                 case "notSaved": _ = try store.notSaved(id, request: item.request ?? "", reason: "VoxClip couldn’t reach the connector.")
-                case "reword": _ = try store.reword(id, rule: item.rule ?? "")
-                case "retarget": _ = try store.retarget(id, skill: item.skill ?? "", library: skills.library())
-                case "decline": _ = try store.decline(id, skills: skills)
-                case "recover": _ = try store.recover(skills: skills)
+                case "reword": _ = try store.reword(id, rule: item.rule ?? "", skills: opSkills)
+                case "retarget": _ = try store.retarget(id, skill: item.skill ?? "", skills: try #require(opSkills))
+                case "decline": _ = try store.decline(id, skills: opSkills)
+                case "recover": _ = try store.recover(skills: try #require(opSkills))
                 case "load": break
-                case "restore": _ = try store.restore(id)
+                case "restore": _ = try store.restore(id, skills: opSkills)
                 default: Issue.record("Unknown op \(item.op)")
                 }
             } catch is LearningsStore.Superseded {

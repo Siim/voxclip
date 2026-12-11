@@ -98,32 +98,46 @@ public sealed class LearningsStore(string data)
     /// <summary>A reply or failure for a request the creator has since reworded, retargeted, declined or finished. It is discarded.</summary>
     public sealed class SupersededException() : Exception("This Approve request was superseded.");
 
-    public Learning Reword(string id, string rule)
+    /// <summary>A rule whose approval may already be in its skill: it stays as it is until recovery has checked that skill.</summary>
+    public const string Checking = "Checking the saved skill. Try again when Skills are available.";
+
+    public Learning Reword(string id, string rule, SkillEditorStore? skills = null)
     {
         var trimmed = AgentLearning.Rule(rule) ?? throw new SkillEditorStore.EditException(
             $"Write the rule as one sentence on one line, in at most {AgentLearning.MaxRuleCharacters} characters.");
-        return Update(id, learning => Drop(Open(learning) with { Rule = trimmed }));
+        return Settled(id, skills, learning => Drop(Open(learning) with { Rule = trimmed }));
     }
 
-    public Learning Retarget(string id, string skill, SkillLibrary library)
+    public Learning Retarget(string id, string skill, SkillEditorStore skills)
     {
-        if (!library.Entries.Any(entry => entry.Name == skill && entry.Reason is null))
+        if (!skills.Library().Entries.Any(entry => entry.Name == skill && entry.Reason is null))
             throw new SkillEditorStore.EditException("Choose a skill in your library.");
-        return Update(id, learning => Drop(Open(learning) with { Skill = skill }));
+        return Settled(id, skills, learning => Drop(Open(learning) with { Skill = skill }));
     }
 
     /// <summary>Decline also ends an approval in flight: its reply is discarded. An approval already saved into the skill is recovered first, so it can't be declined.</summary>
-    public Learning Decline(string id, SkillEditorStore? skills = null) => Serialized(() =>
-    {
-        if (skills is not null) Recover(skills);
-        return MarkDeclined(id);
-    });
-
-    private Learning MarkDeclined(string id) => Update(id, learning => Open(learning) with { State = LearningState.Declined, Reason = null, Request = null, Reply = null });
+    public Learning Decline(string id, SkillEditorStore? skills = null) =>
+        Settled(id, skills, learning => Open(learning) with { State = LearningState.Declined, Reason = null, Request = null, Reply = null });
 
     /// <summary>Undo for Decline: the rule is offered again.</summary>
-    public Learning Restore(string id) => Update(id, learning =>
+    public Learning Restore(string id, SkillEditorStore? skills = null) => Settled(id, skills, learning =>
         learning.State == LearningState.Declined ? learning with { State = LearningState.Offered } : learning);
+
+    /// <summary>
+    /// Changes one row under the lock. A row with a pending mark is settled first: recovery checks it against its skill through
+    /// <paramref name="skills"/>. With no skill store, or a mark recovery couldn't check, the row stays as it is.
+    /// </summary>
+    private Learning Settled(string id, SkillEditorStore? skills, Func<Learning, Learning> change) => Serialized(() =>
+    {
+        if (Load().Any(item => item.Id == id && item.Pending is not null)) Unsettled(id, skills is null ? null : Recover(skills));
+        return Replace(id, change);
+    });
+
+    /// <summary>Refuses a change while the row still has a pending mark after recovery (or with no recovery at all).</summary>
+    private static void Unsettled(string id, IReadOnlyList<Learning>? recovered)
+    {
+        if (recovered is null || recovered.Any(item => item.Id == id && item.Pending is not null)) throw new SkillEditorStore.EditException(Checking);
+    }
 
     /// <summary>
     /// Approve, before anything is dispatched: binds a request to the wording and skill the creator approved and to the recipe it
@@ -133,7 +147,7 @@ public sealed class LearningsStore(string data)
     /// </summary>
     public Learning Begin(string id, string rule, string skill, string recipe, SkillEditorStore skills) => Serialized(() =>
     {
-        Recover(skills);
+        Unsettled(id, Recover(skills));
         return Bind(id, rule, skill, recipe, skills);
     });
 
@@ -186,7 +200,9 @@ public sealed class LearningsStore(string data)
 
     private Learning Commit(string id, string request, SkillEditorStore skills, DateTimeOffset at)
     {
-        var learning = Current(Recover(skills, at).FirstOrDefault(item => item.Id == id) ??
+        var recovered = Recover(skills, at);
+        Unsettled(id, recovered);
+        var learning = Current(recovered.FirstOrDefault(item => item.Id == id) ??
             throw new SkillEditorStore.EditException("This rule is no longer in your learnings."), request);
         string? reason = null;
         SkillPassages.AppliedEdit? applied = null;
@@ -230,27 +246,30 @@ public sealed class LearningsStore(string data)
 
     /// <summary>
     /// Settles approvals cut off between saving the skill and marking the offer. An approving offer whose pending mark matches its
-    /// skill's current text is Approved with that version. Any other mark is dropped: the skill was never written, or has changed
-    /// since, and nothing is claimed. Runs when the store loads and before Approve or Decline.
+    /// skill's current text is Approved with that version. A mark that doesn't match is dropped: the skill was never written, or has
+    /// changed since, and nothing is claimed. A mark whose skill can't be read is kept, and its row waits. Runs when the store loads
+    /// and before any change to a row with a mark.
     /// </summary>
     public IReadOnlyList<Learning> Recover(SkillEditorStore skills, DateTimeOffset? at = null) => Serialized(() =>
     {
         var learnings = Load().ToList();
         if (!learnings.Any(learning => learning.Pending is not null)) return (IReadOnlyList<Learning>)learnings;
         var library = skills.Library();
+        var changed = false;
         for (var index = 0; index < learnings.Count; index++)
         {
-            if (learnings[index].Pending is not { } pending) continue;
+            if (learnings[index].Pending is not { } pending ||
+                library.Entries.FirstOrDefault(entry => entry.Name == pending.Skill) is not { } entry) continue;
+            changed = true;
             learnings[index] = learnings[index] with { Pending = null };
-            if (learnings[index].State != LearningState.Approving ||
-                library.Entries.FirstOrDefault(entry => entry.Name == pending.Skill) is not { } entry || SkillPassages.Hash(entry.Markdown) != pending.Sha256)
+            if (learnings[index].State != LearningState.Approving || SkillPassages.Hash(entry.Markdown) != pending.Sha256)
             {
                 learnings[index] = learnings[index] with { Passage = null, Offset = null };
                 continue;
             }
             learnings[index] = Finish(learnings[index], Version(pending.Skill, skills), at ?? DateTimeOffset.UtcNow);
         }
-        Write(learnings);
+        if (changed) Write(learnings);
         return learnings;
     });
 

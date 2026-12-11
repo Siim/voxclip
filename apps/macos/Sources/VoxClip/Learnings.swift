@@ -73,10 +73,10 @@ import VoxClipCore
 
     func retarget(_ id: String, skill: String) {
         guard let app, let shared = app.shared else { return }
-        let library = SkillEditorStore(shared: shared.root, data: app.locations.root).library()
+        let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
         if quote?.id == id { cancelQuote() }
         held[id] = nil
-        change(id) { try $0.retarget(id, skill: skill, library: library) }
+        change(id) { try $0.retarget(id, skill: skill, skills: skills) }
     }
 
     private var skills: SkillEditorStore? {

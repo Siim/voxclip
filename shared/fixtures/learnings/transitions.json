@@ -1,5 +1,5 @@
 {
-  "description": "#113 Approve: each write is compare-and-set on the offer's state. An approval belongs to one request, bound to the rule and skill the creator approved, and its reply is stored on the offer before the skill is saved. Each case starts from `learning` with `from` applied (`manual` first saves the skill with that replacement, as the creator's own edit; `recipe: \"quoted\"` records the hash of the skill's recipe as the request's quoted recipe and `\"other\"` the hash of other text; `reply: true` stores `edit` as the reply, and an object stores that reply; `pending: true` records the pending mark for `edit` applied to the quoted recipe, with the passage and its UTF-16 offset; `saved: true` first saves `edit` into the skill, as a save that happened before the offer could be marked), runs `op` on LearningsStore (`load` changes nothing; `recover` is the recovery run when the store loads; `begin` quotes the current recipe unless `recipe` is \"other\"), and expects the stored state, the request (\"new\", \"kept\" or null), whether a reply or pending mark is stored, the number of skill versions, an error message, the Not saved reason, whether the offer is interrupted (approving with a request but no reply), or a discarded reply.",
+  "description": "#113 Approve: each write is compare-and-set on the offer's state. An approval belongs to one request, bound to the rule and skill the creator approved, and its reply is stored on the offer before the skill is saved. Each case starts from `learning` with `from` applied (`manual` first saves the skill with that replacement, as the creator's own edit; `recipe: \"quoted\"` records the hash of the skill's recipe as the request's quoted recipe and `\"other\"` the hash of other text; `reply: true` stores `edit` as the reply, and an object stores that reply; `pending: true` records the pending mark for `edit` applied to the quoted recipe, with the passage and its UTF-16 offset; `saved: true` first saves `edit` into the skill, as a save that happened before the offer could be marked), runs `op` on LearningsStore (`load` changes nothing; `recover` is the recovery run when the store loads; `begin` quotes the current recipe unless `recipe` is \"other\"), `skills` runs `op` with no skill store (\"none\") or with one whose shipped skills are missing (\"empty\"), so a skill the creator never saved can't be read; a row with a pending mark changes only after recovery has checked it against a readable skill, and recovery keeps a mark it can't check. and expects the stored state, the request (\"new\", \"kept\" or null), whether a reply or pending mark is stored, the number of skill versions, an error message, the Not saved reason, whether the offer is interrupted (approving with a request but no reply), or a discarded reply.",
   "learning": {
     "id": "learn-cas",
     "rule": "Keep music at least 12 dB under my voice.",
@@ -27,7 +27,8 @@
     "changed": "The rule changed. Approve it again.",
     "approved": "This rule is already in the skill.",
     "declined": "This rule was declined.",
-    "recipe": "The skill changed. Approve again to redo it against the new text."
+    "recipe": "The skill changed. Approve again to redo it against the new text.",
+    "checking": "Checking the saved skill. Try again when Skills are available."
   },
   "reasons": {
     "skillChanged": "The skill changed while Claude worked. Approve again to redo it against the new text.",
@@ -539,6 +540,107 @@
         "error": "approved",
         "pending": false,
         "versions": 1
+      }
+    },
+    {
+      "name": "Decline with no skill store waits while a saved rule is checked",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true,
+        "saved": true
+      },
+      "op": "decline",
+      "skills": "none",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "pending": true,
+        "versions": 1,
+        "error": "checking"
+      }
+    },
+    {
+      "name": "Reword after the skill was saved finds the approval instead",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true,
+        "saved": true
+      },
+      "op": "reword",
+      "rule": "Keep music low under my voice.",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "pending": false,
+        "versions": 1,
+        "error": "approved"
+      }
+    },
+    {
+      "name": "Reword is refused while recovery can't check the skill",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true
+      },
+      "op": "reword",
+      "rule": "Keep music low under my voice.",
+      "skills": "empty",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "pending": true,
+        "versions": 0,
+        "error": "checking"
+      }
+    },
+    {
+      "name": "Try again is refused while recovery can't check the skill",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true
+      },
+      "op": "begin",
+      "skills": "empty",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "pending": true,
+        "versions": 0,
+        "error": "checking"
+      }
+    },
+    {
+      "name": "loading keeps a pending mark it can't check",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true
+      },
+      "op": "recover",
+      "skills": "empty",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "pending": true,
+        "versions": 0
       }
     },
     {

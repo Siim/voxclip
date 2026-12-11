@@ -174,8 +174,8 @@ public sealed class AgentLearningTests
             Assert.Equal(LearningState.Offered, added.State);
             Assert.Equal("Keep it under a minute.", store.Reword(added.Id, "  Keep it under a minute.  ").Rule);
             Assert.Throws<SkillEditorStore.EditException>(() => store.Reword(added.Id, new string('x', 201)));
-            Assert.Throws<SkillEditorStore.EditException>(() => store.Retarget(added.Id, "missing", skills.Library()));
-            Assert.Equal("captions", store.Retarget(added.Id, "captions", skills.Library()).Skill);
+            Assert.Throws<SkillEditorStore.EditException>(() => store.Retarget(added.Id, "missing", skills));
+            Assert.Equal("captions", store.Retarget(added.Id, "captions", skills).Skill);
             Assert.Equal(LearningState.Declined, store.Decline(added.Id).State);
             Assert.Equal(LearningState.Offered, store.Restore(added.Id).State);
             Assert.Equal(["Keep it under a minute."], store.Load().Select(item => item.Rule));
@@ -357,6 +357,13 @@ public sealed class AgentLearningTests
                     skills.Save(SkillPassages.Apply(vector["edit"]!.DeepClone(), recipe), editing: before.Skill);
                 }
                 string? Arg(string key) => item[key]?.GetValue<string>();
+                // "none": no skill store; "empty": a store whose shipped skills are missing, so only the creator's own copies read.
+                var opSkills = Arg("skills") switch
+                {
+                    "none" => null,
+                    "empty" => new SkillEditorStore(Path.Combine(data, "missing-shared"), data),
+                    _ => skills
+                };
                 string? thrown = null;
                 var discarded = false;
                 try
@@ -364,16 +371,16 @@ public sealed class AgentLearningTests
                     _ = item["op"]!.GetValue<string>() switch
                     {
                         "begin" => store.Begin(before.Id, Arg("rule") ?? before.Rule, Arg("skill") ?? before.Skill,
-                            Arg("recipe") == "other" ? other : SkillPassages.Hash(quoted), skills),
+                            Arg("recipe") == "other" ? other : SkillPassages.Hash(quoted), opSkills!),
                         "record" => store.Record(before.Id, Arg("request")!, vector["edit"]!.DeepClone().AsObject()),
-                        "approve" => store.Approve(before.Id, Arg("request")!, skills),
+                        "approve" => store.Approve(before.Id, Arg("request")!, opSkills!),
                         "notSaved" => store.NotSaved(before.Id, Arg("request")!, "VoxClip couldn’t reach the connector."),
-                        "reword" => store.Reword(before.Id, Arg("rule")!),
-                        "retarget" => store.Retarget(before.Id, Arg("skill")!, skills.Library()),
-                        "decline" => store.Decline(before.Id, skills),
-                        "recover" => store.Recover(skills).Single(),
+                        "reword" => store.Reword(before.Id, Arg("rule")!, opSkills),
+                        "retarget" => store.Retarget(before.Id, Arg("skill")!, opSkills!),
+                        "decline" => store.Decline(before.Id, opSkills),
+                        "recover" => store.Recover(opSkills!).Single(),
                         "load" => before,
-                        "restore" => store.Restore(before.Id),
+                        "restore" => store.Restore(before.Id, opSkills),
                         var op => throw new InvalidOperationException($"Unknown op {op}")
                     };
                 }

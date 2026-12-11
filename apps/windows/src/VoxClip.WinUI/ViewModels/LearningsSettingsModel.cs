@@ -178,7 +178,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         if (sharedRoot is null) return;
         if (Quote?.Id == id) Quote = null;
         held.Remove(id);
-        Change(id, () => store.Retarget(id, skill, new SkillEditorStore(sharedRoot, store.Data).Library()));
+        Change(id, () => store.Retarget(id, skill, new SkillEditorStore(sharedRoot, store.Data)));
     }
 
     private bool Change(string id, Func<Learning> apply)

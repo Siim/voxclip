@@ -110,22 +110,25 @@ public struct LearningsStore: Sendable {
     /// A reply or failure for a request the creator has since reworded, retargeted, declined or finished. It is discarded.
     public struct Superseded: Error {}
 
-    public func reword(_ id: String, rule: String) throws -> Learning {
+    /// A rule whose approval may already be in its skill: it stays as it is until recovery has checked that skill.
+    public static let checking = "Checking the saved skill. Try again when Skills are available."
+
+    public func reword(_ id: String, rule: String, skills: SkillEditorStore? = nil) throws -> Learning {
         guard let rule = AgentLearning.rule(rule) else {
             throw SkillEditorStore.EditError(message: "Write the rule as one sentence on one line, in at most \(AgentLearning.maxRuleCharacters) characters.")
         }
-        return try update(id) { learning in
+        return try settled(id, skills: skills) { learning in
             try Self.open(learning)
             learning.rule = rule
             Self.drop(&learning)
         }
     }
 
-    public func retarget(_ id: String, skill: String, library: SkillLibrary) throws -> Learning {
-        guard library.entries.contains(where: { $0.name == skill && $0.reason == nil }) else {
+    public func retarget(_ id: String, skill: String, skills: SkillEditorStore) throws -> Learning {
+        guard skills.library().entries.contains(where: { $0.name == skill && $0.reason == nil }) else {
             throw SkillEditorStore.EditError(message: "Choose a skill in your library.")
         }
-        return try update(id) { learning in
+        return try settled(id, skills: skills) { learning in
             try Self.open(learning)
             learning.skill = skill
             Self.drop(&learning)
@@ -135,14 +138,7 @@ public struct LearningsStore: Sendable {
     /// Decline also ends an approval in flight: its reply is discarded. An approval already saved into the skill is
     /// recovered first, so it can't be declined.
     public func decline(_ id: String, skills: SkillEditorStore? = nil) throws -> Learning {
-        try serialized {
-            if let skills { try recover(skills: skills) }
-            return try markDeclined(id)
-        }
-    }
-
-    private func markDeclined(_ id: String) throws -> Learning {
-        try update(id) { learning in
+        try settled(id, skills: skills) { learning in
             try Self.open(learning)
             learning.state = .declined
             learning.reason = nil
@@ -152,9 +148,27 @@ public struct LearningsStore: Sendable {
     }
 
     /// Undo for Decline: the rule is offered again.
-    public func restore(_ id: String) throws -> Learning {
-        try update(id) { learning in
+    public func restore(_ id: String, skills: SkillEditorStore? = nil) throws -> Learning {
+        try settled(id, skills: skills) { learning in
             if learning.state == .declined { learning.state = .offered }
+        }
+    }
+
+    /// Changes one row under the lock. A row with a pending mark is settled first: recovery checks it against its skill
+    /// through `skills`. With no skill store, or a mark recovery couldn't check, the row stays as it is.
+    private func settled(_ id: String, skills: SkillEditorStore?, _ change: (inout Learning) throws -> Void) throws -> Learning {
+        try serialized {
+            if try load().contains(where: { $0.id == id && $0.pending != nil }) {
+                try Self.unsettled(id, try skills.map { try recover(skills: $0) })
+            }
+            return try replace(id, change)
+        }
+    }
+
+    /// Refuses a change while the row still has a pending mark after recovery (or with no recovery at all).
+    private static func unsettled(_ id: String, _ recovered: [Learning]?) throws {
+        guard let recovered, !recovered.contains(where: { $0.id == id && $0.pending != nil }) else {
+            throw SkillEditorStore.EditError(message: checking)
         }
     }
 
@@ -164,7 +178,7 @@ public struct LearningsStore: Sendable {
     /// already have been charged, and the creator retries it knowingly. If this write fails, nothing may be sent.
     public func begin(_ id: String, rule: String, skill: String, recipe: String, skills: SkillEditorStore) throws -> Learning {
         try serialized {
-            try recover(skills: skills)
+            try Self.unsettled(id, try recover(skills: skills))
             return try bind(id, rule: rule, skill: skill, recipe: recipe, skills: skills)
         }
     }
@@ -232,7 +246,9 @@ public struct LearningsStore: Sendable {
     }
 
     private func commit(_ id: String, request: String, skills: SkillEditorStore, at now: Date) throws -> Learning {
-        guard let learning = try recover(skills: skills, at: now).first(where: { $0.id == id }) else {
+        let recovered = try recover(skills: skills, at: now)
+        try Self.unsettled(id, recovered)
+        guard let learning = recovered.first(where: { $0.id == id }) else {
             throw SkillEditorStore.EditError(message: "This rule is no longer in your learnings.")
         }
         try Self.current(learning, request)
@@ -287,27 +303,29 @@ public struct LearningsStore: Sendable {
     }
 
     /// Settles approvals cut off between saving the skill and marking the offer. An approving offer whose pending mark
-    /// matches its skill's current text is Approved with that version. Any other mark is dropped: the skill was never
-    /// written, or has changed since, and nothing is claimed. Runs when the store loads and before Approve or Decline.
+    /// matches its skill's current text is Approved with that version. A mark that doesn't match is dropped: the skill was
+    /// never written, or has changed since, and nothing is claimed. A mark whose skill can't be read is kept, and its row
+    /// waits. Runs when the store loads and before any change to a row with a mark.
     @discardableResult
     public func recover(skills: SkillEditorStore, at now: Date = Date()) throws -> [Learning] {
         try serialized {
             var learnings = try load()
             guard learnings.contains(where: { $0.pending != nil }) else { return learnings }
             let library = skills.library()
+            var changed = false
             for index in learnings.indices {
-                guard let pending = learnings[index].pending else { continue }
+                guard let pending = learnings[index].pending,
+                      let entry = library.entries.first(where: { $0.name == pending.skill }) else { continue }
+                changed = true
                 learnings[index].pending = nil
-                guard learnings[index].state == .approving,
-                      let entry = library.entries.first(where: { $0.name == pending.skill }),
-                      SkillPassages.hash(entry.markdown) == pending.sha256 else {
+                guard learnings[index].state == .approving, SkillPassages.hash(entry.markdown) == pending.sha256 else {
                     learnings[index].passage = nil
                     learnings[index].offset = nil
                     continue
                 }
                 Self.finish(&learnings[index], version: Self.version(pending.skill, skills: skills), at: now)
             }
-            try write(learnings)
+            if changed { try write(learnings) }
             return learnings
         }
     }
