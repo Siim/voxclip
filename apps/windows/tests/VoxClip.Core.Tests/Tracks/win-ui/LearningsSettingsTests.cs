@@ -176,6 +176,38 @@ public sealed class LearningsSettingsTests
         Assert.Equal(parts, Parts());
     }
 
+    /// <summary>
+    /// P1: leaving the rule box queues its save with the pane's lifetime and the row's id. Switching Settings tabs (or closing the window)
+    /// ends that lifetime before the queued save runs: it then writes nothing, shows no error and keeps the price shown. A save for a
+    /// row that's gone does nothing either; a live pane saves.
+    /// </summary>
+    [Fact]
+    public async Task AQueuedSaveFromAClosedPaneDoesNothing()
+    {
+        using var fixture = Open(usesApiKey: true);
+        var model = fixture.Model;
+        var id = fixture.Learning.Id;
+        model.Connector = _ => new ScriptedConnector(Array.Empty<ScriptedConnector.Reply>(), authMethod: "api_key");
+        model.Register(fixture.Project.Id, new PricedChat());
+        await model.ApproveAsync(fixture.Learning, Cancellation);
+        Assert.NotNull(model.Quote);
+
+        using var switchedAway = new CancellationTokenSource();
+        switchedAway.Cancel();
+        Assert.False(model.RewordQueued(id, "Use Roboto. Never use Arial.", switchedAway.Token));
+        Assert.False(model.RewordQueued(id, "Keep the music quiet.", switchedAway.Token));
+        Assert.Equal(fixture.Learning.Rule, model.Learnings.Single().Rule);
+        Assert.Empty(model.RowErrors);
+        Assert.NotNull(model.Quote);
+
+        using var open = new CancellationTokenSource();
+        Assert.False(model.RewordQueued("gone", "Keep the music quiet.", open.Token));
+        Assert.Empty(model.RowErrors);
+        Assert.True(model.RewordQueued(id, "Keep the music quiet.", open.Token));
+        Assert.Equal("Keep the music quiet.", model.Learnings.Single().Rule);
+        Assert.Null(model.Quote);
+    }
+
     [Fact]
     public void ALongRuleKeepsItsFullTextInTheToolTipAndName()
     {

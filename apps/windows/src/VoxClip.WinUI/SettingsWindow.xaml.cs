@@ -124,6 +124,7 @@ public sealed partial class SettingsWindow : Window
         currentSection = item;
         pageGeneration++;
         textCommits.Clear();
+        learningsPane?.Close();
         Body.Children.Clear(); notice.IsOpen = false;
         voiceLabPane = null; followModels = null;
         skillsPane = null;

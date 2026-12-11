@@ -135,6 +135,13 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
 
     internal void UndoDecline(string id) => Change(id, () => store.Restore(id, Skills), () => declinedHere.Remove(id));
 
+    /// <summary>
+    /// The save queued when the rule box loses focus, which runs after the current input. It carries its pane's lifetime: once the pane
+    /// has closed (another Settings tab, or the window closed) or its row is gone, it does nothing, with no write, error or cleared price.
+    /// </summary>
+    internal bool RewordQueued(string id, string rule, CancellationToken pane) =>
+        !pane.IsCancellationRequested && Learnings.Any(item => item.Id == id) && Reword(id, rule);
+
     /// <summary>Leaving the rule box: saves only when the text changed, and says whether it tried.</summary>
     internal bool Reword(string id, string rule)
     {

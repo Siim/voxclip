@@ -15,6 +15,8 @@ internal sealed class LearningsSettingsPane : UserControl
         "No learnings yet. When you state a preference, or keep undoing the same kind of change, Claude may offer a rule for one of your skills here.";
     private readonly LearningsSettingsModel model;
     private readonly CancellationToken lifetime;
+    /// <summary>Ends when the window closes or the window replaces this pane with another Settings tab.</summary>
+    private readonly CancellationTokenSource open;
     private readonly StackPanel rows = new() { Spacing = 12 };
     private readonly TextBlock message = Text("");
     private readonly Dictionary<string, Row> views = [];
@@ -24,8 +26,16 @@ internal sealed class LearningsSettingsPane : UserControl
     {
         this.model = model;
         this.lifetime = lifetime;
+        open = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         Content = rows;
         model.Reload();
+    }
+
+    /// <summary>The window is about to show another Settings tab: a save queued by the rule box losing focus then does nothing.</summary>
+    internal void Close()
+    {
+        open.Cancel();
+        open.Dispose();
     }
 
     /// <summary>
@@ -100,7 +110,9 @@ internal sealed class LearningsSettingsPane : UserControl
             {
                 var id = this.learning.Id;
                 var text = rule.Text;
-                if (pane.DispatcherQueue?.TryEnqueue(() => pane.model.Reword(id, text)) != true) pane.model.Reword(id, text);
+                if (pane.open.IsCancellationRequested) return;
+                var live = pane.open.Token;
+                if (pane.DispatcherQueue?.TryEnqueue(() => pane.model.RewordQueued(id, text, live)) != true) pane.model.RewordQueued(id, text, live);
             };
             rule.KeyDown += (_, args) =>
             {
