@@ -5,6 +5,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 
 - Hear up to three versions of a taste-call chat edit on the change card, cycle them with Tab or A/B/C pills without saving, and keep the one you want in a single undo step.
+- Tab cycles versions only while focus is inside a multi-version change card, clean versions show no warning from another version, reopening a card resets the preview to the applied version, and Windows keeps focus, wrapping and Narrator selection state on the card.
 - A change's versions wait while its chat turn is still running, and a paid version still generating when you keep another one keeps its receipt.
 - Open a chat change above the timeline to hear it before and after, then keep, revise, or undo just that change.
 - Keep a revised chat change and still see its version in Changes.
