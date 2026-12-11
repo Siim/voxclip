@@ -848,6 +848,22 @@ write(replays / "alternates.json", dict(
         expectedVersion=2,
         expectedPreviousLabel="Hook",
     ),
+    # S4: a revision made only of offers replaces the set. Unbought old offers are declined, and the revised row holds
+    # the new offers as its versions on its own turn.
+    reviseQuotesOnly=dict(
+        initialRequest="Try two spoken rewrites for the opening line.",
+        initialReplies=[step("Two voice options are quoted on the card.",
+                             call("propose_timeline", **dict(voice_a, alternates=[voice_b])), done=True)],
+        reviseRequest="Try two other lines.",
+        reviseReplies=[step("Two new voice options are quoted on the card.",
+                            call("propose_timeline", clipId="clip-main", label="Hook voice", reason="Calmer spoken hook.",
+                                 rewrites=[dict(startWord=0, endWord=2, text="Clients came every week", reason="Calmer.")],
+                                 alternates=[dict(clipId="clip-main", reason="Question hook.",
+                                                  rewrites=[dict(startWord=0, endWord=2, text="Want two clients a week",
+                                                                 reason="Question.")])]), done=True)],
+        expectedLabels=["Clients came every week", "Want two clients a week"],
+        expectedVersion=2,
+    ),
     # S8: a purchase still running when its version is withdrawn keeps its receipt. A is bought, B's purchase starts,
     # the creator keeps A (B's offer is declined), then B's receipt arrives.
     delayedPurchaseAfterWithdraw=dict(

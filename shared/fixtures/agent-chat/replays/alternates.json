@@ -774,6 +774,91 @@
     "expectedVersion": 2,
     "expectedPreviousLabel": "Hook"
   },
+  "reviseQuotesOnly": {
+    "initialRequest": "Try two spoken rewrites for the opening line.",
+    "initialReplies": [
+      {
+        "say": "Two voice options are quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook voice",
+              "reason": "Punchier spoken hook.",
+              "rewrites": [
+                {
+                  "startWord": 0,
+                  "endWord": 2,
+                  "text": "Two clients weekly",
+                  "reason": "Shorter phrasing."
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Direct spoken hook.",
+                  "rewrites": [
+                    {
+                      "startWord": 0,
+                      "endWord": 2,
+                      "text": "One call changed everything",
+                      "reason": "Direct hook."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "reviseRequest": "Try two other lines.",
+    "reviseReplies": [
+      {
+        "say": "Two new voice options are quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook voice",
+              "reason": "Calmer spoken hook.",
+              "rewrites": [
+                {
+                  "startWord": 0,
+                  "endWord": 2,
+                  "text": "Clients came every week",
+                  "reason": "Calmer."
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Question hook.",
+                  "rewrites": [
+                    {
+                      "startWord": 0,
+                      "endWord": 2,
+                      "text": "Want two clients a week",
+                      "reason": "Question."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "expectedLabels": [
+      "Clients came every week",
+      "Want two clients a week"
+    ],
+    "expectedVersion": 2
+  },
   "delayedPurchaseAfterWithdraw": {
     "request": "Try two spoken rewrites for the opening line.",
     "replies": [

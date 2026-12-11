@@ -391,7 +391,8 @@ public enum AgentTurns {
                               reviewIfChecked: AgentChange.Review = .applied,
                               replacingChangeID: String? = nil,
                               alternates: [AgentChange.Alternate]? = nil,
-                              chosenAlternate: String? = nil) throws -> Project {
+                              chosenAlternate: String? = nil,
+                              offers: [AgentTurn.Offer] = []) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard replacingChangeID != nil || thread.turns[index].isPending else { throw Refusal.notPending }
@@ -418,6 +419,11 @@ public enum AgentTurns {
                     throw Refusal.outsideAim
                 }
             }
+        }
+        // A revision made only of offers (quotes) replaces the set: the row holds the new versions and no patch until one
+        // of them is bought.
+        if revised == nil, let oldChange, alternates?.contains(where: { $0.offerId != nil }) == true {
+            revised = AgentChange(id: oldChange.id, label: label, undoName: undoName, state: .applied, patch: [])
         }
         let version = oldChange?.reviewVersion ?? thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
         revised?.version = min(version, Int(Int32.max) - 1) + 1
@@ -452,6 +458,8 @@ public enum AgentTurns {
         } else {
             thread.turns[index].changes = revised.map { [$0] } ?? []
         }
+        // The new versions' offers live on the row's own turn, where preview, choose and withdraw look for them.
+        thread.turns[index].offers += offers
         thread.turns[index].revisionOf = revisionId
         thread.turns[index].state = .pending
         return try finish(proposed, thread)

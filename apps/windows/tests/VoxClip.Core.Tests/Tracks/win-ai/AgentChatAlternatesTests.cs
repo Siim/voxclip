@@ -169,6 +169,37 @@ public sealed class AgentChatAlternatesTests
     }
 
     [Fact]
+    public async Task ARevisionMadeOnlyOfOffersReplacesTheSet()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["reviseQuotesOnly"]!;
+        var replies = section["initialReplies"]!.AsArray().Concat(section["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var original = Assert.Single(turn.Changes);
+        var oldOffers = turn.Offers.Select(offer => offer.Id).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(2, oldOffers.Count);
+
+        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, original.Id)),
+            TestContext.Current.CancellationToken);
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var after = saved.AgentThread!.Turns[0];
+        var revised = Assert.Single(after.Changes, change => change.Id == original.Id);
+        Assert.Equal(section["expectedVersion"]!.GetValue<int>(), revised.ReviewVersion);
+        Assert.Equal(section["expectedLabels"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray(),
+            revised.Alternates?.Select(alt => alt.Label).ToArray());
+        // The new versions' offers live on the row's own turn, where preview, choose and withdraw look for them.
+        var newOffers = (revised.Alternates ?? []).Select(alt => alt.OfferId).OfType<string>().ToArray();
+        Assert.Equal(2, newOffers.Length);
+        Assert.All(newOffers, id => Assert.Contains(after.Offers, offer => offer.Id == id && offer.State == AgentOfferState.Offered));
+        Assert.All(after.Offers.Where(offer => oldOffers.Contains(offer.Id)), offer => Assert.Equal(AgentOfferState.Declined, offer.State));
+        var error = Assert.Throws<AgentTurnException>(() => AgentTurns.ChooseAlternate(saved, turn.Id, revised.Id, "B"));
+        Assert.Equal(AgentTurnError.Unavailable, error.Error);
+    }
+
+    [Fact]
     public async Task APurchaseStillRunningWhenItsVersionIsWithdrawnKeepsItsReceipt()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;

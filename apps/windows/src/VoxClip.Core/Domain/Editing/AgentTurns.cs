@@ -414,7 +414,8 @@ public static class AgentTurns
 
     public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label,
         string undoName, Func<Project, string?>? checkFromBasis = null, AgentReviewState reviewIfChecked = AgentReviewState.Applied,
-        string? replacingChangeId = null, IReadOnlyList<AgentChangeAlternate>? alternates = null, string? chosenAlternate = null)
+        string? replacingChangeId = null, IReadOnlyList<AgentChangeAlternate>? alternates = null, string? chosenAlternate = null,
+        IReadOnlyList<AgentOffer>? offers = null)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
@@ -442,6 +443,10 @@ public static class AgentTurns
                     throw new AgentTurnException(AgentTurnError.OutsideAim);
             }
         }
+        // A revision made only of offers (quotes) replaces the set: the row holds the new versions and no patch until one of
+        // them is bought.
+        if (revised is null && oldChange is not null && alternates?.Any(item => item.OfferId is not null) == true)
+            revised = new AgentChange(oldChange.Id, label, undoName, AgentChangeState.Applied, []);
         var version = oldChange?.ReviewVersion ?? turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
         if (revised is not null)
         {
@@ -465,6 +470,8 @@ public static class AgentTurns
         var updatedOffers = oldOfferIds.Count == 0 ? original.Offers
             : original.Offers.Select(offer => oldOfferIds.Contains(offer.Id) && offer.State == AgentOfferState.Offered
                 ? offer with { State = AgentOfferState.Declined } : offer).ToArray();
+        // The new versions' offers live on the row's own turn, where preview, choose and withdraw look for them.
+        if (offers is { Count: > 0 }) updatedOffers = [.. updatedOffers, .. offers];
         turns[index] = original with { Offers = updatedOffers, Changes = oldChange is null ? (revised is null ? [] : [revised]) :
             original.Changes.Select(change => change.Id == replacingChangeId ? revised! :
                 original.ReviewState(change) == AgentReviewState.Kept && change.Review != AgentReviewState.Kept

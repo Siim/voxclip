@@ -65,6 +65,7 @@ import VoxClipTestSupport
         let claudeReviseKeepsOneRow: JSONValue
         let chooseWhileParked: JSONValue
         let delayedPurchaseAfterWithdraw: JSONValue
+        let reviseQuotesOnly: JSONValue
         let proposeHooks: ProposeHooks
         let claudePicksFirst: ClaudeFirst
         let claudeSkipsFlaggedMusic: ClaudeMusic
@@ -219,6 +220,35 @@ import VoxClipTestSupport
         #expect(revised.previousLabel == section.expectedPreviousLabel)
         #expect(revised.alternates == nil)
         #expect(revised.chosenAlternate == nil)
+    }
+
+    @Test func aRevisionMadeOnlyOfOffersReplacesTheSet() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.reviseQuotesOnly
+        let replies = section[ai: "initialReplies"].aiArray + section[ai: "reviseReplies"].aiArray
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: replies), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let original = try #require(turn.changes.first)
+        let oldOffers = Set(turn.offers.map(\.id))
+        #expect(oldOffers.count == 2)
+
+        await session.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: original.id)))
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let after = try #require(saved.agentThread?.turns.first)
+        let revised = try #require(after.changes.first { $0.id == original.id })
+        #expect(revised.reviewVersion == section[ai: "expectedVersion"].aiInt)
+        #expect(revised.alternates?.map(\.label) == section[ai: "expectedLabels"].aiArray.compactMap(\.aiString))
+        // The new versions' offers live on the row's own turn, where preview, choose and withdraw look for them.
+        let newOffers = revised.alternates?.compactMap(\.offerId) ?? []
+        #expect(newOffers.count == 2)
+        #expect(newOffers.allSatisfy { id in after.offers.contains { $0.id == id && $0.state == .offered } })
+        #expect(after.offers.filter { oldOffers.contains($0.id) }.allSatisfy { $0.state == .declined })
+        #expect(throws: AgentTurns.Refusal.unavailable("Generate this version before keeping it.")) {
+            try AgentTurns.chooseAlternate(saved, turnId: turn.id, changeId: revised.id, alternateId: "B")
+        }
     }
 
     @Test func aPurchaseStillRunningWhenItsVersionIsWithdrawnKeepsItsReceipt() async throws {

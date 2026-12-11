@@ -312,6 +312,7 @@ public sealed partial class AgentChatSession
         string? revisionCheck = null;
         IReadOnlyList<AgentChangeAlternate>? revisionAlternates = null;
         string? revisionChosenAlternate = null;
+        var revisionOffers = new List<AgentOffer>();
         var revisionRanges = new List<(string ClipId, IReadOnlyDictionary<string, string> Checks)>();
         var intents = proposal.Timelines;
         for (var index = 0; index < intents.Count; index++)
@@ -363,6 +364,16 @@ public sealed partial class AgentChatSession
                     }
                     built.Add(new(letter, versionLabel, versionPatch, versionCheck, offerId));
                     claudeCandidates.Add(new(version.Project, versionPatch, versionCheck, offerId));
+                }
+                if (revision is not null)
+                {
+                    // A revised row's versions resolve their offers on the row's own turn, so the new offers move there,
+                    // named after that turn so they stay unique.
+                    var moved = built.Select(item => item.OfferId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+                    string RowId(string id) => $"{revision}-{id}";
+                    revisionOffers.AddRange(turn.Offers.Where(offer => moved.Contains(offer.Id)).Select(offer => offer with { Id = RowId(offer.Id) }));
+                    turn = turn with { Offers = turn.Offers.Where(offer => !moved.Contains(offer.Id)).ToArray() };
+                    built = built.Select(item => item.OfferId is { } id ? item with { OfferId = RowId(id) } : item).ToList();
                 }
                 var chosenIndex = Mode == AgentMode.Claude
                     ? AgentAlternates.PickForClaudeMode(claudeCandidates, edited, target, sharedRoot, projectPath)
@@ -453,11 +464,11 @@ public sealed partial class AgentChatSession
             fields["changes"] = ChangeList(turn.Changes.Skip(priorChanges));
             return (edited, turn);
         }
-        if (edited == basis) return (live, turn);
+        if (edited == basis && revisionOffers.Count == 0) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
             AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit", ReviewCheck,
             Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou, replacingChangeId,
-            revisionAlternates, revisionChosenAlternate);
+            revisionAlternates, revisionChosenAlternate, revisionOffers);
         if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)

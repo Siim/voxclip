@@ -280,6 +280,7 @@ extension AgentChatSession {
         var revisionCheck: String?
         var revisionAlternates: [AgentChange.Alternate]?
         var revisionChosenAlternate: String?
+        var revisionOffers: [AgentTurn.Offer] = []
         var revisionRanges: [(clipID: String, checks: [String: String])] = []
         let firstChange = turn.changes.count
         let labels = result.fields["labels"]?.aiArray ?? []
@@ -325,6 +326,23 @@ extension AgentChatSession {
                     }
                     built.append(.init(id: letter, label: versionLabel, patch: versionPatch, check: versionCheck, offerId: offerID))
                     claudeCandidates.append(.init(project: version.project, patch: versionPatch, check: versionCheck, offerId: offerID))
+                }
+                if let revision {
+                    // A revised row's versions resolve their offers on the row's own turn, so the new offers move there,
+                    // named after that turn so they stay unique.
+                    let moved = Set(built.compactMap(\.offerId))
+                    let rowID = { (id: String) in "\(revision)-\(id)" }
+                    revisionOffers += turn.offers.filter { moved.contains($0.id) }.map { offer in
+                        var renamed = offer
+                        renamed.id = rowID(offer.id)
+                        return renamed
+                    }
+                    turn.offers.removeAll { moved.contains($0.id) }
+                    built = built.map { alternate in
+                        var renamed = alternate
+                        renamed.offerId = alternate.offerId.map(rowID)
+                        return renamed
+                    }
                 }
                 let chosenIndex = mode == .claude
                     ? AgentAlternates.pickForClaudeMode(claudeCandidates, basis: edited, clipID: target, shared: shared, projectURL: projectURL)
@@ -403,7 +421,7 @@ extension AgentChatSession {
         turn.addClipReferences(clipIDs.filter { !existingClips.contains($0) }, in: edited)
         if mode == .claude { turn.wasKept = true }
         guard let revision else { return (edited, clipIDs, Array(turn.changes.dropFirst(firstChange))) }
-        guard edited != basis else { return (live, clipIDs, []) }
+        guard edited != basis || !revisionOffers.isEmpty else { return (live, clipIDs, []) }
         let revised = try AgentTurns.revise(live, proposed: edited, turnId: revision, revisionId: turn.id,
                                             changeId: "\(revision)-\(turn.id)", label: labels.first?.aiString ?? proposal.timeline.reason,
                                             undoName: "Revise agent edit", checkFromBasis: { basis in
@@ -424,7 +442,7 @@ extension AgentChatSession {
             }
             return revisionCheck
         }, reviewIfChecked: mode == .claude ? .applied : .needsYou, replacingChangeID: replacingChangeID,
-           alternates: revisionAlternates, chosenAlternate: revisionChosenAlternate)
+           alternates: revisionAlternates, chosenAlternate: revisionChosenAlternate, offers: revisionOffers)
         let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
         if let replacingChangeID {
             let keptProject: Project
