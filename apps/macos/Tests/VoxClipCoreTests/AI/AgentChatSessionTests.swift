@@ -145,6 +145,25 @@ import VoxClipTestSupport
         #expect(steered.contains("\"kind\":\"mark\""))
     }
 
+    @Test func markOnASpedUpClipNamesOneFrameAndItsEditedTime() throws {
+        struct Vector: Decodable {
+            let project: String, clipId: String, speed: Double, seconds: Double, shape: FrameMark
+            let edited: Double, rendered: Double, clip: String, label: String
+        }
+        let vector = try JSONDecoder().decode(Vector.self, from: FixtureLoader.data("fixtures/agent-chat/mark-speed.json"))
+        var project = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(FixtureLoader.data("fixtures/\(vector.project)")))
+        project.clipControls = [ProjectClipControls(clipId: vector.clipId, speed: vector.speed)]
+        let mark = try #require(AgentAim.mark(vector.clipId, seconds: vector.seconds, shape: vector.shape, project: project))
+        let time = try #require(mark.markFrameTime(in: project))
+        #expect(abs(time.edited - vector.edited) < 1e-6)
+        #expect(abs(time.rendered - vector.rendered) < 1e-6)
+        let timeline = try RenderCallerInputs.timeline(project: project, clipID: vector.clipId)
+        let timing = ClipSpeedTiming(speed: vector.speed, timeline: timeline, effects: ClipEffects.rendered(in: project, clipID: vector.clipId))
+        let clock = try #require(ProjectClock.build(project).clockTime(key: mark.recordingKey ?? "", localSeconds: mark.sourceSeconds ?? -1))
+        #expect(abs(timeline.sourceTime(timing.edited(time.rendered)) - clock) < 0.002)
+        #expect(mark.resolvingMark(in: project)?.label(clip: vector.clip, words: "", change: nil) == vector.label)
+    }
+
     @Test func queuedSteerRechecksItsMarkWhenItGoesOut() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }

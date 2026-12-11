@@ -7,6 +7,11 @@ namespace VoxClip.Core.Domain.Editing;
 [JsonConverter(typeof(AgentEnumConverter<AgentAimKind>))]
 public enum AgentAimKind { Clip, Moment, Range, Words, Change, Mark }
 
+/// <summary>Where a mark's source frame sits on its clip now (ADR-R48): <see cref="Edited"/> on the clip clock through the edit
+/// plan, which the time label says, and <see cref="Rendered"/> after the clip's speed and speed ramps, where the rendered clip
+/// shows that frame.</summary>
+public readonly record struct MarkFrameTime(double Edited, double Rendered);
+
 public sealed record AgentAim(
     AgentAimKind Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ClipId = null,
@@ -45,6 +50,17 @@ public sealed record AgentAim(
         var edited = timeline.MapTime(clock);
         // A cut frame maps to the nearest kept time, which maps back to a different source frame.
         return Math.Abs(timeline.SourceTime(edited) - clock) < MarkFrameTolerance ? this with { Seconds = edited } : null;
+    }
+
+    /// <summary>The mark's source frame mapped through its clip's edit plan and speed (ADR-R48); null when a trim or delete cut the
+    /// frame, or the mark has none. Both the recaptured picture and its time label come from this.</summary>
+    public MarkFrameTime? FrameTime(VoxClip.Core.Domain.Shared.Project project)
+    {
+        if (ResolvingMark(project)?.Seconds is not { } edited || Timeline(project, ClipId) is not { } timeline) return null;
+        var speed = VoxClip.Core.Domain.Clips.ClipControlsProject.Controls(ClipId, project)?.Speed ?? 1;
+        var timing = VoxClip.Core.Domain.Clips.ClipSpeedTiming.ForEffects(speed, timeline.MapTime,
+            VoxClip.Core.Domain.Effects.ClipEffects.Rendered(project, ClipId), timeline.MapEndTime);
+        return new(edited, timing.Rendered(edited));
     }
 
     /// <summary>The same marked frame and shape, wherever it now sits on the clip clock.</summary>

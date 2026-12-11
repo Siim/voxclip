@@ -103,6 +103,23 @@ extension AgentAim {
         return result
     }
 
+    /// Where a mark's source frame sits on its clip now (ADR-R48).
+    public struct FrameTime: Sendable, Equatable {
+        /// On the clip clock, through the clip's edit plan: the time the label says.
+        public let edited: Double
+        /// After the clip's speed and speed ramps: where the viewer's composition shows the frame and a still is taken.
+        public let rendered: Double
+    }
+
+    /// The mark's source frame mapped through its clip's edit plan and speed; nil when a trim or delete cut the frame, or the
+    /// mark has none. Both the recaptured picture and its time label come from this.
+    public func markFrameTime(in project: Project) -> FrameTime? {
+        guard let edited = resolvingMark(in: project)?.seconds, let timeline = Self.timeline(project, clipID: clipId) else { return nil }
+        let speed = ClipControlsProject.controls(for: clipId, in: project)?.speed ?? 1
+        let timing = ClipSpeedTiming(speed: speed, timeline: timeline, effects: ClipEffects.rendered(in: project, clipID: clipId))
+        return .init(edited: edited, rendered: timing.rendered(edited))
+    }
+
     /// The same marked frame and shape, wherever it now sits on the clip clock.
     public func isSameMark(_ other: AgentAim?) -> Bool {
         guard let other, kind == .mark, other.kind == .mark else { return false }

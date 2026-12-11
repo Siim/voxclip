@@ -156,6 +156,26 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public void MarkOnASpedUpClipNamesOneFrameAndItsEditedTime()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/mark-speed.json"))!;
+        var clipId = vector["clipId"]!.GetValue<string>();
+        var speed = vector["speed"]!.GetValue<double>();
+        var project = ContextDemoProject.UpgradeToV4(ProjectSerialization.Deserialize(FixtureLoader.ReadText($"fixtures/{vector["project"]!.GetValue<string>()}")));
+        project = project with { ClipControls = [new(clipId, speed, null, ClipLook.Original, 0, 0, 0, false, false, 0)] };
+        var shape = vector["shape"].Deserialize<FrameMark>(JsonSerializerOptions.Web)!;
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clipId, vector["seconds"]!.GetValue<double>(), shape, project));
+        var time = Assert.IsType<MarkFrameTime>(mark.FrameTime(project));
+        Assert.Equal(vector["edited"]!.GetValue<double>(), time.Edited, 6);
+        Assert.Equal(vector["rendered"]!.GetValue<double>(), time.Rendered, 6);
+        var timeline = RenderCallerInputs.Timeline(project, clipId);
+        var timing = ClipSpeedTiming.ForEffects(speed, timeline.MapTime, ClipEffects.Rendered(project, clipId), timeline.MapEndTime);
+        var clock = ProjectClock.Build(project).ClockTime(mark.RecordingKey!, mark.SourceSeconds!.Value)!.Value;
+        Assert.True(Math.Abs(timeline.SourceTime(timing.Edited(time.Rendered)) - clock) < 0.002);
+        Assert.Equal(vector["label"]!.GetValue<string>(), mark.ResolvingMark(project)!.Label(vector["clip"]!.GetValue<string>(), "", null));
+    }
+
+    [Fact]
     public async Task QueuedSteerRechecksItsMarkWhenItGoesOut()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;

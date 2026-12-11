@@ -39,6 +39,13 @@ write(ROOT / "agent-chat/mark-cases.json", [
     mark_case(dict(kind="scribble", points=[dict(x=-0.1, y=0.2), dict(x=0.5, y=0.75)])),
 ])
 
+# One source frame on a sped-up clip (ADR-R48): a mark drawn at edited 6 s of a 2x clip sits at rendered 3 s in the
+# viewer's composition. The still is taken at the rendered time, the label says the edited time, and both name one frame.
+write(ROOT / "agent-chat/mark-speed.json", dict(
+    project="projects/five-questions.voxclip", clipId="fq-clip-1", speed=2, seconds=6,
+    shape=dict(kind="box", x=0.25, y=0.25, w=0.5, h=0.5), edited=6, rendered=3, clip="Clip 1",
+    label="Mark at 0:06 · Clip 1"))
+
 write(ROOT / "agent-chat/mark-mapping.json", [
     dict(rotation=rotation, flipped=flipped, crop=crop, marks=[
         dict(kind="box", x=0.25, y=0.25, w=0.5, h=0.35),
