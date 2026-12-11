@@ -114,6 +114,9 @@ public sealed partial class AgentChatSession : IDisposable
     public Context LiveContext { get; set; }
     public Action? OnChange { get; set; }
     public Func<ClipProject, ClipProject?>? SaveProposal { get; set; }
+    /// <summary>Runs before each request's preflight, however it started (send, queue, budget, answer, resume). The app takes
+    /// the project's AI lease here or waits for it inline; a Stop cancels the wait like any preflight.</summary>
+    public Func<CancellationToken, Task>? BeforeStartAsync { get; set; }
 
     private readonly string sharedRoot;
     private readonly ILlmConnector connector;
@@ -966,7 +969,11 @@ public sealed partial class AgentChatSession : IDisposable
             var cancelledDuringPreflight = cts.IsCancellationRequested;
             if (!cancelledDuringPreflight)
             {
-                try { blocker = await PreflightAsync(cts.Token); }
+                try
+                {
+                    if (BeforeStartAsync is { } beforeStart) await beforeStart(cts.Token);
+                    blocker = await PreflightAsync(cts.Token);
+                }
                 catch (OperationCanceledException) { blocker = null; cancelledDuringPreflight = true; }
                 catch (LlmException error) when (error.Error.Kind == LlmErrorKind.Cancelled) { blocker = null; cancelledDuringPreflight = true; }
             }
