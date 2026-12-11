@@ -3108,6 +3108,7 @@ member VoxClip.App.Pages.EditorPage :: method private SaveRequested(object,Syste
 member VoxClip.App.Pages.EditorPage :: method private SaveToneClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SaveToneKey(Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SaveToneKeyDown(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
+member VoxClip.App.Pages.EditorPage :: method private SchedulePreviewRebuild()
 member VoxClip.App.Pages.EditorPage :: method private SearchChanged(object,Microsoft.UI.Xaml.Controls.TextChangedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SeekSourceAsync(VoxClip.App.ViewModels.TimelineSeek)
 member VoxClip.App.Pages.EditorPage :: method private SeekSourceAsync(double)
@@ -4280,6 +4281,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private presentedProje
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private project
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private projectClock
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private purchasing
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private refusalsRestored
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private replaceProject
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private retargetedEffectKeys
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private saveProposal
@@ -4547,6 +4549,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private Present(VoxCl
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private PresentOffer(VoxClip.Core.Domain.Editing.AgentOffer)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private RefreshReview(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ReleaseChatLeaseIfIdle(bool)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private RestoreRefused(VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SameProjectIgnoringScope(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Seconds(System.TimeSpan)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SessionChanged()
@@ -6519,6 +6522,10 @@ member VoxClip.App.ViewModels.EditorViewModel+PaidSpotRetry :: method public op_
 member VoxClip.App.ViewModels.EditorViewModel+PaidSpotRetry :: method public set_Baseline(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel+PaidSpotRetry :: method public set_Ids(System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel+PaidSpotRetry :: method public set_Quote(System.Decimal)
+member VoxClip.App.ViewModels.EditorViewModel+PreviewInstall :: field public Cancelled
+member VoxClip.App.ViewModels.EditorViewModel+PreviewInstall :: field public Installed
+member VoxClip.App.ViewModels.EditorViewModel+PreviewInstall :: field public InstalledStale
+member VoxClip.App.ViewModels.EditorViewModel+PreviewInstall :: field public value__
 member VoxClip.App.ViewModels.EditorViewModel+ProjectWorkHold :: field private owner
 member VoxClip.App.ViewModels.EditorViewModel+ProjectWorkHold :: method public .ctor(VoxClip.App.ViewModels.EditorViewModel)
 member VoxClip.App.ViewModels.EditorViewModel+ProjectWorkHold :: method public Dispose()
@@ -13114,6 +13121,7 @@ type VoxClip.App.ViewModels.EditorViewModel+ExportBlocker
 type VoxClip.App.ViewModels.EditorViewModel+History
 type VoxClip.App.ViewModels.EditorViewModel+InlineProgress`1
 type VoxClip.App.ViewModels.EditorViewModel+PaidSpotRetry
+type VoxClip.App.ViewModels.EditorViewModel+PreviewInstall
 type VoxClip.App.ViewModels.EditorViewModel+ProjectWorkHold
 type VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate
 type VoxClip.App.ViewModels.EditorViewModel+RecordingStamp

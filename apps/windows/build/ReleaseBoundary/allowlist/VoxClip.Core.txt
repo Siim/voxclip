@@ -476,6 +476,7 @@ attribute VoxClip.Core.Domain.Editing.AgentRequest :: property Skill @ System.Te
 attribute VoxClip.Core.Domain.Editing.AgentRequest :: property StyleKit @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentReviewState @ System.Text.Json.Serialization.JsonConverterAttribute("VoxClip.Core.Domain.Editing.AgentEnumConverter`1[VoxClip.Core.Domain.Editing.AgentReviewState]")
 attribute VoxClip.Core.Domain.Editing.AgentSuggestions+Chip :: property Skill @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentThread :: property EvictedSpend @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property Check @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property CompletedAt @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property IsPending @ System.Text.Json.Serialization.JsonIgnoreAttribute()
@@ -7229,6 +7230,12 @@ member VoxClip.Core.Domain.Editing.AgentReviewState :: field public NeedsYou
 member VoxClip.Core.Domain.Editing.AgentReviewState :: field public Revising
 member VoxClip.Core.Domain.Editing.AgentReviewState :: field public Undone
 member VoxClip.Core.Domain.Editing.AgentReviewState :: field public value__
+member VoxClip.Core.Domain.Editing.AgentSpend :: method internal Adding(System.Decimal,VoxClip.Core.Domain.Editing.AgentThread)
+member VoxClip.Core.Domain.Editing.AgentSpend :: method internal Parse(string)
+member VoxClip.Core.Domain.Editing.AgentSpend :: method public Evicted(VoxClip.Core.Domain.Editing.AgentThread)
+member VoxClip.Core.Domain.Editing.AgentSpend :: method public Purchase(VoxClip.Core.Domain.Editing.AgentEvent)
+member VoxClip.Core.Domain.Editing.AgentSpend :: method public Spent(VoxClip.Core.Domain.Editing.AgentTurn)
+member VoxClip.Core.Domain.Editing.AgentSpend :: method public Spent(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentStep :: method private .ctor(VoxClip.Core.Domain.Editing.AgentStep)
 member VoxClip.Core.Domain.Editing.AgentStep :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.AgentStep :: method private get_EqualityContract()
@@ -7348,17 +7355,19 @@ member VoxClip.Core.Domain.Editing.AgentSuggestions+WorkspaceAction :: method pu
 member VoxClip.Core.Domain.Editing.AgentThread :: method private .ctor(VoxClip.Core.Domain.Editing.AgentThread)
 member VoxClip.Core.Domain.Editing.AgentThread :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.AgentThread :: method private get_EqualityContract()
-member VoxClip.Core.Domain.Editing.AgentThread :: method public .ctor(string,VoxClip.Core.Domain.Editing.AgentMode,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentTurn>)
-member VoxClip.Core.Domain.Editing.AgentThread :: method public Deconstruct(string&,VoxClip.Core.Domain.Editing.AgentMode&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentTurn>&)
+member VoxClip.Core.Domain.Editing.AgentThread :: method public .ctor(string,VoxClip.Core.Domain.Editing.AgentMode,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentTurn>,string)
+member VoxClip.Core.Domain.Editing.AgentThread :: method public Deconstruct(string&,VoxClip.Core.Domain.Editing.AgentMode&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentTurn>&,string&)
 member VoxClip.Core.Domain.Editing.AgentThread :: method public Equals(VoxClip.Core.Domain.Editing.AgentThread)
 member VoxClip.Core.Domain.Editing.AgentThread :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.AgentThread :: method public GetHashCode()
 member VoxClip.Core.Domain.Editing.AgentThread :: method public ToString()
+member VoxClip.Core.Domain.Editing.AgentThread :: method public get_EvictedSpend()
 member VoxClip.Core.Domain.Editing.AgentThread :: method public get_Id()
 member VoxClip.Core.Domain.Editing.AgentThread :: method public get_Mode()
 member VoxClip.Core.Domain.Editing.AgentThread :: method public get_Turns()
 member VoxClip.Core.Domain.Editing.AgentThread :: method public op_Equality(VoxClip.Core.Domain.Editing.AgentThread,VoxClip.Core.Domain.Editing.AgentThread)
 member VoxClip.Core.Domain.Editing.AgentThread :: method public op_Inequality(VoxClip.Core.Domain.Editing.AgentThread,VoxClip.Core.Domain.Editing.AgentThread)
+member VoxClip.Core.Domain.Editing.AgentThread :: method public set_EvictedSpend(string)
 member VoxClip.Core.Domain.Editing.AgentThread :: method public set_Id(string)
 member VoxClip.Core.Domain.Editing.AgentThread :: method public set_Mode(VoxClip.Core.Domain.Editing.AgentMode)
 member VoxClip.Core.Domain.Editing.AgentThread :: method public set_Turns(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentTurn>)
@@ -7473,6 +7482,7 @@ member VoxClip.Core.Domain.Editing.AgentTurns :: method public KeepSafe(VoxClip.
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public LogHandEdit(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,System.DateTimeOffset)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public PlanUndo(VoxClip.Core.Domain.Shared.Project,string,string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Record(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method public RecordEvictedSpend(VoxClip.Core.Domain.Shared.Project,System.Decimal)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public RecoveringAfterRelaunch(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Redo(VoxClip.Core.Domain.Shared.Project,string,string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public RemoveQueued(VoxClip.Core.Domain.Shared.Project,string)
@@ -20284,7 +20294,7 @@ member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public .ctor(int,V
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public ActiveClips(string)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public ActiveOwner(string,string)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public AddStepHold(string,System.Decimal)
-member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public Charge(string,System.Decimal)
+member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public CanHold(System.Decimal)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public ClearQueued()
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public Close()
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public Enqueue(VoxClip.Core.Services.LLM.AgentChatScheduler+Entry)
@@ -20294,13 +20304,13 @@ member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public EnqueueWith
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public Finish(string,System.Decimal)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public HasOtherActive(string)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public HeldUsd(string)
-member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public Pause(string)
+member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public Pause(string,System.Decimal)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public QueuedItems()
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public RaiseHold(string,System.Decimal)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public RemoveQueued(string)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public RemoveQueuedWithoutScheduling(string)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public RequeueFront(string)
-member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public Resume(string)
+member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public Resume(string,System.Nullable`1<System.Decimal>)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public RoundUpCents(System.Decimal)
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public Schedule()
 member VoxClip.Core.Services.LLM.AgentChatScheduler :: method public Stop(string)
@@ -20478,6 +20488,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field private project
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private projectPath
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private projectRevision
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private prompt
+member VoxClip.Core.Services.LLM.AgentChatSession :: field private refusedRequests
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private requestBindings
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private resumableRun
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private resumingRuns
@@ -20592,6 +20603,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method public SendAsync(Vox
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public SteerAsync(VoxClip.Core.Domain.Editing.AgentRequest,System.Threading.CancellationToken,System.Nullable`1<System.Decimal>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public Stop()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public Stop(string)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public TakeRefusedRequests()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public UpdateProject(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public WaitUntilIdleAsync(System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Activity()
@@ -20642,10 +20654,12 @@ member VoxClip.Core.Services.LLM.AgentChatSession+EntryWaiter :: method public .
 member VoxClip.Core.Services.LLM.AgentChatSession+HarnessToolDiscoveryException :: method public .ctor()
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal ActiveHarness
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal ActiveStep
+member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal DeliveredSteerQuoteUsd
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal EndedAt
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal FinishedSteps
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal HarnessCancellation
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal PendingQuestion
+member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal PendingSteerQuoteUsd
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Progress
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal Run
 member VoxClip.Core.Services.LLM.AgentChatSession+LiveRun :: field internal RunCancellation
@@ -20676,6 +20690,21 @@ member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method public op_E
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatSession+Question,VoxClip.Core.Services.LLM.AgentChatSession+Question)
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method public set_Answers(System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.Core.Services.LLM.AgentChatSession+Question :: method public set_Text(string)
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method private get_EqualityContract()
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public .ctor(VoxClip.Core.Domain.Editing.AgentRequest,string)
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public Deconstruct(VoxClip.Core.Domain.Editing.AgentRequest&,string&)
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public Equals(VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public Equals(object)
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public GetHashCode()
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public ToString()
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public get_Reason()
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public get_Request()
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public op_Equality(VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest,VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest,VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public set_Reason(string)
+member VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest :: method public set_Request(VoxClip.Core.Domain.Editing.AgentRequest)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method internal get_TotalTokens()
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics)
 member VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics :: method private PrintMembers(System.Text.StringBuilder)
@@ -25312,6 +25341,7 @@ type VoxClip.Core.Domain.Editing.AgentPatchPath+Token
 type VoxClip.Core.Domain.Editing.AgentRequest
 type VoxClip.Core.Domain.Editing.AgentReviewLevel
 type VoxClip.Core.Domain.Editing.AgentReviewState
+type VoxClip.Core.Domain.Editing.AgentSpend
 type VoxClip.Core.Domain.Editing.AgentStep
 type VoxClip.Core.Domain.Editing.AgentSuggestions
 type VoxClip.Core.Domain.Editing.AgentSuggestions+Chip
@@ -26152,6 +26182,7 @@ type VoxClip.Core.Services.LLM.AgentChatSession+EntryWaiter
 type VoxClip.Core.Services.LLM.AgentChatSession+HarnessToolDiscoveryException
 type VoxClip.Core.Services.LLM.AgentChatSession+LiveRun
 type VoxClip.Core.Services.LLM.AgentChatSession+Question
+type VoxClip.Core.Services.LLM.AgentChatSession+RefusedRequest
 type VoxClip.Core.Services.LLM.AgentChatSession+RequestMetrics
 type VoxClip.Core.Services.LLM.AgentChatSession+Run
 type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus
