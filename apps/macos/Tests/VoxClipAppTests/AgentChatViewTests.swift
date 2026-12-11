@@ -2878,4 +2878,56 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
     }
     #endif
+
+    /// #114 A6: each version shows only its own check reason; a clean alternate never inherits the applied version's warning.
+    @Test func cleanAlternateShowsNoWarningFromFlaggedAppliedVersion() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = editor.words
+        try #require(words.count >= 4)
+
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        var projectB = basis
+        projectB.edits.cutWordIds = [words[1].id]
+        var projectC = basis
+        projectC.edits.cutWordIds = [words[2].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
+        let patchC = try #require(AgentTurns.change(from: basis, to: projectC, id: "c", label: "C", undoName: "Cut")?.patch)
+
+        var change = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                 check: "Ends mid-breath.", review: .needsYou, version: 1,
+                                 alternates: [.init(id: "A", label: "Flagged A", patch: patchA, check: "Ends mid-breath."),
+                                              .init(id: "B", label: "Clean B", patch: patchB, check: nil),
+                                              .init(id: "C", label: "Own check C", patch: patchC, check: "Slightly rushed.")],
+                                 chosenAlternate: "A")
+        change.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Three hooks"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        let proposed = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
+        editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
+
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+
+        #expect(chat.cardCheckReason(for: row) == "Ends mid-breath.")
+        chat.selectChangeAlternate(row, id: "B")
+        #expect(chat.cardCheckReason(for: row) == nil)
+        chat.selectChangeAlternate(row, id: "C")
+        #expect(chat.cardCheckReason(for: row) == "Slightly rushed.")
+
+        let host = NSHostingView(rootView: AgentEditCard(chat: chat, row: row).frame(width: 560))
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height > 0)
+
+        // A single-version card still shows its own row check reason.
+        chat.selectChangeAlternate(row, id: "A")
+        chat.keepChangeCard(row)
+        let single = try #require(chat.doneReviewRows.first)
+        #expect(chat.cardCheckReason(for: single) == "Ends mid-breath.")
+    }
 }

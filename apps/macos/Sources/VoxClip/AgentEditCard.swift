@@ -46,6 +46,13 @@ extension AgentChatViewModel {
         return "Generate to hear · \(prefix)$\(offer.quoteUSD)"
     }
 
+    func cardCheckReason(for row: ReviewRow) -> String? {
+        if row.change.hasAlternates {
+            return activeAlternate(for: row)?.check
+        }
+        return row.change.check
+    }
+
     func keepCardTitle(for row: ReviewRow) -> String {
         if let alt = activeAlternate(for: row) { return "Keep \(alt.id)  K" }
         return "Keep  K"
@@ -224,7 +231,7 @@ extension AgentChatViewModel {
         let activeID = activeAlt?.id
         let mode = chat.editor.changePreviewCursor == row.cursor ? chat.editor.agentPreviewMode : .proposed
         let compareReason = chat.editor.changePreviewReason(for: row.cursor, alternateID: activeID)
-        let checkReason = hasAlternates ? (activeAlt?.check ?? row.change.check) : row.change.check
+        let checkReason = chat.cardCheckReason(for: row)
         VStack(alignment: .leading, spacing: 5) {
             headerView(alternates: alternates, activeID: activeID)
             if hasAlternates {
