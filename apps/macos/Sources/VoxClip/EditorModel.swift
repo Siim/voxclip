@@ -2017,11 +2017,19 @@ struct EditorRenderSnapshot {
             guard let self, isCurrentSeek(intent), changePreviewCursor == cursor,
                   agentPreviewChoice == (before ? .before : .proposed),
                   let timeline = before ? beforePreviewTimeline : renderTimeline else { return }
-            let span = AgentChangeContext.previewSpan(change, in: project, on: timeline, clipID: project.edits.activeClipId)
+            let span = changePreviewSpan(cursor, change: change, before: before, on: timeline)
             let start = span.lowerBound, end = span.upperBound
             guard end > start else { return }
             seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
         }
+    }
+
+    /// Core's Before/After span, given the version that plays and the project before the change (its checkpoint), so a deleted
+    /// item plays where it was.
+    func changePreviewSpan(_ cursor: ProposalCursor, change: AgentChange, before: Bool, on timeline: RenderTimeline) -> ClosedRange<Double> {
+        let checkpoint = try? AgentTurns.undo(project, plan: AgentTurns.planUndo(project, turnId: cursor.turnID, changeId: change.id))
+        return AgentChangeContext.previewSpan(change, in: before ? checkpoint ?? project : project, before: checkpoint, on: timeline,
+                                              clipID: project.edits.activeClipId)
     }
 
     func endChangePreview() {

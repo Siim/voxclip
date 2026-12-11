@@ -1499,6 +1499,32 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.pendingCount == (keep ? 0 : 1))
     }
 
+    @Test func deletedOverlayChangePlaysWhereTheOverlayWas() throws {
+        let shared = try SharedResources.locate().root
+        let vector = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.appendingPathComponent("fixtures/agent-chat/deleted-item-preview.json")))
+        let path = try #require(vector[ai: "project"].aiString)
+        var prior = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(path))))
+        prior.clipEffects = [try JSONDecoder().decode(ClipEffect.self, from: vector[ai: "effect"].aiEncoded())]
+        var after = prior
+        after.clipEffects = []
+        let change = try #require(try AgentTurns.change(from: prior, to: after, id: "t1-c1", label: "Remove title", undoName: "Remove title"))
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                             request: .init(text: "Remove the title."), connector: "fixture", model: "fixture", summary: "Removed the title.",
+                             steps: [], state: .pending, changes: [change], offers: [], events: [])
+        after.schemaVersion = 8
+        after.agentThread = AgentThread(id: "thread", mode: .propose, turns: [turn])
+        let editor = try open()
+        defer { editor.close() }
+        editor.replace(after, name: "Fixture deleted overlay")
+        let at = try #require(vector[ai: "at"].aiDouble), within = try #require(vector[ai: "within"].aiDouble)
+        for before in [true, false] {
+            let timeline = try RenderCallerInputs.timeline(project: before ? prior : editor.project, clipID: nil)
+            let span = editor.changePreviewSpan(ProposalCursor(turnID: "t1", changeID: "t1-c1"), change: change, before: before, on: timeline)
+            let mapped = timeline.mapTime(at)
+            #expect(span.contains(mapped) && span.lowerBound >= mapped - within, "\(before) \(span)")
+        }
+    }
+
     @Test func changePlaybackStartsBeforeTheAffectedTime() async throws {
         let editor = try open()
         defer { editor.close() }
