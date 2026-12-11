@@ -943,6 +943,28 @@ import VoxClipTestSupport
         #expect(!turns.contains { $0.request.text == "Second fails preflight" })
     }
 
+    @Test func requestWaitingForFirstSpendApprovalIsSavedAsQueued() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply("Clip one done.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+
+        await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1)))
+        guard case .approvalRequired(let approval) = session.status else {
+            Issue.record("Expected spending approval, got \(session.status)")
+            return
+        }
+        let waiting = session.project.agentThread?.turns ?? []
+        #expect(waiting.map(\.request.text) == ["Tighten clip one"])
+        #expect(waiting.map(\.state) == [.queued])
+
+        await session.respond(to: approval, allow: true)
+        await session.waitUntilIdle()
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(turns.map(\.id) == waiting.map(\.id))
+        #expect(turns.map(\.state) == [.kept])
+    }
+
     @Test func allowingSpendWhileAnotherClipIsStillCheckingStartsBothWithoutAskingAgain() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

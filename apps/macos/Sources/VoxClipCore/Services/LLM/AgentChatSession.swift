@@ -290,12 +290,16 @@ import Foundation
         awaitingResume = true
     }
 
-    private func persistQueuedTurn(requestID: String, request: AgentTurn.Request, quote: Decimal) {
+    /// Saves a queued row for a request that is waiting in the queue and has none yet.
+    @discardableResult
+    private func persistQueuedRequest(_ requestID: String) -> Bool {
+        guard let pending = pendingRequests[requestID], pending.turnID == nil else { return false }
         let turnID = allocateTurnID()
-        let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: request,
+        let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: pending.request,
                                    connector: connector.id.rawValue, model: model, state: .queued)
-        pendingRequests[requestID] = (request, quote, turnID)
-        _ = try? save(queuedTurn)
+        guard (try? save(queuedTurn)) != nil else { return false }
+        pendingRequests[requestID] = (pending.request, pending.spendQuoteUSD, turnID)
+        return true
     }
 
     private func removePersistedQueuedTurn(_ turnID: String) {
@@ -337,7 +341,7 @@ import Foundation
             started = scheduler.enqueue(entry)
         }
         if !started.contains(where: { $0.id == requestID }) {
-            persistQueuedTurn(requestID: requestID, request: stamped, quote: quote)
+            persistQueuedRequest(requestID)
         }
         launch(started)
         refreshStatusAndNotify()
@@ -700,6 +704,7 @@ import Foundation
                     scheduler.stopWithoutScheduling(id: entry.id)
                 } else {
                     scheduler.requeueFront(id: entry.id)
+                    persistQueuedRequest(entry.id)
                 }
                 // Keep the card already on screen so an Allow aimed at it still matches.
                 pendingApproval = pendingApproval ?? approval
@@ -830,6 +835,7 @@ import Foundation
                         let reqID = allocateRequestID()
                         pendingRequests[reqID] = (stamped, quote, nil)
                         scheduler.enqueueFrontWithoutScheduling(.init(id: reqID, scope: scope, holdUSD: quote))
+                        persistQueuedRequest(reqID)
                     }
                 }
                 lastTerminalStatus = outcome

@@ -326,18 +326,7 @@ public sealed partial class AgentChatSession : IDisposable
                     started = scheduler.Enqueue(entry);
                 }
                 if (!started.Any(item => item.Id == requestId))
-                {
-                    var turnId = AllocateTurnIdLocked();
-                    var queuedTurn = new AgentTurn(turnId, AgentTurnKind.Agent, now(), stamped,
-                        LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], [], []);
-                    pendingRequests[requestId] = (stamped, quote, turnId);
-                    try
-                    {
-                        RecordLocked(queuedTurn);
-                        queuedTurnSaved = true;
-                    }
-                    catch (Exception) { }
-                }
+                    queuedTurnSaved = PersistQueuedLocked(requestId);
             }
         }
 
@@ -900,6 +889,8 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 string? removedTurnId = null;
                 IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
+                var requeuedSaved = false;
+                lock (commitGate)
                 lock (gate)
                 {
                     if (blocker is SessionStatus.ApprovalRequired approval)
@@ -912,6 +903,7 @@ public sealed partial class AgentChatSession : IDisposable
                         else
                         {
                             scheduler.RequeueFront(entry.Id);
+                            requeuedSaved = PersistQueuedLocked(entry.Id);
                         }
                         // Keep the card already on screen so an Allow aimed at it still matches.
                         pendingApproval ??= approval.Approval;
@@ -928,6 +920,7 @@ public sealed partial class AgentChatSession : IDisposable
                     entryCancellations.Remove(entry.Id);
                 }
                 if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
+                if (requeuedSaved) OnChange?.Invoke();
                 SetPreflightStatus(blocker);
                 if (nextEntries.Count > 0)
                 {
@@ -1194,6 +1187,8 @@ public sealed partial class AgentChatSession : IDisposable
 
             IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
             bool shouldLaunchNext = false;
+            var steeringSaved = false;
+            lock (commitGate)
             lock (gate)
             {
                 activeRuns.Remove(live.Run.RequestId);
@@ -1244,6 +1239,7 @@ public sealed partial class AgentChatSession : IDisposable
                             var reqId = AllocateRequestIdLocked();
                             pendingRequests[reqId] = (stamped, quote, null);
                             scheduler.EnqueueFrontWithoutScheduling(new(reqId, scope, quote));
+                            steeringSaved |= PersistQueuedLocked(reqId);
                         }
                     }
                     lastTerminalStatus = outcome;
@@ -1254,6 +1250,7 @@ public sealed partial class AgentChatSession : IDisposable
                 }
             }
 
+            if (steeringSaved) OnChange?.Invoke();
             // Notify terminal state before launching the next queued turn so sequential announcements fire in order.
             RefreshStatusAndNotify();
             if (shouldLaunchNext)
@@ -1473,6 +1470,19 @@ public sealed partial class AgentChatSession : IDisposable
         };
         live.Run.Turn = live.Run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
         Save(live.Run.Turn);
+    }
+
+    /// Saves a queued row for a request that is waiting in the queue and has none yet.
+    private bool PersistQueuedLocked(string requestId)
+    {
+        if (!pendingRequests.TryGetValue(requestId, out var pending) || pending.TurnId is not null) return false;
+        var turnId = AllocateTurnIdLocked();
+        var queuedTurn = new AgentTurn(turnId, AgentTurnKind.Agent, now(), pending.Request,
+            LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], [], []);
+        try { RecordLocked(queuedTurn); }
+        catch (Exception) { return false; }
+        pendingRequests[requestId] = (pending.Request, pending.SpendQuoteUsd, turnId);
+        return true;
     }
 
     private void RecordLocked(AgentTurn turn)

@@ -1072,6 +1072,29 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task RequestWaitingForFirstSpendApprovalIsSavedAsQueued()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var connector = new ScriptedConnector(ConnectorId.Anthropic, (request, model, ct) =>
+            Task.FromResult(new RawCompletion(null, Reply("Clip one done.", true), model, new StopKind.Complete(), null, null)));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+
+        await session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        var waiting = session.Project.AgentThread?.Turns ?? [];
+        Assert.Equal(["Tighten clip one"], waiting.Select(turn => turn.Request.Text));
+        Assert.Equal([AgentTurnState.Queued], waiting.Select(turn => turn.State));
+
+        await session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal(waiting.Select(turn => turn.Id), turns.Select(turn => turn.Id));
+        Assert.Equal([AgentTurnState.Kept], turns.Select(turn => turn.State));
+    }
+
+    [Fact]
     public async Task AllowingSpendWhileAnotherClipIsStillCheckingStartsBothWithoutAskingAgain()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
