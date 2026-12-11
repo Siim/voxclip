@@ -937,6 +937,39 @@ private actor TimelineTestSettings: SettingsStore {
         #expect((edited.end > title.end) == moved)
     }
 
+    /// A press in the lower half of a selected audio item with a review outline: a plain click opens its card, and a drag past the
+    /// threshold selects a range instead.
+    @Test(arguments: [false, true]) func selectedAudioMarkerOpensOnAPlainClick(dragged: Bool) throws {
+        var original = try ContextDemoProject.upgradeToV4(project())
+        original.music = try projectWithMusic().music
+        original.schemaVersion = 8
+        var proposed = original
+        proposed.music[0].gainDb = -24
+        let change = try #require(try AgentTurns.change(from: original, to: proposed, id: "music-gain", label: "Music", undoName: "Music"))
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(timeIntervalSince1970: 1_700_000_000), request: .init(text: "Raise the music"),
+                                               connector: "Claude", model: "test", state: .pending, changes: [change]),
+                                         in: proposed, threadId: "thread")
+        let app = try app(), model = editor(app, project: proposed)
+        let shell = WorkspaceShell(app: app)
+        shell.layout.trackHeight = .large
+        let (canvas, window) = windowed(model, shell: shell)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        model.timelineSnapping = false
+        let id = TimelineItemID.music("music")
+        let item = try #require(canvas.content.items.first { $0.item.id == id })
+        canvas.selectAndRevealItem(item)
+        let fragment = try #require(canvas.itemFragments.first { $0.display.item.id == id })
+        let press = NSPoint(x: fragment.rect.midX, y: fragment.rect.maxY - 3)
+        #expect(canvas.agentChange(at: press) == change.id)
+        #expect(fragment.edge(at: press) == nil && !fragment.volumeHit(press))
+        let release = dragged ? NSPoint(x: press.x + canvas.viewport.ptPerSecond / 2, y: press.y) : press
+        canvas.mouseDown(with: try mouse(.leftMouseDown, press, in: canvas))
+        if dragged { canvas.mouseDragged(with: try mouse(.leftMouseDragged, release, in: canvas)) }
+        canvas.mouseUp(with: try mouse(.leftMouseUp, release, in: canvas))
+        #expect(model.agentChat.openChange?.change.id == (dragged ? nil : change.id))
+        #expect(model.project.music == proposed.music)
+    }
+
     @Test func undoingPendingTitleClearsItsCachedLiveLayout() throws {
         let (proposed, title, change) = try pendingTitle()
         let model = editor(try app(), project: proposed)

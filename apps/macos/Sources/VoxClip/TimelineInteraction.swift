@@ -216,7 +216,11 @@ import VoxClipCore
            let change = canvas.agentChange(at: point) {
             switch drag {
             case .item(let item)?:
-                if case .move = item.gesture { markerPress = (change, point) }
+                // A selected audio item's range gesture starts only past the drag threshold, so a plain click opens the card.
+                switch item.gesture {
+                case .move, .audioRange: markerPress = (change, point)
+                default: break
+                }
             case .trim?, .overview?: break
             default: markerPress = (change, point)
             }
