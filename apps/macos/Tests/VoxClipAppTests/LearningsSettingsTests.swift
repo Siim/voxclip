@@ -400,6 +400,41 @@ import VoxClipTestSupport
         #expect(try skills.history("music-bed").count == 1)
     }
 
+    /// P4: a draft that won't save leaves the reply already paid for. Restoring the wording saves that reply with no new request.
+    @Test func aDraftThatWontSaveKeepsTheHeldReply() async throws {
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
+            .appending(path: "fixtures/agent-chat/replays/learnings.json")))
+        let edit = replay[ai: "approve"][ai: "edit"]
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let connector = ScriptedConnector(script: [{ _, model in
+            // After dispatch, learnings.json can't be replaced; skills/ stays writable.
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+            return RawCompletion(object: edit, model: model, stop: .complete)
+        }])
+        let fixture = try fixture(connector: connector, root: root)
+        try FileManager.default.createDirectory(at: root.appending(path: "skills"), withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+            fixture.editor.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = fixture.app.learnings
+        let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: root)
+        await model.approve(fixture.learning)?.value
+        #expect(model.rowErrors[fixture.learning.id] == LearningsModel.replyHeld)
+
+        await model.approve(fixture.learning.id, draft: "Use Roboto. Never use Arial.")?.value
+        #expect(model.rowErrors[fixture.learning.id] == "Write the rule as one sentence on one line, in at most 200 characters.")
+        let kept = try #require(model.learnings.first)
+        #expect(kept.state == .approving && kept.rule == fixture.learning.rule && !model.isInterrupted(kept))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        await model.approve(fixture.learning.id, draft: fixture.learning.rule)?.value
+        #expect(await connector.requests.count == 1)
+        #expect(model.learnings.first?.state == .approved && model.rowErrors[fixture.learning.id] == nil)
+        #expect(try skills.history("music-bed").count == 1)
+    }
+
     @Test func approveWithAnAPIKeyNeedsTheProjectAndKeyApproval() throws {
         let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue)
         defer { try? FileManager.default.removeItem(at: fixture.root) }

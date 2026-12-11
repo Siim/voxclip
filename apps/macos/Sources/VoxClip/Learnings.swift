@@ -50,9 +50,9 @@ import VoxClipCore
 
     func decline(_ id: String, fromChat: Bool = false) {
         if busy == id { task?.cancel() }
-        held[id] = nil
         let skills = skills
-        change(id) { try $0.decline(id, skills: skills) }
+        guard change(id, { try $0.decline(id, skills: skills) }) else { return }
+        held[id] = nil
         if fromChat { declinedHere.insert(id) }
         if quote?.id == id { cancelQuote() }
     }
@@ -63,22 +63,24 @@ import VoxClipCore
         declinedHere.remove(id)
     }
 
-    /// Saves a changed rule. False when it couldn't be saved; the row then shows why.
+    /// Saves a changed rule. False when it couldn't be saved; the row then shows why, and a price or a reply already paid
+    /// for stays as it was.
     @discardableResult
     func reword(_ id: String, _ rule: String) -> Bool {
         guard learnings.first(where: { $0.id == id })?.rule != rule.trimmingCharacters(in: .whitespacesAndNewlines) else { return true }
+        let skills = skills
+        guard change(id, { try $0.reword(id, rule: rule, skills: skills) }) else { return false }
         if quote?.id == id { cancelQuote() }
         held[id] = nil
-        let skills = skills
-        return change(id) { try $0.reword(id, rule: rule, skills: skills) }
+        return true
     }
 
     func retarget(_ id: String, skill: String) {
         guard let app, let shared = app.shared else { return }
         let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
+        guard change(id, { try $0.retarget(id, skill: skill, skills: skills) }) else { return }
         if quote?.id == id { cancelQuote() }
         held[id] = nil
-        change(id) { try $0.retarget(id, skill: skill, skills: skills) }
     }
 
     private var skills: SkillEditorStore? {
