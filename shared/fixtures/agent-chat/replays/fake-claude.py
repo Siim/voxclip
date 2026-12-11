@@ -100,6 +100,9 @@ for scope in scopes:
         scope['reply'] = json.loads(json.dumps(scope['reply']).replace('{createdClip}', created.group(1) if created else ''))
         replay = scope['reply']
     scoped_replies.append(scope['reply'])
+mark_steer = json.loads(Path(__file__).with_name('harness-mark-steer.json').read_text(encoding='utf-8'))
+if mark_steer['message'] in prompt:
+    replay = mark_steer
 for call in replay['calls']:
     reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
     if replay is not range_aim and all(replay is not scoped for scoped in scoped_replies):

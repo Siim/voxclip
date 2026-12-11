@@ -4,7 +4,7 @@
 
 An agent change row can store the `clipId` it changed and, after a revision, its `previousLabel`. Both are written only in project schema v10.
 
-The writer picks the lowest version the content needs: v10 when any change row has `clipId` or `previousLabel`, v9 when the project has notes (ADR-R59), otherwise v8. V10 allows notes too. A v10 file whose change rows lose both fields is written at v9 with notes and at v8 without.
+The writer picks the lowest version the content needs: v10 when any change row has `clipId` or `previousLabel`, v9 when the project has notes (ADR-R59), otherwise v8. V10 allows notes too. A v10 file whose change rows lose both fields is written at v9 with notes and at v8 without. It shares one unreleased v10 step with ADR-R61: the writer picks v10 when any v10 field from either is present.
 
 Readers of v10 accept both fields. Readers refuse them in an older file. Builds that read up to v9 refuse a v10 file through their existing "made with a newer VoxClip" path.
 

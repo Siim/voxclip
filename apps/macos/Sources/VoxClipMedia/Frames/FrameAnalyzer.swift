@@ -223,7 +223,7 @@ public struct FrameAnalyzer: Sendable {
 enum FrameJPEG {
     static let quality = 0.7
 
-    static func encode(_ image: CGImage, edge: Int) throws -> Data {
+    static func encode(_ image: CGImage, edge: Int, overlay: ((CGContext, CGSize) -> Void)? = nil) throws -> Data {
         let longest = max(image.width, image.height)
         let scale = longest > edge ? Double(edge) / Double(longest) : 1
         let width = max(1, Int((Double(image.width) * scale).rounded()))
@@ -235,6 +235,7 @@ enum FrameJPEG {
         }
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        overlay?(context, CGSize(width: width, height: height))
         guard let scaled = context.makeImage() else { throw VoxClipError.decodeFailed("Cannot scale a frame") }
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {

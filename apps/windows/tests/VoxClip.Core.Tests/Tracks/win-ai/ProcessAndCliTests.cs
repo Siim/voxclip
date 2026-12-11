@@ -47,6 +47,7 @@ public sealed class ProcessAndCliTests
     [InlineData(ConnectorId.ClaudeCode, "rangeAim")]
     [InlineData(ConnectorId.ClaudeCode, "review")]
     [InlineData(ConnectorId.ClaudeCode, "aimReview")]
+    [InlineData(ConnectorId.ClaudeCode, "markSteer")]
     [InlineData(ConnectorId.ClaudeCode, "stop")]
     [InlineData(ConnectorId.Codex, "")]
     [InlineData(ConnectorId.Codex, "staleRead")]
@@ -69,6 +70,7 @@ public sealed class ProcessAndCliTests
             "rangeAim" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-range-aim.json"))!,
             "review" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-review.json"))!,
             "aimReview" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-aim-review.json"))!,
+            "markSteer" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-mark-steer.json"))!,
             "" or "stop" or "revision" => fixture,
             "error" or "network" or "timeout" or "modelUnavailable" => codex[name]!,
             _ => fixture[name]!
@@ -79,7 +81,12 @@ public sealed class ProcessAndCliTests
         Func<Task>? steerOnce = null;
         string? replayError = null;
         var generationCount = 0;
-        using var runner = new FixtureProcessRunner(id, Catalog(), new());
+        // For markSteer this Claude Code lists no image input, so the live session can only take a mark as text.
+        var help = Catalog().Provider(id)["cli"]!["detect"]!["help"]!;
+        var options = name != "markSteer" ? new JsonObject() : new JsonObject { ["supportedFlags"] = new JsonArray(help["requiredFlags"]!.AsArray()
+            .Concat(help["optionalFlags"]!.AsArray()).Select(flag => flag!.GetValue<string>()).Where(flag => flag != "--input-format")
+            .Select(flag => (JsonNode)JsonValue.Create(flag)).ToArray()) };
+        using var runner = new FixtureProcessRunner(id, Catalog(), options);
         var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
         var python = PythonPath();
         var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", id == ConnectorId.Codex ? "fake-codex.py" : "fake-claude.py");
@@ -104,6 +111,7 @@ public sealed class ProcessAndCliTests
                 note["seconds"]!.GetValue<double>(), note["text"]!.GetValue<string>(), false, DateTimeOffset.UnixEpoch)).ToArray() };
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
         if (aim is not null) steerOnce = () => session.SteerAsync(new(scenario["message"]!.GetValue<string>(), [], aim), ct);
+        if (name == "markSteer") session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(new("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180));
         if (scenario["check"] is not null) session.ReviewLevel = AgentReviewLevel.More;
         var thoughts = new HashSet<string>();
         if (name == "partial") session.OnChange = () => thoughts.Add(session.Activity.ThoughtSummary);
@@ -156,6 +164,18 @@ public sealed class ProcessAndCliTests
             return;
         }
         Assert.True(session.Project.AgentThread is not null, $"Status {session.Status}, generations {generationCount}");
+        if (name == "markSteer")
+        {
+            // The steer reaches the live session with its next request; without image input it carries the mark as text.
+            Assert.Equal(2, session.Project.AgentThread.Turns.Count);
+            Assert.True(session.Project.AgentThread.Turns[^1].Request.Aim!.IsSameMark(aim));
+            var stdin = runner.Generations[^1].StandardInput ?? "";
+            Assert.Contains("Point at what I marked.", stdin);
+            Assert.Contains("\"kind\":\"mark\"", stdin);
+            Assert.Contains("\"region\":", stdin);
+            Assert.DoesNotContain("image/jpeg", stdin);
+            return;
+        }
         var turn = aim is null ? session.Project.AgentThread.Turns.Last() : session.Project.AgentThread.Turns.First();
         if (name is "error" or "network" or "timeout" or "modelUnavailable")
         {

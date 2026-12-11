@@ -26,6 +26,8 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
             default: ["fadeIn", "fadeOut"]
             }
         }
+
+        var acceptsRegion: Bool { [.blur, .zoom, .punchIn, .motionTitle, .lowerThird, .bRoll].contains(self) }
     }
 
     public static let maximumEntries = 12
@@ -47,6 +49,7 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
     public let soundFrom: Double?
     public let volume: [VolumePoint]?
     public let rect: ClipEffect.Rect?
+    public let region: ClipEffect.Rect?
 
     public struct VolumePoint: Codable, Sendable, Equatable {
         public let word: Int
@@ -64,6 +67,7 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         gainDb = value[ai: "gainDb"].aiDouble; soundFrom = value[ai: "soundFrom"].aiDouble
         volume = value.aiObject?["volume"].map { $0.aiArray.compactMap(Self.volumePoint) }
         rect = Self.readRect(value[ai: "rect"])
+        region = Self.readRect(value[ai: "region"])
     }
 
     public init(from decoder: any Decoder) throws {
@@ -78,9 +82,14 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         guard let fields = value.aiObject, let kind = value[ai: "kind"].aiString.flatMap(Kind.init(rawValue:)),
               let start = value[ai: "startWord"].aiInt, let end = value[ai: "endWord"].aiInt, start >= 0, end >= start,
               let reason = line(value[ai: "reason"], limit: 240) else { return nil }
-        let required: Set<String> = ["kind", "startWord", "endWord", "reason", kind.payloadKey]
+        let region = value[ai: "region"]
+        guard region == .null || kind.acceptsRegion && readRect(region) != nil else { return nil }
+        var required: Set<String> = ["kind", "startWord", "endWord", "reason", kind.payloadKey]
+        var allowed = required.union(kind.shapeKeys)
+        if kind.acceptsRegion { allowed.insert("region") }
+        if kind == .blur, region != .null { required.remove("rect") }
         let keys = Set(fields.keys)
-        guard required.isSubset(of: keys), keys.isSubset(of: required.union(kind.shapeKeys)) else { return nil }
+        guard required.isSubset(of: keys), keys.isSubset(of: allowed) else { return nil }
         let fadeLimit = [.bRoll, .screenshot, .videoStack].contains(kind) ? 2.0 : 5.0
         for key in ["fadeIn", "fadeOut"] where fields[key] != nil {
             guard let fade = fields[key]?.aiDouble, (0...fadeLimit).contains(fade) else { return nil }
@@ -105,7 +114,8 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         case .colourLook: payload.aiString.flatMap(ClipLook.init(rawValue:)) != nil
         case .speedForPart: payload.aiDouble.map { (0.5...2).contains($0) } == true
         case .bRoll, .screenshot, .videoStack: ClipFootage.Selection.read(payload) != nil
-        case .blur: readRect(payload) != nil
+        // A present `rect` must be a box, even beside a mark region (the tool schema); without it the region is the box.
+        case .blur: fields["rect"].map { readRect($0) != nil } ?? (region != .null)
         }
         return valid ? Self(kind: kind, startWord: start, endWord: end, reason: reason, value: value, template: template) : nil
     }
@@ -129,6 +139,10 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         let keys = ["kind", "startWord", "endWord", "reason", kind.payloadKey]
         var fields = Dictionary(uniqueKeysWithValues: keys.map { ($0, value[ai: $0]) })
         for key in kind.shapeKeys where value[ai: key] != .null { fields[key] = value[ai: key] }
+        if kind.acceptsRegion, value[ai: "region"] != .null {
+            fields["region"] = value[ai: "region"]
+            if kind == .blur, value[ai: "rect"] == .null { fields.removeValue(forKey: "rect") }
+        }
         if kind == .motionTemplate, let template = fields["template"]?.aiObject {
             let used = template["name"]?.aiString == "counter" ? ["name", "from", "to", "position"] : ["name", "text", "position"]
             fields["template"] = .object(template.filter { used.contains($0.key) && !($0.key == "position" && $0.value.aiString == "") })
@@ -154,7 +168,7 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
               (0.1...(footage != nil || kind == .blur ? 60 : 5)).contains(duration) else { return nil }
         switch kind {
         case .blur:
-            guard let rect else { return nil }
+            guard let rect = region ?? rect else { return nil }
             let effect = ClipEffect(id: id, clipId: clipID, kind: .blur, start: first.lowerBound, end: last.upperBound,
                                     rect: rect, tracking: ClipEffect.Tracking.none, track: [])
             return .init(id: id, decision: .blur, action: .effect(effect), reason: reason)
@@ -163,14 +177,14 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
             let frames: [MotionKeyframe] = kind == .zoom
                 ? [.init(progress: 0), .init(progress: 0.28, scale: scale), .init(progress: 0.7, scale: scale), .init(progress: 1)]
                 : [.init(progress: 0, scale: scale), .init(progress: 1, scale: scale)]
-            let cue = MotionCue(id: id, clipID: clipID, sourceStart: first.lowerBound, sourceEnd: last.upperBound, keyframes: frames)
+            let cue = MotionCue(id: id, clipID: clipID, sourceStart: first.lowerBound, sourceEnd: last.upperBound, keyframes: frames, region: region)
             return .init(id: id, decision: .zoom, action: .motion(cue), reason: reason)
         case .motionTitle, .lowerThird, .emojiPop:
             guard let text, kind != .emojiPop || stickers.contains(text) else { return nil }
             let overlay: ClipEffect.Kind = kind == .motionTitle ? .title : kind == .lowerThird ? .lowerThird : .sticker
             let position: ClipEffect.Position = kind == .motionTitle ? .top : kind == .lowerThird ? .bottom : .topRight
             let effect = ClipEffect(id: id, clipId: clipID, kind: overlay, start: first.lowerBound, end: last.upperBound,
-                                    text: text, position: position, scale: kind == .emojiPop ? 1 : nil,
+                                    rect: region, text: text, position: position, scale: kind == .emojiPop ? 1 : nil,
                                     animation: kind == .emojiPop ? .pop : .rise, fadeInSeconds: fadeIn, fadeOutSeconds: fadeOut)
             return .init(id: id, decision: .overlay, action: .effect(effect), reason: reason)
         case .motionTemplate:
@@ -181,7 +195,7 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         case .bRoll, .screenshot, .videoStack:
             guard let footage, let kind = ClipFootage.Kind(rawValue: kind.rawValue), let length = sources[footage.sourceKey] else { return nil }
             let entry = ClipFootage(id: id, clipID: clipID, kind: kind, start: first.lowerBound, end: last.upperBound, footage: footage,
-                                    fadeInSeconds: fadeIn, fadeOutSeconds: fadeOut)
+                                    fadeInSeconds: fadeIn, fadeOutSeconds: fadeOut, region: region)
             guard entry.fits(duration: length) else { return nil }
             return .init(id: id, decision: .overlay, action: .footage(entry), reason: reason)
         case .colourLook, .speedForPart:

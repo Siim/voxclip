@@ -154,6 +154,9 @@ internal sealed partial class AgentChatViewModel
         ? ReferenceEquals(loaded, beforeProject) && ReferenceEquals(project(), beforeSource)
         : ReferenceEquals(loaded, project()));
 
+    /// <summary>The viewer shows the After state: Before isn't chosen and the loaded project isn't a Before render still installed.</summary>
+    internal bool ShowsAfter(Project? loaded) => !ComparingBefore && loaded is not null && !ReferenceEquals(loaded, beforeProject);
+
     internal Project PreviewProject()
     {
         var current = project();

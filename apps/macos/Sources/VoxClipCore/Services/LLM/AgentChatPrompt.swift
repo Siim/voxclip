@@ -13,13 +13,13 @@ struct AgentChatPrompt {
     init(shared: SharedResources) throws {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
         let prompt = try JSONDecoder().decode(JSONValue.self, from: data)
-        guard prompt[ai: "promptVersion"].aiInt == 8,
+        guard prompt[ai: "promptVersion"].aiInt == 9, let mark = prompt[ai: "mark"].aiString,
               let system = prompt[ai: "system"].aiString, let headings = prompt[ai: "request"].aiObject,
               let schemaName = prompt[ai: "output"][ai: "name"].aiString else {
             throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
         }
-        self.system = system; self.headings = headings; self.schemaName = schemaName
-        harnessSystem = system + "\n\n" + (prompt[ai: "harnessSession"][ai: "system"].aiString ?? "")
+        self.system = system + "\n\n" + mark; self.headings = headings; self.schemaName = schemaName
+        harnessSystem = self.system + "\n\n" + (prompt[ai: "harnessSession"][ai: "system"].aiString ?? "")
         pendingHeading = prompt[ai: "harnessSession"][ai: "pending"].aiString ?? "Pending turn (data)"
         let wire = prompt[ai: "output"][ai: "schema"]
         guard var schema = wire.aiObject, var properties = schema["properties"]?.aiObject,

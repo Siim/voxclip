@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the v8 frame's version gate and the agent thread wire (ADR-R55). The thread is optional at v8, which cut
-edges share (generate_cut_edges_schema.py). Notes need v9 (ADR-R59); a change row's clipId and previousLabel need v10
-(ADR-R60)."""
+edges share (generate_cut_edges_schema.py). Notes need v9 (ADR-R59). One v10 step carries a change row's clipId and
+previousLabel (ADR-R60), a picture-mark aim, and the marked region on footage and motion cues (ADR-R61)."""
 import json
 
 from generate_spoken_sources_schema import PATH, populate as populate_spoken_sources
@@ -63,12 +63,21 @@ def populate(schema):
         'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
         'proposedClips': arr(obj({'id': identifier, 'number': positive, 'title': text}, {'wasKept': boolean})),
         'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
+    unit = {'type': 'number', 'minimum': 0, 'maximum': 1}
+    size = {**unit, 'minimum': 0.01}
+    defs['frameMark'] = {'oneOf': [
+        obj({'kind': choice('box'), 'x': unit, 'y': unit, 'w': size, 'h': size}),
+        obj({'kind': choice('arrow'), 'x1': unit, 'y1': unit, 'x2': unit, 'y2': unit}),
+        obj({'kind': choice('scribble'), 'points': arr(obj({'x': unit, 'y': unit}), minItems=2, maxItems=256)}),
+    ]}
     defs['agentAim'] = {'oneOf': [
         obj({'kind': choice('clip')}, {'clipId': identifier}),
         obj({'kind': choice('moment'), 'seconds': {'type': 'number'}}, {'clipId': identifier}),
         obj({'kind': choice('range'), 'start': {'type': 'number'}, 'end': {'type': 'number'}}, {'clipId': identifier}),
         obj({'kind': choice('words'), 'recordingKey': identifier, 'wordIds': arr(identifier, minItems=1, uniqueItems=True)}),
         obj({'kind': choice('change'), 'turnId': identifier, 'changeId': identifier}),
+        obj({'kind': choice('mark'), 'seconds': {'type': 'number'}, 'shape': ref('frameMark')},
+            {'clipId': identifier, 'recordingKey': identifier, 'sourceSeconds': {'type': 'number', 'minimum': 0}}),
     ]}
     defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel', 'laneItem', 'timeRange')}, {
         'clipId': nullable(text), 'part': nullable(positive), 'sourceKey': nullable(text), 'startWordId': nullable(text),
@@ -115,13 +124,23 @@ def populate(schema):
     legacy_rule = {'properties': {'schemaVersion': {'const': 8}}}
     notes_rule = {'if': {'properties': {'schemaVersion': {'maximum': 8}}},
                   'then': {'not': {'required': ['notes']}}}
+    without_region = {'items': {'not': {'required': ['region']}}}
     change_fields = {'not': {'anyOf': [{'required': ['clipId']}, {'required': ['previousLabel']}]}}
-    change_clip_rule = {'if': {'properties': {'schemaVersion': {'maximum': 9}}},
-                        'then': {'properties': {'agentThread': {'properties': {'turns': {'items': {
-                            'properties': {'changes': {'items': change_fields}}}}}}}}}
+    agent_fields_rule = {
+        '$comment': 'Change-row clips (ADR-R60) and picture marks (ADR-R61) need v10.',
+        'if': {'properties': {'schemaVersion': {'maximum': 9}}},
+        'then': {'properties': {
+            'agentThread': {'properties': {'turns': {'items': {'properties': {
+                'request': {'properties': {
+                    'aim': {'not': {'required': ['kind'], 'properties': {'kind': {'const': 'mark'}}}}}},
+                'changes': {'items': change_fields}}}}}},
+            'media': {'properties': {'footage': without_region}},
+            'motionCues': without_region,
+        }},
+    }
     schema['allOf'] = [existing for existing in schema['allOf']
-                       if existing.get('if') not in (legacy_rule, rule['if'], change_clip_rule['if']) and existing != notes_rule] + [
-        rule, notes_rule, change_clip_rule]
+                       if existing.get('if') not in (legacy_rule, rule['if'], agent_fields_rule['if']) and existing != notes_rule] + [
+        rule, notes_rule, agent_fields_rule]
 
 
 if __name__ == '__main__':

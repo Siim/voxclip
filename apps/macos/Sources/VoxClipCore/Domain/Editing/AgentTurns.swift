@@ -572,6 +572,9 @@ public enum AgentTurns {
             for key in AgentPatchPath.voiceUses { voice[key] = uses[key] }
             original["voiceLab"] = voice
         }
+        // A change in memory, Undo and Redo included, is read at the newest version rather than the one the file has now:
+        // Redo of the only regional edit brings back a v10 field to a project Undo left at v8. The writer picks the version.
+        if project.schemaVersion >= ProjectMigrations.frameVersion { original["schemaVersion"] = ProjectMigrations.currentVersion }
         return try ProjectJSON.decode(JSONSerialization.data(withJSONObject: original))
     }
 }

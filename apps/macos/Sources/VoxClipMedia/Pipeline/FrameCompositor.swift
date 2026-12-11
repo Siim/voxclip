@@ -229,12 +229,10 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                                     controls: controls)
         }
         // Pan and zoom is part of the video, so the preview shows it under Reduce Motion too (decision 2026-11-28).
-        let motion = MotionCue.transform(atSourceTime: sourceTime,
-            clipID: instruction.request.motionClipID, cues: instruction.request.motionCues)
         var motionWindow: ClipEffect.Rect?
-        if motion != .identity {
-            let motionCrop = CompositionFrameGeometry.crop(in: CGRect(origin: .zero, size: size),
-                scale: motion.scale, anchorX: motion.anchorX, anchorY: motion.anchorY)
+        let window = Self.normalizedCrop(crop, in: framed.sourceExtent)
+        let motion = Self.motionTransform(instruction, sourceTime: sourceTime, crop: window)
+        if let motionCrop = Self.motionCrop(motion, size: size) {
             image = CompositionFrameGeometry.fill(image, crop: motionCrop, output: size)
             motionWindow = .init(x: motionCrop.minX / size.width, y: (size.height - motionCrop.maxY) / size.height,
                                  width: motionCrop.width / size.width, height: motionCrop.height / size.height)
@@ -246,7 +244,17 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
             guard let companion else {
                 throw FrameFailure(reason: .sourceFrame, error: VoxClipError.decodeFailed("Missing companion video frame"))
             }
-            let cutaway = Self.withFootage(companion, camera: image, kind: layer.kind, output: size)
+            let cutaway: CIImage
+            if let region = layer.region {
+                if let shown = window.flatMap({ FrameMark.renderedRegion(region, controls: controls, crop: $0, motion: motionWindow) }) {
+                    let target = CGRect(x: shown.x * size.width, y: (1 - shown.y - shown.height) * size.height,
+                                        width: shown.width * size.width, height: shown.height * size.height)
+                    cutaway = CompositionFrameGeometry.fill(companion, crop: Self.centerCrop(source: companion.extent, output: target.size), output: target.size)
+                        .transformed(by: .init(translationX: target.minX, y: target.minY)).composited(over: image)
+                } else { cutaway = image }
+            } else {
+                cutaway = Self.withFootage(companion, camera: image, kind: layer.kind, output: size)
+            }
             let opacity = MusicMix.fadeFactor(at: editedTime - layer.output.start.seconds, duration: layer.output.duration.seconds,
                                               fadeIn: layer.fadeIn, fadeOut: layer.fadeOut)
             image = Self.dissolve(cutaway, over: image, opacity: opacity)
@@ -398,6 +406,24 @@ public class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
         guard let center else { return crop }
         let mapped = controls?.mapAnchor(x: center.x, y: center.y) ?? center
         return CompositionFrameGeometry.centered(crop, in: source, x: mapped.x, y: mapped.y)
+    }
+
+    static func normalizedCrop(_ crop: CGRect, in source: CGRect) -> ClipEffect.Rect? {
+        guard source.width > 0, source.height > 0, crop.width > 0, crop.height > 0 else { return nil }
+        return .init(x: (crop.minX - source.minX) / source.width, y: (source.maxY - crop.maxY) / source.height,
+                     width: crop.width / source.width, height: crop.height / source.height)
+    }
+
+    static func motionTransform(_ instruction: RenderInstruction, sourceTime: Double, crop: ClipEffect.Rect?) -> MotionCropTransform {
+        MotionCue.transform(atSourceTime: sourceTime, clipID: instruction.request.motionClipID, cues: instruction.request.motionCues) { region in
+            crop.flatMap { FrameMark.renderedRegion(region, controls: instruction.request.clipControls, crop: $0) }
+        }
+    }
+
+    static func motionCrop(_ motion: MotionCropTransform, size: CGSize) -> CGRect? {
+        guard motion != .identity else { return nil }
+        return CompositionFrameGeometry.crop(in: CGRect(origin: .zero, size: size),
+            scale: motion.scale, anchorX: motion.anchorX, anchorY: motion.anchorY)
     }
 
     static func centerCrop(source: CGRect, output: CGSize) -> CGRect {
