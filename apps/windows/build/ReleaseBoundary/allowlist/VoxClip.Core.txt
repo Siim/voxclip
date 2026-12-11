@@ -20836,6 +20836,7 @@ member VoxClip.Core.Services.LLM.AgentOffers :: field private buying
 member VoxClip.Core.Services.LLM.AgentOffers :: method private UpdateOffer(VoxClip.Core.Domain.Shared.Project,string,string,VoxClip.Core.Domain.Editing.AgentOffer)
 member VoxClip.Core.Services.LLM.AgentOffers :: method public .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Action`1<VoxClip.Core.Domain.Shared.Project>,string,System.Func`1<System.Nullable`1<System.Decimal>>,System.Func`4<VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<string>>,System.Action`1<VoxClip.Core.Domain.Editing.AgentOffer>,System.Func`1<System.DateTimeOffset>)
 member VoxClip.Core.Services.LLM.AgentOffers :: method public BuyAsync(string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentOffers :: method public RecordCharge(VoxClip.Core.Domain.Shared.Project,string,string,System.Decimal,System.DateTimeOffset)
 member VoxClip.Core.Services.LLM.AgentOffers :: method public RecordPurchase(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentOffer,VoxClip.Core.Services.LLM.AgentOffers+Receipt,System.DateTimeOffset,bool)
 member VoxClip.Core.Services.LLM.AgentOffers :: method public Spent(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method private .ctor(VoxClip.Core.Services.LLM.AgentOffers+Receipt)
@@ -23562,6 +23563,7 @@ member VoxClip.Core.Services.Settings.LearningsStore :: field private AlreadyApp
 member VoxClip.Core.Services.Settings.LearningsStore :: field private Locks
 member VoxClip.Core.Services.Settings.LearningsStore :: field private Options
 member VoxClip.Core.Services.Settings.LearningsStore :: field public Changed
+member VoxClip.Core.Services.Settings.LearningsStore :: field public Checking
 member VoxClip.Core.Services.Settings.LearningsStore :: field public DeclinedReason
 member VoxClip.Core.Services.Settings.LearningsStore :: field public ReadFailure
 member VoxClip.Core.Services.Settings.LearningsStore :: field public RecipeChanged
@@ -23575,12 +23577,13 @@ member VoxClip.Core.Services.Settings.LearningsStore :: method private Commit(st
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Current(VoxClip.Core.Domain.Editing.Learning,string)
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Drop(VoxClip.Core.Domain.Editing.Learning)
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Finish(VoxClip.Core.Domain.Editing.Learning,System.Nullable`1<int>,System.DateTimeOffset)
-member VoxClip.Core.Services.Settings.LearningsStore :: method private MarkDeclined(string)
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Open(VoxClip.Core.Domain.Editing.Learning)
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Read(System.Text.Json.Nodes.JsonNode)
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Replace(string,System.Func`2<VoxClip.Core.Domain.Editing.Learning,VoxClip.Core.Domain.Editing.Learning>)
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Required(System.Text.Json.Nodes.JsonNode)
+member VoxClip.Core.Services.Settings.LearningsStore :: method private Settled(string,VoxClip.Core.Services.Settings.SkillEditorStore,System.Func`2<VoxClip.Core.Domain.Editing.Learning,VoxClip.Core.Domain.Editing.Learning>)
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Text(System.Text.Json.Nodes.JsonNode)
+member VoxClip.Core.Services.Settings.LearningsStore :: method private Unsettled(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Learning>)
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Version(string,VoxClip.Core.Services.Settings.SkillEditorStore)
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Write(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Learning>)
 member VoxClip.Core.Services.Settings.LearningsStore :: method private Write(VoxClip.Core.Domain.Editing.Learning)
@@ -23594,10 +23597,9 @@ member VoxClip.Core.Services.Settings.LearningsStore :: method public NotSaved(s
 member VoxClip.Core.Services.Settings.LearningsStore :: method public OfferedCount(System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Editing.Learning>)
 member VoxClip.Core.Services.Settings.LearningsStore :: method public Record(string,string,System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Services.Settings.LearningsStore :: method public Recover(VoxClip.Core.Services.Settings.SkillEditorStore,System.Nullable`1<System.DateTimeOffset>)
-member VoxClip.Core.Services.Settings.LearningsStore :: method public Restore(string)
-member VoxClip.Core.Services.Settings.LearningsStore :: method public Retarget(string,string,VoxClip.Core.Domain.Editing.SkillLibrary)
-member VoxClip.Core.Services.Settings.LearningsStore :: method public Reword(string,string)
-member VoxClip.Core.Services.Settings.LearningsStore :: method public Save(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Learning>)
+member VoxClip.Core.Services.Settings.LearningsStore :: method public Restore(string,VoxClip.Core.Services.Settings.SkillEditorStore)
+member VoxClip.Core.Services.Settings.LearningsStore :: method public Retarget(string,string,VoxClip.Core.Services.Settings.SkillEditorStore)
+member VoxClip.Core.Services.Settings.LearningsStore :: method public Reword(string,string,VoxClip.Core.Services.Settings.SkillEditorStore)
 member VoxClip.Core.Services.Settings.LearningsStore :: method public Update(string,System.Func`2<VoxClip.Core.Domain.Editing.Learning,VoxClip.Core.Domain.Editing.Learning>)
 member VoxClip.Core.Services.Settings.LearningsStore :: method public get_Data()
 member VoxClip.Core.Services.Settings.LearningsStore :: method public get_FilePath()
