@@ -62,14 +62,6 @@ public enum AgentTurns {
         return try finish(project, thread)
     }
 
-    /// Records a charge whose terminal checkpoint was refused in the thread's evicted spend, so it stays durable.
-    public static func recordingEvictedSpend(_ usd: Decimal, in project: Project) throws -> Project {
-        var thread = try thread(in: project)
-        guard usd > 0 else { return project }
-        thread.evictedSpend = AgentSpend.adding(usd, to: thread)
-        return try finish(project, thread)
-    }
-
     public static func removeQueued(_ project: Project, turnId: String) throws -> Project {
         guard var thread = project.agentThread,
               let index = thread.turns.firstIndex(where: { $0.id == turnId && $0.state == .queued }) else {
@@ -481,8 +473,7 @@ public enum AgentTurns {
         var thread = source
         while thread.turns.count > AgentThreadWire.maxTurns {
             guard let index = thread.turns.firstIndex(where: { !$0.isPending && $0.state != .running && $0.state != .queued }) else { throw Refusal.threadFull }
-            // The row goes, but what it bought still counts against the video's cap on reopen.
-            thread.evictedSpend = AgentSpend.adding(AgentSpend.spentUSD(in: thread.turns.remove(at: index)), to: thread)
+            thread.turns.remove(at: index)
         }
         let kept = thread.turns.indices.filter { thread.turns[$0].state == .kept || thread.turns[$0].wasKept == true }
         for index in kept.dropLast(min(kept.count, AgentThreadWire.maxKeptCheckpoints)) { prune(&thread.turns[index]) }

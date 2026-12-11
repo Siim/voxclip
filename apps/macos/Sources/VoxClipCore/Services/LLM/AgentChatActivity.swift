@@ -39,11 +39,10 @@ public struct AgentChatActivity: Equatable, Sendable {
         public let finishedSteps: [FinishedStep]
         public let thoughtSummary: String
         public let stopping: Bool
-        public let heldUSD: Decimal
 
         public init(id: String, requestID: String, scope: AgentChatScope, requestText: String, progress: String, step: Int,
                     startedAt: Date, activeStep: Step?, finishedSteps: [FinishedStep], thoughtSummary: String,
-                    stopping: Bool, heldUSD: Decimal) {
+                    stopping: Bool) {
             self.id = id
             self.requestID = requestID
             self.scope = scope
@@ -55,7 +54,6 @@ public struct AgentChatActivity: Equatable, Sendable {
             self.finishedSteps = finishedSteps
             self.thoughtSummary = thoughtSummary
             self.stopping = stopping
-            self.heldUSD = heldUSD
         }
     }
 
@@ -64,15 +62,13 @@ public struct AgentChatActivity: Equatable, Sendable {
         public let request: AgentTurn.Request
         public let scope: AgentChatScope
         public let placement: AgentChatScheduler.Placement
-        public let spendQuoteUSD: Decimal
 
         public init(id: String, request: AgentTurn.Request, scope: AgentChatScope,
-                    placement: AgentChatScheduler.Placement, spendQuoteUSD: Decimal) {
+                    placement: AgentChatScheduler.Placement) {
             self.id = id
             self.request = request
             self.scope = scope
             self.placement = placement
-            self.spendQuoteUSD = spendQuoteUSD
         }
     }
 

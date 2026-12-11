@@ -17,8 +17,10 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
 
     public sealed record Receipt(string? AssetId, decimal ChargeUSD);
 
-    /// <summary>Everything the project's chat spent, including history rows that were evicted.</summary>
-    public static decimal Spent(ClipProject project) => AgentSpend.Spent(project);
+    public static decimal Spent(ClipProject project) => (project.AgentThread?.Turns ?? [])
+        .SelectMany(turn => turn.Events).Where(entry => entry.Kind == AgentEventKind.Bought)
+        .Sum(entry => entry.UndoName.LastIndexOf('$') is var dollar && dollar >= 0 &&
+            AgentOfferCatalog.Amount(entry.UndoName[(dollar + 1)..]) is { } amount ? amount : 0m);
 
     public static ClipProject RecordPurchase(ClipProject project, AgentOffer offer, Receipt receipt, DateTimeOffset at, bool continuingRewrite = false)
     {

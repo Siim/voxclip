@@ -55,15 +55,6 @@
       }
     }
   },
-  "spendHoldAtCap": {
-    "capUSD": "2.00",
-    "requests": [
-      {"clipId": "fq-clip-1", "text": "Plan Clip 1.", "quoteUSD": "1.20", "say": "Clip 1 ready."},
-      {"clipId": "fq-clip-2", "text": "Plan Clip 2.", "quoteUSD": "0.80", "say": "Clip 2 ready."},
-      {"clipId": "fq-clip-3", "text": "Plan Clip 3.", "quoteUSD": "0.50", "say": "Clip 3 ready."}
-    ],
-    "expectedShortfallUSD": "0.50"
-  },
   "overlapUndo": {
     "clip1Proposal": {
       "tool": "propose_timeline",

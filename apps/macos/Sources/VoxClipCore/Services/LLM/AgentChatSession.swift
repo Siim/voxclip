@@ -28,7 +28,6 @@ import Foundation
     public var isRunning: Bool { !activeRuns.isEmpty || preflightingCount > 0 }
     /// Requests `stop()` cancels: running turns and those still in preflight.
     public var stoppableRequestCount: Int { Set(activeRuns.keys).union(preflightingIDs).count }
-    public var liveCapLeft: Decimal? { spendBudget?.remaining ?? context.capLeft }
 
     public var runningTurns: [AgentChatActivity.RunningTurn] {
         scheduler.running.compactMap { entry in
@@ -44,8 +43,7 @@ import Foundation
                 activeStep: live.activeStep,
                 finishedSteps: live.finishedSteps,
                 thoughtSummary: live.thoughtSummary,
-                stopping: live.stopping,
-                heldUSD: scheduler.heldUSD(for: entry.id)
+                stopping: live.stopping
             )
         }
     }
@@ -57,8 +55,7 @@ import Foundation
                     id: item.entry.id,
                     request: pending.request,
                     scope: item.entry.scope,
-                    placement: item.placement,
-                    spendQuoteUSD: pending.spendQuoteUSD
+                    placement: item.placement
                 )
             }
             if let resuming = resumingRuns[item.entry.id] {
@@ -66,8 +63,7 @@ import Foundation
                     id: item.entry.id,
                     request: resuming.run.turn.request,
                     scope: item.entry.scope,
-                    placement: item.placement,
-                    spendQuoteUSD: resuming.spendQuoteUSD
+                    placement: item.placement
                 )
             }
             return nil
@@ -114,8 +110,6 @@ import Foundation
     }
 
     private let agentWorkers: AgentChatWorkers
-    private let spendBudget: (any AgentSpendBudget)?
-    private let spendQuote: ((AgentTurn.Request) -> Decimal)?
     private var lastActivityTurnID: String?
     private var lastActivityStartedAt: Date?
     private var lastActivityEndedAt: Date?
@@ -150,7 +144,6 @@ import Foundation
     private let stepBudget: Int
     private let defaultMode: AgentThread.Mode
     private let estimatedUSD: ClosedRange<Decimal>?
-    private var detectedCLISignIn: CLISignIn?
     private var keyApprovedThreads: Set<String> = []
     let projectURL: URL?
     let decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])?
@@ -163,7 +156,7 @@ import Foundation
     var scheduler: AgentChatScheduler
     private var nextRequestOrdinal = 0
     private var nextTurnOrdinal = 0
-    private var pendingRequests: [String: (request: AgentTurn.Request, spendQuoteUSD: Decimal, turnID: String?)] = [:]
+    private var pendingRequests: [String: (request: AgentTurn.Request, turnID: String?)] = [:]
     private var awaitingResume = false { didSet { syncPromotionHold() } }
     public var needsResume: Bool { awaitingResume && !scheduler.queued.isEmpty }
     private var activeRuns: [String: LiveRun] = [:]
@@ -240,21 +233,10 @@ import Foundation
         var harnessTask: Task<RawCompletion, Error>?
         var task: Task<Void, Never>?
         var pendingQuestion: Question?
-        /// The quote of the reply this run's hold funds.
-        var spendQuoteUSD: Decimal
-        /// Steer quotes held but not yet sent, and those sent since the last checkpoint. Only sent work falls back
-        /// to its quote when usage is unknown.
-        var pendingSteerQuoteUSD: Decimal = 0
-        var deliveredSteerQuoteUSD: Decimal = 0
-        var chargedUSD: Decimal = 0
-        /// Set at launch: this run's replies are billed (an API connector, or a CLI signed in with a key).
-        var metered = false
-        var usage: [LLMUsage?] = []
 
-        init(run: Run, startedAt: Date, spendQuoteUSD: Decimal) {
+        init(run: Run, startedAt: Date) {
             self.run = run
             self.startedAt = startedAt
-            self.spendQuoteUSD = spendQuoteUSD
         }
     }
 
@@ -267,14 +249,10 @@ import Foundation
                 check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                 now: @Sendable @escaping () -> Date = { Date() },
                 delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-                agentWorkers: AgentChatWorkers = .init(),
-                spendBudget: (any AgentSpendBudget)? = nil,
-                spendQuote: ((AgentTurn.Request) -> Decimal)? = nil) throws {
+                agentWorkers: AgentChatWorkers = .init()) throws {
         self.project = project; self.shared = shared; self.connector = connector; self.model = model
         self.agentWorkers = agentWorkers
-        self.spendBudget = spendBudget
-        self.spendQuote = spendQuote
-        self.scheduler = AgentChatScheduler(maxConcurrent: AgentChatScheduler.defaultMaxConcurrent, spendBudget: spendBudget)
+        self.scheduler = AgentChatScheduler(maxConcurrent: AgentChatScheduler.defaultMaxConcurrent)
         self.estimatedUSD = estimatedUSD
         self.effort = effort; self.stepBudget = max(1, stepBudget); self.defaultMode = defaultMode; self.context = context
         self.projectURL = projectURL; self.decodeFrames = decodeFrames
@@ -283,23 +261,13 @@ import Foundation
         restorePersistedQueuedTurns()
     }
 
-    private func resolveQuote(for request: AgentTurn.Request, explicit: Decimal? = nil) -> Decimal {
-        if let explicit { return max(0, explicit) }
-        let fallback = AgentChatPricing.spendQuoteUSD(
-            connector: connector.id, model: model, shared: shared,
-            estimatedUSD: estimatedUSD, cliSignIn: detectedCLISignIn)
-        if let custom = spendQuote { return max(0, max(custom(request), detectedCLISignIn == .apiKey ? fallback : 0)) }
-        return fallback
-    }
-
     private func restorePersistedQueuedTurns() {
         let queuedTurns = (project.agentThread?.turns ?? []).filter { $0.state == .queued }
         guard !queuedTurns.isEmpty else { return }
         for turn in queuedTurns {
             let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
-            let quote = resolveQuote(for: turn.request)
-            pendingRequests[turn.id] = (turn.request, quote, turn.id)
-            scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope, holdUSD: quote))
+            pendingRequests[turn.id] = (turn.request, turn.id)
+            scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope))
         }
         awaitingResume = true
     }
@@ -337,7 +305,7 @@ import Foundation
         let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: pending.request,
                                    connector: connector.id.rawValue, model: model, state: .queued)
         guard (try? save(queuedTurn)) != nil else { return false }
-        pendingRequests[requestID] = (pending.request, pending.spendQuoteUSD, turnID)
+        pendingRequests[requestID] = (pending.request, turnID)
         return true
     }
 
@@ -358,9 +326,9 @@ import Foundation
 
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
     @discardableResult
-    public func send(_ request: AgentTurn.Request, spendQuote: Decimal? = nil) async -> String? {
+    public func send(_ request: AgentTurn.Request) async -> String? {
         // A cancelled caller never enqueues. Cancellation can arrive from another thread at any moment, even without
-        // a suspension, so this is checked again after the quote resolves and once more after launch.
+        // a suspension, so this is checked again right before admitting the request and once more after launch.
         guard !Task.isCancelled else { return nil }
         let shouldWait = !isRunning
         var stamped = request
@@ -369,15 +337,15 @@ import Foundation
 
         if stamped.skill == nil, stamped.styleKit == nil, pendingApproval == nil,
            let paused = matchingPausedQuestion(for: scope) {
-            return await answer(turnID: paused.run.turn.id, answer: stamped)
+            await answer(turnID: paused.run.turn.id, answer: stamped)
+            return nil
         }
 
-        let quote = resolveQuote(for: stamped, explicit: spendQuote)
-        // The quote resolver can run while the caller is cancelled: check again immediately before admitting it.
+        // Cancellation can arrive from another thread while the scope resolves: check again before admitting it.
         guard !Task.isCancelled else { return nil }
         let requestID = allocateRequestID()
-        pendingRequests[requestID] = (stamped, quote, nil)
-        let entry = AgentChatScheduler.Entry(id: requestID, scope: scope, holdUSD: quote)
+        pendingRequests[requestID] = (stamped, nil)
+        let entry = AgentChatScheduler.Entry(id: requestID, scope: scope)
         let started: [AgentChatScheduler.Entry]
         if pendingApproval != nil || awaitingResume {
             scheduler.enqueueWithoutScheduling(entry)
@@ -405,29 +373,17 @@ import Foundation
         return nil
     }
 
-    /// Returns the reason when the steer is refused inline and nothing was sent.
+    /// Returns the reason when the request is refused inline and nothing was queued or sent.
     @discardableResult
-    public func steer(_ request: AgentTurn.Request, spendQuote: Decimal? = nil) async -> String? {
+    public func steer(_ request: AgentTurn.Request) async -> String? {
         var stamped = request
         if stamped.aim == nil, let open = openClipID { stamped.aim = .clip(open) }
         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
         if let target = steeringTarget(for: scope) {
-            // Steering a paid turn can cost it another paid reply: hold that reply's quote first, or refuse.
-            if target.metered {
-                let quote = resolveQuote(for: stamped, explicit: spendQuote)
-                if quote > 0 {
-                    guard scheduler.addStepHold(id: target.run.requestID, usd: quote) else {
-                        let state = scheduler.spendState ?? (capUSD: 0, remainingUSD: 0)
-                        return AgentChatPricing.capReason(needsUSD: max(0, quote - state.remainingUSD),
-                                                          remainingUSD: state.remainingUSD, capUSD: state.capUSD)
-                    }
-                    target.pendingSteerQuoteUSD += quote
-                }
-            }
             target.pendingSteering.append(request)
             return nil
         }
-        return await send(request, spendQuote: spendQuote)
+        return await send(request)
     }
 
     @discardableResult
@@ -458,9 +414,7 @@ import Foundation
         for item in scheduler.queued {
             if let pending = pendingRequests[item.id] {
                 let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
-                let quote = max(pending.spendQuoteUSD, resolveQuote(for: pending.request))
-                pendingRequests[item.id] = (pending.request, quote, pending.turnID)
-                scheduler.updateQueuedEntry(id: item.id, scope: scope, holdUSD: quote)
+                scheduler.updateQueuedEntry(id: item.id, scope: scope)
             }
         }
         guard pendingApproval == nil else {
@@ -534,32 +488,21 @@ import Foundation
         }
     }
 
-    /// Returns the reason when the answer is refused inline: the question stays open and nothing was sent.
-    @discardableResult
-    public func answer(turnID: String, answer: AgentTurn.Request) async -> String? {
+    public func answer(turnID: String, answer: AgentTurn.Request) async {
         guard let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID }),
-              let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return nil }
-        // The answer funds a new reply: quote it and hold that inside the cap, or refuse it and send nothing.
-        let quote = resolveQuote(for: answer)
-        guard scheduler.canHold(quote) else {
-            let state = scheduler.spendState ?? (capUSD: 0, remainingUSD: 0)
-            return AgentChatPricing.capReason(needsUSD: max(0, quote - state.remainingUSD),
-                                              remainingUSD: state.remainingUSD, capUSD: state.capUSD)
-        }
+              let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return }
         let shouldWait = !isRunning
         pausedRuns.removeValue(forKey: paused.run.requestID)
         paused.run.turn = current
         paused.pendingQuestion = nil
         paused.pendingSteering.append(answer)
-        paused.spendQuoteUSD = quote
         resumingRuns[paused.run.requestID] = paused
-        let started = scheduler.resume(id: paused.run.requestID, holdUSD: quote)
+        let started = scheduler.resume(id: paused.run.requestID)
         launch(started)
         refreshStatusAndNotify()
         if shouldWait && started.contains(where: { $0.id == paused.run.requestID }) {
             await waitForEntry(requestID: paused.run.requestID, scope: paused.run.scope)
         }
-        return nil
     }
 
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
@@ -584,18 +527,7 @@ import Foundation
         }
         pendingApproval = nil
         keyApprovedThreads.insert(approval.threadID)
-        if connector.id == .claudeCode || connector.id == .codex { detectedCLISignIn = .apiKey }
-        for item in scheduler.queued {
-            if let pending = pendingRequests[item.id] {
-                let quote = max(pending.spendQuoteUSD, resolveQuote(for: pending.request))
-                if quote != pending.spendQuoteUSD {
-                    pendingRequests[item.id] = (pending.request, quote, pending.turnID)
-                    scheduler.updateQueuedEntry(id: item.id, scope: item.scope, holdUSD: quote)
-                }
-            }
-        }
         if let resumable = resumableRun {
-            resumable.spendQuoteUSD = max(resumable.spendQuoteUSD, resolveQuote(for: resumable.run.turn.request))
             resumableRun = nil
             await resume(live: resumable)
         } else {
@@ -608,30 +540,19 @@ import Foundation
         }
     }
 
-    /// Returns the reason when an answer is refused inline and nothing was sent.
-    @discardableResult
-    public func resume(with answer: AgentTurn.Request? = nil) async -> String? {
+    public func resume(with answer: AgentTurn.Request? = nil) async {
         if let paused = openQuestions.first {
-            guard let answer else { return nil }
-            return await self.answer(turnID: paused.turnID, answer: answer)
+            guard let answer else { return }
+            await self.answer(turnID: paused.turnID, answer: answer)
+            return
         }
         guard !isRunning, let live = resumableRun,
-              let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else { return nil }
-        if case .question = status, answer == nil { return nil }
+              let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else { return }
+        if case .question = status, answer == nil { return }
         resumableRun = nil
         live.run.turn = current
         if let answer { live.pendingSteering.append(answer) }
         await resume(live: live)
-        return nil
-    }
-
-    public func recheckQueue() {
-        guard pendingApproval == nil, !awaitingResume else { return }
-        let started = scheduler.schedule()
-        if !started.isEmpty {
-            launch(started)
-        }
-        refreshStatusAndNotify()
     }
 
     public func waitUntilIdle() async {
@@ -694,7 +615,7 @@ import Foundation
     }
 
     private func resume(live: LiveRun) async {
-        let entry = AgentChatScheduler.Entry(id: live.run.requestID, scope: live.run.scope, holdUSD: live.spendQuoteUSD, isResume: true)
+        let entry = AgentChatScheduler.Entry(id: live.run.requestID, scope: live.run.scope, isResume: true)
         resumingRuns[entry.id] = live
         let started = scheduler.enqueueFront(entry)
         launch(started)
@@ -826,24 +747,6 @@ import Foundation
             return
         }
 
-        // Billing can turn metered between queueing and launch (a CLI switched to an API key). Re-quote and
-        // hold the new amount before anything is sent; at the cap the request waits in the queue.
-        if let pending = pendingRequests[entry.id] {
-            let quote = max(pending.spendQuoteUSD, resolveQuote(for: pending.request))
-            if quote > pending.spendQuoteUSD {
-                pendingRequests[entry.id] = (pending.request, quote, pending.turnID)
-                if !scheduler.raiseHold(id: entry.id, to: quote) {
-                    if !persistQueuedRequest(entry.id) {
-                        _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
-                        if let dropped = pendingRequests.removeValue(forKey: entry.id) { refuse(dropped.request, reason: Self.chatFullReason) }
-                    }
-                    refreshStatusAndNotify()
-                    finishIdleIfNeeded()
-                    return
-                }
-            }
-        }
-
         let live: LiveRun
         if let resuming = resumingRuns.removeValue(forKey: entry.id) {
             resuming.stopping = false
@@ -864,7 +767,7 @@ import Foundation
             if pending.turnID != nil { _ = try? save(turn) }
             let run = Run(requestID: entry.id, scope: entry.scope, turn: turn,
                           range: AgentAimBounds.resolveRange(pending.request.aim, project: project))
-            live = LiveRun(run: run, startedAt: now(), spendQuoteUSD: pending.spendQuoteUSD)
+            live = LiveRun(run: run, startedAt: now())
             live.task = runningTask
         } else {
             let nextEntries: [AgentChatScheduler.Entry]
@@ -882,7 +785,6 @@ import Foundation
             return
         }
 
-        live.metered = AgentChatPricing.isPaid(connector: connector.id, cliSignIn: detectedCLISignIn)
         activeRuns[entry.id] = live
         await execute(live)
     }
@@ -935,10 +837,7 @@ import Foundation
                 live.pendingQuestion = question
                 pausedRuns[live.run.requestID] = live
                 lastTerminalStatus = .question(question)
-                let nextEntries = scheduler.pause(id: live.run.requestID, chargedUSD: live.chargedUSD)
-                live.chargedUSD = 0
-                // Pausing released the holds of steers not yet sent; they ride along with the answer's reply.
-                live.pendingSteerQuoteUSD = 0
+                let nextEntries = scheduler.pause(id: live.run.requestID)
                 refreshStatusAndNotify()
                 launch(nextEntries)
                 if !nextEntries.isEmpty { refreshStatusAndNotify() }
@@ -952,10 +851,9 @@ import Foundation
                         var stamped = req
                         stamped.aim = stamped.aim ?? live.run.turn.request.aim ?? .clip(openClipID)
                         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
-                        let quote = self.resolveQuote(for: stamped)
                         let reqID = allocateRequestID()
-                        pendingRequests[reqID] = (stamped, quote, nil)
-                        scheduler.enqueueFrontWithoutScheduling(.init(id: reqID, scope: scope, holdUSD: quote))
+                        pendingRequests[reqID] = (stamped, nil)
+                        scheduler.enqueueFrontWithoutScheduling(.init(id: reqID, scope: scope))
                         if !persistQueuedRequest(reqID) {
                             _ = scheduler.removeQueuedWithoutScheduling(id: reqID)
                             pendingRequests.removeValue(forKey: reqID)
@@ -966,9 +864,7 @@ import Foundation
                 // Steering the chat can't hold is refused on its own line, not in this turn's status.
                 for req in droppedSteering { refuse(req, reason: Self.chatFullReason) }
                 lastTerminalStatus = outcome
-                // A stopped turn still pays for the replies it already got.
-                let nextEntries = scheduler.finish(id: live.run.requestID, chargedUSD: live.chargedUSD)
-                live.chargedUSD = 0
+                let nextEntries = scheduler.finish(id: live.run.requestID)
                 // Notify terminal state before starting the next turn so sequential announcements fire cleanly.
                 refreshStatusAndNotify()
                 if !nextEntries.isEmpty && pendingApproval == nil {
@@ -1000,8 +896,6 @@ import Foundation
                 }
                 live.run.steering += live.pendingSteering.map(AgentChatPrompt.json)
                 live.pendingSteering.removeAll()
-                live.deliveredSteerQuoteUSD += live.pendingSteerQuoteUSD
-                live.pendingSteerQuoteUSD = 0
                 let activeStepNum = index + 1
                 live.progress = live.run.turn.summary
                 live.step = activeStepNum
@@ -1018,7 +912,6 @@ import Foundation
                         raw = try await complete(request, in: live)
                     }
                     usage.append(raw.usage)
-                    live.usage.append(raw.usage)
                     guard !live.stopping, !Task.isCancelled else { break }
                     reply = try AgentChatReply(raw, harness: harness)
                     badReply = false
@@ -1269,7 +1162,6 @@ import Foundation
             guard let billing = CLISignIn.agentChatBilling(await connector.knownCLIAuthMethod(), connector: connector.id) else {
                 return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in."))
             }
-            detectedCLISignIn = billing
             signIn = billing
         default: signIn = .apiKey
         }
@@ -1278,23 +1170,6 @@ import Foundation
     }
 
     private func finish(_ live: LiveRun, status outcome: Status) throws {
-        // Paid chat output counts against the same video budget as other AI jobs, and the bought event
-        // lets a reopened editor count it again.
-        var charged: [AgentTurn.Event] = []
-        var chargeUSD: Decimal = 0
-        if live.metered {
-            // Unknown usage falls back to the quotes of work actually sent, never a steer still waiting.
-            let charge = AgentChatPricing.chatChargeUSD(usage: live.usage, connector: connector.id, model: model, shared: shared,
-                                                        quoteUSD: live.spendQuoteUSD + live.deliveredSteerQuoteUSD)
-            live.usage.removeAll()
-            live.deliveredSteerQuoteUSD = 0
-            if charge > 0 {
-                chargeUSD = charge
-                live.chargedUSD += charge
-                charged.append(.init(kind: .bought, undoName: "Bought: \(Self.chatChargeLabel) · $" + NSDecimalNumber(decimal: charge).stringValue,
-                                     target: Self.chatChargeLabel, at: now()))
-            }
-        }
         switch outcome {
         case .finished:
             live.run.turn.completedAt = now()
@@ -1306,23 +1181,11 @@ import Foundation
         default:
             live.run.turn.state = .stopped
         }
-        do { try save(live.run.turn, appendingEvents: charged) }
-        catch {
-            // The checkpoint was refused (the chat may be at its size cap), but the charge was made: keep it durable.
-            if chargeUSD > 0, let next = try? AgentTurns.recordingEvictedSpend(chargeUSD, in: project) {
-                project = next
-                projectRevision &+= 1
-                onChange?()
-            }
-            throw error
-        }
+        try save(live.run.turn)
     }
 
-    static let chatChargeLabel = "Chat reply"
-
     @discardableResult
-    func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false,
-              appendingEvents: [AgentTurn.Event] = []) throws -> Project? {
+    func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false) throws -> Project? {
         var basis = candidate ?? project
         let thread = basis.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
         var checkpoint = turn
@@ -1331,7 +1194,6 @@ import Foundation
             let currentOffers = Dictionary(uniqueKeysWithValues: current.offers.map { ($0.id, $0) })
             checkpoint.offers = turn.offers.map { currentOffers[$0.id] ?? $0 }
         }
-        checkpoint.events += appendingEvents
         basis.agentThread = thread
         let previous = project
         let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id)

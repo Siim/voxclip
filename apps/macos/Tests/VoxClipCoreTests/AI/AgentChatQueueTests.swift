@@ -22,22 +22,18 @@ import VoxClipTestSupport
         let op: String
         let id: String
         let scope: ScopeWire?
-        let holdUSD: String?
-        let chargedUSD: String?
         let removed: Bool?
     }
 
     private struct ExpectedQueued: Decodable {
         let id: String
         let placement: String
-        let shortfallUSD: String?
     }
 
     private struct Expected: Decodable {
         let running: [String]
         let paused: [String]
         let queued: [ExpectedQueued]
-        let remainingUSD: String?
     }
 
     private struct Step: Decodable {
@@ -47,40 +43,24 @@ import VoxClipTestSupport
 
     private struct Case: Decodable {
         let name: String
-        let capUSD: String?
         let actions: [Action]
         let expected: Expected
         let then: [Step]?
-    }
-
-    private func usd(_ value: String?) -> Decimal {
-        guard let value else { return 0 }
-        return Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")) ?? 0
-    }
-
-    private func formatUSD(_ value: Decimal) -> String {
-        String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), NSDecimalNumber(decimal: value).doubleValue)
     }
 
     @Test func replaysSharedQueueSchedulingVectors() throws {
         let vectors = try FixtureLoader.decode(Vectors.self, at: "fixtures/agent-chat/queue-cases.json")
         #expect(vectors.maxConcurrent == AgentChatScheduler.defaultMaxConcurrent)
         for testCase in vectors.cases {
-            let pool = testCase.capUSD.map { AgentSpendPool(cap: usd($0)) }
-            var scheduler = AgentChatScheduler(maxConcurrent: vectors.maxConcurrent, spendBudget: pool)
+            var scheduler = AgentChatScheduler(maxConcurrent: vectors.maxConcurrent)
 
             func run(_ actions: [Action], expecting expected: Expected, stepLabel: String) {
                 for action in actions {
                     switch action.op {
                     case "enqueue":
-                        let entry = AgentChatScheduler.Entry(
-                            id: action.id,
-                            scope: action.scope?.scope ?? .wholeProject,
-                            holdUSD: usd(action.holdUSD)
-                        )
-                        _ = scheduler.enqueue(entry)
+                        _ = scheduler.enqueue(.init(id: action.id, scope: action.scope?.scope ?? .wholeProject))
                     case "finish":
-                        _ = scheduler.finish(id: action.id, chargedUSD: usd(action.chargedUSD))
+                        _ = scheduler.finish(id: action.id)
                     case "stop":
                         _ = scheduler.stop(id: action.id)
                     case "remove":
@@ -103,24 +83,11 @@ import VoxClipTestSupport
                 let queued = scheduler.queuedItems()
                 #expect(queued.map(\.entry.id) == expected.queued.map(\.id), "\(testCase.name) (\(stepLabel)) queued ids")
                 for (actual, wanted) in zip(queued, expected.queued) {
-                    let actualKind: String
-                    let actualShortfall: String?
-                    switch actual.placement {
-                    case .upNext:
-                        actualKind = "upNext"
-                        actualShortfall = nil
-                    case .queued:
-                        actualKind = "queued"
-                        actualShortfall = nil
-                    case .waitingForCap(let shortfall, _, _):
-                        actualKind = "waitingForCap"
-                        actualShortfall = formatUSD(shortfall)
+                    let actualKind = switch actual.placement {
+                    case .upNext: "upNext"
+                    case .queued: "queued"
                     }
                     #expect(actualKind == wanted.placement, "\(testCase.name) (\(stepLabel)) placement for \(wanted.id)")
-                    #expect(actualShortfall == wanted.shortfallUSD, "\(testCase.name) (\(stepLabel)) shortfall for \(wanted.id)")
-                }
-                if let expectedRemaining = expected.remainingUSD, let pool {
-                    #expect(formatUSD(pool.remaining) == expectedRemaining, "\(testCase.name) (\(stepLabel)) remaining")
                 }
             }
 

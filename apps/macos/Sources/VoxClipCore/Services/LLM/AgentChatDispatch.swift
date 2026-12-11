@@ -262,7 +262,7 @@ extension AgentChatSession {
             }
             let result = try await HarnessTools.call(tool, arguments: call.args, project: snapshot, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
-                                                     music: music, check: check, postableCap: liveCapLeft, styleKit: turn.request.styleKit)
+                                                     music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit)
             guard !isStopped(run), !Task.isCancelled else { return nil }
             if timeline != nil {
                 try retarget(&run, publish: false)
@@ -553,7 +553,7 @@ extension AgentChatSession {
         let listing = try? await HarnessTools.call(.readClips, arguments: .object([:]), project: snapshot, shared: shared)
         var digest: [String: JSONValue] = ["mode": .string(mode.rawValue), "openClip": clip.map(JSONValue.string) ?? .null,
                                           "playhead": context.playhead.map(JSONValue.number) ?? .null,
-                                          "capLeft": liveCapLeft.map { .string(NSDecimalNumber(decimal: $0).stringValue) } ?? .null]
+                                          "capLeft": context.capLeft.map { .string(NSDecimalNumber(decimal: $0).stringValue) } ?? .null]
         func add(_ name: String, _ value: JSONValue) {
             var proposed = digest
             proposed[name] = value

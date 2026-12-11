@@ -1,5 +1,4 @@
 #pragma warning disable CS1591
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
@@ -15,11 +14,6 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class AgentChatQueueTests
 {
-    private static decimal Usd(JsonNode? node) =>
-        node is null ? 0m : decimal.Parse(node.GetValue<string>(), CultureInfo.InvariantCulture);
-
-    private static string FormatUsd(decimal value) => value.ToString("0.00", CultureInfo.InvariantCulture);
-
     private static AgentChatScope ParseScope(JsonNode? node) =>
         node?["kind"]?.GetValue<string>() == "clip"
             ? new AgentChatScope.Clip(node["clipId"]?.GetValue<string>() ?? "")
@@ -36,8 +30,7 @@ public sealed class AgentChatQueueTests
         {
             var testCase = item!.AsObject();
             var name = testCase["name"]!.GetValue<string>();
-            var pool = testCase["capUSD"] is { } capNode ? new AgentSpendPool(Usd(capNode)) : null;
-            var scheduler = new AgentChatScheduler(maxConcurrent, pool);
+            var scheduler = new AgentChatScheduler(maxConcurrent);
 
             void RunStep(JsonArray actions, JsonObject expected, string label)
             {
@@ -49,10 +42,10 @@ public sealed class AgentChatQueueTests
                     switch (op)
                     {
                         case "enqueue":
-                            scheduler.Enqueue(new AgentChatScheduler.Entry(id, ParseScope(action["scope"]), Usd(action["holdUSD"])));
+                            scheduler.Enqueue(new AgentChatScheduler.Entry(id, ParseScope(action["scope"])));
                             break;
                         case "finish":
-                            scheduler.Finish(id, Usd(action["chargedUSD"]));
+                            scheduler.Finish(id);
                             break;
                         case "stop":
                             scheduler.Stop(id);
@@ -90,19 +83,14 @@ public sealed class AgentChatQueueTests
                 {
                     var wanted = expectedQueued[i];
                     var actual = queued[i];
-                    var (actualKind, actualShortfall) = actual.Placement switch
+                    var actualKind = actual.Placement switch
                     {
-                        AgentChatScheduler.QueuePlacement.UpNext => ("upNext", (string?)null),
-                        AgentChatScheduler.QueuePlacement.Queued => ("queued", (string?)null),
-                        AgentChatScheduler.QueuePlacement.WaitingForCap cap => ("waitingForCap", FormatUsd(cap.ShortfallUsd)),
-                        _ => ("unknown", (string?)null),
+                        AgentChatScheduler.QueuePlacement.UpNext => "upNext",
+                        AgentChatScheduler.QueuePlacement.Queued => "queued",
+                        _ => "unknown",
                     };
                     Assert.Equal(wanted["placement"]!.GetValue<string>(), actualKind);
-                    Assert.Equal(wanted["shortfallUSD"]?.GetValue<string>(), actualShortfall);
                 }
-
-                if (expected["remainingUSD"] is { } remainingNode && pool is not null)
-                    Assert.Equal(remainingNode.GetValue<string>(), FormatUsd(pool.Remaining));
             }
 
             RunStep(testCase["actions"]!.AsArray(), testCase["expected"]!.AsObject(), "initial");

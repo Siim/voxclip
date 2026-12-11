@@ -80,7 +80,6 @@ public enum ProjectJSON {
         try ProjectClock.validate(project)
         try ProjectValidation.require(project.agentThread == nil || project.schemaVersion >= ProjectMigrations.frameVersion, "Agent threads require project version 8")
         try ProjectValidation.require(project.agentThread?.turns.contains(where: { $0.state == .queued }) != true || project.schemaVersion >= ProjectMigrations.queuedTurnsVersion, "Queued chat turns require project version 10")
-        try ProjectValidation.require(project.agentThread?.evictedSpend == nil || project.schemaVersion >= ProjectMigrations.queuedTurnsVersion, "Evicted chat spend requires project version 10")
         try CutEdges.validate(project)
         if let thread = project.agentThread { try AgentThreadWire.validate(thread) }
         try VoiceLabProject.validate(project)

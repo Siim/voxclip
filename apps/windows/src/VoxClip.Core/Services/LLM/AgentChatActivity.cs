@@ -26,10 +26,10 @@ public sealed record AgentChatActivity(
     public sealed record RunningTurn(
         string Id, string RequestId, AgentChatScope Scope, string RequestText, string Progress, int Step,
         DateTimeOffset StartedAt, Step? ActiveStep, IReadOnlyList<FinishedStep> FinishedSteps,
-        string ThoughtSummary, bool Stopping, decimal HeldUsd);
+        string ThoughtSummary, bool Stopping);
 
     public sealed record QueuedTurn(
-        string Id, AgentRequest Request, AgentChatScope Scope, AgentChatScheduler.QueuePlacement Placement, decimal SpendQuoteUsd);
+        string Id, AgentRequest Request, AgentChatScope Scope, AgentChatScheduler.QueuePlacement Placement);
 
     public sealed record PausedQuestion(
         string TurnId, string RequestId, AgentChatScope Scope, AgentChatSession.Question Question);

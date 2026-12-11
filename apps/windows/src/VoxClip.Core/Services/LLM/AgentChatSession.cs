@@ -38,7 +38,6 @@ public sealed partial class AgentChatSession : IDisposable
     public long ProjectRevision { get { lock (gate) return projectRevision; } }
     public SessionStatus Status { get { lock (gate) return status; } }
     public bool IsRunning { get { lock (gate) return activeRuns.Count > 0 || preflightingIds.Count > 0; } }
-    public decimal? LiveCapLeft => spendBudget?.Remaining ?? LiveContext.CapLeft;
 
     public IReadOnlyList<AgentChatActivity.RunningTurn> RunningTurns
     {
@@ -97,8 +96,6 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     private readonly AgentChatWorkers agentWorkers;
-    private readonly IAgentSpendBudget? spendBudget;
-    private readonly Func<AgentRequest, decimal>? spendQuote;
     private string? lastActivityTurnId;
     private DateTimeOffset? lastActivityStartedAt;
     private DateTimeOffset? lastActivityEndedAt;
@@ -133,13 +130,12 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly AgentChatPrompt prompt;
     private readonly (decimal Minimum, decimal Maximum)? estimatedUSD;
-    private bool? detectedCliUsesKey;
     private readonly HashSet<string> keyApprovedThreads = [];
 
     private readonly AgentChatScheduler scheduler;
     private int nextRequestOrdinal;
     private int nextTurnOrdinal;
-    private readonly Dictionary<string, (AgentRequest Request, decimal SpendQuoteUsd, string? TurnId)> pendingRequests = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (AgentRequest Request, string? TurnId)> pendingRequests = new(StringComparer.Ordinal);
     private bool awaitingResumeValue;
     private bool awaitingResume
     {
@@ -197,7 +193,7 @@ public sealed partial class AgentChatSession : IDisposable
         internal bool Asked;
     }
 
-    private sealed class LiveRun(Run run, DateTimeOffset startedAt, decimal spendQuoteUsd)
+    private sealed class LiveRun(Run run, DateTimeOffset startedAt)
     {
         internal Run Run = run;
         internal bool Stopping;
@@ -213,16 +209,6 @@ public sealed partial class AgentChatSession : IDisposable
         internal CancellationTokenSource? HarnessCancellation;
         internal CancellationTokenSource? RunCancellation;
         internal Question? PendingQuestion;
-        /// The quote of the reply this run's hold funds.
-        internal decimal SpendQuoteUsd = spendQuoteUsd;
-        /// Steer quotes held but not yet sent, and those sent since the last checkpoint. Only sent work falls back
-        /// to its quote when usage is unknown.
-        internal decimal PendingSteerQuoteUsd;
-        internal decimal DeliveredSteerQuoteUsd;
-        internal decimal ChargedUsd { get; set; }
-        /// Set at launch: this run's replies are billed (an API connector, or a CLI signed in with a key).
-        internal bool Metered { get; set; }
-        internal List<LlmUsage?> Usage { get; } = [];
     }
 
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
@@ -230,14 +216,11 @@ public sealed partial class AgentChatSession : IDisposable
         Context? context = null, string? projectPath = null, string? cache = null,
         Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames = null,
         HarnessMusicLibrary? music = null, Func<ClipProject, string, IReadOnlyList<string>, JsonElement>? check = null,
-        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, AgentChatWorkers? agentWorkers = null,
-        IAgentSpendBudget? spendBudget = null, Func<AgentRequest, decimal>? spendQuote = null)
+        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, AgentChatWorkers? agentWorkers = null)
     {
         this.project = project;
         this.agentWorkers = agentWorkers ?? new();
-        this.spendBudget = spendBudget;
-        this.spendQuote = spendQuote;
-        scheduler = new(AgentChatScheduler.DefaultMaxConcurrent, spendBudget);
+        scheduler = new(AgentChatScheduler.DefaultMaxConcurrent);
         this.sharedRoot = sharedRoot;
         this.connector = connector;
         this.model = model;
@@ -245,8 +228,6 @@ public sealed partial class AgentChatSession : IDisposable
         this.stepBudget = Math.Max(1, stepBudget);
         this.defaultMode = defaultMode;
         this.estimatedUSD = estimatedUSD;
-        detectedCliUsesKey = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex
-            ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : null;
         LiveContext = context ?? new();
         this.projectPath = projectPath;
         this.cache = cache;
@@ -259,17 +240,6 @@ public sealed partial class AgentChatSession : IDisposable
         RestorePersistedQueuedTurns();
     }
 
-    private decimal ResolveQuoteLocked(AgentRequest request, decimal? explicitQuote = null)
-    {
-        if (explicitQuote is { } quote) return Math.Max(0m, quote);
-        var usesKey = detectedCliUsesKey ?? (connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex
-            ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : null);
-        var fallback = AgentChatPricing.SpendQuoteUsd(connector.Id, model, sharedRoot, estimatedUSD, usesKey);
-        if (spendQuote is { } custom)
-            return Math.Max(0m, Math.Max(custom(request), usesKey == true ? fallback : 0m));
-        return fallback;
-    }
-
     private void RestorePersistedQueuedTurns()
     {
         var queuedTurns = (project.AgentThread?.Turns ?? []).Where(turn => turn.State == AgentTurnState.Queued).ToArray();
@@ -277,9 +247,8 @@ public sealed partial class AgentChatSession : IDisposable
         foreach (var turn in queuedTurns)
         {
             var scope = AgentChatScope.Resolve(turn.Request, project, OpenClipIdLocked);
-            var quote = ResolveQuoteLocked(turn.Request);
-            pendingRequests[turn.Id] = (turn.Request, quote, turn.Id);
-            scheduler.EnqueueWithoutScheduling(new(turn.Id, scope, quote));
+            pendingRequests[turn.Id] = (turn.Request, turn.Id);
+            scheduler.EnqueueWithoutScheduling(new(turn.Id, scope));
         }
         awaitingResume = true;
     }
@@ -315,7 +284,7 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
-    public async Task<string?> SendAsync(AgentRequest request, CancellationToken ct = default, decimal? spendQuoteUsd = null)
+    public async Task<string?> SendAsync(AgentRequest request, CancellationToken ct = default)
     {
         if (ct.IsCancellationRequested) return null;
         bool shouldWait;
@@ -344,12 +313,11 @@ public sealed partial class AgentChatSession : IDisposable
             }
             else
             {
-                var quote = ResolveQuoteLocked(stamped, spendQuoteUsd);
                 var requestId = AllocateRequestIdLocked();
                 ownRequestId = requestId;
                 ownScope = scope;
-                pendingRequests[requestId] = (stamped, quote, null);
-                var entry = new AgentChatScheduler.Entry(requestId, scope, quote);
+                pendingRequests[requestId] = (stamped, null);
+                var entry = new AgentChatScheduler.Entry(requestId, scope);
                 if (pendingApproval is not null || awaitingResume)
                 {
                     scheduler.EnqueueWithoutScheduling(entry);
@@ -373,7 +341,11 @@ public sealed partial class AgentChatSession : IDisposable
             }
         }
 
-        if (answerTurnId is not null) return await AnswerAsync(answerTurnId, request, ct);
+        if (answerTurnId is not null)
+        {
+            await AnswerAsync(answerTurnId, request, ct);
+            return null;
+        }
         if (refusal is not null)
         {
             Launch(started);
@@ -390,8 +362,8 @@ public sealed partial class AgentChatSession : IDisposable
         return null;
     }
 
-    /// Returns the reason when the steer is refused inline and nothing was sent.
-    public Task<string?> SteerAsync(AgentRequest request, CancellationToken ct = default, decimal? spendQuoteUsd = null)
+    /// Returns the reason when the request is refused inline and nothing was queued or sent.
+    public Task<string?> SteerAsync(AgentRequest request, CancellationToken ct = default)
     {
         lock (gate)
         {
@@ -400,26 +372,11 @@ public sealed partial class AgentChatSession : IDisposable
             var scope = AgentChatScope.Resolve(stamped, project, open);
             if (SteeringTargetLocked(scope) is { } target)
             {
-                // Steering a paid turn can cost it another paid reply: hold that reply's quote first, or refuse.
-                if (target.Metered)
-                {
-                    var quote = ResolveQuoteLocked(stamped, spendQuoteUsd);
-                    if (quote > 0m)
-                    {
-                        if (!scheduler.AddStepHold(target.Run.RequestId, quote))
-                        {
-                            var state = scheduler.SpendState ?? (0m, 0m);
-                            return Task.FromResult<string?>(AgentChatPricing.CapReason(
-                                Math.Max(0m, quote - state.RemainingUsd), state.RemainingUsd, state.CapUsd));
-                        }
-                        target.PendingSteerQuoteUsd += quote;
-                    }
-                }
                 target.Run.PendingSteering.Add(request);
                 return Task.FromResult<string?>(null);
             }
         }
-        return SendAsync(request, ct, spendQuoteUsd);
+        return SendAsync(request, ct);
     }
 
     public bool RemoveQueued(string id)
@@ -462,9 +419,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (pendingRequests.TryGetValue(item.Id, out var pending))
                 {
                     var scope = AgentChatScope.Resolve(pending.Request, project, OpenClipIdLocked);
-                    var quote = Math.Max(pending.SpendQuoteUsd, ResolveQuoteLocked(pending.Request));
-                    pendingRequests[item.Id] = (pending.Request, quote, pending.TurnId);
-                    scheduler.UpdateQueuedEntry(item.Id, scope, quote);
+                    scheduler.UpdateQueuedEntry(item.Id, scope);
                 }
             }
             if (pendingApproval is null) started = scheduler.Schedule();
@@ -587,8 +542,7 @@ public sealed partial class AgentChatSession : IDisposable
         if (changed) RefreshStatusAndNotify();
     }
 
-    /// Returns the reason when the answer is refused inline: the question stays open and nothing was sent.
-    public async Task<string?> AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default)
+    public async Task AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default)
     {
         bool shouldWait;
         IReadOnlyList<AgentChatScheduler.Entry> started;
@@ -598,14 +552,7 @@ public sealed partial class AgentChatSession : IDisposable
         {
             if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is not { } paused ||
                 project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is not { } current)
-                return null;
-            // The answer funds a new reply: quote it and hold that inside the cap, or refuse it and send nothing.
-            var quote = ResolveQuoteLocked(answer);
-            if (!scheduler.CanHold(quote))
-            {
-                var state = scheduler.SpendState ?? (0m, 0m);
-                return AgentChatPricing.CapReason(Math.Max(0m, quote - state.RemainingUsd), state.RemainingUsd, state.CapUsd);
-            }
+                return;
             shouldWait = !IsRunningLocked;
             ownRequestId = paused.Run.RequestId;
             ownScope = paused.Run.Scope;
@@ -613,15 +560,13 @@ public sealed partial class AgentChatSession : IDisposable
             paused.Run.Turn = current;
             paused.PendingQuestion = null;
             paused.Run.PendingSteering.Add(answer);
-            paused.SpendQuoteUsd = quote;
             resumingRuns[paused.Run.RequestId] = paused;
-            started = scheduler.Resume(paused.Run.RequestId, quote);
+            started = scheduler.Resume(paused.Run.RequestId);
         }
         Launch(started);
         RefreshStatusAndNotify();
         if (shouldWait && started.Any(item => item.Id == ownRequestId))
             await WaitForEntryAsync(ownRequestId, ownScope, ct);
-        return null;
     }
 
     public async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
@@ -657,22 +602,8 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 pendingApproval = null;
                 keyApprovedThreads.Add(approval.ThreadId);
-                if (connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex) detectedCliUsesKey = true;
-                foreach (var item in scheduler.Queued.ToArray())
-                {
-                    if (pendingRequests.TryGetValue(item.Id, out var pending))
-                    {
-                        var quote = Math.Max(pending.SpendQuoteUsd, ResolveQuoteLocked(pending.Request));
-                        if (quote != pending.SpendQuoteUsd)
-                        {
-                            pendingRequests[item.Id] = (pending.Request, quote, pending.TurnId);
-                            scheduler.UpdateQueuedEntry(item.Id, item.Scope, quote);
-                        }
-                    }
-                }
                 if (resumableRun is not null)
                 {
-                    resumableRun.SpendQuoteUsd = Math.Max(resumableRun.SpendQuoteUsd, ResolveQuoteLocked(resumableRun.Run.Turn.Request));
                     resumable = resumableRun;
                     resumableRun = null;
                 }
@@ -699,8 +630,7 @@ public sealed partial class AgentChatSession : IDisposable
             await WaitForEntryAsync(entry.Id, entry.Scope, ct);
     }
 
-    /// Returns the reason when an answer is refused inline and nothing was sent.
-    public async Task<string?> ResumeAsync(AgentRequest? answer = null, CancellationToken ct = default)
+    public async Task ResumeAsync(AgentRequest? answer = null, CancellationToken ct = default)
     {
         string? pausedTurnId = null;
         LiveRun? resumable = null;
@@ -708,7 +638,7 @@ public sealed partial class AgentChatSession : IDisposable
         {
             if (SnapshotOpenQuestionsLocked().FirstOrDefault() is { } firstQuestion)
             {
-                if (answer is null) return null;
+                if (answer is null) return;
                 pausedTurnId = firstQuestion.TurnId;
             }
             else
@@ -716,28 +646,15 @@ public sealed partial class AgentChatSession : IDisposable
                 if (IsRunningLocked || resumableRun is not { } live ||
                     project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current ||
                     (status is SessionStatus.Waiting && answer is null))
-                    return null;
+                    return;
                 resumableRun = null;
                 live.Run.Turn = current;
                 if (answer is not null) live.Run.PendingSteering.Add(answer);
                 resumable = live;
             }
         }
-        if (pausedTurnId is not null && answer is not null) return await AnswerAsync(pausedTurnId, answer, ct);
-        if (resumable is not null) await ResumeLiveAsync(resumable, ct);
-        return null;
-    }
-
-    public void RecheckQueue()
-    {
-        IReadOnlyList<AgentChatScheduler.Entry> started;
-        lock (gate)
-        {
-            if (pendingApproval is not null || awaitingResume) return;
-            started = scheduler.Schedule();
-        }
-        if (started.Count > 0) Launch(started);
-        RefreshStatusAndNotify();
+        if (pausedTurnId is not null && answer is not null) await AnswerAsync(pausedTurnId, answer, ct);
+        else if (resumable is not null) await ResumeLiveAsync(resumable, ct);
     }
 
     public async Task WaitUntilIdleAsync(CancellationToken ct = default)
@@ -853,7 +770,7 @@ public sealed partial class AgentChatSession : IDisposable
     private async Task ResumeLiveAsync(LiveRun live, CancellationToken ct)
     {
         IReadOnlyList<AgentChatScheduler.Entry> started;
-        var entry = new AgentChatScheduler.Entry(live.Run.RequestId, live.Run.Scope, live.SpendQuoteUsd, IsResume: true);
+        var entry = new AgentChatScheduler.Entry(live.Run.RequestId, live.Run.Scope, IsResume: true);
         lock (gate)
         {
             resumingRuns[entry.Id] = live;
@@ -885,8 +802,7 @@ public sealed partial class AgentChatSession : IDisposable
                 live.ActiveStep,
                 live.FinishedSteps,
                 live.ThoughtSummary,
-                live.Stopping,
-                scheduler.HeldUsd(entry.Id)));
+                live.Stopping));
         }
         return list;
     }
@@ -897,9 +813,9 @@ public sealed partial class AgentChatSession : IDisposable
         foreach (var item in scheduler.QueuedItems())
         {
             if (pendingRequests.TryGetValue(item.Entry.Id, out var pending))
-                list.Add(new(item.Entry.Id, pending.Request, item.Entry.Scope, item.Placement, pending.SpendQuoteUsd));
+                list.Add(new(item.Entry.Id, pending.Request, item.Entry.Scope, item.Placement));
             else if (resumingRuns.TryGetValue(item.Entry.Id, out var resuming))
-                list.Add(new(item.Entry.Id, resuming.Run.Turn.Request, item.Entry.Scope, item.Placement, resuming.SpendQuoteUsd));
+                list.Add(new(item.Entry.Id, resuming.Run.Turn.Request, item.Entry.Scope, item.Placement));
         }
         return list;
     }
@@ -1099,42 +1015,6 @@ public sealed partial class AgentChatSession : IDisposable
                 return;
             }
 
-            // Billing can turn metered between queueing and launch (a CLI switched to an API key). Re-quote and
-            // hold the new amount before anything is sent; at the cap the request waits in the queue.
-            var waitsAtCap = false;
-            var waitingSaved = false;
-            lock (commitGate)
-            lock (gate)
-            {
-                if (!cancelledRequestIds.Contains(entry.Id) && !cts.IsCancellationRequested && !resumingRuns.ContainsKey(entry.Id) &&
-                    pendingRequests.TryGetValue(entry.Id, out var requote))
-                {
-                    var quote = Math.Max(requote.SpendQuoteUsd, ResolveQuoteLocked(requote.Request));
-                    if (quote > requote.SpendQuoteUsd)
-                    {
-                        pendingRequests[entry.Id] = (requote.Request, quote, requote.TurnId);
-                        if (!scheduler.RaiseHold(entry.Id, quote))
-                        {
-                            waitsAtCap = true;
-                            entryCancellations.Remove(entry.Id);
-                            if (PersistQueuedLocked(entry.Id)) waitingSaved = true;
-                            else
-                            {
-                                scheduler.RemoveQueuedWithoutScheduling(entry.Id);
-                                if (pendingRequests.Remove(entry.Id, out var dropped)) refusedRequests.Add(new(dropped.Request, ChatFullReason));
-                            }
-                        }
-                    }
-                }
-            }
-            if (waitsAtCap)
-            {
-                if (waitingSaved) OnChange?.Invoke();
-                RefreshStatusAndNotify();
-                FinishIdleIfNeeded();
-                return;
-            }
-
             LiveRun? live = null;
             AgentTurn? transitionTurn = null;
             IReadOnlyList<AgentChatScheduler.Entry> fallbackNext = [];
@@ -1182,7 +1062,7 @@ public sealed partial class AgentChatSession : IDisposable
                         LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Running, [], [], []);
                     if (pending.TurnId is not null) transitionTurn = turn;
                     var run = new Run(turn, AgentAimBounds.ResolveRange(pending.Request.Aim, project), entry.Id, entry.Scope);
-                    live = new LiveRun(run, now(), pending.SpendQuoteUsd) { RunCancellation = cts };
+                    live = new LiveRun(run, now()) { RunCancellation = cts };
                 }
                 else
                 {
@@ -1192,11 +1072,7 @@ public sealed partial class AgentChatSession : IDisposable
                         scheduler.StopWithoutScheduling(entry.Id);
                     entryCancellations.Remove(entry.Id);
                 }
-                if (live is not null)
-                {
-                    live.Metered = AgentChatPricing.IsPaid(connector.Id, detectedCliUsesKey);
-                    activeRuns[entry.Id] = live;
-                }
+                if (live is not null) activeRuns[entry.Id] = live;
             }
 
             if (transitionTurn is not null)
@@ -1269,8 +1145,6 @@ public sealed partial class AgentChatSession : IDisposable
                     foreach (var addition in live.Run.PendingSteering)
                         live.Run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
                     live.Run.PendingSteering.Clear();
-                    live.DeliveredSteerQuoteUsd += live.PendingSteerQuoteUsd;
-                    live.PendingSteerQuoteUsd = 0m;
                     live.Progress = live.Run.Turn.Summary;
                     live.Step = index + 1;
                 }
@@ -1289,7 +1163,6 @@ public sealed partial class AgentChatSession : IDisposable
                         raw = await CompleteAsync(request, live, ct);
                     }
                     usage.Add(raw.Usage);
-                    lock (gate) live.Usage.Add(raw.Usage);
                     if (live.Stopping || ct.IsCancellationRequested) break;
                     reply = AgentChatReply.Read(raw, harness);
                     badReply = false;
@@ -1465,10 +1338,7 @@ public sealed partial class AgentChatSession : IDisposable
                     live.PendingQuestion = pausedOnQuestion;
                     pausedRuns[live.Run.RequestId] = live;
                     lastTerminalStatus = outcome;
-                    nextEntries = scheduler.Pause(live.Run.RequestId, live.ChargedUsd);
-                    live.ChargedUsd = 0m;
-                    // Pausing released the holds of steers not yet sent; they ride along with the answer's reply.
-                    live.PendingSteerQuoteUsd = 0m;
+                    nextEntries = scheduler.Pause(live.Run.RequestId);
                     shouldLaunchNext = nextEntries.Count > 0;
                 }
                 else
@@ -1484,10 +1354,9 @@ public sealed partial class AgentChatSession : IDisposable
                             var open = OpenClipIdLocked;
                             var stamped = undelivered[idx] with { Aim = undelivered[idx].Aim ?? live.Run.Turn.Request.Aim ?? AgentAim.Clip(open) };
                             var scope = AgentChatScope.Resolve(stamped, project, open);
-                            var quote = ResolveQuoteLocked(stamped);
                             var reqId = AllocateRequestIdLocked();
-                            pendingRequests[reqId] = (stamped, quote, null);
-                            scheduler.EnqueueFrontWithoutScheduling(new(reqId, scope, quote));
+                            pendingRequests[reqId] = (stamped, null);
+                            scheduler.EnqueueFrontWithoutScheduling(new(reqId, scope));
                             if (PersistQueuedLocked(reqId)) steeringSaved = true;
                             else
                             {
@@ -1500,9 +1369,7 @@ public sealed partial class AgentChatSession : IDisposable
                     // Steering the chat can't hold is refused on its own line, not in this turn's status.
                     refusedRequests.AddRange(droppedSteering.Select(item => new RefusedRequest(item, ChatFullReason)));
                     lastTerminalStatus = outcome;
-                    // A stopped turn still pays for the replies it already got.
-                    nextEntries = scheduler.Finish(live.Run.RequestId, live.ChargedUsd);
-                    live.ChargedUsd = 0m;
+                    nextEntries = scheduler.Finish(live.Run.RequestId);
                     shouldLaunchNext = nextEntries.Count > 0 && pendingApproval is null;
                 }
             }
@@ -1710,7 +1577,6 @@ public sealed partial class AgentChatSession : IDisposable
         if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
         lock (gate)
         {
-            if (connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex) detectedCliUsesKey = usesKey;
             return usesKey == true && !keyApprovedThreads.Contains(ThreadIdLocked) ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadIdLocked)) : null;
         }
     }
@@ -1726,53 +1592,8 @@ public sealed partial class AgentChatSession : IDisposable
             _ => AgentTurnState.Stopped
         };
         live.Run.Turn = live.Run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
-        // Paid chat output counts against the same video budget as other AI jobs, and the bought event
-        // lets a reopened editor count it again.
-        AgentEvent[] charged = [];
-        var chargeUsd = 0m;
-        if (live.Metered)
-        {
-            LlmUsage?[] usage;
-            decimal quote;
-            lock (gate)
-            {
-                usage = live.Usage.ToArray();
-                live.Usage.Clear();
-                // Unknown usage falls back to the quotes of work actually sent, never a steer still waiting.
-                quote = live.SpendQuoteUsd + live.DeliveredSteerQuoteUsd;
-                live.DeliveredSteerQuoteUsd = 0m;
-            }
-            var charge = AgentChatPricing.ChatChargeUsd(usage, connector.Id, model, sharedRoot, quote);
-            if (charge > 0m)
-            {
-                chargeUsd = charge;
-                live.ChargedUsd += charge;
-                var amount = charge.ToString("0.00##########################", System.Globalization.CultureInfo.InvariantCulture);
-                charged = [new(AgentEventKind.Bought, $"Bought: {ChatChargeLabel} · ${amount}", ChatChargeLabel, now())];
-            }
-        }
-        try { Save(live.Run.Turn, appendingEvents: charged); }
-        catch (Exception) when (chargeUsd > 0m)
-        {
-            // The checkpoint was refused (the chat may be at its size cap), but the charge was made: keep it durable.
-            var recorded = false;
-            lock (commitGate)
-            lock (gate)
-            {
-                try
-                {
-                    project = AgentTurns.RecordEvictedSpend(project, chargeUsd);
-                    projectRevision++;
-                    recorded = true;
-                }
-                catch (Exception) { }
-            }
-            if (recorded) OnChange?.Invoke();
-            throw;
-        }
+        Save(live.Run.Turn);
     }
-
-    internal const string ChatChargeLabel = "Chat reply";
 
     public const string ChatFullReason = "This chat is full. Start a new chat or remove queued requests.";
 
@@ -1804,7 +1625,7 @@ public sealed partial class AgentChatSession : IDisposable
             LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], [], []);
         try { RecordLocked(queuedTurn); }
         catch (Exception) { return false; }
-        pendingRequests[requestId] = (pending.Request, pending.SpendQuoteUsd, turnId);
+        pendingRequests[requestId] = (pending.Request, turnId);
         return true;
     }
 
@@ -1815,8 +1636,7 @@ public sealed partial class AgentChatSession : IDisposable
         projectRevision++;
     }
 
-    private ClipProject? Save(AgentTurn turn, ClipProject? candidate = null, bool appliedProposal = false,
-        IReadOnlyList<AgentEvent>? appendingEvents = null)
+    private ClipProject? Save(AgentTurn turn, ClipProject? candidate = null, bool appliedProposal = false)
     {
         ClipProject previous;
         ClipProject checkpoint;
@@ -1833,7 +1653,6 @@ public sealed partial class AgentChatSession : IDisposable
                     var offers = current.Offers.ToDictionary(offer => offer.Id);
                     turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
                 }
-                if (appendingEvents is { Count: > 0 }) turn = turn with { Events = [.. turn.Events, .. appendingEvents] };
                 previous = project;
                 checkpoint = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
                 if (saveProposal is null)

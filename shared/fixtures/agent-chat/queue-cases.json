@@ -240,74 +240,16 @@
       ]
     },
     {
-      "name": "spend cap holds wait at the cap and start when another hold releases",
-      "capUSD": "2.00",
+      "name": "closing clears paused questions and queued requests",
       "actions": [
-        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "1.20"},
-        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}, "holdUSD": "0.80"},
-        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c3"}, "holdUSD": "0.50"},
-        {"op": "enqueue", "id": "q4", "scope": {"kind": "clip", "clipId": "c4"}, "holdUSD": "0.00"}
-      ],
-      "expected": {
-        "running": ["q1", "q2", "q4"],
-        "paused": [],
-        "queued": [{"id": "q3", "placement": "waitingForCap", "shortfallUSD": "0.50"}],
-        "remainingUSD": "0.00"
-      },
-      "then": [
-        {
-          "actions": [{"op": "finish", "id": "q1", "chargedUSD": "0.40"}],
-          "expected": {
-            "running": ["q2", "q4", "q3"],
-            "paused": [],
-            "queued": [],
-            "remainingUSD": "0.30"
-          }
-        }
-      ]
-    },
-    {
-      "name": "cap-blocked clip still keeps same-clip order while another clip runs",
-      "capUSD": "1.00",
-      "actions": [
-        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "1.50"},
-        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "0.00"},
-        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c2"}, "holdUSD": "0.00"}
-      ],
-      "expected": {
-        "running": ["q3"],
-        "paused": [],
-        "queued": [
-          {"id": "q1", "placement": "waitingForCap", "shortfallUSD": "0.50"},
-          {"id": "q2", "placement": "upNext"}
-        ],
-        "remainingUSD": "1.00"
-      },
-      "then": [
-        {
-          "actions": [{"op": "remove", "id": "q1", "removed": true}],
-          "expected": {
-            "running": ["q3", "q2"],
-            "paused": [],
-            "queued": [],
-            "remainingUSD": "1.00"
-          }
-        }
-      ]
-    },
-    {
-      "name": "a paused question holds nothing and closing clears paused questions and queued requests",
-      "capUSD": "2.00",
-      "actions": [
-        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "2.00"},
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
         {"op": "pause", "id": "q1"},
-        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "2.00"}
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}}
       ],
       "expected": {
         "running": [],
         "paused": ["q1"],
-        "queued": [{"id": "q2", "placement": "upNext"}],
-        "remainingUSD": "2.00"
+        "queued": [{"id": "q2", "placement": "upNext"}]
       },
       "then": [
         {
@@ -315,17 +257,15 @@
           "expected": {
             "running": [],
             "paused": [],
-            "queued": [],
-            "remainingUSD": "2.00"
+            "queued": []
           }
         },
         {
-          "actions": [{"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "2.00"}],
+          "actions": [{"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}}],
           "expected": {
             "running": ["q2"],
             "paused": [],
-            "queued": [],
-            "remainingUSD": "0.00"
+            "queued": []
           }
         }
       ]

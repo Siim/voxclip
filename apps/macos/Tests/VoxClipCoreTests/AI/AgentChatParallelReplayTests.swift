@@ -22,17 +22,6 @@ import VoxClipTestSupport
             let fixedProposal: JSONValue
             let clip2Proposal: JSONValue
         }
-        struct SpendRequest: Decodable {
-            let clipId: String
-            let text: String
-            let quoteUSD: String
-            let say: String
-        }
-        struct SpendHold: Decodable {
-            let capUSD: String
-            let requests: [SpendRequest]
-            let expectedShortfallUSD: String
-        }
         struct OverlapUndo: Decodable {
             let clip1Proposal: JSONValue
             let clip2Proposal: JSONValue
@@ -59,7 +48,6 @@ import VoxClipTestSupport
         let clip4: String
         let twoClips: TwoClips
         let crossClipRefusal: CrossClip
-        let spendHoldAtCap: SpendHold
         let overlapUndo: OverlapUndo
         let revisionSharedWordRefusal: RevisionSharedWordRefusal
     }
@@ -153,10 +141,6 @@ import VoxClipTestSupport
         guard let range = instruction.range(of: marker) else { return instruction }
         let tail = instruction[range.upperBound...]
         return String(tail.prefix { $0 != "\n" })
-    }
-
-    private func usd(_ text: String) -> Decimal {
-        Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")) ?? 0
     }
 
     @Test func twoClipsRunConcurrentlyWithIndependentRowsAndUndo() async throws {
@@ -269,68 +253,6 @@ import VoxClipTestSupport
         #expect(t2.steps.allSatisfy { $0.ok })
         #expect(session.project.clipControls.first { $0.clipId == fixture.clip1 }?.speed == 1.2)
         #expect(session.project.clipControls.first { $0.clipId == fixture.clip2 } != nil)
-    }
-
-    @Test func spendHoldWaitsAtTheCapAndStartsWhenAnotherFinishes() async throws {
-        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
-        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
-        let spend = fixture.spendHoldAtCap
-        let pool = AgentSpendPool(cap: usd(spend.capUSD))
-        let barrier = BarrierState()
-        let (twoStarted, markTwo) = AsyncStream<Void>.makeStream()
-        let (releaseFirst, allowFirst) = AsyncStream<Void>.makeStream()
-        let (releaseRest, allowRest) = AsyncStream<Void>.makeStream()
-
-        let connector = ScriptedConnector(script: (0..<3).map { _ in
-            { request, model in
-                for item in spend.requests where Self.currentMessage(in: request.instruction).contains(item.text) {
-                    let active = barrier.enter(item.clipId)
-                    if active == 2 { markTwo.yield(()); markTwo.finish() }
-                    if item.clipId == fixture.clip1 {
-                        for await _ in releaseFirst { break }
-                    } else if item.clipId == fixture.clip2 {
-                        for await _ in releaseRest { break }
-                    }
-                    barrier.leave(item.clipId)
-                    return RawCompletion(object: .object(["say": .string(item.say), "calls": .array([]), "done": .bool(true)]),
-                                         model: model, stop: .complete)
-                }
-                return RawCompletion(object: .object(["say": .string("Done"), "calls": .array([]), "done": .bool(true)]),
-                                     model: model, stop: .complete)
-            }
-        })
-        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
-                                           model: "fixture", spendBudget: pool)
-        let running = Task {
-            await session.send(.init(text: spend.requests[0].text, aim: .clip(spend.requests[0].clipId)),
-                               spendQuote: usd(spend.requests[0].quoteUSD))
-        }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while session.runningTurns.count < 1 && ContinuousClock.now < deadline { await Task.yield() }
-        await session.send(.init(text: spend.requests[1].text, aim: .clip(spend.requests[1].clipId)),
-                           spendQuote: usd(spend.requests[1].quoteUSD))
-        for await _ in twoStarted { break }
-        await session.send(.init(text: spend.requests[2].text, aim: .clip(spend.requests[2].clipId)),
-                           spendQuote: usd(spend.requests[2].quoteUSD))
-
-        #expect(session.runningTurns.count == 2)
-        #expect(pool.remaining == 0)
-        let waiting = try #require(session.queuedRequests.first)
-        #expect(waiting.request.text == spend.requests[2].text)
-        #expect(waiting.placement == .waitingForCap(shortfallUSD: usd(spend.expectedShortfallUSD), remainingUSD: 0, capUSD: usd(spend.capUSD)))
-
-        allowFirst.finish()
-        let waitThird = ContinuousClock.now + .seconds(2)
-        while session.queuedRequests.contains(where: { $0.request.text == spend.requests[2].text }) && ContinuousClock.now < waitThird {
-            await Task.yield()
-        }
-        allowRest.finish()
-        await running.value
-        await session.waitUntilIdle()
-
-        #expect(session.queuedRequests.isEmpty)
-        #expect(pool.remaining == usd(spend.capUSD))
-        #expect(session.project.agentThread?.turns.count == 3)
     }
 
     @Test func questionPausesOnlyOneClipAndQueuedSkillSurvivesFollowUpQuestion() async throws {
@@ -749,32 +671,27 @@ import VoxClipTestSupport
         #expect(afterResumeRaw[ai: "schemaVersion"] == .number(8))
     }
 
-    @Test func closingChatReleasesPausedQuestionAndQueuedHoldsAndResumingReacquires() async throws {
+    @Test func closingChatClearsPausedQuestionAndQueuedRequestUntilResume() async throws {
         let fixture = try FixtureLoader.decode(SkillQuestionFixture.self, at: "fixtures/agent-chat/replays/skill-queued-question.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
-        let pool = AgentSpendPool(cap: Decimal(2))
         let connector1 = ScriptedConnector(script: [
             { _, model in RawCompletion(object: fixture.firstQuestion, model: model, stop: .complete) }
         ])
 
-        let session1 = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector1, model: "fixture",
-                                            spendBudget: pool, spendQuote: { _ in Decimal(2) })
+        let session1 = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector1, model: "fixture")
         await session1.send(.init(text: fixture.firstMessage, aim: .clip(fixture.clip1)))
         #expect(session1.openQuestions.count == 1)
-        // A paused question holds nothing: answering it funds a new reply.
-        #expect(pool.remaining == Decimal(2))
 
         let skill = ResolvedSkill(name: fixture.skillName, text: "Apply \(fixture.skillName).")
         await session1.send(.init(text: fixture.skillMessage, aim: .clip(fixture.clip1), skill: skill))
         #expect(session1.queuedRequests.count == 1)
-        #expect(pool.remaining == Decimal(2))
 
-        // Closing the chat clears the unanswered question and the queued request and holds nothing.
+        // Closing the chat clears the unanswered question and the queued request.
         session1.close()
-        #expect(pool.remaining == Decimal(2))
         #expect(session1.openQuestions.isEmpty)
+        #expect(session1.queuedRequests.isEmpty)
 
-        // Reopening does not take a hold until the creator presses Resume; resuming reacquires the hold.
+        // Reopening starts nothing until the creator presses Resume.
         let entered = AsyncGate()
         let release = AsyncGate()
         let skillReply = reply(fixture.skillFinish)
@@ -786,16 +703,15 @@ import VoxClipTestSupport
             }
         ])
         let reopened = AgentTurns.recoveringAfterRelaunch(session1.project)
-        let session2 = try AgentChatSession(project: reopened, shared: SharedResources.locate(), connector: connector2, model: "fixture",
-                                            spendBudget: pool, spendQuote: { _ in Decimal(2) })
-        #expect(pool.remaining == Decimal(2))
+        let session2 = try AgentChatSession(project: reopened, shared: SharedResources.locate(), connector: connector2, model: "fixture")
         #expect(session2.needsResume)
+        #expect(!session2.isRunning)
         session2.resumeQueued()
         await entered.wait()
-        #expect(pool.remaining == 0)
+        #expect(session2.runningTurns.count == 1)
         release.open()
         await session2.waitUntilIdle()
-        #expect(pool.remaining == Decimal(2))
+        #expect(session2.queuedRequests.isEmpty)
     }
 
     @Test func cancellingOneTurnSendStopsOnlyThatTurnAndNeverOtherClip() async throws {
@@ -942,354 +858,6 @@ import VoxClipTestSupport
         #expect(turns.contains { $0.request.text == "First queued chain" && $0.state == AgentTurn.State.kept })
         #expect(turns.contains { $0.request.text == "Third queued chain" && $0.state == AgentTurn.State.kept })
         #expect(!turns.contains { $0.request.text == "Second fails preflight" })
-    }
-
-    private struct ChargeCases: Decodable {
-        struct Case: Decodable {
-            let name: String
-            let connector: ConnectorID
-            let model: String
-            let quoteUSD: String
-            let usage: [LLMUsage?]
-            let chargeUSD: String
-        }
-        struct Money: Decodable {
-            struct Usage: Decodable { let input: Int; let output: Int }
-            let capUSD: String
-            let usage: [Usage]?
-            let spentUSD: String
-            let remainingUSD: String?
-            let reason: String?
-            let remainingDuringAnswerUSD: String?
-            let boughtEvents: [String]?
-        }
-        struct Sessions: Decodable {
-            let pausePoolsSteerHolds: Money
-            let unsentSteerAtQuestion: Money
-            let answerPastTheCap: Money
-            let answerFundsANewReply: Money
-        }
-        let label: String
-        let eventUndoName: String
-        let cases: [Case]
-        let sessions: Sessions
-    }
-
-    private func sessionMoney() throws -> ChargeCases.Sessions {
-        try FixtureLoader.decode(ChargeCases.self, at: "fixtures/agent-chat/chat-charge-cases.json").sessions
-    }
-
-    /// Starts a paid "First pass" on Clip 1 and allows spending when asked, so that turn holds its own quote.
-    /// `replies` answers each request, numbered from 1; `running` ends when the turn stops or pauses.
-    private func approvedPaidTurn(cap: Decimal, prepare: (inout Project) throws -> Void = { _ in },
-                                  replies: @escaping @Sendable (Int, String) async throws -> RawCompletion)
-        async throws -> (session: AgentChatSession, pool: AgentSpendPool, connector: ScriptedConnector, clip1: String, running: Task<Void, Never>) {
-        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
-        var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
-        try prepare(&project)
-        let pool = AgentSpendPool(cap: cap)
-        let calls = Mutex(0)
-        let connector = ScriptedConnector(id: .anthropic, script: (0..<12).map { _ in
-            { _, model in
-                let count = calls.withLock { n -> Int in n += 1; return n }
-                return try await replies(count, model)
-            }
-        })
-        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
-                                           model: "claude-sonnet-5-5", spendBudget: pool)
-        await session.send(.init(text: "First pass", aim: .clip(fixture.clip1)))
-        guard case .approvalRequired(let approval) = session.status else {
-            Issue.record("Expected spending approval, got \(session.status)")
-            return (session, pool, connector, fixture.clip1, Task {})
-        }
-        let running = Task { await session.respond(to: approval, allow: true) }
-        return (session, pool, connector, fixture.clip1, running)
-    }
-
-    private let shouldTrim: JSONValue = .object(["text": .string("Should I trim?"), "answers": .array([.string("Yes"), .string("No")])])
-
-    @Test func chatChargeFollowsTheSharedCases() throws {
-        let vector = try FixtureLoader.decode(ChargeCases.self, at: "fixtures/agent-chat/chat-charge-cases.json")
-        let shared = try SharedResources.locate()
-        for item in vector.cases {
-            let charge = AgentChatPricing.chatChargeUSD(usage: item.usage, connector: item.connector, model: item.model,
-                                                        shared: shared, quoteUSD: usd(item.quoteUSD))
-            #expect(charge == usd(item.chargeUSD), "\(item.name)")
-        }
-    }
-
-    @Test func paidChatReplyChargesTheBudgetSoTheNextSendWaitsAtTheCap() async throws {
-        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
-        let vector = try FixtureLoader.decode(ChargeCases.self, at: "fixtures/agent-chat/chat-charge-cases.json")
-        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
-        let pool = AgentSpendPool(cap: usd("0.06"))
-        let connector = ScriptedConnector(id: .anthropic, replies: [reply("First pass done."), reply("Second pass done.")])
-        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
-                                           model: "claude-sonnet-5-5", spendBudget: pool)
-
-        await session.send(.init(text: "First pass", aim: .clip(fixture.clip1)))
-        guard case .approvalRequired(let approval) = session.status else {
-            Issue.record("Expected spending approval, got \(session.status)")
-            return
-        }
-        await session.respond(to: approval, allow: true)
-        await session.waitUntilIdle()
-
-        #expect(pool.remaining == 0)
-        let first = try #require(session.project.agentThread?.turns.first)
-        #expect(first.events.contains { $0.kind == .bought && $0.undoName == vector.eventUndoName && $0.target == vector.label })
-
-        await session.send(.init(text: "Second pass", aim: .clip(fixture.clip1)))
-        #expect(await connector.requests.count == 1)
-        let waiting = try #require(session.queuedRequests.first)
-        #expect(waiting.request.text == "Second pass")
-        #expect(waiting.placement == .waitingForCap(shortfallUSD: usd("0.06"), remainingUSD: 0, capUSD: usd("0.06")))
-    }
-
-    /// A paid Clip 1 turn holds its quote and waits inside its first reply.
-    private func paidTurnInFlight(cap: Decimal, replies: Int) async throws
-        -> (AgentChatSession, AgentSpendPool, ScriptedConnector, AsyncGate, Task<String?, Never>, String) {
-        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
-        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
-        let pool = AgentSpendPool(cap: cap)
-        let entered = AsyncGate()
-        let release = AsyncGate()
-        let calls = Mutex(0)
-        let first = reply("First pass done.")
-        let connector = ScriptedConnector(id: .anthropic, script: (0..<(replies + 1)).map { _ in
-            { _, model in
-                let count = calls.withLock { n -> Int in n += 1; return n }
-                if count == 2 {
-                    entered.open()
-                    await release.wait()
-                }
-                return RawCompletion(object: first, model: model, stop: .complete)
-            }
-        })
-        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
-                                           model: "claude-sonnet-5-5", spendBudget: pool)
-        // Approve spending on a warm-up turn first (it charges its $0.06) so the paid turn starts at once.
-        await session.send(.init(text: "Warm up", aim: .clip(fixture.clip2)))
-        if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
-        await session.waitUntilIdle()
-        let running = Task { await session.send(.init(text: "First pass", aim: .clip(fixture.clip1))) }
-        await entered.wait()
-        return (session, pool, connector, release, running, fixture.clip1)
-    }
-
-    @Test func steeringAPaidTurnPastTheCapIsRefusedAndNothingIsSent() async throws {
-        let (session, pool, connector, release, running, clip1) = try await paidTurnInFlight(cap: usd("0.12"), replies: 1)
-        #expect(pool.remaining == 0)
-
-        let refusal = await session.steer(.init(text: "Also trim the ending", aim: .clip(clip1)))
-        #expect(refusal == "Needs $0.06 more — $0.00 left of $0.12 cap. Nothing was sent.")
-        release.open()
-        _ = await running.value
-        await session.waitUntilIdle()
-
-        let requests = await connector.requests
-        #expect(requests.count == 2)
-        #expect(!requests.contains { $0.instruction.contains("Also trim the ending") })
-    }
-
-    @Test func steeringAPaidTurnHoldsItsStepQuote() async throws {
-        let (session, pool, _, release, running, clip1) = try await paidTurnInFlight(cap: 1, replies: 2)
-        let before = pool.remaining
-
-        let refusal = await session.steer(.init(text: "Also trim the ending", aim: .clip(clip1)))
-        #expect(refusal == nil)
-        #expect(pool.remaining == before - usd("0.06"))
-        release.open()
-        _ = await running.value
-        await session.waitUntilIdle()
-    }
-
-    @Test func pausingSettlesTheFirstHoldAndDeliveredSteerHoldsAsOnePool() async throws {
-        let money = try sessionMoney().pausePoolsSteerHolds
-        let usage = try #require(money.usage).map { LLMUsage(input: $0.input, output: $0.output) }
-        let entered = AsyncGate()
-        let release = AsyncGate()
-        let working = reply("Working on it.", done: false)
-        let asking = reply("One question first.", question: shouldTrim)
-        let (session, pool, connector, clip1, running) = try await approvedPaidTurn(cap: usd(money.capUSD)) { count, model in
-            if count == 1 {
-                entered.open()
-                await release.wait()
-                return RawCompletion(object: working, model: model, stop: .complete, usage: usage[0])
-            }
-            return RawCompletion(object: asking, model: model, stop: .complete, usage: usage[1])
-        }
-        await entered.wait()
-        #expect(await session.steer(.init(text: "Also trim the ending", aim: .clip(clip1))) == nil)
-        release.open()
-        _ = await running.value
-        await session.waitUntilIdle()
-
-        let paused = try #require(session.openQuestions.first)
-        #expect(await connector.requests.last?.instruction.contains("Also trim the ending") == true)
-        // The steer was delivered, so both holds pay for the $0.09 together and neither keeps money reserved.
-        #expect(pool.spent == usd(money.spentUSD))
-        #expect(pool.remaining == usd(try #require(money.remainingUSD)))
-        session.stop(turnID: paused.turnID)
-        #expect(pool.remaining == usd(try #require(money.remainingUSD)))
-    }
-
-    @Test func aQuestionWithUnknownUsageNeverChargesAnUnsentSteer() async throws {
-        let money = try sessionMoney().unsentSteerAtQuestion
-        let entered = AsyncGate()
-        let release = AsyncGate()
-        let asking = reply("One question first.", question: shouldTrim)
-        let (session, pool, connector, clip1, running) = try await approvedPaidTurn(cap: usd(money.capUSD)) { _, model in
-            entered.open()
-            await release.wait()
-            return RawCompletion(object: asking, model: model, stop: .complete)
-        }
-        await entered.wait()
-        #expect(await session.steer(.init(text: "Also trim the ending", aim: .clip(clip1))) == nil)
-        release.open()
-        _ = await running.value
-        await session.waitUntilIdle()
-
-        let paused = try #require(session.openQuestions.first)
-        #expect(await connector.requests.count == 1)
-        #expect(pool.spent == usd(money.spentUSD))
-        #expect(pool.remaining == usd(try #require(money.remainingUSD)))
-        session.stop(turnID: paused.turnID)
-        #expect(pool.spent == usd(money.spentUSD))
-        #expect(pool.remaining == usd(try #require(money.remainingUSD)))
-        let turn = try #require(session.project.agentThread?.turns.first { $0.id == paused.turnID })
-        #expect(turn.events.filter { $0.kind == .bought }.map(\.undoName) == ["Bought: Chat reply · $0.06"])
-    }
-
-    @Test func answeringAPaidQuestionPastTheCapIsRefusedAndNothingIsSent() async throws {
-        let money = try sessionMoney().answerPastTheCap
-        let asking = reply("One question first.", question: shouldTrim)
-        let done = reply("Trimmed.")
-        let (session, pool, connector, clip1, running) = try await approvedPaidTurn(cap: usd(money.capUSD)) { count, model in
-            RawCompletion(object: count == 1 ? asking : done, model: model, stop: .complete)
-        }
-        await running.value
-        await session.waitUntilIdle()
-        let paused = try #require(session.openQuestions.first)
-        #expect(pool.spent == usd(money.spentUSD))
-
-        let refusal = await session.send(.init(text: "Yes", aim: .clip(clip1)))
-        #expect(refusal == money.reason)
-        #expect(await connector.requests.count == 1)
-        #expect(session.openQuestions.map(\.turnID) == [paused.turnID])
-        #expect(pool.spent == usd(money.spentUSD))
-        #expect(pool.reserved == 0)
-        session.stop(turnID: paused.turnID)
-    }
-
-    @Test func answeringAPaidQuestionHoldsAFreshReplyQuoteAndChargesOnlyThatReply() async throws {
-        let money = try sessionMoney().answerFundsANewReply
-        let entered = AsyncGate()
-        let release = AsyncGate()
-        let asking = reply("One question first.", question: shouldTrim)
-        let done = reply("Trimmed.")
-        let (session, pool, _, clip1, running) = try await approvedPaidTurn(cap: usd(money.capUSD)) { count, model in
-            if count == 1 { return RawCompletion(object: asking, model: model, stop: .complete) }
-            entered.open()
-            await release.wait()
-            return RawCompletion(object: done, model: model, stop: .complete)
-        }
-        await running.value
-        await session.waitUntilIdle()
-        let paused = try #require(session.openQuestions.first)
-
-        let answering = Task { await session.send(.init(text: "Yes", aim: .clip(clip1))) }
-        await entered.wait()
-        #expect(pool.remaining == usd(try #require(money.remainingDuringAnswerUSD)))
-        release.open()
-        _ = await answering.value
-        await session.waitUntilIdle()
-
-        #expect(pool.spent == usd(money.spentUSD))
-        #expect(pool.reserved == 0)
-        let turn = try #require(session.project.agentThread?.turns.first { $0.id == paused.turnID })
-        #expect(turn.events.filter { $0.kind == .bought }.map(\.undoName) == money.boughtEvents)
-    }
-
-    @Test func aRefusedTerminalSaveStillRecordsTheChargeDurably() async throws {
-        struct Cases: Decodable {
-            struct Refused: Decodable { let capUSD: String; let spentUSD: String; let evictedSpend: String }
-            let refusedSave: Refused
-        }
-        let vector = try FixtureLoader.decode(Cases.self, at: "fixtures/agent-chat/evicted-spend-cases.json").refusedSave
-        // A protected pending row fills the thread close to its 2 MiB cap, so the final checkpoint with its long
-        // summary is refused while the running row still fits.
-        let done = reply(String(repeating: "x", count: 600))
-        let (session, pool, _, _, running) = try await approvedPaidTurn(cap: usd(vector.capUSD), prepare: { project in
-            var thread = project.agentThread ?? AgentThread(id: "agent-\(project.id)")
-            var pad = AgentTurn(id: "pad", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: ""),
-                                connector: "anthropic", model: "claude-sonnet-5-5", state: .pending)
-            thread.turns.append(pad)
-            pad.request.text = String(repeating: "p", count: AgentThreadWire.maxBytes - (try AgentThreadWire.size(thread)) - 450)
-            thread.turns[thread.turns.count - 1] = pad
-            project.agentThread = thread
-        }) { _, model in RawCompletion(object: done, model: model, stop: .complete) }
-        await running.value
-        await session.waitUntilIdle()
-
-        #expect(pool.spent == usd(vector.spentUSD))
-        #expect(!(session.project.agentThread?.turns.contains { $0.summary == String(repeating: "x", count: 600) } ?? true))
-        // What a reopened editor counts: surviving bought events plus the thread's evicted spend.
-        #expect(AgentSpend.spentUSD(in: session.project) == usd(vector.spentUSD))
-        #expect(session.project.agentThread?.evictedSpend == vector.evictedSpend)
-    }
-
-    @Test func queuedSeatRequestIsRequotedAndHeldWhenTheCLISwitchesToAKey() async throws {
-        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
-        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
-        let pool = AgentSpendPool(cap: 5)
-        let enteredFirst = AsyncGate()
-        let releaseFirst = AsyncGate()
-        let enteredFollowUp = AsyncGate()
-        let releaseFollowUp = AsyncGate()
-        let done = reply("Done.")
-        let connector = ScriptedConnector(authMethod: "api_key", script: (0..<3).map { _ in
-            { request, model in
-                let current = Self.currentMessage(in: request.instruction)
-                if current.contains("Tighten clip one") {
-                    enteredFirst.open()
-                    await releaseFirst.wait()
-                }
-                if current.contains("Clip one follow-up") {
-                    enteredFollowUp.open()
-                    await releaseFollowUp.wait()
-                }
-                return RawCompletion(object: done, model: model, stop: .complete)
-            }
-        })
-        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
-                                           model: "fixture", spendBudget: pool)
-        await session.send(.init(text: "Warm up", aim: .clip(fixture.clip2)))
-        guard case .approvalRequired(let approval) = session.status else {
-            Issue.record("Expected spending approval, got \(session.status)")
-            return
-        }
-        await session.respond(to: approval, allow: true)
-        await session.waitUntilIdle()
-        let afterWarmUp = pool.remaining
-
-        await connector.setAuthMethod("plan")
-        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
-        await enteredFirst.wait()
-        await session.send(.init(text: "Clip one follow-up", aim: .clip(fixture.clip1)))
-        #expect(session.queuedRequests.map(\.spendQuoteUSD) == [0])
-        await connector.setAuthMethod("api_key")
-        releaseFirst.open()
-        await enteredFollowUp.wait()
-
-        let quote = AgentChatPricing.spendQuoteUSD(connector: .claudeCode, model: "fixture", shared: try SharedResources.locate(),
-                                                   cliSignIn: .apiKey)
-        #expect(quote > 0)
-        // Clip one ran on the seat and released its hold; only the follow-up holds now.
-        #expect(pool.remaining == afterWarmUp - quote)
-        releaseFollowUp.open()
-        await first.value
-        await session.waitUntilIdle()
     }
 
     @Test func queuedSendIntoAFullChatIsRefusedInline() async throws {
@@ -1461,45 +1029,6 @@ import VoxClipTestSupport
             await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
         }
         await cancelled.value
-        releaseFirst.open()
-        await first.value
-        await session.waitUntilIdle()
-
-        #expect(!calls.withLock { $0 }.contains { $0.contains("Tighten clip two") })
-        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.request.text == "Tighten clip two" })
-        #expect(session.queuedRequests.isEmpty)
-    }
-
-    @Test func sendCancelledWhileItsQuoteResolvesNeverStartsAParallelTurn() async throws {
-        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
-        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
-        let enteredFirst = AsyncGate()
-        let releaseFirst = AsyncGate()
-        let calls = Mutex<[String]>([])
-        let done = reply("Done.")
-        let connector = ScriptedConnector(script: (0..<2).map { _ in
-            { request, model in
-                let current = Self.currentMessage(in: request.instruction)
-                calls.withLock { $0.append(current) }
-                if current.contains("Tighten clip one") {
-                    enteredFirst.open()
-                    await releaseFirst.wait()
-                }
-                return RawCompletion(object: done, model: model, stop: .complete)
-            }
-        })
-        // The caller is cancelled while Clip 2's quote resolves, after send's first cancellation check.
-        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture",
-                                           spendQuote: { request in
-                                               if request.text == "Tighten clip two" { withUnsafeCurrentTask { $0?.cancel() } }
-                                               return 0
-                                           })
-
-        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
-        await enteredFirst.wait()
-        let second = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2))) }
-        #expect(await second.value == nil)
-        #expect(second.isCancelled)
         releaseFirst.open()
         await first.value
         await session.waitUntilIdle()

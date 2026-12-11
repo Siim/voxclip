@@ -383,7 +383,7 @@ public sealed partial class AgentChatSession
             }
             var revision = timeline.Revises;
             var basis = revision is not null ? RevisionBasis(snapshot, revision, timeline.Arguments) : snapshot;
-            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveCapLeft, ct: ct, styleKit: turn.Request.StyleKit);
+            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct, styleKit: turn.Request.StyleKit);
             if (IsStopped(run) || ct.IsCancellationRequested) return null;
             if (tool == HarnessTool.ProposeTimeline)
             {
@@ -770,7 +770,7 @@ public sealed partial class AgentChatSession
         var clip = run.Scope.TargetClipId ?? OpenClipId;
         var listing = await ReadAsync(HarnessTool.ReadClips, EmptyArguments);
         var digest = new JsonObject { ["mode"] = JsonSerializer.SerializeToNode(Mode, Wire.AgentMode), ["openClip"] = clip, ["playhead"] = LiveContext.Playhead,
-            ["capLeft"] = LiveCapLeft?.ToString(CultureInfo.InvariantCulture) };
+            ["capLeft"] = LiveContext.CapLeft?.ToString(CultureInfo.InvariantCulture) };
         void Add(string name, JsonNode? value)
         {
             var proposed = digest.DeepClone().AsObject();

@@ -1,5 +1,4 @@
 #pragma warning disable CS1591
-using System.Globalization;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
@@ -23,8 +22,6 @@ public sealed class AgentChatParallelReplayTests
         var end = instruction.IndexOf('\n', start);
         return end < 0 ? instruction[start..] : instruction[start..end];
     }
-
-    private static decimal Usd(string value) => decimal.Parse(value, CultureInfo.InvariantCulture);
 
     private static JsonObject Reply(string say, bool done = true, JsonNode?[]? calls = null, JsonNode? question = null)
     {
@@ -203,67 +200,6 @@ public sealed class AgentChatParallelReplayTests
         Assert.All(t2.Steps, step => Assert.True(step.Ok));
         Assert.Equal(1.2, session.Project.ClipControls.Single(c => c.ClipId == clip1).Speed);
         Assert.Contains(session.Project.ClipControls, c => c.ClipId == clip2);
-    }
-
-    [Fact]
-    public async Task SpendHoldWaitsAtTheCapAndStartsWhenAnotherFinishes()
-    {
-        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
-        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
-        var clip1 = fixture["clip1"]!.GetValue<string>();
-        var clip2 = fixture["clip2"]!.GetValue<string>();
-        var spend = fixture["spendHoldAtCap"]!;
-        var cap = Usd(spend["capUSD"]!.GetValue<string>());
-        var reqs = spend["requests"]!.AsArray().Select(n => n!.AsObject()).ToArray();
-        var pool = new AgentSpendPool(cap);
-
-        var barrier = new BarrierState();
-        var twoStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseRest = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
-        {
-            foreach (var item in reqs)
-            {
-                var text = item["text"]!.GetValue<string>();
-                if (!CurrentMessage(request.Instruction).Contains(text, StringComparison.Ordinal)) continue;
-                var cid = item["clipId"]!.GetValue<string>();
-                if (barrier.Enter(cid) == 2) twoStarted.TrySetResult();
-                if (cid == clip1) await releaseFirst.Task.WaitAsync(ct);
-                else if (cid == clip2) await releaseRest.Task.WaitAsync(ct);
-                barrier.Leave(cid);
-                return new RawCompletion(null, Reply(item["say"]!.GetValue<string>()), model, new StopKind.Complete(), null, null);
-            }
-            return new RawCompletion(null, Reply("Done"), model, new StopKind.Complete(), null, null);
-        });
-
-        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", spendBudget: pool);
-        var running = session.SendAsync(new(reqs[0]["text"]!.GetValue<string>(), [], AgentAim.Clip(reqs[0]["clipId"]!.GetValue<string>())),
-            Cancellation, spendQuoteUsd: Usd(reqs[0]["quoteUSD"]!.GetValue<string>()));
-        await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
-        await session.SendAsync(new(reqs[1]["text"]!.GetValue<string>(), [], AgentAim.Clip(reqs[1]["clipId"]!.GetValue<string>())),
-            Cancellation, spendQuoteUsd: Usd(reqs[1]["quoteUSD"]!.GetValue<string>()));
-        await twoStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await session.SendAsync(new(reqs[2]["text"]!.GetValue<string>(), [], AgentAim.Clip(reqs[2]["clipId"]!.GetValue<string>())),
-            Cancellation, spendQuoteUsd: Usd(reqs[2]["quoteUSD"]!.GetValue<string>()));
-
-        Assert.Equal(2, session.RunningTurns.Count);
-        Assert.Equal(0m, pool.Remaining);
-        var waiting = Assert.Single(session.QueuedRequests);
-        Assert.Equal(reqs[2]["text"]!.GetValue<string>(), waiting.Request.Text);
-        var waitCap = Assert.IsType<AgentChatScheduler.QueuePlacement.WaitingForCap>(waiting.Placement);
-        Assert.Equal(Usd(spend["expectedShortfallUSD"]!.GetValue<string>()), waitCap.ShortfallUsd);
-
-        releaseFirst.SetResult();
-        await WaitUntilAsync(() => session.QueuedRequests.Count == 0, Cancellation);
-        releaseRest.SetResult();
-        await running;
-        await session.WaitUntilIdleAsync(Cancellation);
-
-        Assert.Empty(session.QueuedRequests);
-        Assert.Equal(cap, pool.Remaining);
-        Assert.Equal(3, session.Project.AgentThread!.Turns.Count);
     }
 
     [Fact]
@@ -1010,7 +946,7 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
-    public async Task ClosingChatReleasesPausedQuestionAndQueuedHoldsAndResumingReacquires()
+    public async Task ClosingChatClearsPausedQuestionAndQueuedRequestUntilResume()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-queued-question.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
@@ -1019,28 +955,23 @@ public sealed class AgentChatParallelReplayTests
         var skillName = fixture["skillName"]!.GetValue<string>();
         var skillMessage = fixture["skillMessage"]!.GetValue<string>();
         var skillFinish = fixture["skillFinish"]!.GetValue<string>();
-        var pool = new AgentSpendPool(2.00m);
         var connector1 = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
             Task.FromResult(new RawCompletion(null, fixture["firstQuestion"]!.DeepClone(), model, new StopKind.Complete(), null, null)));
 
-        var session1 = new AgentChatSession(project, FixtureLoader.SharedRoot, connector1, "fixture",
-            spendBudget: pool, spendQuote: _ => 2.00m);
+        var session1 = new AgentChatSession(project, FixtureLoader.SharedRoot, connector1, "fixture");
         await session1.SendAsync(new(firstMessage, [], AgentAim.Clip(clip1)), Cancellation);
         Assert.Single(session1.OpenQuestions);
-        // A paused question holds nothing: answering it funds a new reply.
-        Assert.Equal(2.00m, pool.Remaining);
 
         var skill = new ResolvedSkill(skillName, $"Apply {skillName}.");
         await session1.SendAsync(new(skillMessage, [], AgentAim.Clip(clip1), Skill: skill), Cancellation);
         Assert.Single(session1.QueuedRequests);
-        Assert.Equal(2.00m, pool.Remaining);
 
-        // Closing the chat clears the unanswered question and the queued request and holds nothing.
+        // Closing the chat clears the unanswered question and the queued request.
         session1.Close();
-        Assert.Equal(2.00m, pool.Remaining);
         Assert.Empty(session1.OpenQuestions);
+        Assert.Empty(session1.QueuedRequests);
 
-        // Reopening takes no hold until Resume; resuming reacquires the hold and releases it on finish.
+        // Reopening starts nothing until the creator presses Resume.
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var skillReply = Reply(skillFinish, true);
@@ -1051,25 +982,23 @@ public sealed class AgentChatParallelReplayTests
             return new RawCompletion(null, skillReply.DeepClone(), model, new StopKind.Complete(), null, null);
         });
         var reopened = AgentTurns.RecoveringAfterRelaunch(session1.Project);
-        var session2 = new AgentChatSession(reopened, FixtureLoader.SharedRoot, connector2, "fixture",
-            spendBudget: pool, spendQuote: _ => 2.00m);
-        Assert.Equal(2.00m, pool.Remaining);
+        var session2 = new AgentChatSession(reopened, FixtureLoader.SharedRoot, connector2, "fixture");
         Assert.True(session2.NeedsResume);
+        Assert.False(session2.IsRunning);
         session2.ResumeQueued();
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Equal(0m, pool.Remaining);
+        Assert.Single(session2.RunningTurns);
         release.SetResult();
         await session2.WaitUntilIdleAsync(Cancellation);
-        Assert.Equal(2.00m, pool.Remaining);
+        Assert.Empty(session2.QueuedRequests);
     }
 
     [Fact]
-    public async Task CancellingDuringCliAuthProbePreflightReleasesHoldAndMarksStopped()
+    public async Task CancellingDuringCliAuthProbePreflightMarksStopped()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
         var clip1 = fixture["clip1"]!.GetValue<string>();
-        var pool = new AgentSpendPool(2.00m);
         var enteredProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
@@ -1090,23 +1019,19 @@ public sealed class AgentChatParallelReplayTests
             }
         };
 
-        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture",
-            spendBudget: pool, spendQuote: _ => 2.00m);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
         var running = session.SendAsync(new("Work on Clip 1", [], AgentAim.Clip(clip1)), Cancellation);
         await enteredProbe.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Equal(0m, pool.Remaining);
         Assert.True(session.IsRunning);
 
         session.Stop();
         await running.WaitAsync(TimeSpan.FromSeconds(3), Cancellation);
         Assert.False(session.IsRunning);
         Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
-        Assert.Equal(2.00m, pool.Remaining);
 
-        // A later request can now take the released hold and finish cleanly.
+        // A later request on the same clip then starts and finishes cleanly.
         await session.SendAsync(new("Follow up on Clip 1", [], AgentAim.Clip(clip1)), Cancellation);
         await session.WaitUntilIdleAsync(Cancellation);
-        Assert.Equal(2.00m, pool.Remaining);
         Assert.Single(session.Project.AgentThread!.Turns);
     }
 
@@ -1282,7 +1207,7 @@ public sealed class AgentChatParallelReplayTests
     private sealed record TwoClipRig(AgentChatSession Session, string Clip1, string Clip2, List<string> Calls,
         TaskCompletionSource EnteredFirst, TaskCompletionSource ReleaseFirst, TaskCompletionSource EnteredSecond);
 
-    private static TwoClipRig GatedTwoClipRig(Func<AgentRequest, decimal>? spendQuote = null)
+    private static TwoClipRig GatedTwoClipRig()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
@@ -1304,7 +1229,7 @@ public sealed class AgentChatParallelReplayTests
             await Task.Delay(Timeout.Infinite, ct);
             return new RawCompletion(null, Reply("Clip two done.", true), model, new StopKind.Complete(), null, null);
         });
-        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", spendQuote: spendQuote);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
         return new(session, fixture["clip1"]!.GetValue<string>(), fixture["clip2"]!.GetValue<string>(), calls, enteredFirst, releaseFirst, enteredSecond);
     }
 
@@ -1379,358 +1304,6 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
-    public void ChatChargeFollowsTheSharedCases()
-    {
-        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/chat-charge-cases.json"))!;
-        foreach (var item in vector["cases"]!.AsArray())
-        {
-            var usage = item!["usage"]!.AsArray().Select(entry => entry is null ? null : new LlmUsage(
-                entry["input"]?.GetValue<long>(), entry["output"]?.GetValue<long>(),
-                entry["cacheRead"]?.GetValue<long>(), entry["cacheWrite"]?.GetValue<long>())).ToArray();
-            var connector = item["connector"]!.GetValue<string>() switch
-            {
-                "codex" => ConnectorId.Codex,
-                "claude-code" => ConnectorId.ClaudeCode,
-                "openai" => ConnectorId.OpenAI,
-                _ => ConnectorId.Anthropic,
-            };
-            var charge = AgentChatPricing.ChatChargeUsd(usage, connector, item["model"]!.GetValue<string>(), FixtureLoader.SharedRoot,
-                decimal.Parse(item["quoteUSD"]!.GetValue<string>(), CultureInfo.InvariantCulture));
-            Assert.True(decimal.Parse(item["chargeUSD"]!.GetValue<string>(), CultureInfo.InvariantCulture) == charge, item["name"]!.GetValue<string>());
-        }
-    }
-
-    [Fact]
-    public async Task PaidChatReplyChargesTheBudgetSoTheNextSendWaitsAtTheCap()
-    {
-        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
-        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/chat-charge-cases.json"))!;
-        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
-        var clip1 = fixture["clip1"]!.GetValue<string>();
-        var pool = new AgentSpendPool(0.06m);
-        var requests = 0;
-        var connector = new ScriptedConnector(ConnectorId.Anthropic, (request, model, ct) =>
-        {
-            Interlocked.Increment(ref requests);
-            return Task.FromResult(new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null));
-        });
-        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "claude-sonnet-5-5", spendBudget: pool);
-
-        await session.SendAsync(new("First pass", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
-        await session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-
-        Assert.Equal(0m, pool.Remaining);
-        var first = session.Project.AgentThread!.Turns.First();
-        Assert.Contains(first.Events, item => item.Kind == AgentEventKind.Bought &&
-            item.UndoName == vector["eventUndoName"]!.GetValue<string>() && item.Target == vector["label"]!.GetValue<string>());
-        Assert.Equal(0.06m, AgentOffers.Spent(session.Project));
-
-        await session.SendAsync(new("Second pass", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Equal(1, Volatile.Read(ref requests));
-        var waiting = Assert.Single(session.QueuedRequests);
-        Assert.Equal("Second pass", waiting.Request.Text);
-        Assert.IsType<AgentChatScheduler.QueuePlacement.WaitingForCap>(waiting.Placement);
-    }
-
-    private sealed record PaidTurnRig(AgentChatSession Session, AgentSpendPool Pool, Func<int> Requests, Func<IReadOnlyList<string>> Instructions,
-        TaskCompletionSource Release, Task Running, string Clip1);
-
-    // A paid Clip 1 turn holds its quote and waits inside its first reply. A warm-up turn approves spending first
-    // and charges its own $0.06.
-    private static async Task<PaidTurnRig> PaidTurnInFlightAsync(decimal cap, int replies, CancellationToken cancellation)
-    {
-        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
-        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
-        var clip1 = fixture["clip1"]!.GetValue<string>();
-        var clip2 = fixture["clip2"]!.GetValue<string>();
-        var pool = new AgentSpendPool(cap);
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var instructions = new List<string>();
-        var connector = new ScriptedConnector(ConnectorId.Anthropic, async (request, model, ct) =>
-        {
-            int count;
-            lock (instructions)
-            {
-                instructions.Add(request.Instruction);
-                count = instructions.Count;
-            }
-            if (count > replies + 1) throw new InvalidOperationException("No more scripted replies.");
-            if (count == 2)
-            {
-                entered.TrySetResult();
-                await release.Task.WaitAsync(ct);
-            }
-            return new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null);
-        });
-        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "claude-sonnet-5-5", spendBudget: pool);
-        await session.SendAsync(new("Warm up", [], AgentAim.Clip(clip2)), cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-        if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval)
-            await session.RespondAsync(approval.Approval, true, cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-        var running = session.SendAsync(new("First pass", [], AgentAim.Clip(clip1)), cancellation);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-        return new(session, pool, () => { lock (instructions) return instructions.Count; },
-            () => { lock (instructions) return instructions.ToArray(); }, release, running, clip1);
-    }
-
-    [Fact]
-    public async Task SteeringAPaidTurnPastTheCapIsRefusedAndNothingIsSent()
-    {
-        var rig = await PaidTurnInFlightAsync(0.12m, 1, Cancellation);
-        Assert.Equal(0m, rig.Pool.Remaining);
-
-        var refusal = await rig.Session.SteerAsync(new("Also trim the ending", [], AgentAim.Clip(rig.Clip1)), Cancellation);
-        Assert.Equal("Needs $0.06 more — $0.00 left of $0.12 cap. Nothing was sent.", refusal);
-        rig.Release.SetResult();
-        await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-
-        Assert.Equal(2, rig.Requests());
-        Assert.DoesNotContain(rig.Instructions(), instruction => instruction.Contains("Also trim the ending", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task SteeringAPaidTurnHoldsItsStepQuote()
-    {
-        var rig = await PaidTurnInFlightAsync(1m, 2, Cancellation);
-        var before = rig.Pool.Remaining;
-
-        var refusal = await rig.Session.SteerAsync(new("Also trim the ending", [], AgentAim.Clip(rig.Clip1)), Cancellation);
-        Assert.Null(refusal);
-        Assert.Equal(before - 0.06m, rig.Pool.Remaining);
-        rig.Release.SetResult();
-        await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-    }
-
-    private static JsonNode SessionMoney(string name) =>
-        JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/chat-charge-cases.json"))!["sessions"]![name]!;
-
-    private static JsonObject ShouldTrim() => new() { ["text"] = "Should I trim?", ["answers"] = new JsonArray("Yes", "No") };
-
-    private sealed record ApprovedPaidRig(AgentChatSession Session, AgentSpendPool Pool, ScriptedConnector Connector, string Clip1, Task Running);
-
-    // Starts a paid "First pass" on Clip 1 and allows spending when asked, so that turn holds its own quote.
-    // `replies` answers each request, numbered from 1; `Running` ends when the turn stops or pauses.
-    private static async Task<ApprovedPaidRig> ApprovedPaidTurnAsync(decimal cap, Func<int, string, CancellationToken, Task<RawCompletion>> replies,
-        Func<Project, Project>? prepare = null)
-    {
-        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
-        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
-        if (prepare is not null) project = prepare(project);
-        var clip1 = fixture["clip1"]!.GetValue<string>();
-        var pool = new AgentSpendPool(cap);
-        var calls = 0;
-        var connector = new ScriptedConnector(ConnectorId.Anthropic, (request, model, ct) => replies(Interlocked.Increment(ref calls), model, ct));
-        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "claude-sonnet-5-5", spendBudget: pool);
-        await session.SendAsync(new("First pass", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
-        var running = session.RespondAsync(approval.Approval, true, Cancellation);
-        return new(session, pool, connector, clip1, running);
-    }
-
-    [Fact]
-    public async Task PausingSettlesTheFirstHoldAndDeliveredSteerHoldsAsOnePool()
-    {
-        var money = SessionMoney("pausePoolsSteerHolds");
-        var usage = money["usage"]!.AsArray()
-            .Select(item => new LlmUsage(item!["input"]!.GetValue<long>(), item["output"]!.GetValue<long>(), null, null)).ToArray();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var rig = await ApprovedPaidTurnAsync(Usd(money["capUSD"]!.GetValue<string>()), async (count, model, ct) =>
-        {
-            if (count == 1)
-            {
-                entered.TrySetResult();
-                await release.Task.WaitAsync(ct);
-                return new RawCompletion(null, Reply("Working on it.", false), model, new StopKind.Complete(), usage[0], null);
-            }
-            return new RawCompletion(null, Reply("One question first.", question: ShouldTrim()), model, new StopKind.Complete(), usage[1], null);
-        });
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Null(await rig.Session.SteerAsync(new("Also trim the ending", [], AgentAim.Clip(rig.Clip1)), Cancellation));
-        release.SetResult();
-        await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-
-        var paused = Assert.Single(rig.Session.OpenQuestions);
-        Assert.Contains("Also trim the ending", rig.Connector.Requests[^1].Instruction);
-        // The steer was delivered, so both holds pay for the $0.09 together and neither keeps money reserved.
-        Assert.Equal(Usd(money["spentUSD"]!.GetValue<string>()), rig.Pool.Spent);
-        Assert.Equal(Usd(money["remainingUSD"]!.GetValue<string>()), rig.Pool.Remaining);
-        rig.Session.Stop(paused.TurnId);
-        Assert.Equal(Usd(money["remainingUSD"]!.GetValue<string>()), rig.Pool.Remaining);
-    }
-
-    [Fact]
-    public async Task AQuestionWithUnknownUsageNeverChargesAnUnsentSteer()
-    {
-        var money = SessionMoney("unsentSteerAtQuestion");
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var rig = await ApprovedPaidTurnAsync(Usd(money["capUSD"]!.GetValue<string>()), async (count, model, ct) =>
-        {
-            entered.TrySetResult();
-            await release.Task.WaitAsync(ct);
-            return new RawCompletion(null, Reply("One question first.", question: ShouldTrim()), model, new StopKind.Complete(), null, null);
-        });
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Null(await rig.Session.SteerAsync(new("Also trim the ending", [], AgentAim.Clip(rig.Clip1)), Cancellation));
-        release.SetResult();
-        await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-
-        var paused = Assert.Single(rig.Session.OpenQuestions);
-        Assert.Single(rig.Connector.Requests);
-        var spent = Usd(money["spentUSD"]!.GetValue<string>());
-        var remaining = Usd(money["remainingUSD"]!.GetValue<string>());
-        Assert.Equal(spent, rig.Pool.Spent);
-        Assert.Equal(remaining, rig.Pool.Remaining);
-        rig.Session.Stop(paused.TurnId);
-        Assert.Equal(spent, rig.Pool.Spent);
-        Assert.Equal(remaining, rig.Pool.Remaining);
-        var turn = rig.Session.Project.AgentThread!.Turns.Single(item => item.Id == paused.TurnId);
-        Assert.Equal(["Bought: Chat reply · $0.06"], turn.Events.Where(item => item.Kind == AgentEventKind.Bought).Select(item => item.UndoName));
-    }
-
-    [Fact]
-    public async Task AnsweringAPaidQuestionPastTheCapIsRefusedAndNothingIsSent()
-    {
-        var money = SessionMoney("answerPastTheCap");
-        var rig = await ApprovedPaidTurnAsync(Usd(money["capUSD"]!.GetValue<string>()), (count, model, ct) =>
-            Task.FromResult(new RawCompletion(null, count == 1 ? Reply("One question first.", question: ShouldTrim()) : Reply("Trimmed."),
-                model, new StopKind.Complete(), null, null)));
-        await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        var paused = Assert.Single(rig.Session.OpenQuestions);
-        var spent = Usd(money["spentUSD"]!.GetValue<string>());
-        Assert.Equal(spent, rig.Pool.Spent);
-
-        var refusal = await rig.Session.SendAsync(new("Yes", [], AgentAim.Clip(rig.Clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Equal(money["reason"]!.GetValue<string>(), refusal);
-        Assert.Single(rig.Connector.Requests);
-        Assert.Equal(paused.TurnId, Assert.Single(rig.Session.OpenQuestions).TurnId);
-        Assert.Equal(spent, rig.Pool.Spent);
-        Assert.Equal(0m, rig.Pool.Reserved);
-        rig.Session.Stop(paused.TurnId);
-    }
-
-    [Fact]
-    public async Task AnsweringAPaidQuestionHoldsAFreshReplyQuoteAndChargesOnlyThatReply()
-    {
-        var money = SessionMoney("answerFundsANewReply");
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var rig = await ApprovedPaidTurnAsync(Usd(money["capUSD"]!.GetValue<string>()), async (count, model, ct) =>
-        {
-            if (count == 1) return new RawCompletion(null, Reply("One question first.", question: ShouldTrim()), model, new StopKind.Complete(), null, null);
-            entered.TrySetResult();
-            await release.Task.WaitAsync(ct);
-            return new RawCompletion(null, Reply("Trimmed."), model, new StopKind.Complete(), null, null);
-        });
-        await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        var paused = Assert.Single(rig.Session.OpenQuestions);
-
-        var answering = rig.Session.SendAsync(new("Yes", [], AgentAim.Clip(rig.Clip1)), Cancellation);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        Assert.Equal(Usd(money["remainingDuringAnswerUSD"]!.GetValue<string>()), rig.Pool.Remaining);
-        release.SetResult();
-        await answering.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-
-        Assert.Equal(Usd(money["spentUSD"]!.GetValue<string>()), rig.Pool.Spent);
-        Assert.Equal(0m, rig.Pool.Reserved);
-        var turn = rig.Session.Project.AgentThread!.Turns.Single(item => item.Id == paused.TurnId);
-        Assert.Equal(money["boughtEvents"]!.AsArray().Select(item => item!.GetValue<string>()),
-            turn.Events.Where(item => item.Kind == AgentEventKind.Bought).Select(item => item.UndoName));
-    }
-
-    [Fact]
-    public async Task ARefusedTerminalSaveStillRecordsTheChargeDurably()
-    {
-        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/evicted-spend-cases.json"))!["refusedSave"]!;
-        var summary = new string('x', 600);
-        // A protected pending row fills the thread close to its 2 MiB cap, so the final checkpoint with its long
-        // summary is refused while the running row still fits.
-        var rig = await ApprovedPaidTurnAsync(Usd(vector["capUSD"]!.GetValue<string>()), (_, model, _) =>
-            Task.FromResult(new RawCompletion(null, Reply(summary), model, new StopKind.Complete(), null, null)),
-            project =>
-            {
-                var thread = project.AgentThread ?? new AgentThread($"agent-{project.Id}", AgentMode.Propose, []);
-                var pad = new AgentTurn("pad", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1_795_790_000), new AgentRequest("", []),
-                    "anthropic", "claude-sonnet-5-5", "", [], AgentTurnState.Pending, [], [], []);
-                thread = thread with { Turns = [.. thread.Turns, pad] };
-                var room = AgentThreadWire.MaxBytes - AgentThreadWire.Size(thread) - 450;
-                return project with { AgentThread = thread with { Turns = [.. thread.Turns.SkipLast(1), pad with { Request = new AgentRequest(new string('p', room), []) }] } };
-            });
-        await rig.Running.WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
-        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
-
-        Assert.Equal(Usd(vector["spentUSD"]!.GetValue<string>()), rig.Pool.Spent);
-        Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Summary == summary);
-        // What a reopened editor counts: surviving bought events plus the thread's evicted spend.
-        Assert.Equal(Usd(vector["spentUSD"]!.GetValue<string>()), AgentOffers.Spent(rig.Session.Project));
-        Assert.Equal(vector["evictedSpend"]!.GetValue<string>(), rig.Session.Project.AgentThread!.EvictedSpend);
-    }
-
-    [Fact]
-    public async Task QueuedSeatRequestIsRequotedAndHeldWhenTheCliSwitchesToAKey()
-    {
-        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
-        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
-        var clip1 = fixture["clip1"]!.GetValue<string>();
-        var clip2 = fixture["clip2"]!.GetValue<string>();
-        var pool = new AgentSpendPool(5m);
-        var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var enteredFollowUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseFollowUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
-        {
-            var current = CurrentMessage(request.Instruction);
-            if (current.Contains("Tighten clip one", StringComparison.Ordinal))
-            {
-                enteredFirst.TrySetResult();
-                await releaseFirst.Task.WaitAsync(ct);
-            }
-            if (current.Contains("Clip one follow-up", StringComparison.Ordinal))
-            {
-                enteredFollowUp.TrySetResult();
-                await releaseFollowUp.Task.WaitAsync(ct);
-            }
-            return new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null);
-        }) { AuthMethod = "api_key" };
-        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", spendBudget: pool);
-
-        await session.SendAsync(new("Warm up", [], AgentAim.Clip(clip2)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
-        await session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        var afterWarmUp = pool.Remaining;
-
-        connector.AuthMethod = "plan";
-        var first = session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation);
-        await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await session.SendAsync(new("Clip one follow-up", [], AgentAim.Clip(clip1)), Cancellation);
-        Assert.Equal([0m], session.QueuedRequests.Select(item => item.SpendQuoteUsd));
-        connector.AuthMethod = "api_key";
-        releaseFirst.SetResult();
-        await enteredFollowUp.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-
-        var quote = AgentChatPricing.SpendQuoteUsd(ConnectorId.ClaudeCode, "fixture", FixtureLoader.SharedRoot, usesKey: true);
-        Assert.True(quote > 0m);
-        // Clip one ran on the seat and released its hold; only the follow-up holds now.
-        Assert.Equal(afterWarmUp - quote, pool.Remaining);
-        releaseFollowUp.SetResult();
-        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-    }
-
-    [Fact]
     public async Task QueuedSendIntoAFullChatIsRefusedInline()
     {
         var rig = GatedTwoClipRig();
@@ -1776,11 +1349,14 @@ public sealed class AgentChatParallelReplayTests
     public async Task CancellingBetweenSubmitAndLaunchNeverStartsTheTurn()
     {
         using var cancelDuringSubmit = new CancellationTokenSource();
-        var rig = GatedTwoClipRig(request =>
+        var rig = GatedTwoClipRig();
+        // The caller cancels after Clip 2 was accepted, while its start is still being gated.
+        var starts = 0;
+        rig.Session.BeforeStartAsync = _ =>
         {
-            if (request.Text == "Tighten clip two") cancelDuringSubmit.Cancel();
-            return 0m;
-        });
+            if (Interlocked.Increment(ref starts) == 2) cancelDuringSubmit.Cancel();
+            return Task.CompletedTask;
+        };
         var first = rig.Session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(rig.Clip1)), Cancellation);
         await rig.EnteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
 

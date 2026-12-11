@@ -214,7 +214,7 @@
     },
     "agentThread": {
       "$ref": "#/$defs/agentThread",
-      "description": "Schema v8 and later, optional. Queued turns and evictedSpend require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap."
+      "description": "Schema v8 and later, optional. Queued turns require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap."
     },
     "styleKit": {
       "$ref": "#/$defs/styleKit"
@@ -734,11 +734,6 @@
       "then": {
         "properties": {
           "agentThread": {
-            "not": {
-              "required": [
-                "evictedSpend"
-              ]
-            },
             "properties": {
               "turns": {
                 "items": {
@@ -5623,10 +5618,6 @@
             "$ref": "#/$defs/agentTurn"
           },
           "maxItems": 200
-        },
-        "evictedSpend": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
         }
       }
     },
