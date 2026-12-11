@@ -127,7 +127,8 @@ import VoxClipCore
         let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
         if let paid = learning.request, learning.reply != nil || held[learning.id]?.request == paid {
             // Claude already answered this request: finish the save, with no second request.
-            guard begin(learning.id, rule: learning.rule, skill: learning.skill, store: store) == paid else { return nil }
+            let recipe = skills.library().entries.first { $0.name == learning.skill }.map { SkillPassages.hash($0.markdown) } ?? ""
+            guard begin(learning.id, rule: learning.rule, skill: learning.skill, recipe: recipe, store: store, skills: skills) == paid else { return nil }
             if learning.reply == nil, let reply = held[learning.id]?.reply {
                 complete(learning.id, request: paid, edit: reply, store: store, skills: skills)
             } else {
@@ -148,7 +149,8 @@ import VoxClipCore
                     busy = nil
                     return
                 }
-                guard let request = begin(learning.id, rule: learning.rule, skill: learning.skill, store: store) else { return }
+                guard let request = begin(learning.id, rule: learning.rule, skill: learning.skill, recipe: prepared.recipe ?? "", store: store,
+                                          skills: skills) else { return }
                 do {
                     let edit = try await prepared.sendEdit(approved: false)
                     try Task.checkCancellation()
@@ -176,12 +178,12 @@ import VoxClipCore
               let hold = chat.editor.videoSpendBudget.reservePurchase(amount, extra: 0) else { return nil }
         let prepared = quote.prepared
         self.quote = nil
-        guard let request = begin(learning.id, rule: quote.rule, skill: quote.skill, store: store) else {
+        let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
+        guard let request = begin(learning.id, rule: quote.rule, skill: quote.skill, recipe: prepared.recipe ?? "", store: store, skills: skills) else {
             hold.release()
             return nil
         }
         busy = learning.id
-        let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
         let keyApproved = chat.learningKeyApproved(prepared.connectorID)
         let task = Task { [weak self] in
             var captured = false
@@ -209,9 +211,9 @@ import VoxClipCore
     }
 
     /// Binds a new request to the wording about to be sent. Nothing is dispatched when this fails.
-    private func begin(_ id: String, rule: String, skill: String, store: LearningsStore) -> String? {
+    private func begin(_ id: String, rule: String, skill: String, recipe: String, store: LearningsStore, skills: SkillEditorStore) -> String? {
         do {
-            let request = try store.begin(id, rule: rule, skill: skill).request
+            let request = try store.begin(id, rule: rule, skill: skill, recipe: recipe, skills: skills).request
             rowErrors[id] = nil
             reload()
             return request

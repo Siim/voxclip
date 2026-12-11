@@ -167,6 +167,33 @@ import VoxClipTestSupport
         #expect(model.learnings.first?.rule == rule && model.learnings.first?.state == .approved)
     }
 
+    /// N3: the price is for the recipe it quoted. If the skill changes before the creator confirms, nothing is sent.
+    @Test func aSkillChangedAfterThePriceSendsNothing() async throws {
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+        ])
+        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5")
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.editor.mediaResolved = true
+        fixture.editor.refresh()
+        fixture.app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        fixture.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        await fixture.chat.send("Approve the key for this thread.")
+        guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
+        await fixture.chat.respond(approval, allow: true)
+        let model = fixture.app.learnings
+        await model.approve(fixture.learning)?.value
+        #expect(model.quote?.id == fixture.learning.id)
+        // The creator edits the skill in Settings → Skills while the price is shown.
+        let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: fixture.root)
+        let recipe = try #require(skills.library().entries.first { $0.name == "music-bed" }?.markdown)
+        _ = try skills.save(recipe + "Fade the bed out under the last line.\n", editing: "music-bed")
+        await model.confirmQuote()?.value
+        #expect(await connector.requests.filter { $0.tag == "learn-into-skill-v1" }.isEmpty)
+        #expect(model.rowErrors[fixture.learning.id] == LearningsStore.recipeChanged)
+        #expect(model.learnings.first?.state == .offered)
+    }
+
     @Test func declineWhileTheConnectorWaitsEndsDeclined() async throws {
         let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
             .appending(path: "fixtures/agent-chat/replays/learnings.json")))
