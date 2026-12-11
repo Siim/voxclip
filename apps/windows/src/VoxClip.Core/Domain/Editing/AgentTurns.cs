@@ -326,28 +326,8 @@ public static class AgentTurns
         if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
         var basis = ProjectFrom(prepared.Document);
         var revised = Change(basis, proposed, replacingChangeId ?? changeId, label, undoName);
-        if (oldChange is not null && revised is not null)
-        {
-            if (AgentChangeContext.Build(oldChange, project).SourceSpan is { } originalSpan &&
-                AgentChangeContext.Build(revised, proposed).SourceSpan is { } replacementSpan &&
-                (replacementSpan.Start < originalSpan.Start || replacementSpan.End > originalSpan.End))
-                throw new AgentTurnException(AgentTurnError.OutsideAim);
-            // An effect or overlay revision overlaps the original change: its effects' spans before and after it.
-            (double Start, double End)? oldEffects = null;
-            foreach (var known in new[] { AgentChangeContext.EffectSpan(oldChange, basis), AgentChangeContext.EffectSpan(oldChange, project) }.OfType<(double Start, double End)>())
-                oldEffects = oldEffects is { } span ? (Math.Min(span.Start, known.Start), Math.Max(span.End, known.End)) : known;
-            if (oldEffects is { } originalEffects && AgentChangeContext.EffectSpan(revised, proposed) is { } replacementEffects &&
-                (replacementEffects.End < originalEffects.Start || replacementEffects.Start > originalEffects.End))
-                throw new AgentTurnException(AgentTurnError.OutsideAim);
-            foreach (var replacement in revised.Patch)
-            {
-                var allowed = AgentPatchPath.CutDelta(replacement) is { } members
-                    ? members.IsSubsetOf(oldChange.Patch.Where(previous => previous.Path == replacement.Path)
-                        .SelectMany(previous => AgentPatchPath.CutDelta(previous) ?? []))
-                    : oldChange.Patch.Any(previous => AgentPatchPath.SameChange(previous, replacement));
-                if (!allowed) throw new AgentTurnException(AgentTurnError.OutsideAim);
-            }
-        }
+        if (oldChange is not null && revised is not null && !AgentChangeContext.RevisionStaysOnChange(oldChange, revised, basis, project, proposed))
+            throw new AgentTurnException(AgentTurnError.OutsideAim);
         var version = oldChange?.ReviewVersion ?? turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
         if (revised is not null)
         {

@@ -81,15 +81,6 @@ internal static class AgentPatchPath
         return noPosition && !(tokens.Length > 1 && tokens[^2].Member && last == new Token(IdentityKey(tokens.AsSpan(0, tokens.Length - 2))));
     }
 
-    internal static bool SameChange(AgentPatch first, AgentPatch second)
-    {
-        if (first.Path == second.Path || Overlaps(first, second)) return true;
-        return Tokens(first.Path) is { Length: > 0 } left && Tokens(second.Path) is { Length: > 0 } right &&
-            left.Length == right.Length && left[^1].Member && right[^1].Member &&
-            left.AsSpan(0, left.Length - 1).SequenceEqual(right.AsSpan(0, right.Length - 1)) &&
-            (first.BeforeMissing == true || first.AfterMissing == true) && (second.BeforeMissing == true || second.AfterMissing == true);
-    }
-
     internal static bool Overlaps(AgentPatch first, AgentPatch second)
     {
         if (first.Path == second.Path && CutDelta(first) is { } changed && CutDelta(second) is { } other) return changed.Overlaps(other);

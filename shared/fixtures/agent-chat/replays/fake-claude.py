@@ -90,8 +90,10 @@ if aim_review['message'] in prompt:
             for cut in call['args'].get('cuts', []):
                 cut['check'] = aim_review['check']
 scoped_replies = []
-for name in ('revision-scope.json', 'revision-effect-scope.json', 'revision-created-clip.json'):
-    scope = json.loads(Path(__file__).with_name(name).read_text(encoding='utf-8'))
+scopes = [json.loads(Path(__file__).with_name(name).read_text(encoding='utf-8'))
+          for name in ('revision-scope.json', 'revision-effect-scope.json', 'revision-created-clip.json')]
+scopes += json.loads(Path(__file__).with_name('revision-items.json').read_text(encoding='utf-8'))['cases']
+for scope in scopes:
     if scope['message'] in prompt:
         # The aimed change's paths name the clip the agent made.
         created = re.search(r'\[id=(harness-[0-9a-f-]+)\]', prompt)

@@ -308,27 +308,9 @@ public enum AgentTurns {
         let basis = try Self.project(from: prepared.document, basedOn: project)
         var revised = try change(from: basis, to: proposed, id: replacingChangeID ?? changeId, label: label, undoName: undoName)
         let oldChange = selected.map { thread.turns[index].changes[$0] }
-        if let oldChange, let revised {
-            let oldSpan = AgentChangeContext.build(oldChange, in: project).sourceSpan
-            let newSpan = AgentChangeContext.build(revised, in: proposed).sourceSpan
-            if let oldSpan, let newSpan,
-               !oldSpan.contains(newSpan.lowerBound) || !oldSpan.contains(newSpan.upperBound) { throw Refusal.outsideAim }
-            // An effect or overlay revision overlaps the original change: its effects' spans before and after it.
-            let oldEffects = [AgentChangeContext.effectSpan(oldChange, in: basis), AgentChangeContext.effectSpan(oldChange, in: project)]
-                .compactMap { $0 }.reduce(nil as ClosedRange<Double>?) { span, next in
-                    span.map { min($0.lowerBound, next.lowerBound)...max($0.upperBound, next.upperBound) } ?? next
-                }
-            if let oldEffects, let newEffects = AgentChangeContext.effectSpan(revised, in: proposed),
-               !oldEffects.overlaps(newEffects) { throw Refusal.outsideAim }
-            for replacement in revised.patch {
-                if let members = AgentPatchPath.cutDelta(replacement) {
-                    let original = oldChange.patch.filter { $0.path == replacement.path }
-                    let allowed = original.reduce(into: Set<JSONValue>()) { $0.formUnion(AgentPatchPath.cutDelta($1) ?? []) }
-                    guard members.isSubset(of: allowed) else { throw Refusal.outsideAim }
-                } else if !oldChange.patch.contains(where: { AgentPatchPath.sameChange($0, replacement) }) {
-                    throw Refusal.outsideAim
-                }
-            }
+        if let oldChange, let revised,
+           !AgentChangeContext.revisionStaysOnChange(oldChange, revised: revised, basis: basis, applied: project, proposed: proposed) {
+            throw Refusal.outsideAim
         }
         let version = oldChange?.reviewVersion ?? thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
         revised?.version = min(version, Int(Int32.max) - 1) + 1

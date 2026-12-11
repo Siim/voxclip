@@ -145,20 +145,74 @@ public struct AgentChangeContext: Equatable, Sendable {
         })
     }
 
-    /// The source seconds the effects and overlays a change touches cover in `project`, from the first start to the last end.
-    static func effectSpan(_ change: AgentChange, in project: Project) -> ClosedRange<Double>? {
-        var ids = Set<String>()
+    /// What a change added, removed or modified: clips, effects and overlays, motion cues, music and sound by id, cut words
+    /// and pauses by id, and any other field by its path.
+    enum Item: Hashable { case clip(String), effect(String), motion(String), music(String), word(String), pause(String), field([AgentPatchPath.Token]) }
+
+    static func items(_ change: AgentChange) -> Set<Item> {
+        func item(_ tokens: [AgentPatchPath.Token]) -> Item {
+            guard let index = tokens.firstIndex(where: { if case .member = $0 { true } else { false } }),
+                  case .member(let id) = tokens[index] else { return .field(tokens) }
+            let collection = Array(tokens[..<index])
+            if collection == [.key("edits"), .key("clips")] || collection == [.key("clipControls")] { return .clip(id) }
+            if collection == [.key("clipEffects")] { return .effect(id) }
+            if collection == [.key("motionCues")] { return .motion(id) }
+            if collection == [.key("music")] { return .music(id) }
+            return .field(Array(tokens[...index]))
+        }
+        var items = Set<Item>()
         for patch in change.patch {
-            guard let tokens = AgentPatchPath.tokens(patch.path), tokens.first == .key("clipEffects") else { continue }
-            if tokens.count > 1, case .member(let id) = tokens[1] { ids.insert(id); continue }
-            let before = patch.before.aiArray, after = patch.after.aiArray
-            for item in before + after where !(before.contains(item) && after.contains(item)) {
-                if let id = item[ai: "id"].aiString { ids.insert(id) }
+            guard let tokens = AgentPatchPath.tokens(patch.path), tokens.last != .key("activeClipId"), tokens.last != .key("selected") else { continue }
+            if let members = AgentPatchPath.cutDelta(patch) {
+                for id in members.compactMap(\.aiString) { items.insert(patch.path == "/edits/cutWordIds" ? .word(id) : .pause(id)) }
+            } else if tokens.starts(with: [.key("edits"), .key("cutEdges")]), tokens.count > 2, case .key(let id) = tokens[2] {
+                items.insert(.word(id))
+            } else if tokens.last == .key("@order") {
+                let before = patch.before.aiArray.compactMap(\.aiString), after = patch.after.aiArray.compactMap(\.aiString)
+                for (index, id) in before.enumerated() where after.firstIndex(of: id) != index {
+                    items.insert(item(Array(tokens.dropLast()) + [.member(id)]))
+                }
+            } else {
+                items.insert(item(tokens))
             }
         }
-        let spans = project.clipEffects.filter { ids.contains($0.id) }.map { min($0.start, $0.end)...max($0.start, $0.end) }
-        guard let first = spans.first else { return nil }
-        return spans.reduce(first) { min($0.lowerBound, $1.lowerBound)...max($0.upperBound, $1.upperBound) }
+        return items
+    }
+
+    /// Whether a revision stays on its change (doc/spec/agent-chat-proposals.md, Revise): it touches only the original change's
+    /// items, adding none except cut words inside the original cut's span, and each clip, effect or cue overlaps its own
+    /// span before or after the original change. `basis` is the project without the original change, `applied` with it,
+    /// and `proposed` with the revision.
+    static func revisionStaysOnChange(_ original: AgentChange, revised: AgentChange, basis: Project, applied: Project,
+                                      proposed: Project) -> Bool {
+        let words = ProjectClock.build(applied).words
+        let positions = Dictionary(words.indices.map { (words[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        func spans(_ item: Item, in project: Project) -> [ClosedRange<Double>]? {
+            switch item {
+            case .clip(let id):
+                guard let clip = project.edits.clips.first(where: { $0.id == id }),
+                      let ranges = StoryClips.indices(clip.playParts.map { ($0.startWordId, $0.endWordId) }, words: words) else { return nil }
+                return ranges.map { Double($0.lowerBound)...Double($0.upperBound) }
+            case .effect(let id):
+                return project.clipEffects.first { $0.id == id }.map { [min($0.start, $0.end)...max($0.start, $0.end)] }
+            case .motion(let id):
+                return project.motionCues.first { $0.id == id }.map { [min($0.sourceStart, $0.sourceEnd)...max($0.sourceStart, $0.sourceEnd)] }
+            case .music, .word, .pause, .field: return nil
+            }
+        }
+        let originalItems = items(original)
+        let cut = originalItems.compactMap { item -> Int? in if case .word(let id) = item { positions[id] } else { nil } }
+        for item in items(revised) {
+            guard originalItems.contains(item) else {
+                guard case .word(let id) = item, let index = positions[id], let first = cut.min(), let last = cut.max(),
+                      (first...last).contains(index) else { return false }
+                continue
+            }
+            guard let revisedSpans = spans(item, in: proposed) ?? spans(item, in: basis) else { continue }
+            let originalSpans = [basis, applied].compactMap { spans(item, in: $0) }.flatMap { $0 }
+            if !originalSpans.isEmpty, !revisedSpans.contains(where: { span in originalSpans.contains { $0.overlaps(span) } }) { return false }
+        }
+        return true
     }
 
     private mutating func append(_ old: String, _ new: String) {

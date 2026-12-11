@@ -190,32 +190,93 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
         return rendered;
     }
 
-    /// <summary>The source seconds the effects and overlays a change touches cover in <paramref name="project"/>, from the first
-    /// start to the last end.</summary>
-    internal static (double Start, double End)? EffectSpan(AgentChange change, Project project)
+    /// <summary>What a change added, removed or modified: clips, effects and overlays, motion cues, music and sound by id, cut
+    /// words and pauses by id, and any other field by its path.</summary>
+    internal static HashSet<(string Kind, string Id)> Items(AgentChange change)
     {
-        var ids = new HashSet<string>(StringComparer.Ordinal);
+        static (string Kind, string Id) Item(IReadOnlyList<AgentPatchPath.Token> tokens)
+        {
+            static string Path(IEnumerable<AgentPatchPath.Token> tokens) =>
+                string.Concat(tokens.Select(token => token.Member ? $"[id={AgentPatchPath.Escape(token.Name)}]" : $"/{AgentPatchPath.Escape(token.Name)}"));
+            var index = tokens.ToList().FindIndex(token => token.Member);
+            if (index < 0) return ("field", Path(tokens));
+            var collection = Path(tokens.Take(index));
+            var id = tokens[index].Name;
+            return collection switch
+            {
+                "/edits/clips" or "/clipControls" => ("clip", id),
+                "/clipEffects" => ("effect", id),
+                "/motionCues" => ("motion", id),
+                "/music" => ("music", id),
+                _ => ("field", Path(tokens.Take(index + 1)))
+            };
+        }
+        var items = new HashSet<(string Kind, string Id)>();
         foreach (var patch in change.Patch)
         {
-            if (AgentPatchPath.Tokens(patch.Path) is not [{ Name: "clipEffects", Member: false }, ..] tokens) continue;
-            if (tokens.Length > 1 && tokens[1].Member) { ids.Add(tokens[1].Name); continue; }
-            var before = patch.Before.ValueKind == JsonValueKind.Array ? patch.Before.EnumerateArray().ToArray() : [];
-            var after = patch.After.ValueKind == JsonValueKind.Array ? patch.After.EnumerateArray().ToArray() : [];
-            foreach (var item in before.Concat(after))
-                if (!(before.Any(other => JsonElement.DeepEquals(other, item)) && after.Any(other => JsonElement.DeepEquals(other, item))) &&
-                    item.ValueKind == JsonValueKind.Object && item.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
-                    ids.Add(id.GetString()!);
+            if (AgentPatchPath.Tokens(patch.Path) is not { Length: > 0 } tokens || tokens[^1] is { Name: "activeClipId" or "selected", Member: false }) continue;
+            if (AgentPatchPath.CutDelta(patch) is { } members)
+                foreach (var id in members) items.Add((patch.Path == "/edits/cutWordIds" ? "word" : "pause", id));
+            else if (tokens is [{ Name: "edits", Member: false }, { Name: "cutEdges", Member: false }, { Member: false } edge, ..])
+                items.Add(("word", edge.Name));
+            else if (tokens[^1] is { Name: "@order", Member: false })
+            {
+                var before = patch.Before.ValueKind == JsonValueKind.Array ? patch.Before.EnumerateArray().Select(id => id.GetString()).ToList() : [];
+                var after = patch.After.ValueKind == JsonValueKind.Array ? patch.After.EnumerateArray().Select(id => id.GetString()).ToList() : [];
+                for (var index = 0; index < before.Count; index++)
+                    if (before[index] is { } id && after.IndexOf(id) != index) items.Add(Item([.. tokens[..^1], new AgentPatchPath.Token(id, true)]));
+            }
+            else items.Add(Item(tokens));
         }
-        (double Start, double End)? span = null;
-        foreach (var effect in project.ClipEffects)
+        return items;
+    }
+
+    /// <summary>Whether a revision stays on its change (doc/spec/agent-chat-proposals.md, Revise): it touches only the original
+    /// change's items, adding none except cut words inside the original cut's span, and each clip, effect or cue overlaps its
+    /// own span before or after the original change. <paramref name="basis"/> is the project without the original change,
+    /// <paramref name="applied"/> with it, and <paramref name="proposed"/> with the revision.</summary>
+    internal static bool RevisionStaysOnChange(AgentChange original, AgentChange revised, Project basis, Project applied, Project proposed)
+    {
+        var words = ProjectClock.Build(applied).Words;
+        var positions = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < words.Count; index++) positions.TryAdd(words[index].Id, index);
+        IReadOnlyList<(double Start, double End)>? Spans((string Kind, string Id) item, Project project)
         {
-            if (effect.ValueKind != JsonValueKind.Object || !effect.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String ||
-                !ids.Contains(id.GetString()!) || !effect.TryGetProperty("start", out var start) || !effect.TryGetProperty("end", out var end) ||
-                start.ValueKind != JsonValueKind.Number || end.ValueKind != JsonValueKind.Number) continue;
-            var (low, high) = (Math.Min(start.GetDouble(), end.GetDouble()), Math.Max(start.GetDouble(), end.GetDouble()));
-            span = span is { } known ? (Math.Min(known.Start, low), Math.Max(known.End, high)) : (low, high);
+            switch (item.Kind)
+            {
+                case "clip":
+                    return project.Edits.Clips.FirstOrDefault(clip => clip.Id == item.Id) is { } clip &&
+                        StoryClips.Indices(clip.PlayParts.Select(part => (part.StartWordId, part.EndWordId)), words) is { } ranges
+                        ? ranges.Select(range => ((double)range.Start, (double)range.End)).ToList() : null;
+                case "effect":
+                    foreach (var effect in project.ClipEffects)
+                        if (effect.ValueKind == JsonValueKind.Object && effect.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String &&
+                            id.GetString() == item.Id && effect.TryGetProperty("start", out var start) && effect.TryGetProperty("end", out var end) &&
+                            start.ValueKind == JsonValueKind.Number && end.ValueKind == JsonValueKind.Number)
+                            return [(Math.Min(start.GetDouble(), end.GetDouble()), Math.Max(start.GetDouble(), end.GetDouble()))];
+                    return null;
+                case "motion":
+                    return project.MotionCues.FirstOrDefault(cue => cue.Id == item.Id) is { } cue
+                        ? [(Math.Min(cue.SourceStart, cue.SourceEnd), Math.Max(cue.SourceStart, cue.SourceEnd))] : null;
+                default: return null;
+            }
         }
-        return span;
+        var originalItems = Items(original);
+        var cut = originalItems.Where(item => item.Kind == "word" && positions.ContainsKey(item.Id)).Select(item => positions[item.Id]).ToList();
+        foreach (var item in Items(revised))
+        {
+            if (!originalItems.Contains(item))
+            {
+                if (item.Kind != "word" || !positions.TryGetValue(item.Id, out var index) || cut.Count == 0 || index < cut.Min() || index > cut.Max())
+                    return false;
+                continue;
+            }
+            if ((Spans(item, proposed) ?? Spans(item, basis)) is not { } revisedSpans) continue;
+            var originalSpans = new[] { basis, applied }.Select(project => Spans(item, project)).OfType<IReadOnlyList<(double Start, double End)>>().SelectMany(spans => spans).ToList();
+            if (originalSpans.Count > 0 && !revisedSpans.Any(span => originalSpans.Any(known => known.Start <= span.End && span.Start <= known.End)))
+                return false;
+        }
+        return true;
     }
 
     internal static string Display(JsonElement value) => value.ValueKind switch

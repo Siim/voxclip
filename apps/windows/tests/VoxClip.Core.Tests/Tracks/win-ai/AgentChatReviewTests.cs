@@ -119,6 +119,49 @@ public sealed class AgentChatReviewTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task AimedRevisionTouchesOnlyItsChangesItems(bool live)
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/revision-items.json"))!;
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var cancellation = TestContext.Current.CancellationToken;
+        foreach (var scope in vector["cases"]!.AsArray())
+        {
+            var name = scope!["name"]!.GetValue<string>();
+            var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([scope["setup"]]), "fixture");
+            await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
+            var turn = session.Project.AgentThread!.Turns.Last();
+            var change = turn.Changes.Last();
+            var saved = (JsonSerializer.Serialize(session.Project.Edits), JsonSerializer.Serialize(session.Project.ClipEffects),
+                JsonSerializer.Serialize(session.Project.MotionCues));
+            using var runner = live ? ProcessAndCliTests.RevisionScopeRunner() : null;
+            using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+            var reply = JsonNode.Parse(scope["reply"]!.ToJsonString().Replace("{createdClip}", session.Project.Edits.Clips.Last().Id, StringComparison.Ordinal));
+            ILlmConnector connector = runner is null ? new ScriptedConnector([reply])
+                : new LlmConnector(ConnectorId.ClaudeCode, AiTestSupport.Catalog(), http, new MemoryKeys(null), new Redactor(),
+                    processes: runner, binaryOverride: runner.BinaryPath);
+            session = new AgentChatSession(session.Project, FixtureLoader.SharedRoot, connector, live ? "default" : "fixture");
+            await session.SendAsync(new(scope["message"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, change.Id)), cancellation);
+            var step = session.Project.AgentThread!.Turns.Last().Steps.Last();
+            if (scope["allowed"]!.GetValue<bool>())
+            {
+                Assert.True(step.Ok, $"{name}: {step.Digest}");
+                Assert.Equal(2, session.Project.AgentThread.Turns.First().Changes.Last().ReviewVersion);
+            }
+            else
+            {
+                Assert.False(step.Ok, $"{name}: {step.Digest}");
+                Assert.Contains(vector["refusal"]!.GetValue<string>(), step.Digest);
+                Assert.Equal(saved, (JsonSerializer.Serialize(session.Project.Edits), JsonSerializer.Serialize(session.Project.ClipEffects),
+                    JsonSerializer.Serialize(session.Project.MotionCues)));
+                Assert.Equal(turn.Changes, session.Project.AgentThread.Turns.First().Changes);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task AimedRevisionOfAnAgentClipKeepsFewerOfItsWords(bool live)
     {
         var scope = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/revision-created-clip.json"))!;

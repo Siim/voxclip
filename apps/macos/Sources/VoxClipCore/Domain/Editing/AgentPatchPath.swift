@@ -1,7 +1,7 @@
 import Foundation
 
 enum AgentPatchPath {
-    enum Token: Equatable { case key(String), member(String) }
+    enum Token: Hashable { case key(String), member(String) }
     static let roots: Set<String> = ["edits", "captions", "clipStyle", "styleKit", "clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "voiceLab", "export"]
     static let optionalCollections: Set<String> = ["clipControls", "clipEffects", "music", "motionCues", "captionTranslations"]
     static let voiceUses: Set<String> = ["segments", "cleanAudio", "wholeClipRevoices"]
@@ -66,14 +66,6 @@ enum AgentPatchPath {
         }
         if case .member = tokens.dropLast().last, tokens.last == .key(identityKey(tokens.dropLast(2))) { return false }
         return noPosition
-    }
-
-    static func sameChange(_ first: AgentPatch, _ second: AgentPatch) -> Bool {
-        if first.path == second.path || overlaps(first, second) { return true }
-        guard let left = tokens(first.path), let right = tokens(second.path),
-              left.count == right.count, left.dropLast() == right.dropLast(),
-              case .member = left.last, case .member = right.last else { return false }
-        return (first.beforeMissing == true || first.afterMissing == true) && (second.beforeMissing == true || second.afterMissing == true)
     }
 
     static func overlaps(_ first: AgentPatch, _ second: AgentPatch) -> Bool {
