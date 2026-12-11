@@ -228,12 +228,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             session.OnChange = null;
             session.SaveProposal = null;
             session.MarkCut = null;
+            session.PicturesCapped = null;
         }
         session = next;
         session.UpdateProject(project());
         session.SaveProposal = saveProposal;
         session.OnChange = SessionChanged;
         session.MarkCut = QueuedMarkCut;
+        session.PicturesCapped = PicturesCapped;
         stepLabels = LoadStepLabels(activitySharedRoot);
         announcedActivityStep = null;
         announcedStatus = null;
@@ -257,6 +259,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private void QueuedMarkCut()
     {
         aimResetNotice = MarkCutNotice;
+        Refresh();
+    }
+
+    /// <summary>More marked messages went out in one request than it carries pictures for (ADR-R48).</summary>
+    private void PicturesCapped()
+    {
+        localNotice = new(PicturesCappedNotice);
         Refresh();
     }
 

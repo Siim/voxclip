@@ -85,6 +85,49 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task MoreMarkedSteersThanPicturesSaySoInTheComposer()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject Step(string say, bool done) => new() { ["say"] = say, ["done"] = done, ["calls"] = done ? new JsonArray()
+            : new JsonArray(new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }) };
+        RawCompletion Completion(JsonNode reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);
+        var connector = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector(new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Step("Reading the clip.", false), model)),
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Step("Reading the clip.", false), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Step("Blurred the marked parts.", true), model)),
+        }) { SupportsImages = true };
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, _ => connector, ConnectorId.ClaudeCode, "fixture",
+            recapture: (_, _) => Task.FromResult<LlmImage?>(image));
+        chat.AttachSession(session);
+        var clipId = project.Edits.ActiveClipId!;
+        var cancellation = TestContext.Current.CancellationToken;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            for (var index = 1; index <= AgentChatSession.MaxMarkPictures + 1; index++)
+            {
+                var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clipId, 1, FrameMark.Box(new(0.1 * index, 0.25, 0.2, 0.25)), project));
+                await session.SteerAsync(new("And this one.", [], mark), cancellation);
+            }
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(AgentChatSession.MaxMarkPictures, connector.Requests[^1].Images.Count);
+        Assert.Equal(AgentChatViewModel.PicturesCappedNotice, chat.Notice?.Text);
+    }
+
+    [Fact]
     public async Task RestoredMarkRecapturesFromItsRecordingOffClipOrWhilePlaying()
     {
         var project = Basis();
