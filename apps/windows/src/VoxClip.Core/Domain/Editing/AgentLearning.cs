@@ -209,12 +209,5 @@ public static class SkillPassages
     }
 
     /// <summary>Where the <c>---</c> header ends, including its closing line; 0 when the text has no header.</summary>
-    internal static int HeaderEnd(string text)
-    {
-        if (!text.StartsWith("---", StringComparison.Ordinal) || text.IndexOf('\n') is var first && first < 0) return 0;
-        var closing = text.IndexOf("\n---", first, StringComparison.Ordinal);
-        if (closing < 0) return 0;
-        var end = text.IndexOf('\n', closing + 4);
-        return end < 0 ? text.Length : end + 1;
-    }
+    internal static int HeaderEnd(string text) => SkillLibrary.Header(text).End;
 }

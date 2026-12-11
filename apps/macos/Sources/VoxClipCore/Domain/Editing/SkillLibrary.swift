@@ -181,10 +181,34 @@ public struct SkillLibrary: Sendable {
         return source.valid ? source.name : nil
     }
 
+    /// The recipe's lines, split at CR, LF or CRLF alike, the index of the closing `---` line, and where the header
+    /// ends in the text (after the closing line's break; the start when there is no header). Skill parsing and
+    /// Approve's header guard both read the header here.
+    static func header(_ markdown: String) -> (lines: [String], closing: Int?, end: String.Index) {
+        var lines: [String] = []
+        var ends: [String.Index] = []
+        var start = markdown.startIndex
+        var index = markdown.startIndex
+        while index < markdown.endIndex {
+            let character = markdown[index]
+            let next = markdown.index(after: index)
+            if character == "\n" || character == "\r" || character == "\r\n" {
+                lines.append(String(markdown[start..<index]))
+                ends.append(next)
+                start = next
+            }
+            index = next
+        }
+        lines.append(String(markdown[start...]))
+        ends.append(markdown.endIndex)
+        let closing = lines.first == "---" ? lines.dropFirst().firstIndex(of: "---") : nil
+        return (lines, closing, closing.map { ends[$0] } ?? markdown.startIndex)
+    }
+
     private static func parse(folder: String, markdown: String) -> Source {
-        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
-        let end = lines.first == "---" ? lines.dropFirst().firstIndex(of: "---") : nil
+        let parsed = Self.header(markdown)
+        let lines = parsed.lines
+        let end = parsed.closing
         var fields: [String: String] = [:]
         var valid = end != nil
         var index = 1

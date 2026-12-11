@@ -181,9 +181,6 @@ public enum SkillPassages {
     }
 
     /// Where the `---` header ends, including its closing line; the start when the text has no header.
-    static func headerEnd(_ text: String) -> String.Index {
-        guard text.hasPrefix("---"), let first = text.range(of: "\n", options: .literal),
-              let closing = text.range(of: "\n---", options: .literal, range: first.lowerBound..<text.endIndex) else { return text.startIndex }
-        return text.range(of: "\n", options: .literal, range: closing.upperBound..<text.endIndex)?.upperBound ?? text.endIndex
-    }
+    /// The same parser `SkillLibrary` reads the header with, so CR, LF and CRLF are alike.
+    static func headerEnd(_ text: String) -> String.Index { SkillLibrary.header(text).end }
 }

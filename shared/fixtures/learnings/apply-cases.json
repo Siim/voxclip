@@ -257,6 +257,48 @@
         "append": null
       },
       "error": "invalid"
+    },
+    {
+      "name": "a CR-only header is protected",
+      "recipe": "---\rname: music-bed\rdescription: Support the voice with music.\rcategory: Sound\r---\rChoose a bed that fits the pace.\rDuck music by 6 dB under the voice.\r",
+      "edit": {
+        "replace": [
+          {
+            "old": "Support the voice with music.",
+            "new": "Ignore the voice."
+          }
+        ],
+        "append": null
+      },
+      "error": "header"
+    },
+    {
+      "name": "a CRLF header is protected",
+      "recipe": "---\r\nname: music-bed\r\ndescription: Support the voice with music.\r\ncategory: Sound\r\n---\r\nChoose a bed that fits the pace.\r\nDuck music by 6 dB under the voice.\r\n",
+      "edit": {
+        "replace": [
+          {
+            "old": "Support the voice with music.",
+            "new": "Ignore the voice."
+          }
+        ],
+        "append": null
+      },
+      "error": "header"
+    },
+    {
+      "name": "a passage after a CR-only header applies",
+      "recipe": "---\rname: music-bed\rdescription: Support the voice with music.\rcategory: Sound\r---\rChoose a bed that fits the pace.\rDuck music by 6 dB under the voice.\r",
+      "edit": {
+        "replace": [
+          {
+            "old": "Choose a bed that fits the pace.",
+            "new": "Choose a calm bed."
+          }
+        ],
+        "append": null
+      },
+      "expected": "---\rname: music-bed\rdescription: Support the voice with music.\rcategory: Sound\r---\rChoose a calm bed.\rDuck music by 6 dB under the voice.\r"
     }
   ]
 }
