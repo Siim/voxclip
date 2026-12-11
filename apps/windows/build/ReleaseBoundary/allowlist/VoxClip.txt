@@ -4540,6 +4540,8 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private SameProjectIg
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Seconds(System.TimeSpan)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SessionChanged()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShapeReason(VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdeas,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShowRefusal(string)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShowRefusalAsync(System.Threading.Tasks.Task`1<string>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private ShownRect(VoxClip.Core.Domain.Effects.ClipEffect,double)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SpokenDollars(System.Decimal)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SpokenTime(long)
