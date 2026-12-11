@@ -39,6 +39,8 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     /// <summary>A price is bound to the rule and skill it was quoted for; rewording or retargeting drops it.</summary>
     internal (string Id, string Rule, string Skill, AgentSkillDraft.Prepared Prepared)? Quote { get; private set; }
     private CancellationTokenSource? approval;
+    /// <summary>Replies already paid for that learnings.json couldn't take; Approve again saves them without a new request.</summary>
+    private readonly Dictionary<string, (string Request, JsonObject Reply)> held = [];
     internal IReadOnlyDictionary<string, string> RowErrors => rowErrors;
     internal IReadOnlySet<string> DeclinedHere => declinedHere;
     internal event Action? Changed;
@@ -61,7 +63,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             Learnings = store.Load();
             LoadError = null;
         }
-        catch (LearningsStore.ReadException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             Learnings = [];
             LoadError = LearningsStore.ReadFailure;
@@ -98,6 +100,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     internal void Decline(string id, bool fromChat = false)
     {
         if (Busy == id) approval?.Cancel();
+        held.Remove(id);
         Change(id, () => store.Decline(id));
         if (fromChat) declinedHere.Add(id);
         if (Quote?.Id == id) Quote = null;
@@ -115,6 +118,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     {
         if (Learnings.FirstOrDefault(item => item.Id == id)?.Rule == rule.Trim()) return;
         if (Quote?.Id == id) Quote = null;
+        held.Remove(id);
         Change(id, () => store.Reword(id, rule));
     }
 
@@ -122,6 +126,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     {
         if (sharedRoot is null) return;
         if (Quote?.Id == id) Quote = null;
+        held.Remove(id);
         Change(id, () => store.Retarget(id, skill, new SkillEditorStore(sharedRoot, store.Data).Library()));
     }
 
@@ -192,6 +197,18 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     {
         if (ApproveReason(learning) is not null || sharedRoot is null || Connector is not { } connector) return;
         var skills = new SkillEditorStore(sharedRoot, store.Data);
+        if (learning.Request is { } paid && (learning.Reply is not null || held.TryGetValue(learning.Id, out var kept) && kept.Request == paid))
+        {
+            // Claude already answered this request: finish the save, with no second request.
+            if (Begin(learning.Id, learning.Rule, learning.Skill) == paid)
+            {
+                if (learning.Reply is null && held.TryGetValue(learning.Id, out var reply)) Complete(learning.Id, paid, reply.Reply, skills);
+                else Finish(learning.Id, paid, skills);
+                Reload();
+            }
+            Changed?.Invoke();
+            return;
+        }
         Busy = learning.Id;
         rowErrors.Remove(learning.Id);
         Changed?.Invoke();
@@ -217,7 +234,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             {
                 var edit = await prepared.SendEditAsync(false, cancellation.Token);
                 cancellation.Token.ThrowIfCancellationRequested();
-                Finish(learning.Id, request, edit, skills);
+                Complete(learning.Id, request, edit, skills);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception error) { Fail(learning.Id, request, error); }
@@ -280,7 +297,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             {
                 var edit = await quote.Prepared.SendEditAsync(true, cancellation.Token, dispatch, keyApproved);
                 cancellation.Token.ThrowIfCancellationRequested();
-                Finish(learning.Id, request, edit, skills);
+                Complete(learning.Id, request, edit, skills);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception error) { Fail(learning.Id, request, error); }
@@ -294,12 +311,36 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         }
     }
 
-    private void Finish(string id, string request, JsonObject edit, SkillEditorStore skills)
+    internal const string ReplyHeld = "VoxClip couldn’t save your learnings. Approve again to save the rule; it won’t be charged again.";
+
+    /// <summary>Stores Claude's reply on the offer before the skill is saved. If learnings.json can't take it, the reply is held here and the row says so.</summary>
+    private void Complete(string id, string request, JsonObject edit, SkillEditorStore skills)
     {
-        try { store.Approve(id, request, edit, skills); }
+        try
+        {
+            store.Record(id, request, edit);
+            held.Remove(id);
+        }
+        catch (LearningsStore.SupersededException)
+        {
+            held.Remove(id);
+            return;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            held[id] = (request, edit);
+            rowErrors[id] = ReplyHeld;
+            return;
+        }
+        Finish(id, request, skills);
+    }
+
+    private void Finish(string id, string request, SkillEditorStore skills)
+    {
+        try { store.Approve(id, request, skills); }
         catch (LearningsStore.SupersededException) { }
-        catch (IOException error) { rowErrors[id] = error.Message; }
-        catch (UnauthorizedAccessException) { rowErrors[id] = UnsavedLearnings; }
+        catch (SkillEditorStore.EditException error) { rowErrors[id] = error.Message; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { rowErrors[id] = ReplyHeld; }
         SkillsChanged?.Invoke();
     }
 

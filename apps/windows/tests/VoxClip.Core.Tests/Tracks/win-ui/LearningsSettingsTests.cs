@@ -190,6 +190,46 @@ public sealed class LearningsSettingsTests
     }
 
     [Fact]
+    public async Task AReplyLearningsCantStoreIsSavedOnRetryWithoutASecondRequest()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!;
+        using var fixture = Open();
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "skills"));
+        FileStream? locked = null;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
+        {
+            // After dispatch, learnings.json can't be replaced; skills/ stays writable.
+            if (OperatingSystem.IsWindows()) locked = new FileStream(fixture.Model.Store.FilePath, FileMode.Open, FileAccess.Read, FileShare.None);
+            else File.SetUnixFileMode(fixture.Root, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            return Task.FromResult(Edit(replay["approve"]!["edit"]!, model));
+        });
+        fixture.Model.Connector = _ => connector;
+        void Unlock()
+        {
+            locked?.Dispose();
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(fixture.Root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        var skills = new SkillEditorStore(FixtureLoader.SharedRoot, fixture.Root);
+        try
+        {
+            await fixture.Model.ApproveAsync(fixture.Learning, Cancellation);
+            Assert.Equal(LearningsSettingsModel.ReplyHeld, fixture.Model.RowErrors[fixture.Learning.Id]);
+            Assert.Empty(skills.History("music-bed"));
+        }
+        finally { Unlock(); }
+
+        fixture.Model.Reload();
+        var retry = fixture.Model.Learnings.Single();
+        Assert.Equal(LearningState.Approving, retry.State);
+        Assert.Null(fixture.Model.ApproveReason(retry));
+        await fixture.Model.ApproveAsync(retry, Cancellation);
+        Assert.Single(connector.Requests);
+        Assert.Equal(LearningState.Approved, fixture.Model.Learnings.Single().State);
+        Assert.False(fixture.Model.RowErrors.ContainsKey(fixture.Learning.Id));
+        Assert.Single(skills.History("music-bed"));
+    }
+
+    [Fact]
     public void ApproveWithAnApiKeyNeedsTheProjectAndKeyApproval()
     {
         using var fixture = Open(usesApiKey: true);
