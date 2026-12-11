@@ -365,6 +365,8 @@ public sealed partial class AgentChatSession : IDisposable
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
     public Task<string?> SteerAsync(AgentRequest request, CancellationToken ct = default)
     {
+        // A cancelled caller never adds work, to a running turn or to the queue.
+        if (ct.IsCancellationRequested) return Task.FromResult<string?>(null);
         lock (gate)
         {
             var open = OpenClipIdLocked;
@@ -372,6 +374,7 @@ public sealed partial class AgentChatSession : IDisposable
             var scope = AgentChatScope.Resolve(stamped, project, open);
             if (SteeringTargetLocked(scope) is { } target)
             {
+                if (ct.IsCancellationRequested) return Task.FromResult<string?>(null);
                 target.Run.PendingSteering.Add(request);
                 return Task.FromResult<string?>(null);
             }
@@ -544,12 +547,15 @@ public sealed partial class AgentChatSession : IDisposable
 
     public async Task AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default)
     {
+        // A cancelled caller leaves the question open and sends nothing.
+        if (ct.IsCancellationRequested) return;
         bool shouldWait;
         IReadOnlyList<AgentChatScheduler.Entry> started;
         string ownRequestId;
         AgentChatScope ownScope;
         lock (gate)
         {
+            if (ct.IsCancellationRequested) return;
             if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is not { } paused ||
                 project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is not { } current)
                 return;
@@ -563,6 +569,8 @@ public sealed partial class AgentChatSession : IDisposable
             resumingRuns[paused.Run.RequestId] = paused;
             started = scheduler.Resume(paused.Run.RequestId);
         }
+        // Its run is tied to the caller's cancellation the same way an ordinary send is.
+        BindCancellation(ownRequestId, ct);
         Launch(started);
         RefreshStatusAndNotify();
         if (shouldWait && started.Any(item => item.Id == ownRequestId))

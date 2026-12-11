@@ -1002,6 +1002,70 @@ import VoxClipTestSupport
         #expect(log.all.count == 1)
     }
 
+    /// Clip 1 waits on a question while Clip 2's first reply is held at a gate. Every instruction sent is logged.
+    private func clipOneAskingWhileClipTwoRuns() async throws
+        -> (session: AgentChatSession, log: CallLog, release: AsyncGate, clip2Run: Task<String?, Never>, questionTurnID: String) {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let log = CallLog()
+        let enteredClip2 = AsyncGate()
+        let release = AsyncGate()
+        let asking = reply("One question first.", question: .object(["text": .string("Should I trim?"),
+                                                                     "answers": .array([.string("Yes"), .string("No")])]))
+        let done = reply("Done.")
+        let connector = ScriptedConnector(script: (0..<4).map { _ in
+            { request, model in
+                log.add(request.instruction)
+                let current = Self.currentMessage(in: request.instruction)
+                if current.contains("Ask about clip one") { return RawCompletion(object: asking, model: model, stop: .complete) }
+                if current.contains("Tighten clip two") {
+                    enteredClip2.open()
+                    await release.wait()
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: "Ask about clip one", aim: .clip(fixture.clip1)))
+        let question = try #require(session.openQuestions.first)
+        let clip2Run = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2))) }
+        await enteredClip2.wait()
+        return (session, log, release, clip2Run, question.turnID)
+    }
+
+    @Test func anAlreadyCancelledAnswerLeavesTheQuestionOpenAndSendsNothing() async throws {
+        let (session, log, release, clip2Run, questionTurnID) = try await clipOneAskingWhileClipTwoRuns()
+        let answering = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await session.answer(turnID: questionTurnID, answer: .init(text: "Yes, trim the pause"))
+        }
+        await answering.value
+        #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
+
+        release.open()
+        _ = await clip2Run.value
+        await session.waitUntilIdle()
+        #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
+        #expect(!log.all.contains { $0.contains("Yes, trim the pause") })
+    }
+
+    @Test func anAlreadyCancelledSteerAppendsNothingToTheRunningTurn() async throws {
+        let (session, log, release, clip2Run, _) = try await clipOneAskingWhileClipTwoRuns()
+        let calls = log.all.count
+        let steering = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await session.steer(.init(text: "Also lift the music"))
+        }
+        #expect(await steering.value == nil)
+
+        release.open()
+        _ = await clip2Run.value
+        await session.waitUntilIdle()
+        #expect(!log.all.contains { $0.contains("Also lift the music") })
+        #expect(log.all.count == calls)
+        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.request.text == "Also lift the music" })
+    }
+
     @Test func sendWithCancellationAlreadyRequestedNeverStartsAParallelTurn() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

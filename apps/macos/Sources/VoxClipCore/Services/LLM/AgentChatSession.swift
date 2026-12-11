@@ -376,6 +376,8 @@ import Foundation
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
     @discardableResult
     public func steer(_ request: AgentTurn.Request) async -> String? {
+        // A cancelled caller never adds work, to a running turn or to the queue.
+        guard !Task.isCancelled else { return nil }
         var stamped = request
         if stamped.aim == nil, let open = openClipID { stamped.aim = .clip(open) }
         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
@@ -489,6 +491,8 @@ import Foundation
     }
 
     public func answer(turnID: String, answer: AgentTurn.Request) async {
+        // A cancelled caller leaves the question open and sends nothing.
+        guard !Task.isCancelled else { return }
         guard let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID }),
               let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return }
         let shouldWait = !isRunning
@@ -502,6 +506,9 @@ import Foundation
         refreshStatusAndNotify()
         if shouldWait && started.contains(where: { $0.id == paused.run.requestID }) {
             await waitForEntry(requestID: paused.run.requestID, scope: paused.run.scope)
+        } else if Task.isCancelled {
+            // As with a parallel send: its launched task can't run before this main-actor code returns.
+            stopEntry(id: paused.run.requestID)
         }
     }
 

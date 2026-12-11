@@ -1233,6 +1233,78 @@ public sealed class AgentChatParallelReplayTests
         return new(session, fixture["clip1"]!.GetValue<string>(), fixture["clip2"]!.GetValue<string>(), calls, enteredFirst, releaseFirst, enteredSecond);
     }
 
+    private sealed record AskingRig(AgentChatSession Session, List<string> Instructions, TaskCompletionSource ReleaseClip2,
+        Task<string?> Clip2Run, string QuestionTurnId);
+
+    // Clip 1 waits on a question while Clip 2's first reply is held at a gate. Every instruction sent is logged.
+    private static async Task<AskingRig> ClipOneAskingWhileClipTwoRunsAsync(CancellationToken cancellation)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var instructions = new List<string>();
+        var enteredClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var question = new JsonObject { ["text"] = "Should I trim?", ["answers"] = new JsonArray("Yes", "No") };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            lock (instructions) instructions.Add(request.Instruction);
+            var current = CurrentMessage(request.Instruction);
+            if (current.Contains("Ask about clip one", StringComparison.Ordinal))
+                return new RawCompletion(null, Reply("One question first.", false, question: question.DeepClone()), model, new StopKind.Complete(), null, null);
+            if (current.Contains("Tighten clip two", StringComparison.Ordinal))
+            {
+                enteredClip2.TrySetResult();
+                await releaseClip2.Task.WaitAsync(ct);
+            }
+            return new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new("Ask about clip one", [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), cancellation);
+        var questionTurnId = Assert.Single(session.OpenQuestions).TurnId;
+        var clip2Run = session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), cancellation);
+        await enteredClip2.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        return new(session, instructions, releaseClip2, clip2Run, questionTurnId);
+    }
+
+    [Fact]
+    public async Task AnAlreadyCancelledAnswerLeavesTheQuestionOpenAndSendsNothing()
+    {
+        var rig = await ClipOneAskingWhileClipTwoRunsAsync(Cancellation);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await rig.Session.AnswerAsync(rig.QuestionTurnId, new("Yes, trim the pause", [], null), cancelled.Token)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
+
+        rig.ReleaseClip2.SetResult();
+        await rig.Clip2Run.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
+        lock (rig.Instructions) Assert.DoesNotContain(rig.Instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnAlreadyCancelledSteerAppendsNothingToTheRunningTurn()
+    {
+        var rig = await ClipOneAskingWhileClipTwoRunsAsync(Cancellation);
+        int calls;
+        lock (rig.Instructions) calls = rig.Instructions.Count;
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.Null(await rig.Session.SteerAsync(new("Also lift the music", [], null), cancelled.Token)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation));
+
+        rig.ReleaseClip2.SetResult();
+        await rig.Clip2Run.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        lock (rig.Instructions)
+        {
+            Assert.DoesNotContain(rig.Instructions, item => item.Contains("Also lift the music", StringComparison.Ordinal));
+            Assert.Equal(calls, rig.Instructions.Count);
+        }
+        Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Also lift the music");
+    }
+
     private sealed record ApprovalRig(AgentChatSession Session, List<string> Calls);
 
     // Clip 1 runs on a CLI seat with a follow-up queued behind it. The CLI then switches to an API key and
