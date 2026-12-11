@@ -162,9 +162,9 @@ public struct LearningsStore: Sendable {
     }
 
     /// Approve, before anything is dispatched: binds a request to the wording and skill the creator approved and to the
-    /// recipe it quotes (`recipe`, its SHA-256), which must still be the skill's text. A request for the same recipe that
-    /// already has a reply, or may still get one, is kept, so a retry reuses what was paid for. If this write fails,
-    /// nothing may be sent.
+    /// recipe it quotes (`recipe`, its SHA-256), which must still be the skill's text. A request for the same recipe whose
+    /// reply is stored is kept, so a retry reuses what was paid for. Any other gets a fresh request: an interrupted one may
+    /// already have been charged, and the creator retries it knowingly. If this write fails, nothing may be sent.
     public func begin(_ id: String, rule: String, skill: String, recipe: String, skills: SkillEditorStore) throws -> Learning {
         try serialized {
             try recover(skills: skills)
@@ -180,7 +180,7 @@ public struct LearningsStore: Sendable {
             guard let entry = skills.library().entries.first(where: { $0.name == skill }), SkillPassages.hash(entry.markdown) == recipe else {
                 throw SkillEditorStore.EditError(message: Self.recipeChanged)
             }
-            if learning.request == nil || ![.approving, .notSaved].contains(learning.state) || learning.recipe != recipe {
+            if learning.request == nil || learning.reply == nil || ![.approving, .notSaved].contains(learning.state) || learning.recipe != recipe {
                 learning.request = UUID().uuidString.lowercased()
                 learning.reply = nil
                 learning.recipe = recipe

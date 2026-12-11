@@ -365,6 +365,7 @@ public sealed class AgentLearningTests
                         "retarget" => store.Retarget(before.Id, Arg("skill")!, skills.Library()),
                         "decline" => store.Decline(before.Id, skills),
                         "recover" => store.Recover(skills).Single(),
+                        "load" => before,
                         "restore" => store.Restore(before.Id),
                         var op => throw new InvalidOperationException($"Unknown op {op}")
                     };
@@ -383,6 +384,7 @@ public sealed class AgentLearningTests
                 Assert.True(expect["error"]?.GetValue<string>() is not { } key ? thrown is null : thrown == errors[key]!.GetValue<string>(), name);
                 Assert.True(discarded == (expect["discarded"]?.GetValue<bool>() ?? false), name);
                 if (expect["reply"]?.GetValue<bool>() is { } reply) Assert.True(after.Reply is not null == reply, name);
+                if (expect["interrupted"]?.GetValue<bool>() is { } interrupted) Assert.True(after.Interrupted == interrupted, name);
                 if (expect["pending"]?.GetValue<bool>() is { } pending) Assert.True(after.Pending is not null == pending, name);
                 if (expect["reason"]?.GetValue<string>() is { } reason) Assert.True(after.Reason == reasons[reason]!.GetValue<string>(), name);
                 if (expect["versions"]?.GetValue<int>() is { } versions) Assert.True(skills.History(before.Skill).Count == versions, name);

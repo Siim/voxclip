@@ -67,7 +67,8 @@ public static class AgentSkillDraft
                 {
                     AgentChatKeyApproved = keyApproved && MaximumUsd is not null,
                     ClaudeBudgetUsd = connector.Id == ConnectorId.ClaudeCode ? MaximumUsd : null,
-                    SkillDraftDispatch = MaximumUsd is not null ? dispatch : null
+                    // Every request reports when it goes out, so a failure after that can be told from one before it.
+                    SkillDraftDispatch = dispatch
                 }, model, cancellationToken);
             }
             catch (LlmException error) when (connector.Id == ConnectorId.ClaudeCode && MaximumUsd is not null && error.Error.Kind == LlmErrorKind.CliTooOld)

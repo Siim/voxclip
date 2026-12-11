@@ -54,6 +54,11 @@ public struct Learning: Codable, Sendable, Equatable, Identifiable {
     public var offset: Int?
     public var approvedAt: Date?
 
+    /// Approving with a request but no stored reply: VoxClip stopped, or the connector failed after the request went out.
+    /// The last try may have been charged, so the next is a fresh, priced Try again. While this process still waits on the
+    /// request, the app shows it as working instead.
+    public var isInterrupted: Bool { state == .approving && request != nil && reply == nil }
+
     public init(id: String, rule: String, skill: String, evidence: [Evidence], projectId: String, turnId: String,
                 connector: String, model: String, createdAt: Date, state: State = .offered, reason: String? = nil) {
         self.id = id; self.rule = rule; self.skill = skill; self.evidence = evidence; self.projectId = projectId

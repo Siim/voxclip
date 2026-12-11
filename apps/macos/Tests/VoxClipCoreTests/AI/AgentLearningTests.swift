@@ -218,6 +218,7 @@ import VoxClipTestSupport
             let reason: String?
             let pending: Bool?
             let offset: Int?
+            let interrupted: Bool?
         }
         struct Case: Decodable {
             let name: String
@@ -293,6 +294,7 @@ import VoxClipTestSupport
                 case "retarget": _ = try store.retarget(id, skill: item.skill ?? "", library: skills.library())
                 case "decline": _ = try store.decline(id, skills: skills)
                 case "recover": _ = try store.recover(skills: skills)
+                case "load": break
                 case "restore": _ = try store.restore(id)
                 default: Issue.record("Unknown op \(item.op)")
                 }
@@ -311,6 +313,7 @@ import VoxClipTestSupport
             #expect(thrown == item.expect.error.flatMap { vector.errors[$0] }, "\(item.name)")
             #expect(discarded == (item.expect.discarded ?? false), "\(item.name)")
             if let reply = item.expect.reply { #expect((after.reply != nil) == reply, "\(item.name)") }
+            if let interrupted = item.expect.interrupted { #expect(after.isInterrupted == interrupted, "\(item.name)") }
             if let pending = item.expect.pending { #expect((after.pending != nil) == pending, "\(item.name)") }
             if let reason = item.expect.reason { #expect(after.reason == vector.reasons[reason], "\(item.name)") }
             if let versions = item.expect.versions { #expect(try skills.history(before.skill).count == versions, "\(item.name)") }

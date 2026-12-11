@@ -132,8 +132,9 @@ public sealed class LearningsStore(string data)
 
     /// <summary>
     /// Approve, before anything is dispatched: binds a request to the wording and skill the creator approved and to the recipe it
-    /// quotes (<paramref name="recipe"/>, its SHA-256), which must still be the skill's text. A request for the same recipe that already
-    /// has a reply, or may still get one, is kept, so a retry reuses what was paid for. If this write fails, nothing may be sent.
+    /// quotes (<paramref name="recipe"/>, its SHA-256), which must still be the skill's text. A request for the same recipe whose reply is
+    /// stored is kept, so a retry reuses what was paid for. Any other gets a fresh request: an interrupted one may already have been
+    /// charged, and the creator retries it knowingly. If this write fails, nothing may be sent.
     /// </summary>
     public Learning Begin(string id, string rule, string skill, string recipe, SkillEditorStore skills) => Serialized(() =>
     {
@@ -148,7 +149,8 @@ public sealed class LearningsStore(string data)
         if (learning.Rule != rule || learning.Skill != skill) throw new SkillEditorStore.EditException(Changed);
         if (skills.Library().Entries.FirstOrDefault(entry => entry.Name == skill) is not { } entry || SkillPassages.Hash(entry.Markdown) != recipe)
             throw new SkillEditorStore.EditException(RecipeChanged);
-        var keep = learning.Request is not null && learning.State is LearningState.Approving or LearningState.NotSaved && learning.Recipe == recipe;
+        var keep = learning.Request is not null && learning.Reply is not null && learning.State is LearningState.Approving or LearningState.NotSaved &&
+            learning.Recipe == recipe;
         return learning with
         {
             State = LearningState.Approving, Reason = null,

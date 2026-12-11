@@ -24,7 +24,15 @@ public sealed record LearningEvidence(LearningEvidenceKind Kind, string TurnId, 
 public sealed record Learning(string Id, string Rule, string Skill, IReadOnlyList<LearningEvidence> Evidence, string ProjectId,
     string TurnId, string Connector, string Model, DateTimeOffset CreatedAt, LearningState State = LearningState.Offered, string? Reason = null,
     string? Request = null, JsonObject? Reply = null, int? Version = null, string? Passage = null, DateTimeOffset? ApprovedAt = null,
-    string? Recipe = null, LearningPending? Pending = null, int? Offset = null);
+    string? Recipe = null, LearningPending? Pending = null, int? Offset = null)
+{
+    /// <summary>
+    /// Approving with a request but no stored reply: VoxClip stopped, or the connector failed after the request went out. The last
+    /// try may have been charged, so the next is a fresh, priced Try again. While this process still waits on the request, the app
+    /// shows it as working instead.
+    /// </summary>
+    public bool Interrupted => State == LearningState.Approving && Request is not null && Reply is null;
+}
 
 /// <summary>
 /// Written just before Approve saves the skill: the skill and the SHA-256 of the exact text being saved. If VoxClip stops before

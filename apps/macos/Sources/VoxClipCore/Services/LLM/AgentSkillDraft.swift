@@ -58,7 +58,8 @@ public enum AgentSkillDraft {
             var request = request
             request.agentChatKeyApproved = keyApproved && maximumUSD != nil
             if connector.id == .claudeCode { request.claudeBudgetUSD = maximumUSD }
-            request.skillDraftDispatch = maximumUSD != nil ? dispatch : nil
+            // Every request reports when it goes out, so a failure after that can be told from one before it.
+            request.skillDraftDispatch = dispatch
             let response: RawCompletion
             do {
                 response = try await connector.send(request, model: model)
