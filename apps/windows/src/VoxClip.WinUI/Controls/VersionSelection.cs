@@ -11,6 +11,7 @@ internal static class VersionSelection
 {
     internal const string AddRefusal = "Only one version can be selected. Select another version instead.";
     internal const string RemoveRefusal = "One version must stay selected. Select another version instead.";
+    internal const string MatchRefusal = "Exactly one version must match the selection.";
 
     /// <summary>AddToSelection: true when the item should be selected (nothing is selected yet); a no-op on the selected
     /// item; refused for any other item.</summary>
@@ -28,12 +29,15 @@ internal static class VersionSelection
     }
 
     /// <summary>Sets every item's state first, then returns the items whose state changed, deselected ones first, for the
-    /// caller to raise their events in that order.</summary>
+    /// caller to raise their events in that order. Exactly one item must match <paramref name="shouldSelect"/>; none or
+    /// several is refused with <see cref="InvalidOperationException"/> before any state changes (#114 V5).</summary>
     internal static IReadOnlyList<T> Apply<T>(IEnumerable<T> items, Func<T, bool> shouldSelect, Func<T, bool> isSelected,
         Action<T, bool> setSelected)
     {
+        var all = items.ToArray();
+        if (all.Count(shouldSelect) != 1) throw new InvalidOperationException(MatchRefusal);
         var changed = new List<T>();
-        foreach (var item in items)
+        foreach (var item in all)
         {
             var next = shouldSelect(item);
             if (isSelected(item) == next) continue;

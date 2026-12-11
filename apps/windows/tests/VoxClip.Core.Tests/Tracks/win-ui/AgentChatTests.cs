@@ -3433,6 +3433,19 @@ public sealed class AgentChatTests
         VersionSelection.Remove(itemSelected: false);
     }
 
+    /// <summary>#114 V5: Apply changes nothing unless exactly one version matches; none or several is refused.</summary>
+    [Fact]
+    public void VersionSelectionRefusesNoneOrSeveralMatchesAndChangesNothing()
+    {
+        FakeVersion[] versions = [new("A", true), new("B", false), new("C", false)];
+        Assert.Throws<InvalidOperationException>(() => VersionSelection.Apply(versions, item => item.Id == "D", item => item.Selected,
+            (item, selected) => item.Selected = selected));
+        Assert.Equal(["A"], versions.Where(item => item.Selected).Select(item => item.Id));
+        Assert.Throws<InvalidOperationException>(() => VersionSelection.Apply(versions, item => item.Id != "A", item => item.Selected,
+            (item, selected) => item.Selected = selected));
+        Assert.Equal(["A"], versions.Where(item => item.Selected).Select(item => item.Id));
+    }
+
     [Fact]
     public void AgentToolDefinitionsInlineEffectSchemasAndIncludeBlurGuidance()
     {
