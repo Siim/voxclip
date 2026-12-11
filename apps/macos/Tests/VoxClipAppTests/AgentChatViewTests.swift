@@ -2454,6 +2454,48 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(reopened.videoSpendBudget.spent == Decimal(string: "0.06")!)
     }
 
+    @Test func steeringAPaidTurnPastTheCapShowsTheCapReasonAndSendsNothing() async throws {
+        let entered = ParallelGate()
+        let release = ParallelGate()
+        let calls = Mutex(0)
+        let okReply = reply([])
+        let connector = ScriptedConnector(id: .anthropic, script: (0..<2).map { _ in
+            { _, model in
+                if calls.withLock({ n -> Int in n += 1; return n }) == 1 {
+                    entered.open()
+                    await release.wait()
+                }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); release.open() }
+        editor.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        editor.app.set("clips.autopilot.capUSD", .number(1))
+        let chat = editor.agentChat
+        // Leave exactly $0.06 of the $1 cap: the price of one reply.
+        let used = try #require(editor.videoSpendBudget.reservePurchase(Decimal(string: "0.94")!, extra: 0))
+        used.capture(Decimal(string: "0.94")!)
+        used.release()
+
+        chat.aim = .clip("fq-clip-1")
+        chat.draft = "First pass"
+        await chat.submitDraft()
+        guard case .approvalRequired(let approval) = chat.status else {
+            Issue.record("Expected inline API-key approval"); return
+        }
+        let running = Task { await chat.respond(approval, allow: true) }
+        await entered.wait()
+
+        chat.draft = "Also trim the ending"
+        await chat.submitDraft(steer: true)
+        #expect(chat.notice == "Needs $0.06 more — $0.00 left of $1.00 cap. Nothing was sent.")
+        release.open()
+        await running.value
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+    }
+
     @Test func paidComposerRequestsCarryQuoteAndHoldUnknownModelAtConnectorMax() async throws {
         // 1. Known paid Claude model ($0.02–$0.06 -> quote $0.06) through the real composer path.
         let sonnetConnector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])

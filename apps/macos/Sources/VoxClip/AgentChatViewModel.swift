@@ -488,8 +488,10 @@ import VoxClipMedia
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: currentAim, skill: skill, styleKit: styleKit)
         let quote = spendQuote ?? provider.map { requestSpendQuote(for: $0) }
-        if steer { await session.steer(request) }
-        else if let refusal = await session.send(request, spendQuote: quote) {
+        let refusal = steer
+            ? await session.steer(request, spendQuote: quote)
+            : await session.send(request, spendQuote: quote)
+        if let refusal {
             notice = refusal
             editor.announce(refusal)
         }
