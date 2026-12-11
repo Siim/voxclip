@@ -3,6 +3,8 @@ using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.App.ViewModels;
 
+internal sealed record LearnedNoteRow(string Id, string Text, string Spoken);
+
 internal sealed class SkillsSettingsModel
 {
     internal sealed record Draft(Guid Id, string Markdown)
@@ -139,6 +141,19 @@ internal sealed class SkillsSettingsModel
         if (entry.IsOverride) Perform(() => version = $"v{(Store?.History(entry.Name).FirstOrDefault()?.Number ?? 0) + 1} · yours");
         var availability = entry.Preference.Enabled ? version : $"{version} · off";
         return IsUnsaved(entry.Name) ? $"{availability} · Unsaved" : availability;
+    }
+
+    /// <summary>Frame 7: each approved learning's passage in the open recipe, as a note beside its line. Narrator reads <c>Spoken</c>.</summary>
+    internal IReadOnlyList<LearnedNoteRow> LearnedNotes(IEnumerable<Learning> learnings, DateTime? now = null)
+    {
+        if (!IsEditing || Selected is not { } selected) return [];
+        var today = now ?? DateTime.Now;
+        return [.. AgentLearning.LearnedNotes(Markdown, selected, learnings).Select(note =>
+        {
+            var approved = note.ApprovedAt.LocalDateTime;
+            return new LearnedNoteRow(note.Id, $"Line {note.Line}: {note.Passage}  {AgentLearning.LearnedLabel(approved, today)}",
+                $"Line {note.Line}: {note.Passage} Learned, approved {AgentLearning.LearnedDay(approved, today)}.");
+        })];
     }
 
     internal static string DateLabel(DateTime? date)

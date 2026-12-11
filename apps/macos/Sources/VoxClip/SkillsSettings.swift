@@ -126,6 +126,18 @@ import VoxClipCore
         }
     }
 
+    /// Frame 7: each approved learning's passage in the open recipe, as a note beside its line. VoiceOver hears `spoken`.
+    struct LearnedNote: Identifiable, Equatable { let id: String; let text: String; let spoken: String }
+
+    func learnedNotes(_ learnings: [Learning], now: Date = Date()) -> [LearnedNote] {
+        guard isEditing, let selected else { return [] }
+        return AgentLearning.learnedNotes(markdown, skill: selected, learnings: learnings).map { note in
+            let day = AgentLearning.learnedDay(approvedAt: note.approvedAt, now: now)
+            return LearnedNote(id: note.id, text: "Line \(note.line): \(note.passage)  \(AgentLearning.learnedLabel(approvedAt: note.approvedAt, now: now))",
+                               spoken: "Line \(note.line): \(note.passage) Learned, approved \(day).")
+        }
+    }
+
     func dateLabel(_ date: Date?) -> String {
         guard let date else { return "" }
         let calendar = Calendar.current
@@ -235,6 +247,13 @@ import VoxClipCore
                 .font(.system(.body, design: .monospaced))
                 .frame(minHeight: 160)
                 .accessibilityLabel("Skill Markdown")
+            ForEach(model.learnedNotes(app.learnings.learnings)) { note in
+                Text(note.text)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(note.spoken)
+                    .accessibilityIdentifier("voxclip.skills.learned.\(note.id)")
+            }
             if let entry, !entry.bases.isEmpty {
                 Text("extends: \(entry.bases.joined(separator: ", "))").font(.caption.monospaced()).foregroundStyle(.secondary)
             }

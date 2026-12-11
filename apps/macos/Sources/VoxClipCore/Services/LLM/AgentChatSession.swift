@@ -68,6 +68,9 @@ import Foundation
     public var context: Context
     public var onChange: (() -> Void)?
     public var saveProposal: ((Project) -> Project?)?
+    /// The creator's learnings (#113). When set, each request carries the skills and recent decisions, and a valid
+    /// `learn` offer on a finished turn is added here. Nil sends neither and drops every offer.
+    public var learnings: LearningsStore?
 
     let shared: SharedResources
     let connector: any LLMConnector
@@ -380,6 +383,7 @@ import Foundation
                 }
                 if let mismatch { appendCheck("Claude said it added \(mismatch), but nothing changed there.", to: &run.turn) }
                 if let refusal = run.refusal { appendCheck("Couldn't make this change: \(refusal)", to: &run.turn) }
+                if let learn = reply.learn { recordLearning(learn, turn: run.turn) }
                 try finish(&run, status: .finished)
                 return
             }
@@ -451,7 +455,7 @@ import Foundation
         var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
             instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aim, steering: run.steering.map(AgentChatPrompt.json),
                                                    reviewLevel: reviewLevel, claude: mode == .claude, recordingNotes: notesBlock(run.turn.request, aim: aim),
-                                                   projectKit: project.styleKit),
+                                                   projectKit: project.styleKit, learnings: learningsBlock(run.turn)),
             schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
             timeout: .seconds(120), tag: "agent-chat-session-v1")
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
@@ -734,6 +738,24 @@ import Foundation
         return RecordingNotes.requestBlock(project, near: range)
     }
 
+    private func skillNames(_ store: LearningsStore) -> [String] {
+        SkillLibrary.load(shared: shared.root, data: store.data).entries.filter { $0.reason == nil }.map(\.name)
+    }
+
+    private func learningsBlock(_ turn: AgentTurn) -> JSONValue? {
+        guard let learnings else { return nil }
+        return AgentLearning.requestBlock(turnId: turn.id, skills: skillNames(learnings), thread: project.agentThread)
+    }
+
+    /// Stores a valid offer from the turn's final step. An invalid offer, or a learnings file VoxClip can't read, drops it.
+    private func recordLearning(_ value: JSONValue, turn: AgentTurn) {
+        guard let learnings else { return }
+        var turns = project.agentThread?.turns ?? []
+        if let index = turns.firstIndex(where: { $0.id == turn.id }) { turns[index] = turn } else { turns.append(turn) }
+        guard let offer = AgentLearning.offer(value, skills: Set(skillNames(learnings)), turns: turns) else { return }
+        _ = try? learnings.add(offer, projectId: project.id, turnId: turn.id, connector: turn.connector, model: turn.model, at: now())
+    }
+
     private func makeRequest(_ run: Run) async -> LLMRequest {
         var message = run.turn.request
         if message.styleKit == nil { message.styleKit = project.styleKit }
@@ -742,7 +764,7 @@ import Foundation
         let instruction = prompt.instruction(digest: projectDigest, thread: history(excluding: run.turn.id),
                                              message: message, aim: aim, results: run.results,
                                              steering: run.steering.map(AgentChatPrompt.json), feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude,
-                                             recordingNotes: notesBlock(run.turn.request, aim: aim))
+                                             recordingNotes: notesBlock(run.turn.request, aim: aim), learnings: learningsBlock(run.turn))
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),
                                  tag: "agent-chat-v3", images: run.images)

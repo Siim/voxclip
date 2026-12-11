@@ -1,0 +1,698 @@
+{
+  "description": "#113 Approve: each write is compare-and-set on the offer's state. An approval belongs to one request, bound to the rule and skill the creator approved, and its reply is stored on the offer before the skill is saved. Each case starts from `learning` with `from` applied (`manual` first saves the skill with that replacement, as the creator's own edit; `recipe: \"quoted\"` records the hash of the skill's recipe as the request's quoted recipe and `\"other\"` the hash of other text; `reply: true` stores `edit` as the reply, and an object stores that reply; `pending: true` records the pending mark for `edit` applied to the quoted recipe, with the passage and its UTF-16 offset; `saved: true` first saves `edit` into the skill, as a save that happened before the offer could be marked), runs `op` on LearningsStore (`load` changes nothing; `recover` is the recovery run when the store loads; `begin` quotes the current recipe unless `recipe` is \"other\"), `skills` runs `op` with no skill store (\"none\") or with one whose shipped skills are missing (\"empty\"), so a skill the creator never saved can't be read; a row with a pending mark changes only after recovery has checked it against a readable skill, and recovery keeps a mark it can't check. and expects the stored state, the request (\"new\", \"kept\" or null), whether a reply or pending mark is stored, the number of skill versions, an error message, the Not saved reason, whether the offer is interrupted (approving with a request but no reply), or a discarded reply.",
+  "learning": {
+    "id": "learn-cas",
+    "rule": "Keep music at least 12 dB under my voice.",
+    "skill": "music-bed",
+    "evidence": [
+      {
+        "kind": "said",
+        "turnId": "t1",
+        "summary": "From now on keep the music at least 12 dB under my voice."
+      }
+    ],
+    "projectId": "5d7c3a10-4b2e-4f61-9c8a-2e1f0b7a9d44",
+    "turnId": "t1",
+    "connector": "claude-code",
+    "model": "default",
+    "createdAt": "2026-11-27T14:21:00Z",
+    "state": "offered"
+  },
+  "otherSkill": "tighten",
+  "edit": {
+    "replace": [],
+    "append": "Keep music at least 12 dB under my voice."
+  },
+  "errors": {
+    "changed": "The rule changed. Approve it again.",
+    "approved": "This rule is already in the skill.",
+    "declined": "This rule was declined.",
+    "recipe": "The skill changed. Approve again to redo it against the new text.",
+    "checking": "Checking the saved skill. Try again when Skills are available."
+  },
+  "reasons": {
+    "skillChanged": "The skill changed while Claude worked. Approve again to redo it against the new text.",
+    "noMatch": "Claude quoted a passage that isn’t in the skill."
+  },
+  "cases": [
+    {
+      "name": "begin binds a new request to the wording shown",
+      "from": {
+        "state": "offered"
+      },
+      "op": "begin",
+      "expect": {
+        "state": "approving",
+        "request": "new"
+      }
+    },
+    {
+      "name": "begin after Not saved retries with a new request",
+      "from": {
+        "state": "notSaved",
+        "reason": "Claude quoted a passage that isn’t in the skill."
+      },
+      "op": "begin",
+      "expect": {
+        "state": "approving",
+        "request": "new"
+      }
+    },
+    {
+      "name": "begin keeps a request whose reply is stored",
+      "from": {
+        "state": "notSaved",
+        "request": "r1",
+        "reply": true,
+        "reason": "VoxClip couldn’t save the skill.",
+        "recipe": "quoted"
+      },
+      "op": "begin",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "interrupted": false
+      }
+    },
+    {
+      "name": "an approval with a request but no reply is interrupted",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "recipe": "quoted"
+      },
+      "op": "load",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": false,
+        "interrupted": true
+      }
+    },
+    {
+      "name": "Try again after an interruption starts a fresh request",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "recipe": "quoted"
+      },
+      "op": "begin",
+      "expect": {
+        "state": "approving",
+        "request": "new",
+        "reply": false
+      }
+    },
+    {
+      "name": "begin with the wording before a reword dispatches nothing",
+      "from": {
+        "state": "offered"
+      },
+      "op": "begin",
+      "rule": "Keep music low.",
+      "expect": {
+        "state": "offered",
+        "request": null,
+        "error": "changed"
+      }
+    },
+    {
+      "name": "begin for the skill before a retarget dispatches nothing",
+      "from": {
+        "state": "offered"
+      },
+      "op": "begin",
+      "skill": "tighten",
+      "expect": {
+        "state": "offered",
+        "request": null,
+        "error": "changed"
+      }
+    },
+    {
+      "name": "begin on an approved rule",
+      "from": {
+        "state": "approved"
+      },
+      "op": "begin",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "error": "approved"
+      }
+    },
+    {
+      "name": "begin on a declined rule",
+      "from": {
+        "state": "declined"
+      },
+      "op": "begin",
+      "expect": {
+        "state": "declined",
+        "request": null,
+        "error": "declined"
+      }
+    },
+    {
+      "name": "begin for a recipe that changed after the quote dispatches nothing",
+      "from": {
+        "state": "offered"
+      },
+      "op": "begin",
+      "recipe": "other",
+      "expect": {
+        "state": "offered",
+        "request": null,
+        "error": "recipe"
+      }
+    },
+    {
+      "name": "begin after the skill changed under a stored reply starts a fresh request",
+      "from": {
+        "state": "notSaved",
+        "request": "r1",
+        "reply": true,
+        "recipe": "other",
+        "reason": "The skill changed while Claude worked. Approve again to redo it against the new text."
+      },
+      "op": "begin",
+      "expect": {
+        "state": "approving",
+        "request": "new",
+        "reply": false
+      }
+    },
+    {
+      "name": "a reply to the current request is stored before the skill is saved",
+      "from": {
+        "state": "approving",
+        "request": "r1"
+      },
+      "op": "record",
+      "request": "r1",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "versions": 0,
+        "interrupted": false
+      }
+    },
+    {
+      "name": "the stored reply is saved as a new version",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted"
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "reply": false,
+        "versions": 1,
+        "passage": "Keep music at least 12 dB under my voice.",
+        "version": 2,
+        "offset": 332
+      }
+    },
+    {
+      "name": "a reply whose text the skill already has isn't saved against the changed skill",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "saved": true,
+        "recipe": "quoted"
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "notSaved",
+        "request": "kept",
+        "reply": true,
+        "versions": 1,
+        "reason": "skillChanged"
+      }
+    },
+    {
+      "name": "a reply for a skill that changed while Claude worked is Not saved and kept",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "other"
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "notSaved",
+        "request": "kept",
+        "reply": true,
+        "versions": 0,
+        "reason": "skillChanged"
+      }
+    },
+    {
+      "name": "a reply that can't change the current text is Not saved, never matched against history",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "manual": {
+          "old": "Leave music out when silence makes the point better.",
+          "new": "Leave music out when silence makes the point."
+        },
+        "recipe": "quoted",
+        "reply": {
+          "replace": [
+            {
+              "old": "Leave music out when silence makes the point better.",
+              "new": "Leave music out when silence makes the point."
+            }
+          ],
+          "append": null
+        }
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "notSaved",
+        "request": null,
+        "reply": false,
+        "versions": 1,
+        "reason": "noMatch"
+      }
+    },
+    {
+      "name": "an approval cut off before the skill was saved saves it on retry",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "reply": false,
+        "pending": false,
+        "versions": 1
+      }
+    },
+    {
+      "name": "approve after the skill was saved finds the approval and sends nothing more",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true,
+        "saved": true
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "reply": false,
+        "pending": false,
+        "versions": 1,
+        "discarded": true
+      }
+    },
+    {
+      "name": "loading finishes an approval cut off after the skill was saved",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true,
+        "saved": true
+      },
+      "op": "recover",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "reply": false,
+        "pending": false,
+        "versions": 1,
+        "passage": "Keep music at least 12 dB under my voice.",
+        "version": 2,
+        "offset": 332
+      }
+    },
+    {
+      "name": "loading drops a pending mark the skill doesn't have",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true
+      },
+      "op": "recover",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "pending": false,
+        "versions": 0
+      }
+    },
+    {
+      "name": "approve for an older request is discarded",
+      "from": {
+        "state": "approving",
+        "request": "r2",
+        "reply": true
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "discarded": true,
+        "versions": 0
+      }
+    },
+    {
+      "name": "a reply to an older request is discarded",
+      "from": {
+        "state": "approving",
+        "request": "r2"
+      },
+      "op": "record",
+      "request": "r1",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "discarded": true,
+        "versions": 0
+      }
+    },
+    {
+      "name": "a reply after Decline is discarded",
+      "from": {
+        "state": "declined"
+      },
+      "op": "record",
+      "request": "r1",
+      "expect": {
+        "state": "declined",
+        "request": null,
+        "discarded": true,
+        "versions": 0
+      }
+    },
+    {
+      "name": "a reply after a reword is discarded",
+      "from": {
+        "state": "offered"
+      },
+      "op": "record",
+      "request": "r1",
+      "expect": {
+        "state": "offered",
+        "request": null,
+        "discarded": true,
+        "versions": 0
+      }
+    },
+    {
+      "name": "a reply after approval is discarded",
+      "from": {
+        "state": "approved"
+      },
+      "op": "record",
+      "request": "r1",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "discarded": true,
+        "versions": 0
+      }
+    },
+    {
+      "name": "a failure for the current request is Not saved",
+      "from": {
+        "state": "approving",
+        "request": "r1"
+      },
+      "op": "notSaved",
+      "request": "r1",
+      "expect": {
+        "state": "notSaved",
+        "request": null
+      }
+    },
+    {
+      "name": "a failure after Decline keeps Declined",
+      "from": {
+        "state": "declined"
+      },
+      "op": "notSaved",
+      "request": "r1",
+      "expect": {
+        "state": "declined",
+        "request": null,
+        "discarded": true
+      }
+    },
+    {
+      "name": "a failure after approval keeps Approved",
+      "from": {
+        "state": "approved"
+      },
+      "op": "notSaved",
+      "request": "r1",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "discarded": true
+      }
+    },
+    {
+      "name": "a reword drops the request",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true
+      },
+      "op": "reword",
+      "rule": "Keep music low under my voice.",
+      "expect": {
+        "state": "offered",
+        "request": null,
+        "reply": false
+      }
+    },
+    {
+      "name": "a retarget drops the request",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true
+      },
+      "op": "retarget",
+      "skill": "tighten",
+      "expect": {
+        "state": "offered",
+        "request": null,
+        "reply": false
+      }
+    },
+    {
+      "name": "Decline during an approval drops the request",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true
+      },
+      "op": "decline",
+      "expect": {
+        "state": "declined",
+        "request": null,
+        "reply": false
+      }
+    },
+    {
+      "name": "Decline after the skill was saved finds the approval instead",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true,
+        "saved": true
+      },
+      "op": "decline",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "error": "approved",
+        "pending": false,
+        "versions": 1
+      }
+    },
+    {
+      "name": "Decline with no skill store waits while a saved rule is checked",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true,
+        "saved": true
+      },
+      "op": "decline",
+      "skills": "none",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "pending": true,
+        "versions": 1,
+        "error": "checking"
+      }
+    },
+    {
+      "name": "Reword after the skill was saved finds the approval instead",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true,
+        "saved": true
+      },
+      "op": "reword",
+      "rule": "Keep music low under my voice.",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "pending": false,
+        "versions": 1,
+        "error": "approved"
+      }
+    },
+    {
+      "name": "Reword is refused while recovery can't check the skill",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true
+      },
+      "op": "reword",
+      "rule": "Keep music low under my voice.",
+      "skills": "empty",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "pending": true,
+        "versions": 0,
+        "error": "checking"
+      }
+    },
+    {
+      "name": "Try again is refused while recovery can't check the skill",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true
+      },
+      "op": "begin",
+      "skills": "empty",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "pending": true,
+        "versions": 0,
+        "error": "checking"
+      }
+    },
+    {
+      "name": "loading keeps a pending mark it can't check",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true
+      },
+      "op": "recover",
+      "skills": "empty",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "pending": true,
+        "versions": 0
+      }
+    },
+    {
+      "name": "an approved rule can't be declined",
+      "from": {
+        "state": "approved"
+      },
+      "op": "decline",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "error": "approved"
+      }
+    },
+    {
+      "name": "an approved rule can't be reworded",
+      "from": {
+        "state": "approved"
+      },
+      "op": "reword",
+      "rule": "Keep music low under my voice.",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "error": "approved"
+      }
+    },
+    {
+      "name": "Undo after Decline offers the rule again",
+      "from": {
+        "state": "declined"
+      },
+      "op": "restore",
+      "expect": {
+        "state": "offered",
+        "request": null
+      }
+    },
+    {
+      "name": "Undo never reopens an approved rule",
+      "from": {
+        "state": "approved"
+      },
+      "op": "restore",
+      "expect": {
+        "state": "approved",
+        "request": null
+      }
+    }
+  ],
+  "recipeHash": {
+    "text": "Use Roboto Black for every caption.\n",
+    "sha256": "b25fa8b51eb90cdaf6c526da79e94a56c38b9ebbe979c021bdb8fc39b500e729"
+  }
+}

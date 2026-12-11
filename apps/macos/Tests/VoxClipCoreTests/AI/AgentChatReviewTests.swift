@@ -358,6 +358,35 @@ import VoxClipTestSupport
         #expect(keptTurn.reviewState(for: keptChange) == .kept)
     }
 
+    /// The change card's Keep and its Undo of one change are the creator's decisions and record `decidedAt` (#113). Claude
+    /// mode's own keep of a revised change records nothing.
+    @Test func cardDecisionsAreStampedButClaudeModesOwnKeepIsNot() async throws {
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.replies), model: "fixture")
+        await session.send(.init(text: replay.request))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        let first = try #require(turn.changes.first)
+        #expect(turn.changes.allSatisfy { $0.decidedAt == nil })
+        let kept = try AgentTurns.keepChange(session.project, turnId: turn.id, changeId: first.id)
+        #expect(kept.agentThread?.turns.last?.changes.map { $0.decidedAt != nil } == turn.changes.map { $0.id == first.id })
+        let undone = try AgentTurns.undo(session.project, plan: AgentTurns.planUndo(session.project, turnId: turn.id, changeId: first.id),
+                                         confirmed: true)
+        #expect(undone.agentThread?.turns.last?.changes.map { $0.decidedAt != nil } == turn.changes.map { $0.id == first.id })
+
+        let claude = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: replay.replies + [replay.aimedRevisionReply]), model: "fixture", defaultMode: .claude)
+        await claude.send(.init(text: replay.request))
+        let original = try #require(claude.project.agentThread?.turns.last)
+        let selected = try #require(original.changes.last)
+        await claude.send(.init(text: "Reconsider this word.", aim: .change(original.id, change: selected.id)))
+        let revised = try #require(claude.project.agentThread?.turns.first { $0.id == original.id })
+        let replacement = try #require(revised.changes.last)
+        #expect(replacement.reviewVersion == 2 && revised.reviewState(for: replacement) == .kept)
+        #expect(revised.changes.allSatisfy { $0.decidedAt == nil })
+    }
+
     @Test func keepAllLeavesTheFlaggedChangeOpen() async throws {
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))

@@ -12,7 +12,7 @@ enum AgentThreadWire {
     }
 
     /// `agentFields`: a v10 project (ADR-R60, ADR-R61), whose change rows may name their clip and previous label and
-    /// whose aims may name a picture mark.
+    /// carry the creator's `decidedAt` stamp (#113), and whose aims may name a picture mark.
     static func validate(_ raw: JSONValue?, agentFields: Bool) throws {
         func fields(_ value: JSONValue?, _ required: String, _ optional: String = "") throws -> [String: JSONValue] {
             try ProjectValidation.object(value, required: required, optional: optional, at: "agentThread")
@@ -49,7 +49,7 @@ enum AgentThreadWire {
                 for link in try ProjectValidation.array(links) { _ = try fields(link, "panel label", "target") }
             }
             for item in try ProjectValidation.array(turn["changes"]) {
-                let change = try fields(item, "id label undoName state patch", "check review version" + (agentFields ? " previousLabel clipId" : ""))
+                let change = try fields(item, "id label undoName state patch", "check review version" + (agentFields ? " previousLabel clipId decidedAt" : ""))
                 try patch(change["patch"])
             }
             for offer in try ProjectValidation.array(turn["offers"]) { _ = try fields(offer, "id kind label quoteUSD state", "assetId target brief words") }

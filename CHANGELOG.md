@@ -5,6 +5,10 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 
 - Find Clips with a local model on the Mac gets its long transcripts ready to send about twice as fast.
+- Keeping or undoing one change from its card counts as your decision when Claude offers a rule for a skill; Claude mode's own keeps don't.
+- Claude can offer a rule for one of your skills when you state a preference or keep undoing the same change; review, reword, approve or decline it in Settings → Learnings, and the skill editor marks each approved rule "← learned, approved <day>".
+- An interrupted learning approval says it may have been charged and offers a priced Try again instead of resending, and a learned rule is saved only into the skill text Claude was shown.
+- An interrupted learning approval still counts against the video's cap after you reopen it, a reply already paid for survives a draft that won't save, and a rule whose save is still being checked stays read-only until Skills are available.
 - Your own recipe for an action now runs ahead of the shipped one, fallback notices name the recipe that was actually used, and a skill picked in chat sends its latest saved text.
 - Recipe fallback notices stay with the clips they affected, even after a retry or revision.
 - Claude mode uses your chosen recipe even when it starts from clips you already found.

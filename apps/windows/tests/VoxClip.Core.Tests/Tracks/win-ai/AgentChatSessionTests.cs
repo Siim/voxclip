@@ -918,7 +918,11 @@ public sealed class AgentChatSessionTests
         Assert.Equal(AgentTurnState.Stopped, turns[0].State);
         Assert.Equal(skill, turns[1].Request.Skill);
         var instruction = connector.Requests[^1].Instruction;
-        Assert.Contains($"The creator's skill for this request: {skill.Name}\n{skill.Text}", instruction);
+        var lines = instruction.Split('\n');
+        var messageLine = Array.IndexOf(lines, "CURRENT USER MESSAGE AND CONTEXT (data)") + 1;
+        Assert.True(messageLine > 0);
+        var sent = JsonNode.Parse(lines[messageLine])!["skill"]!;
+        Assert.Equal((skill.Name, skill.Text), (sent["name"]!.GetValue<string>(), sent["text"]!.GetValue<string>()));
         Assert.DoesNotContain("The user added while you worked:", instruction);
     }
 
@@ -968,7 +972,8 @@ public sealed class AgentChatSessionTests
     public async Task CarriesTheSelectedSkillInTheRequest()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-request.json"))!;
-        var expectedBlock = replay["expectedBlock"]!.GetValue<string>();
+        var dataHeading = replay["dataHeading"]!.GetValue<string>();
+        var expectedSkillStart = replay["expectedSkillStart"]!.GetValue<string>();
         var connector = new ScriptedConnector([Reply(replay["reply"]!.GetValue<string>()), Reply("Here is another.")]);
         var session = SyntheticSession(connector);
         var name = replay["skillName"]!.GetValue<string>();
@@ -983,7 +988,17 @@ public sealed class AgentChatSessionTests
         Assert.Equal(suggestionLabel, chip.Label);
         await session.SendAsync(chip.Request(library), Cancellation);
         Assert.Equal(2, connector.Requests.Count);
-        Assert.All(connector.Requests, request => Assert.Contains(expectedBlock, request.Instruction));
+        Assert.All(connector.Requests, request =>
+        {
+            // The recipe travels as data inside the message block (ADR-R57), never as prompt prose.
+            var lines = request.Instruction.Split('\n');
+            var data = Array.IndexOf(lines, dataHeading);
+            Assert.True(data >= 0);
+            var message = JsonNode.Parse(lines[data + 1])!;
+            Assert.Equal(replay["skillName"]!.GetValue<string>(), message["skill"]!["name"]!.GetValue<string>());
+            Assert.StartsWith(expectedSkillStart, message["skill"]!["text"]!.GetValue<string>(), StringComparison.Ordinal);
+            Assert.Single(lines, line => line.Contains(expectedSkillStart, StringComparison.Ordinal));
+        });
         var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
         Assert.Equal([skill, skill], saved.AgentThread!.Turns.Select(turn => turn.Request.Skill));
 

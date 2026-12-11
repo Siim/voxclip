@@ -231,10 +231,34 @@ public sealed partial class SkillLibrary
 
     public static string? DraftName(string markdown) => Parse("", markdown) is { Valid: true } source ? source.Name : null;
 
+    /// <summary>
+    /// The recipe's lines, split at CR, LF or CRLF alike, the index of the closing <c>---</c> line (-1 without a header),
+    /// and the offset where the header ends (after the closing line's break; 0 without a header). Skill parsing and
+    /// Approve's header guard both read the header here.
+    /// </summary>
+    internal static (string[] Lines, int Closing, int End) Header(string markdown)
+    {
+        var lines = new List<string>();
+        var ends = new List<int>();
+        var start = 0;
+        for (var index = 0; index < markdown.Length; index++)
+        {
+            var character = markdown[index];
+            if (character is not ('\r' or '\n')) continue;
+            lines.Add(markdown[start..index]);
+            if (character == '\r' && index + 1 < markdown.Length && markdown[index + 1] == '\n') index++;
+            ends.Add(index + 1);
+            start = index + 1;
+        }
+        lines.Add(markdown[start..]);
+        ends.Add(markdown.Length);
+        var closing = lines[0] == "---" ? lines.IndexOf("---", 1) : -1;
+        return ([.. lines], closing, closing < 0 ? 0 : ends[closing]);
+    }
+
     private static Source Parse(string folder, string markdown)
     {
-        var lines = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
-        var end = lines[0] == "---" ? Array.IndexOf(lines, "---", 1) : -1;
+        var (lines, end, _) = Header(markdown);
         var fields = new Dictionary<string, string>(StringComparer.Ordinal);
         var valid = end > 0;
         for (var index = 1; index < end; index++)

@@ -143,6 +143,21 @@ internal sealed class SkillsSettingsPane : UserControl
         };
         AutomationProperties.SetName(markdown, "Skill Markdown");
         editor.Children.Add(markdown);
+        // Frame 7: "← learned, approved <day>" beside each line an approved learning added.
+        var learned = new StackPanel { Spacing = 2 };
+        void ShowLearned()
+        {
+            learned.Children.Clear();
+            foreach (var note in model.LearnedNotes(App.Learnings.Learnings))
+            {
+                var line = new TextBlock { Text = note.Text, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas"), Opacity = 0.8 };
+                AutomationProperties.SetName(line, note.Spoken);
+                AutomationProperties.SetAutomationId(line, $"Skills.learned.{note.Id}");
+                learned.Children.Add(line);
+            }
+        }
+        ShowLearned();
+        editor.Children.Add(learned);
         if (focusEditor) markdown.Loaded += (_, _) => markdown.Focus(FocusState.Keyboard);
         var versionButtons = new List<Button>();
         if (entry is { Bases.Count: > 0 }) editor.Children.Add(new TextBlock { Text = $"extends: {string.Join(", ", entry.Bases)}" });
@@ -179,7 +194,7 @@ internal sealed class SkillsSettingsPane : UserControl
             foreach (var button in versionButtons) button.IsEnabled = !model.HasUnsaved;
             if (reset is not null) reset.IsEnabled = entry?.IsOverride == true && !model.HasUnsaved;
         }
-        markdown.TextChanged += (_, _) => { model.Markdown = markdown.Text; UpdateDraftControls(); };
+        markdown.TextChanged += (_, _) => { model.Markdown = markdown.Text; UpdateDraftControls(); ShowLearned(); };
         UpdateDraftControls();
         return editor;
     }

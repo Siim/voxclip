@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://voxclip.app/schemas/learnings.schema.json",
+  "title": "VoxClip learnings",
+  "description": "<data dir>/learnings.json: rules Claude offered for the creator's skills, and what the creator decided. Never stored in a project.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "learnings"],
+  "properties": {
+    "schema": { "const": "voxclip-learnings/1" },
+    "learnings": { "type": "array", "items": { "$ref": "#/$defs/learning" } }
+  },
+  "$defs": {
+    "learning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "rule", "skill", "evidence", "projectId", "turnId", "connector", "model", "createdAt", "state"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "rule": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "skill": { "type": "string", "minLength": 1 },
+        "evidence": { "type": "array", "minItems": 1, "maxItems": 5, "items": { "$ref": "#/$defs/evidence" } },
+        "projectId": { "type": "string", "minLength": 1 },
+        "turnId": { "type": "string", "minLength": 1, "description": "The agent turn that offered the rule." },
+        "connector": { "type": "string", "minLength": 1, "description": "The offering turn's connector; Approve uses it." },
+        "model": { "type": "string", "minLength": 1 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "state": { "enum": ["offered", "approving", "approved", "declined", "notSaved"] },
+        "reason": { "type": "string", "minLength": 1, "description": "Why the last Approve was not saved." },
+        "request": { "type": "string", "minLength": 1, "description": "The Approve request the offer is waiting on, written before anything is dispatched. A reply to any other request is discarded." },
+        "recipe": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "The SHA-256 of the recipe `request` quoted. The reply is saved only into that recipe." },
+        "reply": {
+          "type": "object",
+          "required": ["replace", "append"],
+          "properties": { "replace": { "type": "array" }, "append": { "type": ["string", "null"] } },
+          "description": "Claude's reply to `request`, stored before the skill is saved so a retry never pays twice."
+        },
+        "pending": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["skill", "sha256"],
+          "properties": { "skill": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
+          "description": "Written just before Approve saves the skill: the skill and the SHA-256 of the exact text being saved. Recovery finishes the approval only when the skill still has that text."
+        },
+        "version": { "type": "integer", "minimum": 1, "description": "Once approved: the skill version the approval created." },
+        "passage": { "type": "string", "minLength": 1, "description": "Once approved: the passage it added, marked in the skill editor." },
+        "offset": { "type": "integer", "minimum": 0, "description": "Once approved: the UTF-16 offset of `passage` in the version the approval created. The editor's note sits there while the text there is still the passage." },
+        "approvedAt": { "type": "string", "format": "date-time", "description": "Once approved: when, for \"← learned, approved <day>\"." }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "turnId", "summary"],
+      "properties": {
+        "kind": { "enum": ["said", "undid", "kept"] },
+        "turnId": { "type": "string", "minLength": 1 },
+        "changeId": { "type": "string", "minLength": 1 },
+        "summary": { "type": "string", "description": "The creator's words or the change label, captured when offered." }
+      }
+    }
+  }
+}

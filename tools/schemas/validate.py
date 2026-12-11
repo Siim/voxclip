@@ -15,7 +15,8 @@ A file ending in .voxclip is checked against project.schema.json; a JSON object 
 "schema" is "voxclip-frame-quad-cases/1" (the Windows quad finder's vectors) against frame-quad-cases.schema.json, and one whose
 "schema" is "voxclip-analyze-frames-cli-cases/1" (analyze-frames' output) against analyze-frames-cli-cases.schema.json, and one whose
 "schema" is "voxclip-autopilot-picture-cases/1" (autopilot's frames and picture) against autopilot-picture-cases.schema.json, and one whose
-"schema" is "voxclip-rewrite-thread-cases/1" (the Rewrite thread's requests and replies) against rewrite-thread-cases.schema.json; *.transcript.json
+"schema" is "voxclip-rewrite-thread-cases/1" (the Rewrite thread's requests and replies) against rewrite-thread-cases.schema.json, and one whose "schema" is
+"voxclip-learnings/1" (the creator's learnings) against learnings.schema.json; *.transcript.json
 against project.schema.json's $defs/transcript. References between the
 schemas (project.schema.json -> timed-word.schema.json) resolve through a local registry,
 never over the network. Needs jsonschema >= 4.18 (tools/captions/requirements.txt).
@@ -76,6 +77,8 @@ def schema_for(path, document, by_name):
         return by_name["spoken-numbers-cases.schema.json"]
     if isinstance(document, dict) and document.get("schema") == "voxclip-rewrite-thread-cases/1":
         return by_name["rewrite-thread-cases.schema.json"]
+    if isinstance(document, dict) and document.get("schema") == "voxclip-learnings/1":
+        return by_name["learnings.schema.json"]
     if isinstance(document, dict) and document.get("schema") == "voxclip-frame-decision-cases/1":
         return by_name["frame-decision-cases.schema.json"]
     if isinstance(document, dict) and document.get("schema") == "voxclip-frame-models/1":
@@ -102,6 +105,7 @@ def main(argv):
         *fixtures.joinpath("story-clips").glob("*.voxclip"),
         *fixtures.joinpath("recordings").glob("*.voxclip"),
         *fixtures.joinpath("agent-chat").glob("*.voxclip"),
+        *fixtures.joinpath("learnings").glob("*.voxclip"),
         *fixtures.joinpath("media").glob("*.transcript.json"),
     ]) + [ROOT / "shared" / "catalog" / "voice-lab.json",
           ROOT / "shared" / "voice-lab" / "statements.json",
@@ -114,6 +118,7 @@ def main(argv):
           fixtures / "export-check" / "number-check-cases.json",
           fixtures / "spoken-numbers" / "number-cases.json",
           fixtures / "rewrite-thread" / "request-cases.json",
+          fixtures / "learnings" / "learnings.json",
           fixtures / "clip-frames" / "decision-cases.json",
           fixtures / "clip-frames" / "frame-face-fields-cases.json",
           fixtures / "clip-frames" / "frame-quad-cases.json",

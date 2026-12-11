@@ -270,6 +270,7 @@ public sealed partial class AgentChatView : UserControl
             body.Children.Add(Line($"✦ {row.Agent}", strong: true));
             body.Children.Add(Line(turn.Summary));
         }
+        if (row.Learning is { } learning) body.Children.Add(LearningLine(turn, learning));
         foreach (var link in turn.Links ?? [])
         {
             var button = new HyperlinkButton { Content = link.Label, Padding = new(0) };
@@ -731,6 +732,40 @@ public sealed partial class AgentChatView : UserControl
         foreach (var reason in new[] { clip.KeepReason, clip.UndoReason, clip.PlayReason, clip.ActionReason }.OfType<string>().Distinct())
             card.Children.Add(Line(reason, small: true));
         return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
+    }
+
+    /// <summary>One quiet line under the turn (#113). It never blocks or asks; Review opens Settings → Learnings at the rule.</summary>
+    /// <remarks>
+    /// The text takes what the actions leave: it wraps to two lines and then trims, with the whole rule in its tooltip and name,
+    /// so Review and Decline stay visible at the 420 px chat minimum.
+    /// </remarks>
+    private Grid LearningLine(AgentTurn turn, AgentLearningLine line)
+    {
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top };
+        Grid.SetColumn(actions, 1);
+        var prefix = $"Chat.{turn.Id}.learning";
+        if (line.ShowsDeclined)
+        {
+            grid.Children.Add(Line("Declined.", small: true));
+            actions.Children.Add(ActionButton("Undo", line.Checking, () => model.UndoDeclineLearning(line.Id), $"Undo decline for {line.Skill}", $"{prefix}-undo"));
+            grid.Children.Add(actions);
+            return grid;
+        }
+        var text = Line(line.Text, small: true);
+        text.TextWrapping = TextWrapping.Wrap;
+        text.MaxLines = 2;
+        text.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(text, line.ToolTip);
+        AutomationProperties.SetName(text, line.AccessibleName);
+        grid.Children.Add(text);
+        actions.Children.Add(ActionButton("Review", null, () => model.OpenLearning(line.Id), $"Review the rule for {line.Skill}", $"{prefix}-review"));
+        if (line.State != LearningState.Approved)
+            actions.Children.Add(ActionButton("Decline", line.Checking, () => model.DeclineLearning(line.Id), $"Decline the rule for {line.Skill}", $"{prefix}-decline"));
+        grid.Children.Add(actions);
+        return grid;
     }
 
     private StackPanel SkillDraftActions(AgentTurn turn, AgentSkillDraftRow skill)

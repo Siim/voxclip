@@ -1,0 +1,63 @@
+{
+  "thread": "fixtures/learnings/project.voxclip",
+  "skill": "music-bed",
+  "words": {
+    "message": "Always keep the music at least 12 dB under my voice.",
+    "reply": "Moved the music down and noted your preference.",
+    "rule": "Keep music at least 12 dB under my voice."
+  },
+  "undos": {
+    "message": "Add the music bed back.",
+    "reply": "Added the bed back at -12 dB.",
+    "rule": "Don't raise the music bed above -12 dB.",
+    "evidence": [
+      {
+        "kind": "undid",
+        "turnId": "t2",
+        "changeId": "t2-c1"
+      },
+      {
+        "kind": "undid",
+        "turnId": "t3",
+        "changeId": "t3-c1"
+      }
+    ]
+  },
+  "invalid": {
+    "message": "Make the music quieter.",
+    "reply": "Made the music quieter.",
+    "rule": "Keep music quiet.",
+    "skill": "music-mix"
+  },
+  "approve": {
+    "edit": {
+      "replace": [
+        {
+          "old": "Keep music well\nunder the voice",
+          "new": "Keep music at least 12 dB under my voice"
+        }
+      ],
+      "append": null
+    },
+    "expectedContains": "Keep music at least 12 dB under my voice, and give quiet delivery extra room."
+  },
+  "reword": {
+    "rule": "Keep music at least 15 dB under my voice.",
+    "edit": {
+      "replace": [],
+      "append": "Keep music at least 15 dB under my voice."
+    }
+  },
+  "notSaved": {
+    "edit": {
+      "replace": [
+        {
+          "old": "Keep the bed loud.",
+          "new": "Keep the bed quiet."
+        }
+      ],
+      "append": null
+    },
+    "reason": "Claude quoted a passage that isn’t in the skill."
+  }
+}

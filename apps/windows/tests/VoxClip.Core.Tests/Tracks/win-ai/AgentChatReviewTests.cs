@@ -273,6 +273,38 @@ public sealed class AgentChatReviewTests
         Assert.Equal(AgentReviewState.Kept, keptTurn.ReviewState(keptTurn.Changes.Last()));
     }
 
+    /// <summary>The change card's Keep and its Undo of one change are the creator's decisions and record <c>decidedAt</c> (#113).
+    /// Claude mode's own keep of a revised change records nothing.</summary>
+    [Fact]
+    public async Task CardDecisionsAreStampedButClaudeModesOwnKeepIsNot()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var cancellation = TestContext.Current.CancellationToken;
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["replies"]!.AsArray().AsEnumerable()), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
+        var turn = session.Project.AgentThread!.Turns.Last();
+        var first = turn.Changes.First();
+        Assert.All(turn.Changes, change => Assert.Null(change.DecidedAt));
+        var stamped = turn.Changes.Select(change => change.Id == first.Id).ToArray();
+        var kept = AgentTurns.KeepChange(session.Project, turn.Id, first.Id);
+        Assert.Equal(stamped, kept.AgentThread!.Turns.Last().Changes.Select(change => change.DecidedAt is not null));
+        var undone = AgentTurns.Undo(session.Project, AgentTurns.PlanUndo(session.Project, turn.Id, first.Id), confirmed: true);
+        Assert.Equal(stamped, undone.AgentThread!.Turns.Last().Changes.Select(change => change.DecidedAt is not null));
+
+        var claude = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["replies"]!.AsArray().Concat([replay["aimedRevisionReply"]])), "fixture", defaultMode: AgentMode.Claude);
+        await claude.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
+        var original = claude.Project.AgentThread!.Turns.Last();
+        var selected = original.Changes.Last();
+        await claude.SendAsync(new("Reconsider this word.", [], Aim: AgentAim.Change(original.Id, selected.Id)), cancellation);
+        var revised = claude.Project.AgentThread!.Turns.Single(item => item.Id == original.Id);
+        var replacement = revised.Changes.Last();
+        Assert.Equal((2, AgentReviewState.Kept), (replacement.ReviewVersion, revised.ReviewState(replacement)));
+        Assert.All(revised.Changes, change => Assert.Null(change.DecidedAt));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
