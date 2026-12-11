@@ -364,6 +364,8 @@ public sealed partial class AgentChatSession
         var ok = false;
         string? scopedClipForStale = null;
         ClipProject? committed = null;
+        ClipProject? saved = null;
+        var proposalHandled = false;
         try
         {
             if (!HarnessToolDefinition.AgentTools.TryGetValue(call.Tool, out var tool)) throw new HarnessException($"Unknown tool: {call.Tool}");
@@ -451,6 +453,7 @@ public sealed partial class AgentChatSession
                 run.Results.Add((JsonNode)new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = ok });
                 if (appliedProposal)
                 {
+                    ClipProject previous;
                     lock (gate)
                     {
                         var thread = candidate.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
@@ -459,10 +462,44 @@ public sealed partial class AgentChatSession
                             var offers = current.Offers.ToDictionary(offer => offer.Id);
                             turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
                         }
+                        previous = project;
                         committed = AgentTurns.Record(turn, candidate with { AgentThread = thread }, thread.Id);
-                        project = committed;
-                        projectRevision++;
+                        if (SaveProposal is null)
+                        {
+                            project = committed;
+                            projectRevision++;
+                        }
                     }
+                    if (SaveProposal is { } saveProposal)
+                    {
+                        saved = saveProposal(committed);
+                        lock (gate)
+                        {
+                            if (saved is not null)
+                            {
+                                if (!ReferenceEquals(project, saved))
+                                {
+                                    project = saved;
+                                    projectRevision++;
+                                }
+                            }
+                            else if (ReferenceEquals(project, committed))
+                            {
+                                project = previous;
+                                projectRevision++;
+                            }
+                        }
+                        if (saved is null)
+                        {
+                            turn = run.Turn with { Steps = turn.Steps };
+                            appliedProposal = false;
+                        }
+                    }
+                    else
+                    {
+                        saved = committed;
+                    }
+                    proposalHandled = true;
                 }
             }
         }
@@ -479,14 +516,8 @@ public sealed partial class AgentChatSession
             run.Results.Add((JsonNode)new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = false });
         }
 
-        ClipProject? saved;
-        if (committed is not null)
+        if (proposalHandled)
         {
-            saved = SaveProposal is { } saveProposal ? saveProposal(committed) : committed;
-            lock (gate)
-            {
-                if (ReferenceEquals(project, committed) && saved is not null) project = saved;
-            }
             OnChange?.Invoke();
         }
         else

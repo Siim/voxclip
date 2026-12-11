@@ -538,4 +538,121 @@ public sealed class AgentChatParallelReplayTests
         Assert.True(overlapPlan.RequiresConfirmation);
         Assert.Equal([speed2.Id], overlapPlan.Dependants.Select(dep => dep.TurnId));
     }
+
+    [Fact]
+    public async Task SaveProposalRunsInCommitOrderSoSlowClip1CannotOverwriteClip2()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var reply1 = Reply(two["clip1Say"]!.GetValue<string>(), true, [two["clip1Proposal"]!]);
+        var reply2 = Reply(two["clip2Say"]!.GetValue<string>(), true, [two["clip2Proposal"]!]);
+        var barrier = new BarrierState();
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            if (current.Contains(two["clip1Request"]!.GetValue<string>(), StringComparison.Ordinal))
+            {
+                if (barrier.Enter(clip1) == 2) bothIn.TrySetResult();
+                await releaseClip1.Task.WaitAsync(ct);
+                barrier.Leave(clip1);
+                return new RawCompletion(null, reply1.DeepClone(), model, new StopKind.Complete(), null, null);
+            }
+            if (barrier.Enter(clip2) == 2) bothIn.TrySetResult();
+            await releaseClip2.Task.WaitAsync(ct);
+            barrier.Leave(clip2);
+            return new RawCompletion(null, reply2.DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        Project? persisted = null;
+        var clip1InSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip2Saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseSave1 = new ManualResetEventSlim(false);
+        session.SaveProposal = next =>
+        {
+            var hasClip1 = next.ClipControls.Any(control => control.ClipId == clip1 && control.Speed > 1.0);
+            var hasClip2 = next.ClipControls.Any(control => control.ClipId == clip2 && control.ColorGrade is not null);
+            if (hasClip1 && !hasClip2)
+            {
+                clip1InSave.TrySetResult();
+                releaseSave1.Wait(TimeSpan.FromSeconds(5));
+            }
+            Volatile.Write(ref persisted, next);
+            if (hasClip2) clip2Saved.TrySetResult();
+            return next;
+        };
+
+        var running1 = session.SendAsync(new(two["clip1Request"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), Cancellation);
+        await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
+        var running2 = session.SendAsync(new(two["clip2Request"]!.GetValue<string>(), [], AgentAim.Clip(clip2)), Cancellation);
+        await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        releaseClip1.SetResult();
+        await clip1InSave.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        releaseClip2.SetResult();
+        await Task.WhenAny(clip2Saved.Task, Task.Delay(250, Cancellation));
+        releaseSave1.Set();
+
+        await running1;
+        await running2;
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        var finalSaved = Volatile.Read(ref persisted);
+        Assert.NotNull(finalSaved);
+        Assert.Equal(1.2, finalSaved!.ClipControls.Single(control => control.ClipId == clip1).Speed);
+        Assert.Equal("softSkin", finalSaved.ClipControls.Single(control => control.ClipId == clip2).ColorGrade!.Preset);
+        var savedTurns = finalSaved.AgentThread!.Turns;
+        Assert.Single(savedTurns.Single(turn => turn.Request.Text == two["clip1Request"]!.GetValue<string>()).Changes);
+        Assert.Single(savedTurns.Single(turn => turn.Request.Text == two["clip2Request"]!.GetValue<string>()).Changes);
+    }
+
+    [Fact]
+    public async Task RejectedSaveProposalRollsOutOfMemoryBeforeOtherClipSaves()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var reply1 = Reply(two["clip1Say"]!.GetValue<string>(), true, [two["clip1Proposal"]!]);
+        var reply2 = Reply(two["clip2Say"]!.GetValue<string>(), true, [two["clip2Proposal"]!]);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            var reply = current.Contains(two["clip1Request"]!.GetValue<string>(), StringComparison.Ordinal) ? reply1 : reply2;
+            return Task.FromResult(new RawCompletion(null, reply.DeepClone(), model, new StopKind.Complete(), null, null));
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        Project? persisted = null;
+        var saveCalls = 0;
+        session.SaveProposal = next =>
+        {
+            if (Interlocked.Increment(ref saveCalls) == 1)
+                return null;
+            Volatile.Write(ref persisted, next);
+            return next;
+        };
+
+        await session.SendAsync(new(two["clip1Request"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+        await session.SendAsync(new(two["clip2Request"]!.GetValue<string>(), [], AgentAim.Clip(clip2)), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        var finalSaved = Volatile.Read(ref persisted);
+        Assert.NotNull(finalSaved);
+        Assert.DoesNotContain(session.Project.ClipControls, control => control.ClipId == clip1 && control.Speed > 1.0);
+        Assert.DoesNotContain(finalSaved!.ClipControls, control => control.ClipId == clip1 && control.Speed > 1.0);
+        Assert.Empty(session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == two["clip1Request"]!.GetValue<string>()).Changes);
+        Assert.Empty(finalSaved.AgentThread!.Turns.Single(turn => turn.Request.Text == two["clip1Request"]!.GetValue<string>()).Changes);
+        Assert.Equal("softSkin", finalSaved.ClipControls.Single(control => control.ClipId == clip2).ColorGrade!.Preset);
+        Assert.Single(finalSaved.AgentThread.Turns.Single(turn => turn.Request.Text == two["clip2Request"]!.GetValue<string>()).Changes);
+    }
 }

@@ -1193,8 +1193,10 @@ public sealed partial class AgentChatSession
     {
         ClipProject previous;
         ClipProject checkpoint;
+        ClipProject? saved;
         lock (commitGate)
         {
+            var saveProposal = appliedProposal ? SaveProposal : null;
             lock (gate)
             {
                 var basis = candidate ?? project;
@@ -1206,14 +1208,36 @@ public sealed partial class AgentChatSession
                 }
                 previous = project;
                 checkpoint = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
-                project = checkpoint;
-                projectRevision++;
+                if (saveProposal is null)
+                {
+                    project = checkpoint;
+                    projectRevision++;
+                }
             }
-        }
-        var saved = appliedProposal && SaveProposal is { } saveProposal ? saveProposal(checkpoint) : checkpoint;
-        lock (gate)
-        {
-            if (ReferenceEquals(project, checkpoint)) project = saved ?? previous;
+            if (saveProposal is not null)
+            {
+                saved = saveProposal(checkpoint);
+                lock (gate)
+                {
+                    if (saved is not null)
+                    {
+                        if (!ReferenceEquals(project, saved))
+                        {
+                            project = saved;
+                            projectRevision++;
+                        }
+                    }
+                    else if (ReferenceEquals(project, checkpoint))
+                    {
+                        project = previous;
+                        projectRevision++;
+                    }
+                }
+            }
+            else
+            {
+                saved = checkpoint;
+            }
         }
         OnChange?.Invoke();
         return saved;
