@@ -88,7 +88,8 @@ public sealed class ClipPlanEffect
     public static ClipPlanEffect? Read(JsonNode? raw)
     {
         if (raw is not JsonObject item || AiJson.String(item["kind"]) is not { } kind ||
-            PayloadKey(kind) is not { } key || (item[key] ?? (kind == "blur" ? item["region"] : null)) is not { } payload ||
+            // A present payload must hold a value, so a blur's `rect: null` is refused even beside a mark region (the tool schema).
+            PayloadKey(kind) is not { } key || (item.ContainsKey(key) ? item[key] : kind == "blur" ? item["region"] : null) is not { } payload ||
             AiJson.Integer(item["startWord"]) is not { } start || start < 0 ||
             AiJson.Integer(item["endWord"]) is not { } end || end < start || Line(item["reason"], 240) is not { } reason) return null;
         var shape = new JsonObject();

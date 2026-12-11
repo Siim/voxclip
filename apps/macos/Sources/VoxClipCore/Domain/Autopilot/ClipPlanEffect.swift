@@ -114,7 +114,8 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         case .colourLook: payload.aiString.flatMap(ClipLook.init(rawValue:)) != nil
         case .speedForPart: payload.aiDouble.map { (0.5...2).contains($0) } == true
         case .bRoll, .screenshot, .videoStack: ClipFootage.Selection.read(payload) != nil
-        case .blur: (payload == .null || readRect(payload) != nil) && (payload != .null || region != .null)
+        // A present `rect` must be a box, even beside a mark region (the tool schema); without it the region is the box.
+        case .blur: fields["rect"].map { readRect($0) != nil } ?? (region != .null)
         }
         return valid ? Self(kind: kind, startWord: start, endWord: end, reason: reason, value: value, template: template) : nil
     }
