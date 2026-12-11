@@ -102,10 +102,13 @@ public struct AgentChatActivity: Equatable, Sendable {
     public let runningTurns: [RunningTurn]
     public let queuedTurns: [QueuedTurn]
     public let pausedQuestions: [PausedQuestion]
+    /// Requests Stop all cancels: the running turns and those still checking their connector (spec/agent-chat-activity.md).
+    public let stoppableRequestCount: Int
 
     init(state: AgentChatSession.Status, turnID: String?, startedAt: Date?, endedAt: Date?, activeStep: Step?,
          finishedSteps: [FinishedStep], workers: [Worker], thoughtSummary: String = "",
-         runningTurns: [RunningTurn] = [], queuedTurns: [QueuedTurn] = [], pausedQuestions: [PausedQuestion] = []) {
+         runningTurns: [RunningTurn] = [], queuedTurns: [QueuedTurn] = [], pausedQuestions: [PausedQuestion] = [],
+         stoppableRequestCount: Int = 0) {
         self.state = state
         self.turnID = turnID
         self.startedAt = startedAt
@@ -117,6 +120,7 @@ public struct AgentChatActivity: Equatable, Sendable {
         self.runningTurns = runningTurns
         self.queuedTurns = queuedTurns
         self.pausedQuestions = pausedQuestions
+        self.stoppableRequestCount = max(stoppableRequestCount, runningTurns.count)
     }
 
     public static func idle(workers: [Worker] = []) -> Self {

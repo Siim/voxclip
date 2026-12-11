@@ -26,6 +26,8 @@ import Foundation
     public private(set) var projectRevision: UInt64 = 0
     public private(set) var status: Status = .idle
     public var isRunning: Bool { !activeRuns.isEmpty || preflightingCount > 0 }
+    /// Requests `stop()` cancels: running turns and those still in preflight.
+    public var stoppableRequestCount: Int { Set(activeRuns.keys).union(preflightingIDs).count }
     public var liveCapLeft: Decimal? { spendBudget?.remaining ?? context.capLeft }
 
     public var runningTurns: [AgentChatActivity.RunningTurn] {
@@ -102,11 +104,13 @@ import Foundation
         if let primary = primaryLiveRun {
             return .init(state: status, turnID: primary.run.turn.id, startedAt: primary.startedAt, endedAt: nil,
                          activeStep: primary.activeStep, finishedSteps: primary.finishedSteps, workers: visible,
-                         thoughtSummary: primary.thoughtSummary, runningTurns: running, queuedTurns: queued, pausedQuestions: questions)
+                         thoughtSummary: primary.thoughtSummary, runningTurns: running, queuedTurns: queued, pausedQuestions: questions,
+                         stoppableRequestCount: stoppableRequestCount)
         }
         return .init(state: status, turnID: lastActivityTurnID, startedAt: lastActivityStartedAt, endedAt: lastActivityEndedAt,
                      activeStep: nil, finishedSteps: lastFinishedSteps, workers: visible, thoughtSummary: "",
-                     runningTurns: running, queuedTurns: queued, pausedQuestions: questions)
+                     runningTurns: running, queuedTurns: queued, pausedQuestions: questions,
+                         stoppableRequestCount: stoppableRequestCount)
     }
 
     private let agentWorkers: AgentChatWorkers
