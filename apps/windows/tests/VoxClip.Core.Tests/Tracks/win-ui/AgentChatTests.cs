@@ -731,6 +731,54 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task AFullChatRefusalDuringPreflightStaysOnTheComposerAndRestoresTheDraft()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var basis = FiveQuestions();
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
+        var earlier = Enumerable.Range(1, 199).Select(index => new AgentTurn($"t{index}", AgentTurnKind.Agent, at, new($"Earlier request {index}", []),
+            "claude-code", "fixture", "", [], AgentTurnState.Pending, [], [], [])).ToArray();
+        var project = basis with { AgentThread = new AgentThread($"agent-{basis.Id}", AgentMode.Propose, earlier) };
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new List<string>();
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            lock (calls) calls.Add(request.Instruction);
+            entered.TrySetResult();
+            await release.Task.WaitAsync(cancellation);
+            return Completion(model);
+        }) { AuthMethod = "plan" };
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        var announcements = new List<string>();
+        chat.Announced += (_, line) => announcements.Add(line.Text);
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        var sending = chat.SendAsync("Start on Clip 1", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            // The CLI switches to a key: Clip 2 is admitted, then its preflight can't save it to wait for approval.
+            connector.AuthMethod = "api_key";
+            chat.SetAim(AgentAim.Clip("fq-clip-2"));
+            chat.Draft = "Tighten Clip 2";
+            await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            for (var attempt = 0; attempt < 500 && chat.Notice is null; attempt++) await Task.Delay(10, ct);
+            Assert.Equal("This chat is full. Start a new chat or remove queued requests.", chat.Notice?.Text);
+            Assert.Equal("This chat is full. Start a new chat or remove queued requests.", announcements[^1]);
+            Assert.Equal("Tighten Clip 2", chat.Draft);
+        }
+        finally { release.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        // Clip 1's finish doesn't overwrite the refusal.
+        Assert.Equal("This chat is full. Start a new chat or remove queued requests.", chat.Notice?.Text);
+        lock (calls) Assert.DoesNotContain(calls, call => call.Contains("Tighten Clip 2", StringComparison.Ordinal));
+        Assert.DoesNotContain(project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten Clip 2");
+    }
+
+    [Fact]
     public async Task QueuedSendIntoAFullChatShowsTheReasonInline()
     {
         var ct = TestContext.Current.CancellationToken;

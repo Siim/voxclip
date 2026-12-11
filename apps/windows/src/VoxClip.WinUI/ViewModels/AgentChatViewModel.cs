@@ -281,10 +281,29 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                 syncedSessionProjectRevision = current.ProjectRevision;
             }
         }
+        var refused = current.TakeRefusedRequests();
+        foreach (var item in refused) RestoreRefused(item);
         Refresh();
         ReleaseChatLeaseIfIdle();
         AnnounceActivityStep();
         AnnounceSessionChange(current);
+        foreach (var item in refused) Announced?.Invoke(this, new(item.Reason, "chat.message"));
+    }
+
+    // A request Core refused after it was sent: its reason goes on the composer line, never in a status another turn can
+    // hide, and its text comes back into an empty draft so nothing the creator typed is lost.
+    private int refusalsRestored;
+
+    private void RestoreRefused(AgentChatSession.RefusedRequest refused)
+    {
+        refusalsRestored++;
+        if (string.IsNullOrWhiteSpace(Draft))
+        {
+            Draft = refused.Request.Text;
+            if (attachments.Count == 0) attachments.AddRange(refused.Request.Context);
+        }
+        localNotice = new(refused.Reason);
+        showAimResetNotice = false;
     }
 
     internal void Refresh()
@@ -502,6 +521,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (dispatching || current.IsRunning)
         {
             Refresh();
+            var refusalsBefore = refusalsRestored;
             var queued = steer
                 ? current.SteerAsync(request, ct, effectiveQuote)
                 : current.SendAsync(request, ct, spendQuoteUsd: effectiveQuote);
@@ -511,7 +531,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                 ShowRefusal(refusal);
                 return Task.CompletedTask;
             }
-            Announced?.Invoke(this, new("Message queued.", "chat.message"));
+            // Its preflight may already have refused it on its own line while the send ran.
+            if (refusalsRestored == refusalsBefore) Announced?.Invoke(this, new("Message queued.", "chat.message"));
             return ShowRefusalAsync(queued);
         }
         lastRequest = request;
