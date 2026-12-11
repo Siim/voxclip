@@ -70,7 +70,8 @@ public sealed class AgentLearningTests
             var approvedAt = DateTimeOffset.Parse(node!["approvedAt"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
             var passage = node["passage"]!.GetValue<string>();
             return new Learning(node["id"]!.GetValue<string>(), passage, node["skill"]!.GetValue<string>(), [], "p", "t1", "claude-code", "default",
-                approvedAt, AgentLearning.ReadState(node["state"]!.GetValue<string>())!.Value, Passage: passage, ApprovedAt: approvedAt);
+                approvedAt, AgentLearning.ReadState(node["state"]!.GetValue<string>())!.Value, Passage: passage, ApprovedAt: approvedAt,
+                Offset: node["offset"]?.GetValue<int>());
         }).ToArray();
         var notes = AgentLearning.LearnedNotes(vector["markdown"]!.GetValue<string>(), vector["skill"]!.GetValue<string>(), learnings);
         var expected = vector["expected"]!.AsArray();
@@ -113,8 +114,10 @@ public sealed class AgentLearningTests
             var recipe = (vector["recipe"] ?? vectors["recipe"])!.GetValue<string>();
             try
             {
-                var text = SkillPassages.Apply(vector["edit"], recipe);
-                Assert.True(vector["expected"]?.GetValue<string>() == text, name);
+                var applied = SkillPassages.Applied(vector["edit"], recipe);
+                Assert.True(vector["expected"]?.GetValue<string>() == applied.Text, name);
+                if (vector["offset"]?.GetValue<int>() is { } offset)
+                    Assert.True(applied.Offset == offset && applied.Passage == vector["passage"]!.GetValue<string>(), name);
             }
             catch (SkillPassages.FailureException failure)
             {
@@ -330,7 +333,13 @@ public sealed class AgentLearningTests
                         .Replace(manual["old"]!.GetValue<string>(), manual["new"]!.GetValue<string>(), StringComparison.Ordinal), editing: skill);
                 var quoted = skills.Library().Entries.Single(entry => entry.Name == skill).Markdown;
                 if (from["pending"]?.GetValue<bool>() == true)
-                    learning["pending"] = new JsonObject { ["skill"] = skill, ["sha256"] = SkillPassages.Hash(SkillPassages.Apply(vector["edit"]!.DeepClone(), quoted)) };
+                {
+                    // The mark Approve writes just before it saves the skill, with the passage and where it lands.
+                    var applied = SkillPassages.Applied(vector["edit"]!.DeepClone(), quoted);
+                    learning["pending"] = new JsonObject { ["skill"] = skill, ["sha256"] = SkillPassages.Hash(applied.Text) };
+                    learning["passage"] = applied.Passage;
+                    learning["offset"] = applied.Offset;
+                }
                 if (from["recipe"]?.GetValue<string>() is { } recipeKind) learning["recipe"] = recipeKind == "other" ? other : SkillPassages.Hash(quoted);
                 Directory.CreateDirectory(data);
                 File.WriteAllText(store.FilePath, new JsonObject { ["schema"] = LearningsStore.Schema, ["learnings"] = new JsonArray(learning) }.ToJsonString());
@@ -379,6 +388,7 @@ public sealed class AgentLearningTests
                 if (expect["versions"]?.GetValue<int>() is { } versions) Assert.True(skills.History(before.Skill).Count == versions, name);
                 if (expect["passage"]?.GetValue<string>() is { } passage)
                     Assert.True(after.Passage == passage && after.Version == expect["version"]!.GetValue<int>() && after.ApprovedAt is not null, name);
+                if (expect["offset"]?.GetValue<int>() is { } offset) Assert.True(after.Offset == offset, name);
             }
             finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
         }

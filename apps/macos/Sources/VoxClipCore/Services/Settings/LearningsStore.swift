@@ -241,7 +241,7 @@ public struct LearningsStore: Sendable {
         try Self.current(learning, request)
         var reason: String?
         var keep = false
-        var text: String?
+        var applied: SkillPassages.Applied?
         do {
             guard let reply = learning.reply else { throw SkillPassages.Failure.invalid }
             guard let entry = skills.library().entries.first(where: { $0.name == learning.skill }) else {
@@ -251,20 +251,22 @@ public struct LearningsStore: Sendable {
                 keep = true
                 throw SkillEditorStore.EditError(message: Self.skillChanged)
             }
-            text = try SkillPassages.apply(reply, to: entry.markdown)
+            applied = try SkillPassages.applied(reply, to: entry.markdown)
         } catch let failure as SkillPassages.Failure {
             reason = failure.reason
         } catch {
             reason = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn’t save the skill."
         }
-        if let text {
+        if let applied {
             // If this write fails, nothing is saved and the reply stays for a retry.
             _ = try replace(id) { learning in
                 try Self.current(learning, request)
-                learning.pending = .init(skill: learning.skill, sha256: SkillPassages.hash(text))
+                learning.pending = .init(skill: learning.skill, sha256: SkillPassages.hash(applied.text))
+                learning.passage = applied.passage
+                learning.offset = applied.offset
             }
             keep = true
-            do { try skills.save(text, editing: learning.skill) } catch {
+            do { try skills.save(applied.text, editing: learning.skill) } catch {
                 reason = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn’t save the skill."
             }
         }
@@ -277,6 +279,8 @@ public struct LearningsStore: Sendable {
             } else {
                 learning.state = .notSaved
                 learning.reason = reason
+                learning.passage = nil
+                learning.offset = nil
                 if !keep {
                     learning.request = nil
                     learning.reply = nil
@@ -299,7 +303,11 @@ public struct LearningsStore: Sendable {
                 learnings[index].pending = nil
                 guard learnings[index].state == .approving,
                       let entry = library.entries.first(where: { $0.name == pending.skill }),
-                      SkillPassages.hash(entry.markdown) == pending.sha256 else { continue }
+                      SkillPassages.hash(entry.markdown) == pending.sha256 else {
+                    learnings[index].passage = nil
+                    learnings[index].offset = nil
+                    continue
+                }
                 Self.finish(&learnings[index], version: Self.version(pending.skill, skills: skills), at: now)
             }
             try write(learnings)
@@ -316,7 +324,6 @@ public struct LearningsStore: Sendable {
         learning.state = .approved
         learning.reason = nil
         learning.version = version
-        learning.passage = learning.reply.flatMap(SkillPassages.added)
         learning.approvedAt = now
         learning.request = nil
         learning.reply = nil

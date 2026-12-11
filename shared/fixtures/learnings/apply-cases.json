@@ -383,6 +383,44 @@
         "append": null
       },
       "expected": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a calm bed.\nDuck music by 6 dB under the voice.\nDrop music when silence makes the point.\n"
+    },
+    {
+      "name": "a replacement records where it changed, not an earlier copy of its text",
+      "recipe": "---\nname: captions\ndescription: Captions for the clip.\ncategory: Text\n---\n## Font\nUse Roboto.\n## Outro\nUse Arial.\n",
+      "edit": {
+        "replace": [
+          {
+            "old": "Use Arial.",
+            "new": "  Use Roboto."
+          }
+        ],
+        "append": null
+      },
+      "expected": "---\nname: captions\ndescription: Captions for the clip.\ncategory: Text\n---\n## Font\nUse Roboto.\n## Outro\n  Use Roboto.\n",
+      "passage": "Use Roboto.",
+      "offset": 105
+    },
+    {
+      "name": "an appended line records where it starts",
+      "recipe": "---\nname: captions\ndescription: Captions for the clip.\ncategory: Text\n---\n## Font\nUse Roboto.\n## Outro\nUse Arial.\n",
+      "edit": {
+        "replace": [],
+        "append": "Never use Arial."
+      },
+      "expected": "---\nname: captions\ndescription: Captions for the clip.\ncategory: Text\n---\n## Font\nUse Roboto.\n## Outro\nUse Arial.\nNever use Arial.\n",
+      "passage": "Never use Arial.",
+      "offset": 114
+    },
+    {
+      "name": "append after a CRLF recipe adds no blank line",
+      "recipe": "---\r\nname: music-bed\r\ndescription: Support the voice with music.\r\ncategory: Sound\r\n---\r\nChoose a bed that fits the pace.\r\n",
+      "edit": {
+        "replace": [],
+        "append": "Duck music in intros."
+      },
+      "expected": "---\r\nname: music-bed\r\ndescription: Support the voice with music.\r\ncategory: Sound\r\n---\r\nChoose a bed that fits the pace.\r\nDuck music in intros.\n",
+      "passage": "Duck music in intros.",
+      "offset": 122
     }
   ]
 }

@@ -192,7 +192,7 @@ public sealed class LearningsStore(string data)
         var learning = Current(Recover(skills, at).FirstOrDefault(item => item.Id == id) ??
             throw new SkillEditorStore.EditException("This rule is no longer in your learnings."), request);
         string? reason = null;
-        string? text = null;
+        SkillPassages.AppliedEdit? applied = null;
         var keep = false;
         try
         {
@@ -204,17 +204,20 @@ public sealed class LearningsStore(string data)
                 keep = true;
                 throw new SkillEditorStore.EditException(SkillChanged);
             }
-            text = SkillPassages.Apply(reply, entry.Markdown);
+            applied = SkillPassages.Applied(reply, entry.Markdown);
         }
         catch (SkillPassages.FailureException failure) { reason = failure.Message; }
         catch (SkillEditorStore.EditException error) { reason = error.Message; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { reason = "VoxClip couldn’t save the skill."; }
-        if (text is not null)
+        if (applied is not null)
         {
             // If this write fails, nothing is saved and the reply stays for a retry.
-            Replace(id, item => Current(item, request) with { Pending = new LearningPending(item.Skill, SkillPassages.Hash(text)) });
+            Replace(id, item => Current(item, request) with
+            {
+                Pending = new LearningPending(item.Skill, SkillPassages.Hash(applied.Text)), Passage = applied.Passage, Offset = applied.Offset
+            });
             keep = true;
-            try { skills.Save(text, editing: learning.Skill); }
+            try { skills.Save(applied.Text, editing: learning.Skill); }
             catch (SkillEditorStore.EditException error) { reason = error.Message; }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { reason = "VoxClip couldn’t save the skill."; }
         }
@@ -223,7 +226,7 @@ public sealed class LearningsStore(string data)
         {
             var current = Current(item, request) with { Pending = null };
             if (reason is null) return Finish(current, version, at);
-            current = current with { State = LearningState.NotSaved, Reason = reason };
+            current = current with { State = LearningState.NotSaved, Reason = reason, Passage = null, Offset = null };
             return keep ? current : current with { Request = null, Reply = null };
         });
     }
@@ -244,7 +247,10 @@ public sealed class LearningsStore(string data)
             learnings[index] = learnings[index] with { Pending = null };
             if (learnings[index].State != LearningState.Approving ||
                 library.Entries.FirstOrDefault(entry => entry.Name == pending.Skill) is not { } entry || SkillPassages.Hash(entry.Markdown) != pending.Sha256)
+            {
+                learnings[index] = learnings[index] with { Passage = null, Offset = null };
                 continue;
+            }
             learnings[index] = Finish(learnings[index], Version(pending.Skill, skills), at ?? DateTimeOffset.UtcNow);
         }
         Write(learnings);
@@ -256,7 +262,7 @@ public sealed class LearningsStore(string data)
 
     private static Learning Finish(Learning learning, int? version, DateTimeOffset at) => learning with
     {
-        State = LearningState.Approved, Reason = null, Version = version, Passage = SkillPassages.Added(learning.Reply),
+        State = LearningState.Approved, Reason = null, Version = version,
         ApprovedAt = DateTimeOffset.FromUnixTimeSeconds(at.ToUnixTimeSeconds()), Request = null, Reply = null
     };
 
@@ -277,7 +283,8 @@ public sealed class LearningsStore(string data)
             item["version"] is JsonValue number && number.TryGetValue<int>(out var version) ? version : null, Text(item["passage"]),
             Text(item["approvedAt"]) is { } approved ? DateTimeOffset.Parse(approved, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal) : null,
             Text(item["recipe"]),
-            item["pending"] is JsonObject pending ? new LearningPending(Required(pending["skill"]), Required(pending["sha256"])) : null);
+            item["pending"] is JsonObject pending ? new LearningPending(Required(pending["skill"]), Required(pending["sha256"])) : null,
+            item["offset"] is JsonValue at && at.TryGetValue<int>(out var offset) ? offset : null);
     }
 
     private static JsonObject Write(Learning learning)
@@ -297,6 +304,7 @@ public sealed class LearningsStore(string data)
         if (learning.Reply is { } reply) json["reply"] = reply.DeepClone();
         if (learning.Version is { } version) json["version"] = version;
         if (learning.Passage is { } passage) json["passage"] = passage;
+        if (learning.Offset is { } offset) json["offset"] = offset;
         if (learning.ApprovedAt is { } approvedAt) json["approvedAt"] = approvedAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         return json;
     }

@@ -1,5 +1,5 @@
 {
-  "description": "#113 Approve: each write is compare-and-set on the offer's state. An approval belongs to one request, bound to the rule and skill the creator approved, and its reply is stored on the offer before the skill is saved. Each case starts from `learning` with `from` applied (`manual` first saves the skill with that replacement, as the creator's own edit; `recipe: \"quoted\"` records the hash of the skill's recipe as the request's quoted recipe and `\"other\"` the hash of other text; `reply: true` stores `edit` as the reply, and an object stores that reply; `pending: true` records the pending mark for `edit` applied to the quoted recipe; `saved: true` first saves `edit` into the skill, as a save that happened before the offer could be marked), runs `op` on LearningsStore (`recover` is the recovery run when the store loads; `begin` quotes the current recipe unless `recipe` is \"other\"), and expects the stored state, the request (\"new\", \"kept\" or null), whether a reply or pending mark is stored, the number of skill versions, an error message, the Not saved reason, or a discarded reply.",
+  "description": "#113 Approve: each write is compare-and-set on the offer's state. An approval belongs to one request, bound to the rule and skill the creator approved, and its reply is stored on the offer before the skill is saved. Each case starts from `learning` with `from` applied (`manual` first saves the skill with that replacement, as the creator's own edit; `recipe: \"quoted\"` records the hash of the skill's recipe as the request's quoted recipe and `\"other\"` the hash of other text; `reply: true` stores `edit` as the reply, and an object stores that reply; `pending: true` records the pending mark for `edit` applied to the quoted recipe, with the passage and its UTF-16 offset; `saved: true` first saves `edit` into the skill, as a save that happened before the offer could be marked), runs `op` on LearningsStore (`recover` is the recovery run when the store loads; `begin` quotes the current recipe unless `recipe` is \"other\"), and expects the stored state, the request (\"new\", \"kept\" or null), whether a reply or pending mark is stored, the number of skill versions, an error message, the Not saved reason, or a discarded reply.",
   "learning": {
     "id": "learn-cas",
     "rule": "Keep music at least 12 dB under my voice.",
@@ -196,7 +196,8 @@
         "reply": false,
         "versions": 1,
         "passage": "Keep music at least 12 dB under my voice.",
-        "version": 2
+        "version": 2,
+        "offset": 332
       }
     },
     {
@@ -324,7 +325,8 @@
         "pending": false,
         "versions": 1,
         "passage": "Keep music at least 12 dB under my voice.",
-        "version": 2
+        "version": 2,
+        "offset": 332
       }
     },
     {

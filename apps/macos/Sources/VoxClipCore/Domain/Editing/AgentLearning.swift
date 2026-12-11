@@ -49,6 +49,9 @@ public struct Learning: Codable, Sendable, Equatable, Identifiable {
     /// Once approved: the skill version it created, the passage it added and when (frame 7's "← learned, approved <day>").
     public var version: Int?
     public var passage: String?
+    /// The UTF-16 offset of `passage` in the version the approval created. The editor's note sits there, and only while the
+    /// text there is still the passage.
+    public var offset: Int?
     public var approvedAt: Date?
 
     public init(id: String, rule: String, skill: String, evidence: [Evidence], projectId: String, turnId: String,
@@ -196,7 +199,8 @@ public enum AgentLearning {
         return newest.prefix(maxDecisions).map(\.element.value)
     }
 
-    /// Frame 7: each approved learning for `skill` whose passage is still in the text, at the 1-based line where it starts.
+    /// Frame 7: each approved learning for `skill` whose passage is still where its approval put it, at the 1-based line
+    /// where it starts.
     public struct LearnedNote: Equatable, Sendable {
         public let id: String
         public let line: Int
@@ -205,10 +209,15 @@ public enum AgentLearning {
     }
 
     public static func learnedNotes(_ markdown: String, skill: String, learnings: [Learning]) -> [LearnedNote] {
-        learnings.compactMap { learning -> LearnedNote? in
+        let units = Array(markdown.utf16)
+        return learnings.compactMap { learning -> LearnedNote? in
             guard learning.state == .approved, learning.skill == skill, let passage = learning.passage, !passage.isEmpty,
-                  let approvedAt = learning.approvedAt, let range = markdown.range(of: passage, options: .literal) else { return nil }
-            let breaks = markdown[..<range.lowerBound].filter { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }.count
+                  let approvedAt = learning.approvedAt, let offset = learning.offset else { return nil }
+            // Only where the approval changed the text, and only while that text is still the passage.
+            let quoted = Array(passage.utf16)
+            guard offset >= 0, offset + quoted.count <= units.count, units[offset..<offset + quoted.count].elementsEqual(quoted) else { return nil }
+            // CR, LF and CRLF each end one line.
+            let breaks = units[..<offset].indices.filter { units[$0] == 0x0A || (units[$0] == 0x0D && ($0 + 1 == units.count || units[$0 + 1] != 0x0A)) }.count
             return LearnedNote(id: learning.id, line: breaks + 1, passage: passage, approvedAt: approvedAt)
         }.sorted { $0.line < $1.line }
     }
@@ -261,15 +270,17 @@ public enum SkillPassages {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The passage an edit adds: its appended line, or else its last replacement's new text.
-    public static func added(_ edit: JSONValue) -> String? {
-        let line = edit[ai: "append"].aiString?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let line, !line.isEmpty { return line }
-        let last = edit[ai: "replace"].aiArray.last?[ai: "new"].aiString?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return last?.isEmpty == false ? last : nil
+    /// An applied edit: the new text, and the passage it added with the UTF-16 offset where that passage starts in it.
+    public struct Applied: Equatable, Sendable {
+        public let text: String
+        public let passage: String?
+        public let offset: Int?
     }
 
-    public static func apply(_ edit: JSONValue, to text: String) throws(Failure) -> String {
+    public static func apply(_ edit: JSONValue, to text: String) throws(Failure) -> String { try applied(edit, to: text).text }
+
+    /// The passage an edit adds is its appended line, or else its last replacement's new text, trimmed.
+    public static func applied(_ edit: JSONValue, to text: String) throws(Failure) -> Applied {
         guard let fields = edit.aiObject, Set(fields.keys) == ["replace", "append"],
               case .array(let items)? = fields["replace"], items.count <= maxPassages else { throw .invalid }
         let append: String?
@@ -300,19 +311,33 @@ public enum SkillPassages {
         }
         var edited: [UInt16] = []
         var cursor = 0
-        for passage in found.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+        var lastStart: Int?
+        for (index, passage) in found.enumerated().sorted(by: { $0.element.range.lowerBound < $1.element.range.lowerBound }) {
             edited += units[cursor..<passage.range.lowerBound]
+            if index == found.count - 1 { lastStart = edited.count }
             edited += passage.new.utf16
             cursor = passage.range.upperBound
         }
         edited += units[cursor...]
         var result = String(decoding: edited, as: UTF16.self)
+        var passage: String?
+        var offset: Int?
+        if let lastStart, let new = found.last?.new {
+            let trimmed = new.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, let lead = find(Array(trimmed.utf16), in: Array(new.utf16)) {
+                passage = trimmed
+                offset = lastStart + lead
+            }
+        }
         if let line = append?.trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty {
-            if !result.isEmpty && !result.hasSuffix("\n") { result += "\n" }
+            // A line feed by code unit, as on Windows: a CRLF ending is already a line end.
+            if let last = result.utf16.last, last != 0x0A { result += "\n" }
+            passage = line
+            offset = result.utf16.count
             result += line + "\n"
         }
         guard result != text else { throw .unchanged }
-        return result
+        return Applied(text: result, passage: passage, offset: offset)
     }
 
     /// The UTF-16 offset of the first exact (ordinal) match of `needle` at or after `from`, as .NET's ordinal IndexOf.

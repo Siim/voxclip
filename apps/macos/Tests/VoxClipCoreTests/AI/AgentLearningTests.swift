@@ -26,7 +26,9 @@ import VoxClipTestSupport
     }
 
     private struct ApplyCases: Decodable {
-        struct Case: Decodable { let name: String; let recipe: String?; let edit: JSONValue; let expected: String?; let error: String? }
+        struct Case: Decodable {
+            let name: String; let recipe: String?; let edit: JSONValue; let expected: String?; let error: String?; let passage: String?; let offset: Int?
+        }
         let recipe: String
         let maxPassages: Int
         let reasons: [String: String]
@@ -89,7 +91,7 @@ import VoxClipTestSupport
 
     @Test func marksApprovedPassagesInTheSkillFromTheSharedVector() throws {
         struct Vector: Decodable {
-            struct Item: Decodable { let id: String; let skill: String; let state: Learning.State; let passage: String; let approvedAt: Date }
+            struct Item: Decodable { let id: String; let skill: String; let state: Learning.State; let passage: String; let offset: Int?; let approvedAt: Date }
             struct Expected: Decodable { let id: String; let line: Int; let passage: String }
             struct Day: Decodable { let approvedAt: String; let now: String; let day: String }
             let skill: String
@@ -106,6 +108,7 @@ import VoxClipTestSupport
             var learning = Learning(id: item.id, rule: item.passage, skill: item.skill, evidence: [], projectId: "p", turnId: "t1",
                                     connector: "claude-code", model: "default", createdAt: item.approvedAt, state: item.state)
             learning.passage = item.passage
+            learning.offset = item.offset
             learning.approvedAt = item.approvedAt
             return learning
         }
@@ -144,8 +147,9 @@ import VoxClipTestSupport
         for vector in vectors.cases {
             let recipe = vector.recipe ?? vectors.recipe
             do {
-                let text = try SkillPassages.apply(vector.edit, to: recipe)
-                #expect(text == vector.expected, "\(vector.name)")
+                let applied = try SkillPassages.applied(vector.edit, to: recipe)
+                #expect(applied.text == vector.expected, "\(vector.name)")
+                if let offset = vector.offset { #expect(applied.offset == offset && applied.passage == vector.passage, "\(vector.name)") }
                 #expect(vector.error == nil, "\(vector.name)")
             } catch {
                 #expect(error.rawValue == vector.error, "\(vector.name)")
@@ -213,6 +217,7 @@ import VoxClipTestSupport
             let version: Int?
             let reason: String?
             let pending: Bool?
+            let offset: Int?
         }
         struct Case: Decodable {
             let name: String
@@ -255,8 +260,17 @@ import VoxClipTestSupport
             }
             let quoted = try #require(skills.library().entries.first { $0.name == skill }?.markdown)
             base["recipe"] = item.from.recipe.map { .string($0 == "other" ? other : SkillPassages.hash(quoted)) }
-            base["pending"] = item.from.pending == true
-                ? .object(["skill": .string(skill), "sha256": .string(SkillPassages.hash(try SkillPassages.apply(vector.edit, to: quoted)))]) : nil
+            if item.from.pending == true {
+                // The mark Approve writes just before it saves the skill, with the passage and where it lands.
+                let applied = try SkillPassages.applied(vector.edit, to: quoted)
+                base["pending"] = .object(["skill": .string(skill), "sha256": .string(SkillPassages.hash(applied.text))])
+                base["passage"] = applied.passage.map(JSONValue.string)
+                base["offset"] = applied.offset.map { .number(Double($0)) }
+            } else {
+                base["pending"] = nil
+                base["passage"] = nil
+                base["offset"] = nil
+            }
             try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
             let file = JSONValue.object(["schema": .string(LearningsStore.schema), "learnings": .array([.object(base)])])
             try JSONEncoder().encode(file).write(to: store.file)
@@ -302,6 +316,7 @@ import VoxClipTestSupport
             if let versions = item.expect.versions { #expect(try skills.history(before.skill).count == versions, "\(item.name)") }
             if let passage = item.expect.passage {
                 #expect(after.passage == passage && after.version == item.expect.version && after.approvedAt != nil, "\(item.name)")
+                if let offset = item.expect.offset { #expect(after.offset == offset, "\(item.name)") }
             }
         }
     }

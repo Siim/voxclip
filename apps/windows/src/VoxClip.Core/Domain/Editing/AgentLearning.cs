@@ -24,7 +24,7 @@ public sealed record LearningEvidence(LearningEvidenceKind Kind, string TurnId, 
 public sealed record Learning(string Id, string Rule, string Skill, IReadOnlyList<LearningEvidence> Evidence, string ProjectId,
     string TurnId, string Connector, string Model, DateTimeOffset CreatedAt, LearningState State = LearningState.Offered, string? Reason = null,
     string? Request = null, JsonObject? Reply = null, int? Version = null, string? Passage = null, DateTimeOffset? ApprovedAt = null,
-    string? Recipe = null, LearningPending? Pending = null);
+    string? Recipe = null, LearningPending? Pending = null, int? Offset = null);
 
 /// <summary>
 /// Written just before Approve saves the skill: the skill and the SHA-256 of the exact text being saved. If VoxClip stops before
@@ -189,13 +189,17 @@ public static partial class AgentLearning
     /// <summary>Frame 7: an approved learning's passage, at the 1-based line where it starts.</summary>
     public sealed record LearnedNote(string Id, int Line, string Passage, DateTimeOffset ApprovedAt);
 
-    /// <summary>Each approved learning for <paramref name="skill"/> whose passage is still in the text, by line.</summary>
+    /// <summary>
+    /// Each approved learning for <paramref name="skill"/> whose passage is still where its approval put it, by line. A note never
+    /// moves to another copy of the passage.
+    /// </summary>
     public static IReadOnlyList<LearnedNote> LearnedNotes(string markdown, string skill, IEnumerable<Learning> learnings) =>
     [
         .. learnings.Select(learning =>
         {
             if (learning.State != LearningState.Approved || learning.Skill != skill || learning.Passage is not { Length: > 0 } passage ||
-                learning.ApprovedAt is not { } approvedAt || markdown.IndexOf(passage, StringComparison.Ordinal) is var start && start < 0) return null;
+                learning.ApprovedAt is not { } approvedAt || learning.Offset is not { } start || start < 0 || start + passage.Length > markdown.Length ||
+                string.CompareOrdinal(markdown, start, passage, 0, passage.Length) != 0) return null;
             var breaks = 0;
             for (var index = 0; index < start; index++)
                 if (markdown[index] == '\n' || markdown[index] == '\r' && (index + 1 >= markdown.Length || markdown[index + 1] != '\n')) breaks++;
@@ -248,15 +252,13 @@ public static class SkillPassages
         _ => "Claude’s reply couldn’t be read as a skill edit."
     };
 
-    /// <summary>The passage an edit adds: its appended line, or else its last replacement's new text.</summary>
-    public static string? Added(JsonNode? edit)
-    {
-        if (edit?["append"] is JsonValue append && append.TryGetValue<string>(out var line) && line.Trim() is { Length: > 0 } trimmed) return trimmed;
-        return edit?["replace"] is JsonArray { Count: > 0 } items && items[^1]?["new"] is JsonValue value && value.TryGetValue<string>(out var text) &&
-            text.Trim() is { Length: > 0 } replaced ? replaced : null;
-    }
+    /// <summary>An applied edit: the new text, and the passage it added with the UTF-16 offset where that passage starts in it.</summary>
+    public sealed record AppliedEdit(string Text, string? Passage, int? Offset);
 
-    public static string Apply(JsonNode? edit, string text)
+    public static string Apply(JsonNode? edit, string text) => Applied(edit, text).Text;
+
+    /// <summary>The passage an edit adds is its appended line, or else its last replacement's new text, trimmed.</summary>
+    public static AppliedEdit Applied(JsonNode? edit, string text)
     {
         if (edit is not JsonObject { Count: 2 } fields || !fields.ContainsKey("replace") || !fields.ContainsKey("append") ||
             fields["replace"] is not JsonArray { Count: <= MaxPassages } items) throw new FailureException(Failure.Invalid);
@@ -284,20 +286,32 @@ public static class SkillPassages
             if (found.Any(other => start < other.End && other.Start < end)) throw new FailureException(Failure.Overlap);
             found.Add((start, end, replacement));
         }
-        var builder = new System.Text.StringBuilder();
+        var builder = new StringBuilder();
         var cursor = 0;
-        foreach (var passage in found.OrderBy(passage => passage.Start))
+        int? lastStart = null;
+        foreach (var (passage, index) in found.Select((passage, index) => (passage, index)).OrderBy(item => item.passage.Start))
         {
-            builder.Append(text, cursor, passage.Start - cursor).Append(passage.New);
+            builder.Append(text, cursor, passage.Start - cursor);
+            if (index == found.Count - 1) lastStart = builder.Length;
+            builder.Append(passage.New);
             cursor = passage.End;
         }
         var result = builder.Append(text, cursor, text.Length - cursor).ToString();
+        string? added = null;
+        int? offset = null;
+        if (lastStart is { } inserted && found[^1].New.Trim() is { Length: > 0 } trimmed)
+        {
+            added = trimmed;
+            offset = inserted + found[^1].New.IndexOf(trimmed, StringComparison.Ordinal);
+        }
         if (append?.Trim() is { Length: > 0 } sentence)
         {
             if (result.Length > 0 && !result.EndsWith('\n')) result += "\n";
+            added = sentence;
+            offset = result.Length;
             result += sentence + "\n";
         }
-        return result == text ? throw new FailureException(Failure.Unchanged) : result;
+        return result == text ? throw new FailureException(Failure.Unchanged) : new AppliedEdit(result, added, offset);
     }
 
     /// <summary>Where the <c>---</c> header ends, including its closing line; 0 when the text has no header.</summary>

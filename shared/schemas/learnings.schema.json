@@ -44,6 +44,7 @@
         },
         "version": { "type": "integer", "minimum": 1, "description": "Once approved: the skill version the approval created." },
         "passage": { "type": "string", "minLength": 1, "description": "Once approved: the passage it added, marked in the skill editor." },
+        "offset": { "type": "integer", "minimum": 0, "description": "Once approved: the UTF-16 offset of `passage` in the version the approval created. The editor's note sits there while the text there is still the passage." },
         "approvedAt": { "type": "string", "format": "date-time", "description": "Once approved: when, for \"← learned, approved <day>\"." }
       }
     },
