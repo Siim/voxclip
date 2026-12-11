@@ -657,6 +657,33 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task RefusedProposalSaveIsAFailedToolCall()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var proposal = Reply(two["clip1Say"]!.GetValue<string>(), false, [two["clip1Proposal"]!]);
+        var instructions = new List<string>();
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            lock (instructions) instructions.Add(request.Instruction);
+            var reply = instructions.Count == 1 ? proposal : Reply("Stopped there.", true);
+            return Task.FromResult(new RawCompletion(null, reply.DeepClone(), model, new StopKind.Complete(), null, null));
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture") { SaveProposal = _ => null };
+
+        await session.SendAsync(new(two["clip1Request"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        var turn = session.Project.AgentThread!.Turns.Single();
+        var step = turn.Steps.Single(item => item.Tool == "propose_timeline");
+        Assert.False(step.Ok);
+        Assert.Contains("This change couldn't be saved, so it wasn't made.", step.Digest, StringComparison.Ordinal);
+        Assert.Empty(turn.Changes);
+        lock (instructions) Assert.Contains("This change couldn't be saved, so it wasn't made.", instructions[^1], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task RevisionRestoringSharedWordIsRefusedWhileOtherClipRuns()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;

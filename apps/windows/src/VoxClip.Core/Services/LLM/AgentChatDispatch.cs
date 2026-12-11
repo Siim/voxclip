@@ -493,7 +493,15 @@ public sealed partial class AgentChatSession
                         }
                         if (saved is null)
                         {
-                            turn = run.Turn with { Steps = turn.Steps };
+                            // The project refused the save, so the edit never happened: tell the model so.
+                            ok = false;
+                            output = new JsonObject { ["refusal"] = ProposalNotSaved };
+                            run.Refusal = ProposalNotSaved;
+                            run.RefusedTool = call.Tool;
+                            var steps = turn.Steps.ToArray();
+                            steps[^1] = steps[^1] with { Ok = false, Digest = ProposalNotSaved };
+                            turn = run.Turn with { Steps = steps };
+                            run.Results[^1] = new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = false };
                             appliedProposal = false;
                         }
                     }
@@ -531,6 +539,8 @@ public sealed partial class AgentChatSession
             return ClipInputsMatch(snapshot, candidate, run.Scope.TargetClipId) ? saved : snapshot;
         return appliedProposal ? saved : null;
     }
+
+    private const string ProposalNotSaved = "This change couldn't be saved, so it wasn't made.";
 
     private AgentTurn AppendReviewChange(ClipProject before, ClipProject after, string label, string? check, AgentTurn turn)
     {

@@ -224,6 +224,8 @@ extension AgentChatSession {
         }
     }
 
+    static let proposalNotSaved = "This change couldn't be saved, so it wasn't made."
+
     func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
                  advanceOnRead: Bool = false) async throws -> Project? {
         try retarget(&run, publish: false)
@@ -342,6 +344,21 @@ extension AgentChatSession {
         turn.steps.append(.init(tool: call.tool, ok: ok, digest: linkLabel ?? String(AgentChatPrompt.text(output).prefix(240)), ms: duration))
         run.results.append(.object(["tool": .string(call.tool), "args": call.args, "result": output, "ok": .bool(ok)]))
         let saved = try save(turn, in: candidate, appliedProposal: appliedProposal)
+        if appliedProposal, saved == nil {
+            // The project refused the save, so the edit never happened: tell the model so.
+            run.refusal = Self.proposalNotSaved
+            run.refusedTool = call.tool
+            var refused = run.turn
+            refused.steps = turn.steps
+            refused.steps[refused.steps.count - 1].ok = false
+            refused.steps[refused.steps.count - 1].digest = Self.proposalNotSaved
+            turn = refused
+            run.results[run.results.count - 1] = .object([
+                "tool": .string(call.tool), "args": call.args,
+                "result": .object(["refusal": .string(Self.proposalNotSaved)]), "ok": .bool(false)
+            ])
+            appliedProposal = false
+        }
         run.turn = turn
         if advanceOnRead, ok, call.tool.hasPrefix("read_") {
             return Self.clipInputsMatch(snapshot, candidate, clipID: run.scope.clipID) ? saved : snapshot

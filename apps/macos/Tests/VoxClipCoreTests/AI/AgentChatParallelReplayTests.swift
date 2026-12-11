@@ -943,6 +943,31 @@ import VoxClipTestSupport
         #expect(!turns.contains { $0.request.text == "Second fails preflight" })
     }
 
+    @Test func refusedProposalSaveIsAFailedToolCall() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let proposal = reply(fixture.twoClips.clip1Say, done: false, calls: [fixture.twoClips.clip1Proposal])
+        let stopped = reply("Stopped there.")
+        let instructions = Mutex<[String]>([])
+        let connector = ScriptedConnector(script: [proposal, stopped].map { next in
+            { request, model in
+                instructions.withLock { $0.append(request.instruction) }
+                return RawCompletion(object: next, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        session.saveProposal = { _ in nil }
+
+        await session.send(.init(text: fixture.twoClips.clip1Request, aim: .clip(fixture.clip1)))
+
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let step = try #require(turn.steps.first { $0.tool == "propose_timeline" })
+        #expect(!step.ok)
+        #expect(step.digest.contains("This change couldn't be saved, so it wasn't made."))
+        #expect(turn.changes.isEmpty)
+        #expect(instructions.withLock { $0.last ?? "" }.contains("This change couldn't be saved, so it wasn't made."))
+    }
+
     private final class CallLog: Sendable {
         private let calls = Mutex<[String]>([])
         func add(_ value: String) { calls.withLock { $0.append(value) } }
