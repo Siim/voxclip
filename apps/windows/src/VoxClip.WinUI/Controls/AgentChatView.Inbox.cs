@@ -222,7 +222,52 @@ public sealed partial class AgentChatView
         return open;
     }
 
-    private Grid RenderWorkingTurnRow(AgentWorkingTurnRow row)
+    private sealed record WorkingRowItem(string Key, AgentWorkingTurnRow? Turn = null, AgentQueuedBubble? Queued = null,
+        bool IsResume = false, string? ResumeReason = null);
+
+    private sealed record WorkingRowHolder(string Key, TextBlock? Primary = null, TextBlock? Secondary = null,
+        TextBlock? Detail = null, Button? Action = null);
+
+    private UIElement CreateWorkingListItem(WorkingRowItem item)
+    {
+        if (item.Turn is { } turn) return RenderWorkingTurnRow(turn, item.Key);
+        if (item.Queued is { } queued) return RenderQueuedWorkingRow(queued, item.Key);
+        var resume = ActionButton("Resume", item.ResumeReason, () => _ = act("Resume"), "Resume queued requests", "Chat.Working.resume");
+        resume.Tag = new WorkingRowHolder(item.Key, Action: resume);
+        return resume;
+    }
+
+    private void UpdateWorkingListItem(UIElement element, WorkingRowItem item)
+    {
+        if (element is not FrameworkElement { Tag: WorkingRowHolder holder }) return;
+        if (item.Turn is { } turn)
+        {
+            if (holder.Primary is { } scope && scope.Text != turn.ScopeLabel) scope.Text = turn.ScopeLabel;
+            if (holder.Secondary is { } label && label.Text != turn.Label) label.Text = turn.Label;
+            if (holder.Action is { } stop)
+            {
+                var stopText = turn.Stopping ? "Stopping…" : "Stop";
+                SetButtonText(stop, stopText, $"Stop {turn.ScopeLabel}");
+                SetAvailable(stop, turn.Stopping ? "Stopping at the next safe point." : null);
+            }
+            return;
+        }
+        if (item.Queued is { } queued)
+        {
+            if (holder.Primary is { } title)
+            {
+                if (title.Text != queued.WorkingRowLabel) title.Text = queued.WorkingRowLabel;
+                title.Foreground = Ui.ThemeBrush(this, queued.StatusDetail is not null ? "VcWarningTextBrush" : "VcTextSecondaryBrush");
+            }
+            if (holder.Detail is { } detail) SetLine(detail, queued.StatusDetail);
+            if (holder.Action is { } remove) AutomationProperties.SetName(remove, $"Remove queued request: {queued.Text}");
+            return;
+        }
+        if (item.IsResume && holder.Action is { } resume)
+            SetAvailable(resume, item.ResumeReason);
+    }
+
+    private Grid RenderWorkingTurnRow(AgentWorkingTurnRow row, string? key = null)
     {
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -244,10 +289,11 @@ public sealed partial class AgentChatView
         grid.Children.Add(label);
         grid.Children.Add(spinner);
         grid.Children.Add(stop);
+        if (key is not null) grid.Tag = new WorkingRowHolder(key, Primary: scope, Secondary: label, Action: stop);
         return grid;
     }
 
-    private StackPanel RenderQueuedWorkingRow(AgentQueuedBubble item)
+    private StackPanel RenderQueuedWorkingRow(AgentQueuedBubble item, string? key = null)
     {
         var box = Ui.Stack(2);
         var grid = new Grid { ColumnSpacing = 8 };
@@ -260,7 +306,10 @@ public sealed partial class AgentChatView
         grid.Children.Add(title);
         grid.Children.Add(remove);
         box.Children.Add(grid);
-        if (item.StatusDetail is { } detail) box.Children.Add(DetailLine(detail, warning: true));
+        var detail = DetailLine(item.StatusDetail ?? "", warning: true);
+        detail.Visibility = item.StatusDetail is null ? Visibility.Collapsed : Visibility.Visible;
+        box.Children.Add(detail);
+        if (key is not null) box.Tag = new WorkingRowHolder(key, Primary: title, Detail: detail, Action: remove);
         return box;
     }
 

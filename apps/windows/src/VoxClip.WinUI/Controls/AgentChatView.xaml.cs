@@ -47,7 +47,7 @@ public sealed partial class AgentChatView : UserControl
         InitializeComposer(fixes, chooseMode, chooseAgent);
         workingClock = DispatcherQueue.CreateTimer();
         workingClock.Interval = TimeSpan.FromSeconds(1);
-        workingClock.Tick += (_, _) => RefreshWorkingActivity();
+        workingClock.Tick += (_, _) => RefreshWorkingActivity(timerTickOnly: true);
         Loaded += (_, _) => { model.Changed += ModelChanged; Ui.EffectsChanged += WorkingEffectsChanged; ModelChanged(this, EventArgs.Empty); };
         Unloaded += (_, _) => { model.Changed -= ModelChanged; Ui.EffectsChanged -= WorkingEffectsChanged; workingClock.Stop(); SetWorkingPulse(false); model.EndEffectAdjustment(); };
     }
@@ -97,7 +97,7 @@ public sealed partial class AgentChatView : UserControl
 
     private void WorkingEffectsChanged(object? sender, EventArgs args) => RefreshWorkingActivity();
 
-    private void RefreshWorkingActivity()
+    private void RefreshWorkingActivity(bool timerTickOnly = false)
     {
         var header = model.WorkingHeader(DateTimeOffset.UtcNow, reduceMotion: !Ui.AnimationsEnabled);
         WorkingActivity.Visibility = header is null ? Visibility.Collapsed : Visibility.Visible;
@@ -108,17 +108,27 @@ public sealed partial class AgentChatView : UserControl
 
         SetLine(WorkingTitle, header.Title);
         AutomationProperties.SetName(WorkingTitle, header.SpokenLabel ?? "");
-        WorkingTurns.Children.Clear();
-        var runningRows = model.WorkingRows;
-        var queuedRows = model.QueuedBubbles;
-        foreach (var row in runningRows) WorkingTurns.Children.Add(RenderWorkingTurnRow(row));
-        foreach (var queued in queuedRows) WorkingTurns.Children.Add(RenderQueuedWorkingRow(queued));
-        if (model.NeedsResumeQueued && queuedRows.Count > 0)
-            WorkingTurns.Children.Add(ActionButton("Resume", model.SendReason, () => _ = act("Resume"), "Resume queued requests", "Chat.Working.resume"));
-        WorkingTurns.Visibility = WorkingTurns.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        SetLine(WorkingStep, runningRows.Count == 0 ? header.Step : null);
-        SetLine(WorkingThought, header.Thought);
-        SetLine(WorkingCount, header.AgentCount);
+        if (!timerTickOnly)
+        {
+            var runningRows = model.WorkingRows;
+            var queuedRows = model.QueuedBubbles;
+            List<WorkingRowItem> items = new(runningRows.Count + queuedRows.Count + 1);
+            foreach (var row in runningRows) items.Add(new($"turn:{row.Id}", Turn: row));
+            foreach (var queued in queuedRows) items.Add(new($"queued:{queued.Id}", Queued: queued));
+            if (model.NeedsResumeQueued && queuedRows.Count > 0)
+                items.Add(new("resume", IsResume: true, ResumeReason: model.SendReason));
+            ChatChipStrip.ReconcileByKey<UIElement, WorkingRowItem>(
+                WorkingTurns.Children,
+                items,
+                control => ((WorkingRowHolder)((FrameworkElement)control).Tag).Key,
+                item => item.Key,
+                CreateWorkingListItem,
+                UpdateWorkingListItem);
+            WorkingTurns.Visibility = WorkingTurns.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            SetLine(WorkingStep, runningRows.Count == 0 ? header.Step : null);
+            SetLine(WorkingThought, header.Thought);
+            SetLine(WorkingCount, header.AgentCount);
+        }
         while (WorkingWorkers.Children.Count > header.Workers.Count) WorkingWorkers.Children.RemoveAt(WorkingWorkers.Children.Count - 1);
         foreach (var (index, worker) in header.Workers.Index())
         {

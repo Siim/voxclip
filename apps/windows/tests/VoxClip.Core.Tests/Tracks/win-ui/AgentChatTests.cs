@@ -3188,5 +3188,56 @@ public sealed class AgentChatTests
         }
         finally { releaseAll.TrySetResult(); }
     }
+
+    private sealed class FakeWorkingControl(string key)
+    {
+        public string Key { get; } = key;
+        public string Text { get; set; } = "";
+        public object ButtonInstance { get; } = new();
+        public bool Stopping { get; set; }
+    }
+
+    [Fact]
+    public void WorkingTimerUpdatesInPlaceWithoutRecreatingStopOrRemoveButtons()
+    {
+        var controls = new List<FakeWorkingControl>();
+        var created = 0;
+
+        void Reconcile(IReadOnlyList<(string Key, string Text, bool Stopping)> items) =>
+            ChatChipStrip.ReconcileByKey(
+                controls,
+                items,
+                row => row.Key,
+                item => item.Key,
+                item => { created++; return new FakeWorkingControl(item.Key); },
+                (row, item) => { row.Text = item.Text; row.Stopping = item.Stopping; });
+
+        Reconcile([("turn:t1", "Reading Clip 1", false), ("queued:q1", "Queued · Clip 1", false)]);
+        Assert.Equal(2, created);
+        var stopButton = controls[0].ButtonInstance;
+        var removeButton = controls[1].ButtonInstance;
+
+        // Live step update & Stopping transition preserve the exact Stop and × control/button instances.
+        Reconcile([("turn:t1", "Proposing Clip 1", true), ("queued:q1", "Waiting for cap · Clip 1", false)]);
+        Assert.Equal(2, created);
+        Assert.Same(stopButton, controls[0].ButtonInstance);
+        Assert.Same(removeButton, controls[1].ButtonInstance);
+        Assert.Equal("Proposing Clip 1", controls[0].Text);
+        Assert.True(controls[0].Stopping);
+        Assert.Equal("Waiting for cap · Clip 1", controls[1].Text);
+
+        // Adding a sibling turn keeps existing Stop and × button instances intact.
+        Reconcile([("turn:t1", "Proposing Clip 1", true), ("turn:t2", "Working Clip 2", false), ("queued:q1", "Waiting for cap · Clip 1", false)]);
+        Assert.Equal(3, created);
+        Assert.Same(stopButton, controls[0].ButtonInstance);
+        Assert.Same(removeButton, controls[2].ButtonInstance);
+
+        // Verify AgentChatView ticks elapsed text only and reconciles WorkingTurns in place without Clear().
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var chatView = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.xaml.cs"));
+        Assert.DoesNotContain("WorkingTurns.Children.Clear()", chatView);
+        Assert.Contains("timerTickOnly: true", chatView);
+        Assert.Contains("ChatChipStrip.ReconcileByKey", chatView);
+    }
 }
 #endif
