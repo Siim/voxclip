@@ -227,11 +227,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             session.OnChange = null;
             session.SaveProposal = null;
+            session.MarkCut = null;
         }
         session = next;
         session.UpdateProject(project());
         session.SaveProposal = saveProposal;
         session.OnChange = SessionChanged;
+        session.MarkCut = QueuedMarkCut;
         stepLabels = LoadStepLabels(activitySharedRoot);
         announcedActivityStep = null;
         announcedStatus = null;
@@ -248,6 +250,13 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         ValidateAim();
         if (effectRedo is { } redo && !SameProjectIgnoringScope(current, redo.From)) effectRedo = null;
         session?.UpdateProject(current);
+        Refresh();
+    }
+
+    /// <summary>A queued message or steer went out without its mark because the marked frame was cut meanwhile (ADR-R48).</summary>
+    private void QueuedMarkCut()
+    {
+        aimResetNotice = MarkCutNotice;
         Refresh();
     }
 

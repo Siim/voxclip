@@ -42,6 +42,49 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task SteerWhoseMarkedFrameWasCutAsksToMarkAgain()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject Step(string say, bool done) => new() { ["say"] = say, ["done"] = done, ["calls"] = done ? new JsonArray()
+            : new JsonArray(new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }) };
+        RawCompletion Completion(JsonNode reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);
+        var connector = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector(new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Step("Reading the clip.", false), model)),
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Step("Reading the clip.", false), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Step("Which part should I blur?", true), model)),
+        });
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, _ => connector, ConnectorId.ClaudeCode, "fixture");
+        chat.AttachSession(session);
+        var clipId = project.Edits.ActiveClipId!;
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        var cancellation = TestContext.Current.CancellationToken;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new("Blur this.", [], mark), cancellation);
+            var later = project.Transcript!.Words.First(word => word.Start > mark.SourceSeconds!.Value + 0.5);
+            project = project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = later.Id } : clip).ToArray() } };
+            chat.UpdateProject();
+            Assert.Null(chat.Notice);
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Equal(AgentChatViewModel.MarkCutNotice, chat.Notice?.Text);
+    }
+
+    [Fact]
     public void MarkOverlayFollowsTheViewerMapping()
     {
         var project = Basis();
