@@ -16,6 +16,8 @@ import VoxClipCore
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private(set) var store: LearningsStore?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Replies already paid for that learnings.json couldn't take; Approve again saves them without a new request.
+    @ObservationIgnored private var held: [String: (request: String, reply: JSONValue)] = [:]
 
     func attach(_ app: AppModel) {
         self.app = app
@@ -47,6 +49,7 @@ import VoxClipCore
 
     func decline(_ id: String, fromChat: Bool = false) {
         if busy == id { task?.cancel() }
+        held[id] = nil
         change(id) { try $0.decline(id) }
         if fromChat { declinedHere.insert(id) }
         if quote?.id == id { cancelQuote() }
@@ -60,6 +63,7 @@ import VoxClipCore
     func reword(_ id: String, _ rule: String) {
         guard learnings.first(where: { $0.id == id })?.rule != rule.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
         if quote?.id == id { cancelQuote() }
+        held[id] = nil
         change(id) { try $0.reword(id, rule: rule) }
     }
 
@@ -67,6 +71,7 @@ import VoxClipCore
         guard let app, let shared = app.shared else { return }
         let library = SkillEditorStore(shared: shared.root, data: app.locations.root).library()
         if quote?.id == id { cancelQuote() }
+        held[id] = nil
         change(id) { try $0.retarget(id, skill: skill, library: library) }
     }
 
@@ -119,9 +124,19 @@ import VoxClipCore
     @discardableResult
     func approve(_ learning: Learning) -> Task<Void, Never>? {
         guard approveReason(learning) == nil, let app, let shared = app.shared, let store else { return nil }
+        let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
+        if let paid = learning.request, learning.reply != nil || held[learning.id]?.request == paid {
+            // Claude already answered this request: finish the save, with no second request.
+            guard begin(learning.id, rule: learning.rule, skill: learning.skill, store: store) == paid else { return nil }
+            if learning.reply == nil, let reply = held[learning.id]?.reply {
+                complete(learning.id, request: paid, edit: reply, store: store, skills: skills)
+            } else {
+                finish(learning.id, request: paid, store: store, skills: skills)
+            }
+            return Task {}
+        }
         busy = learning.id
         rowErrors[learning.id] = nil
-        let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
         let task = Task { [weak self] in
             guard let self else { return }
             defer { if quote == nil { busy = nil }; task = nil }
@@ -137,7 +152,7 @@ import VoxClipCore
                 do {
                     let edit = try await prepared.sendEdit(approved: false)
                     try Task.checkCancellation()
-                    finish(learning.id, request: request, edit: edit, store: store, skills: skills)
+                    complete(learning.id, request: request, edit: edit, store: store, skills: skills)
                 } catch { fail(learning.id, request: request, error) }
             } catch is CancellationError {
             } catch {
@@ -186,7 +201,7 @@ import VoxClipCore
             do {
                 let edit = try await prepared.sendEdit(approved: true, keyApproved: keyApproved, dispatch: dispatch)
                 try Task.checkCancellation()
-                finish(learning.id, request: request, edit: edit, store: store, skills: skills)
+                complete(learning.id, request: request, edit: edit, store: store, skills: skills)
             } catch { fail(learning.id, request: request, error) }
         }
         self.task = task
@@ -213,10 +228,31 @@ import VoxClipCore
         (error as? SkillEditorStore.EditError)?.message ?? (error as? LearningsStore.ReadError)?.message ?? unsavedLearnings
     }
 
-    private func finish(_ id: String, request: String, edit: JSONValue, store: LearningsStore, skills: SkillEditorStore) {
-        do { _ = try store.approve(id, request: request, edit: edit, skills: skills) }
+    static let replyHeld = "VoxClip couldn’t save your learnings. Approve again to save the rule; it won’t be charged again."
+
+    /// Stores Claude's reply on the offer before the skill is saved. If learnings.json can't take it, the reply is
+    /// held here and the row says so.
+    private func complete(_ id: String, request: String, edit: JSONValue, store: LearningsStore, skills: SkillEditorStore) {
+        do {
+            _ = try store.record(id, request: request, reply: edit)
+            held[id] = nil
+        } catch is LearningsStore.Superseded {
+            held[id] = nil
+            reload()
+            return
+        } catch {
+            held[id] = (request, edit)
+            rowErrors[id] = Self.replyHeld
+            reload()
+            return
+        }
+        finish(id, request: request, store: store, skills: skills)
+    }
+
+    private func finish(_ id: String, request: String, store: LearningsStore, skills: SkillEditorStore) {
+        do { _ = try store.approve(id, request: request, skills: skills) }
         catch is LearningsStore.Superseded {}
-        catch { rowErrors[id] = (error as? LocalizedError)?.errorDescription }
+        catch { rowErrors[id] = (error as? SkillEditorStore.EditError)?.message ?? Self.replyHeld }
         reload()
         if let app, app.skillsSettings.store != nil, !app.skillsSettings.hasUnsaved { app.skillsSettings.load(skills) }
     }

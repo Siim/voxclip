@@ -17,8 +17,8 @@ import VoxClipTestSupport
     }
 
     private func fixture(authMethod: String = CLISignIn.plan.rawValue, edits: [JSONValue] = [], connector custom: (any LLMConnector)? = nil,
-                         model: String = "fixture") throws -> Fixture {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+                         model: String = "fixture", root: URL? = nil) throws -> Fixture {
+        let root = root ?? FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let shared = try SharedResources.locate()
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
         app.providerKeyStoreOverride = LearningTestKeys()
@@ -176,6 +176,39 @@ import VoxClipTestSupport
         let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: fixture.root)
         #expect(try skills.history("music-bed").isEmpty)
         #expect(skills.library().entries.first { $0.name == "music-bed" }?.isOverride == false)
+    }
+
+    @Test func aReplyLearningsCantStoreIsSavedOnRetryWithoutASecondRequest() async throws {
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
+            .appending(path: "fixtures/agent-chat/replays/learnings.json")))
+        let edit = replay[ai: "approve"][ai: "edit"]
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let connector = ScriptedConnector(script: [{ _, model in
+            // After dispatch, learnings.json can't be replaced; skills/ stays writable.
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+            return RawCompletion(object: edit, model: model, stop: .complete)
+        }])
+        let fixture = try fixture(connector: connector, root: root)
+        try FileManager.default.createDirectory(at: root.appending(path: "skills"), withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+            fixture.editor.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = fixture.app.learnings
+        let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: root)
+        await model.approve(fixture.learning)?.value
+        #expect(model.rowErrors[fixture.learning.id] == LearningsModel.replyHeld)
+        #expect(model.learnings.first?.state == .approving)
+        #expect(try skills.history("music-bed").isEmpty)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        let retry = try #require(model.learnings.first)
+        #expect(model.approveReason(retry) == nil)
+        await model.approve(retry)?.value
+        #expect(await connector.requests.count == 1)
+        #expect(model.learnings.first?.state == .approved && model.rowErrors[fixture.learning.id] == nil)
+        #expect(try skills.history("music-bed").count == 1)
     }
 
     @Test func approveWithAnAPIKeyNeedsTheProjectAndKeyApproval() throws {
