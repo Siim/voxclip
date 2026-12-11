@@ -419,6 +419,32 @@ public sealed partial class EditorViewModel : ObservableObject
 
     internal bool IsScopeChange { get; private set; }
     internal bool PreviewUpdateNeeded { get; private set; } = true;
+    internal long PreviewRequestRevision { get; private set; }
+
+    internal bool ShouldRebuildInvalidatedPreview(Project capturedProject, long capturedRevision) =>
+        !ReferenceEquals(capturedProject, project) && capturedRevision == PreviewRequestRevision;
+
+    internal async Task<bool> RunPreviewInstallLoopAsync<TSnapshot>(
+        Func<bool> cancelled,
+        Func<Project, Task<TSnapshot>> buildSnapshot,
+        Func<Project, TSnapshot, Task> installSnapshot)
+    {
+        while (!cancelled())
+        {
+            var capturedProject = project;
+            var capturedRevision = PreviewRequestRevision;
+            var snapshot = await buildSnapshot(capturedProject);
+            if (cancelled()) return false;
+            if (!ReferenceEquals(capturedProject, project))
+            {
+                if (ShouldRebuildInvalidatedPreview(capturedProject, capturedRevision)) continue;
+                return false;
+            }
+            await installSnapshot(capturedProject, snapshot);
+            return true;
+        }
+        return false;
+    }
     public bool SetScope(string? clipId)
     {
         if (isLeaving || state is null || state.ActiveClipId == clipId || clipId is not null && !state.Clips.Any(clip => clip.Id == clipId)) return false;
@@ -1154,6 +1180,7 @@ public sealed partial class EditorViewModel : ObservableObject
     private void Refresh(bool previewAffected = true, bool editsChanged = true)
     {
         PreviewUpdateNeeded = previewAffected;
+        if (previewAffected) PreviewRequestRevision++;
         if (!editsChanged)
         {
             if (exportRecords.Count > 0 || exportActivity.Count > 0) RefreshExportRows();

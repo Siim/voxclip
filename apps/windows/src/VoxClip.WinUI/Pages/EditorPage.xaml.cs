@@ -656,47 +656,55 @@ public sealed partial class EditorPage : Page
         await previewChanges.WaitAsync(lifetime.Token);
         try
         {
-            if (ViewModel.IsRelinking) return;
-            var capturedProject = ViewModel.Project;
-            var comparing = agentChat?.ComparingBefore == true;
-            Project render;
-            try { render = agentChat?.PreviewProject() ?? capturedProject; }
-            catch (Exception) when (comparing)
-            {
-                agentChat!.SetBefore(false);
-                agentChat.SetNotice("The earlier preview is no longer available.");
-                comparing = false; render = capturedProject;
-            }
-            var state = comparing ? EditingEngine.FromProject(render) : ViewModel.State;
-            var snapshot = await SnapshotAsync(lifetime.Token, state, comparing ? render : ViewModel.ScopedProject(state));
-            if (ViewModel.IsRelinking || !ReferenceEquals(capturedProject, ViewModel.Project) || comparing != (agentChat?.ComparingBefore == true)) return;
-            var clipChanged = previewClipId != render.Edits.ActiveClipId;
-            previewClipId = render.Edits.ActiveClipId;
-            previewDuration = snapshot.Timeline.Duration;
-            RefreshProposalBar();
-            previewStoryEnd = render.Edits.Clips.FirstOrDefault(clip => clip.Id == previewClipId)?.Parts is null ? null : new TimelinePieces(snapshot.Timeline).Pieces.LastOrDefault().Source.End;
-            if (clipChanged) previewStop = null;
-            previewProject = null;
-            previewSpeed = snapshot.Speed;
-            previewStage.Cleared();
-            if (preview is null)
-            {
-                preview = new PreviewEngine();
-                Hook(preview);
-                await preview.LoadAsync(snapshot, null, lifetime.Token);
-                presenter = new(PreviewImage, preview, PositionChanged,
-                    PreviewFailed) { Display = PreviewDisplay() };
-                presenter.Attach(snapshot);
-                presenter.Start(); PreviewStandIn.Visibility = Visibility.Collapsed;
-            }
-            else { await preview.UpdateSnapshotAsync(snapshot, lifetime.Token); presenter?.Attach(snapshot); }
-            previewProject = render;
-            loadedSnapshot = snapshot;
-            CaptionDrag.IsHitTestVisible = !comparing;
-            CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
-            if (!comparing) Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
-            if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
-            previewStage.ClearRecordingRetry();
+            await ViewModel.RunPreviewInstallLoopAsync(
+                () => disposed || ViewModel.IsRelinking || lifetime.IsCancellationRequested,
+                async capturedProject =>
+                {
+                    var comparing = agentChat?.ComparingBefore == true;
+                    Project render;
+                    try { render = agentChat?.PreviewProject() ?? capturedProject; }
+                    catch (Exception) when (comparing)
+                    {
+                        agentChat!.SetBefore(false);
+                        agentChat.SetNotice("The earlier preview is no longer available.");
+                        comparing = false; render = capturedProject;
+                    }
+                    var state = comparing ? EditingEngine.FromProject(render) : ViewModel.State;
+                    var snapshot = await SnapshotAsync(lifetime.Token, state, comparing ? render : ViewModel.ScopedProject(state));
+                    return (comparing, render, snapshot);
+                },
+                async (capturedProject, prepared) =>
+                {
+                    var (comparing, render, snapshot) = prepared;
+                    if (comparing != (agentChat?.ComparingBefore == true)) return;
+                    var clipChanged = previewClipId != render.Edits.ActiveClipId;
+                    previewClipId = render.Edits.ActiveClipId;
+                    previewDuration = snapshot.Timeline.Duration;
+                    RefreshProposalBar();
+                    previewStoryEnd = render.Edits.Clips.FirstOrDefault(clip => clip.Id == previewClipId)?.Parts is null ? null : new TimelinePieces(snapshot.Timeline).Pieces.LastOrDefault().Source.End;
+                    if (clipChanged) previewStop = null;
+                    previewProject = null;
+                    previewSpeed = snapshot.Speed;
+                    previewStage.Cleared();
+                    if (preview is null)
+                    {
+                        preview = new PreviewEngine();
+                        Hook(preview);
+                        await preview.LoadAsync(snapshot, null, lifetime.Token);
+                        presenter = new(PreviewImage, preview, PositionChanged,
+                            PreviewFailed) { Display = PreviewDisplay() };
+                        presenter.Attach(snapshot);
+                        presenter.Start(); PreviewStandIn.Visibility = Visibility.Collapsed;
+                    }
+                    else { await preview.UpdateSnapshotAsync(snapshot, lifetime.Token); presenter?.Attach(snapshot); }
+                    previewProject = render;
+                    loadedSnapshot = snapshot;
+                    CaptionDrag.IsHitTestVisible = !comparing;
+                    CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
+                    if (!comparing) Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
+                    if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
+                    previewStage.ClearRecordingRetry();
+                });
         }
         catch (Exception exception)
         {

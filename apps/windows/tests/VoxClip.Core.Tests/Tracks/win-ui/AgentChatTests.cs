@@ -2784,5 +2784,95 @@ public sealed class AgentChatTests
         var agentPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.AgentChat.cs"));
         Assert.Contains("spendQuote:", agentPage);
     }
+
+    [Fact]
+    public async Task SwitchingToClipOneWhileClipTwoSavesReschedulesInvalidatedPreview()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        var clip2Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip2Reply = new JsonObject
+        {
+            ["say"] = "Sped up Clip 2.",
+            ["done"] = true,
+            ["calls"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["tool"] = "propose_timeline",
+                    ["args"] = new JsonObject
+                    {
+                        ["clipId"] = clip2,
+                        ["reason"] = "Speed up Clip 2",
+                        ["speed"] = new JsonObject { ["rate"] = 1.2 },
+                    },
+                },
+            },
+        };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            clip2Entered.TrySetResult();
+            await releaseClip2.Task.WaitAsync(token);
+            return new RawCompletion(null, clip2Reply, model, new StopKind.Complete(), null, null);
+        });
+
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        try
+        {
+            Assert.True(editor.SetScope(clip2));
+            string? installedClipId = clip2;
+
+            chat.SetAim(AgentAim.Clip(clip2));
+            var clip2Turn = chat.SendAsync("Speed up Clip 2", ct);
+            await clip2Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            // Switch to Clip 1 and hold its snapshot preparation while Clip 2 commits its save.
+            Assert.True(editor.SetScope(clip1));
+            var firstBuildStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFirstBuild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var buildCount = 0;
+            var installTask = editor.RunPreviewInstallLoopAsync(
+                () => false,
+                async captured =>
+                {
+                    var n = Interlocked.Increment(ref buildCount);
+                    if (n == 1)
+                    {
+                        firstBuildStarted.TrySetResult();
+                        await releaseFirstBuild.Task.WaitAsync(ct);
+                    }
+                    return captured.Edits.ActiveClipId;
+                },
+                (_, activeClipId) =>
+                {
+                    installedClipId = activeClipId;
+                    return Task.CompletedTask;
+                });
+
+            await firstBuildStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            releaseClip2.TrySetResult();
+            await clip2Turn.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+            Assert.False(editor.PreviewUpdateNeeded);
+            Assert.Contains(editor.Project.ClipControls, item => item.ClipId == clip2);
+
+            releaseFirstBuild.TrySetResult();
+            Assert.True(await installTask.WaitAsync(TimeSpan.FromSeconds(5), ct));
+            Assert.Equal(2, buildCount);
+            Assert.Equal(clip1, installedClipId);
+
+            // Verify EditorPage.xaml.cs routes preview installs through RunPreviewInstallLoopAsync.
+            var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+            var editorPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.xaml.cs"));
+            Assert.Contains("RunPreviewInstallLoopAsync", editorPage);
+        }
+        finally { releaseClip2.TrySetResult(); }
+    }
 }
 #endif

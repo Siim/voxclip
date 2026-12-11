@@ -2404,4 +2404,105 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(customChat.activity.queuedTurns.first?.spendQuoteUSD == Decimal(string: "0.15")!)
         #expect(customWaiting.statusDetail?.contains("$0.05") == true)
     }
+
+    @MainActor private final class GatedPreviewEngine: PreviewEngine {
+        let events: AsyncStream<PreviewEvent>
+        private let continuation: AsyncStream<PreviewEvent>.Continuation
+        private(set) var installedTimeline: RenderTimeline?
+        private(set) var isPlaying = false
+        private(set) var editedTime = 0.0
+        private(set) var updateStartControlsCounts: [Int] = []
+        var pauseFirstUpdateAndCancel = false
+        var enteredUpdate: ParallelGate?
+        var releaseUpdate: ParallelGate?
+        var currentControlsCount: () -> Int = { 0 }
+
+        init() { (events, continuation) = AsyncStream.makeStream() }
+        func load(_ request: RenderRequest) async throws {
+            installedTimeline = request.timeline
+        }
+        func update(_ request: RenderRequest) async throws {
+            let startCount = currentControlsCount()
+            if pauseFirstUpdateAndCancel {
+                pauseFirstUpdateAndCancel = false
+                enteredUpdate?.open()
+                await releaseUpdate?.wait()
+                // Simulate preparation rejecting the invalidated baseline before installing.
+                throw CancellationError()
+            }
+            updateStartControlsCounts.append(startCount)
+            installedTimeline = request.timeline
+        }
+        func seek(to editedTime: Double, exact: Bool) async throws {}
+        func play() { isPlaying = true }
+        func pause() { isPlaying = false }
+        func close() { isPlaying = false; installedTimeline = nil; continuation.finish() }
+    }
+
+    @Test func switchingToClipOneWhileClipTwoSavesReschedulesInvalidatedPreview() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let clip2InFlight = ParallelGate()
+        let releaseClip2 = ParallelGate()
+        let clip2Call = call("propose_timeline", ["clipId": .string(clip2), "reason": .string("Speed up Clip 2"), "speed": .object(["rate": .number(1.2)])])
+        let clip2Reply = reply([clip2Call])
+        let connector = ScriptedConnector(script: [{ _, model in
+            clip2InFlight.open()
+            await releaseClip2.wait()
+            return .init(object: clip2Reply, model: model, stop: .complete)
+        }])
+
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        let project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        let preview = GatedPreviewEngine()
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: preview)
+        preview.currentControlsCount = { editor.project.clipControls.count }
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        defer { editor.close(); releaseClip2.open() }
+
+        // Start viewing Clip 2.
+        editor.setScope(clip2)
+        editor.cancelPendingPreviewUpdate()
+        await editor.updatePreview(load: true)
+        let clip2Duration = try #require(preview.installedTimeline?.duration)
+        let expectedClip1Duration = try RenderCallerInputs.timeline(project: editor.project, clipID: clip1).duration
+        #expect(abs(clip2Duration - expectedClip1Duration) > 0.1)
+
+        // Start a parallel edit on Clip 2 and pause it before it saves.
+        let chat = editor.agentChat
+        chat.aim = .clip(clip2)
+        let clip2Turn = Task { await chat.send("Speed up Clip 2") }
+        await clip2InFlight.wait()
+
+        // Switch to Clip 1 and hold its in-flight preview while Clip 2 saves.
+        let enteredUpdate = ParallelGate()
+        let releaseUpdate = ParallelGate()
+        preview.pauseFirstUpdateAndCancel = true
+        preview.enteredUpdate = enteredUpdate
+        preview.releaseUpdate = releaseUpdate
+        defer { releaseUpdate.open() }
+
+        editor.setScope(clip1)
+        editor.cancelPendingPreviewUpdate()
+        let firstBuild = Task { await editor.updatePreview(load: false) }
+        await enteredUpdate.wait()
+
+        // Let Clip 2 save while Clip 1's preview build is awaiting preparation/install.
+        releaseClip2.open()
+        try #require(await TestDeadline.until { editor.project.clipControls.contains { $0.clipId == clip2 } })
+        releaseUpdate.open()
+        await firstBuild.value
+        await editor.waitForPendingPreviewForAudit()
+        await clip2Turn.value
+        await chat.waitUntilIdle()
+
+        #expect(editor.activeClip?.id == clip1)
+        let installedDuration = try #require(preview.installedTimeline?.duration)
+        #expect(abs(installedDuration - expectedClip1Duration) < 0.01)
+        #expect(preview.updateStartControlsCounts.last == 1)
+    }
 }

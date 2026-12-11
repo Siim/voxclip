@@ -1437,9 +1437,10 @@ struct EditorRenderSnapshot {
         return changed
     }
     /// Updates the preview a moment after a project change, after checking a changed video first.
-    func schedulePreviewUpdate(mediaChanged: Bool) {
+    func schedulePreviewUpdate(mediaChanged: Bool, load: Bool? = nil, debounce: Duration = .milliseconds(150)) {
         stopRecordingAudition(restore: false)
         cancelPendingPreviewUpdate()
+        let shouldLoad = load ?? mediaChanged
         updateTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -1448,8 +1449,8 @@ struct EditorRenderSnapshot {
                     _ = try await resolveMediaIdentity()
                 }
                 if !document.demo, recordingMedia?.inputs != recordingMediaInputs { await refreshRecordingMedia() }
-                try await Task.sleep(for: .milliseconds(150))
-                await updatePreview(load: mediaChanged)
+                if debounce > .zero { try await Task.sleep(for: debounce) }
+                await updatePreview(load: shouldLoad)
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
     }
@@ -2329,16 +2330,20 @@ struct EditorRenderSnapshot {
         func isCurrent() -> Bool {
             revision == previewRevision && baseline == project && mode == agentPreviewMode && !isLeaving && !Task.isCancelled
         }
+        func rescheduleIfInvalidated() {
+            guard revision == previewRevision, baseline != project, mode == agentPreviewMode, !isLeaving, !Task.isCancelled else { return }
+            schedulePreviewUpdate(mediaChanged: false, load: load, debounce: .zero)
+        }
         var preparedRequest: RenderRequest?
         while true {
             do {
                 if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot, previewBaseline: baseline) }
-                guard let request = preparedRequest, isCurrent() else { return }
+                guard let request = preparedRequest, isCurrent() else { rescheduleIfInvalidated(); return }
                 if mode == .proposed { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
                 pendingPreviewRecordings = request.recordings
                 if mode == .before { beforePreviewTimeline = request.timeline }
                 if load { try await preview.load(request) } else { try await preview.update(request) }
-                guard isCurrent() else { return }
+                guard isCurrent() else { rescheduleIfInvalidated(); return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
                 if mode == .proposed {
                     beforePreviewTimeline = nil
@@ -2350,8 +2355,8 @@ struct EditorRenderSnapshot {
                 previewRecordingRebinding = false
                 previewError = nil
                 return
-            } catch is CancellationError { return } catch {
-                guard isCurrent() else { return }
+            } catch is CancellationError { rescheduleIfInvalidated(); return } catch {
+                guard isCurrent() else { rescheduleIfInvalidated(); return }
                 if load || preview.installedTimeline == nil { preview.close() } else { preview.pause() }
                 isPlaying = false; previewStop = nil
                 stagedTimelineDucking = nil
@@ -2360,7 +2365,7 @@ struct EditorRenderSnapshot {
                     previewRecordingFailureCheck = revision
                     defer { if previewRecordingFailureCheck == revision { previewRecordingFailureCheck = nil } }
                     let failures = await Self.failedPreviewRecordingBindings(pendingPreviewRecordings, inputs: inputs)
-                    guard isCurrent() else { return }
+                    guard isCurrent() else { rescheduleIfInvalidated(); return }
                     if !failures.isEmpty {
                         publishFailedPreviewRecordingBindings(failures, inputs: inputs)
                     } else if previewRecordingRebinding, recordingRenderReason() == nil,
