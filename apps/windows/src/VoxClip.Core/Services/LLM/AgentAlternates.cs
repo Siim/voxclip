@@ -26,6 +26,10 @@ internal static class AgentAlternates
 
     internal static readonly string[] Letters = ["A", "B", "C"];
     private static readonly HashSet<string> MusicOps = new(["setDuck", "setTrackGain", "fade", "setGain", "setLoop"], StringComparer.Ordinal);
+    private static readonly HashSet<string> TrackOps = new(["setDuck", "setTrackGain"], StringComparer.Ordinal);
+
+    /// <summary>What a version changes, so versions of one change can be matched field by field.</summary>
+    private enum Field { Parts, Cuts, PauseCuts, HookTitle, Music, Rewrites, Edits }
 
     internal static string DefaultCardLabel(Slot slot) => slot.Kind switch
     {
@@ -59,7 +63,7 @@ internal static class AgentAlternates
 
         var fieldSets = versions.Select(ActiveTasteFields).ToArray();
         Slot slot;
-        if (fieldSets.All(fields => fields.Count == 1 && fields.Contains("parts")))
+        if (fieldSets.All(fields => fields.Count == 1 && fields.Contains(Field.Parts)))
         {
             slot = ValidatePartsSlot(versions, basis, clipId);
         }
@@ -148,7 +152,7 @@ internal static class AgentAlternates
         return new([], frame => library?.Resolve(captions, frame), null);
     }
 
-    private static HashSet<string> ActiveTasteFields(VersionInput version)
+    private static HashSet<Field> ActiveTasteFields(VersionInput version)
     {
         var proposal = version.Timeline.Proposal;
         if (proposal.Corrections is not null || proposal.CaptionStyle is not null || proposal.Font is not null ||
@@ -157,27 +161,29 @@ internal static class AgentAlternates
             proposal.CoverTitle is not null || proposal.Effects is not null || version.Timeline.RecordingKey is not null)
             throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
 
-        var fields = new HashSet<string>(StringComparer.Ordinal);
-        if (proposal.Parts is not null) fields.Add("parts");
-        if (proposal.Cuts is not null) fields.Add("cuts");
-        if (proposal.PauseCuts is not null) fields.Add("pauseCuts");
-        if (proposal.Hook is not null) fields.Add("hook");
-        if (proposal.Music is not null) fields.Add("music");
-        if (proposal.Rewrites is not null) fields.Add("rewrites");
-        if (version.Timeline.Edits.Count > 0) fields.Add("edits");
+        var fields = new HashSet<Field>();
+        if (proposal.Parts is not null) fields.Add(Field.Parts);
+        if (proposal.Cuts is not null) fields.Add(Field.Cuts);
+        if (proposal.PauseCuts is not null) fields.Add(Field.PauseCuts);
+        if (proposal.Hook is not null) fields.Add(Field.HookTitle);
+        if (proposal.Music is not null) fields.Add(Field.Music);
+        if (proposal.Rewrites is not null) fields.Add(Field.Rewrites);
+        if (version.Timeline.Edits.Count > 0) fields.Add(Field.Edits);
         if (fields.Count == 0)
             throw new HarnessException("Every alternate version must change the project.");
         return fields;
     }
 
-    private static Slot ClassifyNonParts(VersionInput version, HashSet<string> fields, ClipProject basis, string clipId)
+    private static Slot ClassifyNonParts(VersionInput version, HashSet<Field> fields, ClipProject basis, string clipId)
     {
         var proposal = version.Timeline.Proposal;
-        if (fields.Count == 1 && fields.Contains("hook")) return new(Kind.Hook, "hook-title");
-        if (fields.Count == 1 && fields.Contains("music")) return new(Kind.Music, "music-bed");
-        if (fields.Count == 1 && fields.Contains("edits"))
+        if (fields.Count == 1 && fields.Contains(Field.HookTitle)) return new(Kind.Hook, "title");
+        // A new bed replaces the clip's own bed track, so it targets that track (or the clip's first bed).
+        if (fields.Count == 1 && fields.Contains(Field.Music)) return MusicSlot([MusicProject.Entry(clipId, basis)?.Id ?? $"clip:{clipId}"]);
+        if (fields.Count == 1 && fields.Contains(Field.Edits))
         {
-            if (version.Timeline.Edits.All(edit => MusicOps.Contains(edit.Op))) return new(Kind.Music, "music-bed");
+            if (version.Timeline.Edits.All(edit => MusicOps.Contains(edit.Op)))
+                return MusicSlot(MusicTargets(version.Timeline.Edits, basis, clipId));
             if (version.Timeline.Edits.Count == 1 && version.Timeline.Edits[0] is { Op: "trim" or "nudge" } edit)
             {
                 var item = edit.Wire.TryGetProperty("item", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() : "";
@@ -186,15 +192,15 @@ internal static class AgentAlternates
             }
             throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
         }
-        if (fields.Count == 1 && fields.Contains("rewrites") && proposal.Rewrites is [var rewrite])
+        if (fields.Count == 1 && fields.Contains(Field.Rewrites) && proposal.Rewrites is [var rewrite])
             return new(Kind.Rewrite, $"rewrite:{rewrite.StartWord}-{rewrite.EndWord}");
-        if (fields.Contains("pauseCuts") && fields.All(field => field is "pauseCuts" or "cuts") && proposal.PauseCuts is [var pause])
+        if (fields.Contains(Field.PauseCuts) && fields.All(field => field is Field.PauseCuts or Field.Cuts) && proposal.PauseCuts is [var pause])
         {
             if (proposal.Cuts is { } cuts && cuts.Any(cut => cut.StartWord < pause.AfterWord || cut.EndWord > pause.AfterWord + 1))
                 throw new HarnessException("Each alternate must change only one slot of the same kind.");
             return new(Kind.Pause, $"pause:{pause.AfterWord}");
         }
-        if (fields.Count == 1 && fields.Contains("cuts") && proposal.Cuts is { Count: > 0 } wordCuts)
+        if (fields.Count == 1 && fields.Contains(Field.Cuts) && proposal.Cuts is { Count: > 0 } wordCuts)
         {
             var clip = basis.Edits.Clips.FirstOrDefault(item => item.Id == clipId);
             var words = ProjectClock.Build(basis).Words;
@@ -213,6 +219,49 @@ internal static class AgentAlternates
         throw new HarnessException("Each alternate must change only one slot of the same kind.");
     }
 
+    /// <summary>A music version's slot is the exact set of tracks it changes: a version that touches two tracks only
+    /// matches versions that touch the same two.</summary>
+    private static Slot MusicSlot(IEnumerable<string> tracks) =>
+        new(Kind.Music, "tracks:" + string.Join(",", tracks.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)));
+
+    /// <summary>The music tracks a list of music edits changes: a track edit names its track, and an item edit names a
+    /// music item on the clip's timeline (<c>music:&lt;track&gt;/&lt;segment&gt;</c> or a bare segment or bed ID). Any
+    /// other item is not music.</summary>
+    private static List<string> MusicTargets(IReadOnlyList<TimelineEditRequest> edits, ClipProject basis, string clipId)
+    {
+        var clipTracks = basis.Music.Where(track => track.ClipId == clipId).ToArray();
+        var tracks = new List<string>();
+        foreach (var edit in edits)
+        {
+            if (TrackOps.Contains(edit.Op))
+            {
+                tracks.Add(edit.Wire.TryGetProperty("track", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "");
+                continue;
+            }
+            var names = new List<string>();
+            if (edit.Wire.TryGetProperty("item", out var item) && item.ValueKind == JsonValueKind.String) names.Add(item.GetString() ?? "");
+            else if (edit.Wire.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+                names.AddRange(items.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString() ?? ""));
+            foreach (var name in names)
+            {
+                ProjectMusic? track;
+                if (name.StartsWith("music:", StringComparison.Ordinal))
+                {
+                    var trackId = name["music:".Length..].Split('/', 2)[0];
+                    track = clipTracks.FirstOrDefault(entry => entry.Id == trackId);
+                }
+                else
+                {
+                    track = clipTracks.FirstOrDefault(entry => entry.Id == name || entry.Segments?.Any(segment => segment.Id == name) == true);
+                }
+                if (track is null)
+                    throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+                tracks.Add(track.Id);
+            }
+        }
+        return tracks;
+    }
+
     private static Slot ValidatePartsSlot(IReadOnlyList<VersionInput> versions, ClipProject basis, string clipId)
     {
         var partLists = versions.Select(version => version.Timeline.Proposal.Parts!).ToArray();
@@ -228,20 +277,19 @@ internal static class AgentAlternates
         {
             if (baseParts is [{ } baseOnly])
             {
-                string ClassifySingle(ClipProposal.Part part)
+                Kind ClassifySingle(ClipProposal.Part part)
                 {
                     var startDiff = part.StartWord != baseOnly.StartWord;
                     var endDiff = part.EndWord != baseOnly.EndWord;
-                    if (startDiff && !endDiff) return "hook";
-                    if (!startDiff && endDiff) return "ending";
-                    if (startDiff && endDiff) return "part-0";
+                    if (startDiff && !endDiff) return Kind.Hook;
+                    if (!startDiff && endDiff) return Kind.Ending;
+                    if (startDiff && endDiff) return Kind.Part;
                     throw new HarnessException("Every alternate version must change the project.");
                 }
-                var slots = partLists.Select(parts => ClassifySingle(parts[0])).ToArray();
-                if (slots.Distinct(StringComparer.Ordinal).Count() != 1)
+                var kinds = partLists.Select(parts => ClassifySingle(parts[0])).ToArray();
+                if (kinds.Distinct().Count() != 1)
                     throw new HarnessException("All alternate versions must replace the same slot of the same kind.");
-                var kind = slots[0] == "hook" ? Kind.Hook : slots[0] == "ending" ? Kind.Ending : Kind.Part;
-                return new(kind, slots[0], PartIndex: 0);
+                return new(kinds[0], "part:0", PartIndex: 0);
             }
             return new(Kind.Part, "part-0", PartIndex: 0);
         }

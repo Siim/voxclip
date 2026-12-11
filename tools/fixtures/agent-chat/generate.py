@@ -680,6 +680,9 @@ alt_project["music"] = [
     dict(track, id="track-loud", clipId="clip-loud", title="Loud synth", gainDb=-4, ducking=True,
          asset=dict(track["asset"], file=f"{alt_project_id}/music-loud.mp3")),
 ]
+# A title on the third clip: an item edit that is not music (S1 mixed-track vector).
+alt_project["clipEffects"] = [dict(id="title-loud", clipId="clip-loud", kind="title", start=14.8, end=16.3,
+                                   text="Keep it simple", position="bottom")]
 alt_project = canonical_times(alt_project)
 
 hook_a = dict(clipId="clip-main", label="Hook", reason="Open with the client result.",
@@ -753,6 +756,23 @@ write(ROOT / "agent-chat/alternates-cases.json", dict(
              args=dict(pause_a, alternates=[dict(clipId="clip-main", reason="Different pause.", pauseCuts=[dict(afterWord=9, reason="Later pause.")])])),
         dict(name="mixed kinds hook and music", valid=False,
              args=dict(hook_a, alternates=[music_b])),
+        dict(name="two music levels on one track", valid=True, count=2,
+             labels=["Loud synth", "Duck the synth deeper."],
+             args=dict(clipId="clip-loud", label="Music", reason="Lower the synth.",
+                       edits=[dict(op="setTrackGain", track="track-loud", db=-12)],
+                       alternates=[dict(clipId="clip-loud", label="Duck the synth deeper.", reason="Duck the synth deeper.",
+                                        edits=[dict(op="setDuck", track="track-loud", db=-18)])])),
+        dict(name="mixed music tracks", valid=False,
+             args=dict(clipId="clip-loud", label="Music", reason="Lower the synth.",
+                       edits=[dict(op="setTrackGain", track="track-loud", db=-12)],
+                       alternates=[dict(clipId="clip-loud", reason="Fade the title in.",
+                                        edits=[dict(op="fade", item="effect:title-loud", edge="in", seconds=0.5)])])),
+        dict(name="music version touching another track", valid=False,
+             args=dict(clipId="clip-loud", label="Music", reason="Lower the synth.",
+                       edits=[dict(op="setTrackGain", track="track-loud", db=-12)],
+                       alternates=[dict(clipId="clip-loud", reason="Lower the synth and fade the title.",
+                                        edits=[dict(op="setTrackGain", track="track-loud", db=-10),
+                                               dict(op="fade", item="effect:title-loud", edge="in", seconds=0.5)])])),
         dict(name="mixed targets", valid=False,
              args=dict(music_a, alternates=[dict(clipId="clip-other", reason="Music on other clip.", music=dict(trackId="track-pulse", duckDb=-12))])),
         dict(name="mechanical fix caption style", valid=False,

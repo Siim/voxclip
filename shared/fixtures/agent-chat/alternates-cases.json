@@ -487,6 +487,17 @@
         "fadeOutSeconds": 1.5,
         "startOffsetSeconds": 0
       }
+    ],
+    "clipEffects": [
+      {
+        "id": "title-loud",
+        "clipId": "clip-loud",
+        "kind": "title",
+        "start": 14.8,
+        "end": 16.3,
+        "text": "Keep it simple",
+        "position": "bottom"
+      }
     ]
   },
   "cases": [
@@ -1001,6 +1012,106 @@
               "trackId": "track-pulse",
               "duckDb": -12
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "two music levels on one track",
+      "valid": true,
+      "count": 2,
+      "labels": [
+        "Loud synth",
+        "Duck the synth deeper."
+      ],
+      "args": {
+        "clipId": "clip-loud",
+        "label": "Music",
+        "reason": "Lower the synth.",
+        "edits": [
+          {
+            "op": "setTrackGain",
+            "track": "track-loud",
+            "db": -12
+          }
+        ],
+        "alternates": [
+          {
+            "clipId": "clip-loud",
+            "label": "Duck the synth deeper.",
+            "reason": "Duck the synth deeper.",
+            "edits": [
+              {
+                "op": "setDuck",
+                "track": "track-loud",
+                "db": -18
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "mixed music tracks",
+      "valid": false,
+      "args": {
+        "clipId": "clip-loud",
+        "label": "Music",
+        "reason": "Lower the synth.",
+        "edits": [
+          {
+            "op": "setTrackGain",
+            "track": "track-loud",
+            "db": -12
+          }
+        ],
+        "alternates": [
+          {
+            "clipId": "clip-loud",
+            "reason": "Fade the title in.",
+            "edits": [
+              {
+                "op": "fade",
+                "item": "effect:title-loud",
+                "edge": "in",
+                "seconds": 0.5
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "music version touching another track",
+      "valid": false,
+      "args": {
+        "clipId": "clip-loud",
+        "label": "Music",
+        "reason": "Lower the synth.",
+        "edits": [
+          {
+            "op": "setTrackGain",
+            "track": "track-loud",
+            "db": -12
+          }
+        ],
+        "alternates": [
+          {
+            "clipId": "clip-loud",
+            "reason": "Lower the synth and fade the title.",
+            "edits": [
+              {
+                "op": "setTrackGain",
+                "track": "track-loud",
+                "db": -10
+              },
+              {
+                "op": "fade",
+                "item": "effect:title-loud",
+                "edge": "in",
+                "seconds": 0.5
+              }
+            ]
           }
         ]
       }

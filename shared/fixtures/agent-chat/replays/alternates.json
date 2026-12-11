@@ -487,6 +487,17 @@
         "fadeOutSeconds": 1.5,
         "startOffsetSeconds": 0
       }
+    ],
+    "clipEffects": [
+      {
+        "id": "title-loud",
+        "clipId": "clip-loud",
+        "kind": "title",
+        "start": 14.8,
+        "end": 16.3,
+        "text": "Keep it simple",
+        "position": "bottom"
+      }
     ]
   },
   "proposeHooks": {

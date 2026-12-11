@@ -41,8 +41,12 @@ enum AgentAlternates {
         let offerId: String?
     }
 
+    /// What a version changes, so versions of one change can be matched field by field.
+    private enum Field: Hashable { case parts, cuts, pauseCuts, hookTitle, music, rewrites, edits }
+
     static let letters = ["A", "B", "C"]
     private static let musicOps: Set<String> = ["setDuck", "setTrackGain", "fade", "setGain", "setLoop"]
+    private static let trackOps: Set<String> = ["setDuck", "setTrackGain"]
 
     static func defaultCardLabel(_ slot: Slot) -> String {
         switch slot.kind {
@@ -75,7 +79,7 @@ enum AgentAlternates {
         }
         let fieldSets = try versions.map(activeTasteFields)
         let slot: Slot
-        if fieldSets.allSatisfy({ $0 == ["parts"] }) {
+        if fieldSets.allSatisfy({ $0 == [.parts] }) {
             slot = try validatePartsSlot(versions, basis: basis, clipID: clipID)
         } else {
             var slots: [Slot] = []
@@ -162,7 +166,7 @@ enum AgentAlternates {
         return TimelineCheck.Targets(names: [], captionStyle: style)
     }
 
-    private static func activeTasteFields(_ version: VersionInput) throws -> Set<String> {
+    private static func activeTasteFields(_ version: VersionInput) throws -> Set<Field> {
         let proposal = version.timeline.proposal
         let hasMechanical = proposal.corrections != nil || proposal.captionStyle != nil || proposal.font != nil ||
             proposal.textCase != nil || proposal.wordsPerCaption != nil || proposal.look != nil ||
@@ -171,27 +175,28 @@ enum AgentAlternates {
         if hasMechanical {
             throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.")
         }
-        var fields: Set<String> = []
-        if proposal.parts != nil { fields.insert("parts") }
-        if proposal.cuts != nil { fields.insert("cuts") }
-        if proposal.pauseCuts != nil { fields.insert("pauseCuts") }
-        if proposal.hook != nil { fields.insert("hook") }
-        if proposal.music != nil { fields.insert("music") }
-        if proposal.rewrites != nil { fields.insert("rewrites") }
-        if !version.timeline.edits.isEmpty { fields.insert("edits") }
+        var fields: Set<Field> = []
+        if proposal.parts != nil { fields.insert(.parts) }
+        if proposal.cuts != nil { fields.insert(.cuts) }
+        if proposal.pauseCuts != nil { fields.insert(.pauseCuts) }
+        if proposal.hook != nil { fields.insert(.hookTitle) }
+        if proposal.music != nil { fields.insert(.music) }
+        if proposal.rewrites != nil { fields.insert(.rewrites) }
+        if !version.timeline.edits.isEmpty { fields.insert(.edits) }
         guard !fields.isEmpty else {
             throw HarnessError.invalid("Every alternate version must change the project.")
         }
         return fields
     }
 
-    private static func classifyNonParts(_ version: VersionInput, fields: Set<String>, basis: Project, clipID: String) throws -> Slot {
+    private static func classifyNonParts(_ version: VersionInput, fields: Set<Field>, basis: Project, clipID: String) throws -> Slot {
         let proposal = version.timeline.proposal
-        if fields == ["hook"] { return Slot(kind: .hook, key: "hook-title") }
-        if fields == ["music"] { return Slot(kind: .music, key: "music-bed") }
-        if fields == ["edits"] {
+        if fields == [.hookTitle] { return Slot(kind: .hook, key: "title") }
+        // A new bed replaces the clip's own bed track, so it targets that track (or the clip's first bed).
+        if fields == [.music] { return musicSlot([MusicProject.entry(for: clipID, in: basis)?.id ?? "clip:\(clipID)"]) }
+        if fields == [.edits] {
             if version.timeline.edits.allSatisfy({ musicOps.contains($0.operation) }) {
-                return Slot(kind: .music, key: "music-bed")
+                return musicSlot(try musicTargets(version.timeline.edits, basis: basis, clipID: clipID))
             }
             if version.timeline.edits.count == 1, let edit = version.timeline.edits.first,
                edit.operation == "trim" || edit.operation == "nudge" {
@@ -201,11 +206,11 @@ enum AgentAlternates {
             }
             throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.")
         }
-        if fields == ["rewrites"], let rewrites = proposal.rewrites, rewrites.count == 1 {
+        if fields == [.rewrites], let rewrites = proposal.rewrites, rewrites.count == 1 {
             let rewrite = rewrites[0]
             return Slot(kind: .rewrite, key: "rewrite:\(rewrite.startWord)-\(rewrite.endWord)")
         }
-        if fields.contains("pauseCuts"), fields.isSubset(of: ["pauseCuts", "cuts"]),
+        if fields.contains(.pauseCuts), fields.isSubset(of: [.pauseCuts, .cuts]),
            let pauses = proposal.pauseCuts, pauses.count == 1 {
             let pause = pauses[0]
             if let cuts = proposal.cuts, cuts.contains(where: { $0.startWord < pause.afterWord || $0.endWord > pause.afterWord + 1 }) {
@@ -213,7 +218,7 @@ enum AgentAlternates {
             }
             return Slot(kind: .pause, key: "pause:\(pause.afterWord)")
         }
-        if fields == ["cuts"], let wordCuts = proposal.cuts, !wordCuts.isEmpty {
+        if fields == [.cuts], let wordCuts = proposal.cuts, !wordCuts.isEmpty {
             let clip = basis.edits.clips.first { $0.id == clipID }
             let words = ProjectClock.build(basis).words
             if let ranges = clip?.playPartIndices(in: words), let firstRange = ranges.first, let lastRange = ranges.last,
@@ -240,20 +245,19 @@ enum AgentAlternates {
         if count == 1 {
             if let baseParts, baseParts.count == 1 {
                 let baseOnly = baseParts[0]
-                let slots = try partLists.map { parts -> String in
+                let kinds = try partLists.map { parts -> Kind in
                     let part = parts[0]
                     let startDiff = part.startWord != baseOnly.startWord
                     let endDiff = part.endWord != baseOnly.endWord
-                    if startDiff && !endDiff { return "hook" }
-                    if !startDiff && endDiff { return "ending" }
-                    if startDiff && endDiff { return "part-0" }
+                    if startDiff && !endDiff { return .hook }
+                    if !startDiff && endDiff { return .ending }
+                    if startDiff && endDiff { return .part }
                     throw HarnessError.invalid("Every alternate version must change the project.")
                 }
-                guard Set(slots).count == 1, let chosen = slots.first else {
+                guard let kind = kinds.first, kinds.allSatisfy({ $0 == kind }) else {
                     throw HarnessError.invalid("All alternate versions must replace the same slot of the same kind.")
                 }
-                let kind: Kind = chosen == "hook" ? .hook : chosen == "ending" ? .ending : .part
-                return Slot(kind: kind, key: chosen, partIndex: 0)
+                return Slot(kind: kind, key: "part:0", partIndex: 0)
             }
             return Slot(kind: .part, key: "part-0", partIndex: 0)
         }
@@ -303,6 +307,40 @@ enum AgentAlternates {
         }
         let slotKind: Kind = index == 0 ? .hook : index == count - 1 ? .ending : .part
         return Slot(kind: slotKind, key: "part:\(index)", partIndex: index)
+    }
+
+    /// A music version's slot is the exact set of tracks it changes: a version that touches two tracks only matches
+    /// versions that touch the same two.
+    private static func musicSlot(_ tracks: [String]) -> Slot {
+        Slot(kind: .music, key: "tracks:" + Set(tracks).sorted().joined(separator: ","))
+    }
+
+    /// The music tracks a list of music edits changes: a track edit names its track, and an item edit names a music item
+    /// on the clip's timeline (`music:<track>/<segment>` or a bare segment or bed ID). Any other item is not music.
+    private static func musicTargets(_ edits: [TimelineEditRequest], basis: Project, clipID: String) throws -> [String] {
+        let clipTracks = basis.music.filter { $0.clipId == clipID }
+        var tracks: [String] = []
+        for edit in edits {
+            if trackOps.contains(edit.operation) {
+                tracks.append(edit.wire[ai: "track"].aiString ?? "")
+                continue
+            }
+            let names = edit.wire[ai: "item"].aiString.map { [$0] } ?? edit.wire[ai: "items"].aiArray.compactMap(\.aiString)
+            for name in names {
+                let track: ProjectMusic?
+                if name.hasPrefix("music:") {
+                    let trackID = name.dropFirst("music:".count).split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+                    track = clipTracks.first { $0.id == trackID }
+                } else {
+                    track = clipTracks.first { $0.id == name || $0.segments?.contains(where: { $0.id == name }) == true }
+                }
+                guard let track else {
+                    throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.")
+                }
+                tracks.append(track.id)
+            }
+        }
+        return tracks
     }
 
     private static func mapBaseParts(_ clip: ClipRange, in project: Project) -> [ClipProposal.Part]? {
