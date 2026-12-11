@@ -1180,22 +1180,44 @@ struct EditorRenderSnapshot {
             || (project.media.spokenSources?.isEmpty == false && renderedMedia?.additionalSources != project.media.additionalSources)
         let transcriptChanged = renderedTranscript != project.transcript || clockChanged
         let editChanged = renderedEdits != edits
-        if !activeClipAffected, !transcriptChanged, !editChanged,
+        if !activeClipAffected, !transcriptChanged,
            renderedMedia == project.media,
-           renderedContextDemo == project.contextDemo, renderedEdits != nil {
+           renderedContextDemo == project.contextDemo,
+           let previousEdits = renderedEdits,
+           edits.activeClipId != nil,
+           previousEdits.activeClipId == edits.activeClipId {
             let controlsChanged = renderedClipControls != project.clipControls
             let motionChanged = renderedMotionCues != project.motionCues
             let musicChanged = renderedMusic != project.music
             let voiceLabChanged = renderedVoiceLab != project.voiceLab
+            if editChanged {
+                renderedEdits = edits
+                cutWordIDs = Set(edits.cutWordIds)
+                cutPauseIDs = Set(edits.cutPauseIds)
+                if previousEdits.corrections != edits.corrections {
+                    fillerCandidateIDs = Set(words.filter { word in
+                        isFiller(word, correctedText: edits.corrections[word.id])
+                    }.map(\.id))
+                }
+                if let state = editState() {
+                    if history == nil { history = EditHistory(state: state) }
+                    let coreSummary = summaryCache.first(where: { $0.edits == edits })?.summary ?? state.summary
+                    summary = coreSummary
+                    if !summaryCache.contains(where: { $0.edits == edits }) {
+                        summaryCache.append((edits, coreSummary))
+                        if summaryCache.count > 16 { summaryCache.removeFirst() }
+                    }
+                }
+            }
             if voiceLabChanged { renderedVoiceLab = project.voiceLab }
             if controlsChanged { renderedClipControls = project.clipControls }
             if motionChanged { renderedMotionCues = project.motionCues }
             if musicChanged { renderedMusic = project.music }
-            if controlsChanged || motionChanged || musicChanged {
+            if editChanged || controlsChanged || motionChanged || musicChanged {
                 scopeDurations.removeAll(keepingCapacity: true)
                 scopeCards.removeAll(keepingCapacity: true)
             }
-            if clipEffectsChanged || agentThreadChanged || controlsChanged || motionChanged || musicChanged || voiceLabChanged {
+            if editChanged || clipEffectsChanged || agentThreadChanged || controlsChanged || motionChanged || musicChanged || voiceLabChanged {
                 projectRevision += 1
             }
             return
@@ -1220,7 +1242,18 @@ struct EditorRenderSnapshot {
         projectRevision += 1
         scopeDurations.removeAll(keepingCapacity: true)
         scopeCards.removeAll(keepingCapacity: true)
-        if transcriptChanged || renderedEdits?.clips != edits.clips || renderedEdits?.activeClipId != edits.activeClipId || renderedVoiceLab != project.voiceLab {
+        let activeClipEditsChanged: Bool = {
+            guard let previousEdits = renderedEdits else { return true }
+            if previousEdits.activeClipId != edits.activeClipId { return true }
+            guard let activeClipID = edits.activeClipId else {
+                return previousEdits.clips != edits.clips
+                    || previousEdits.cutWordIds != edits.cutWordIds
+                    || previousEdits.cutPauseIds != edits.cutPauseIds
+            }
+            return previousEdits.clips.first { $0.id == activeClipID } != edits.clips.first { $0.id == activeClipID }
+                || (activeClipAffected && (previousEdits.cutWordIds != edits.cutWordIds || previousEdits.cutPauseIds != edits.cutPauseIds))
+        }()
+        if transcriptChanged || activeClipEditsChanged || renderedVoiceLab != project.voiceLab {
             transcriptLayoutRevision += 1
         }
         if transcriptChanged || renderedEdits?.corrections != edits.corrections {

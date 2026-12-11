@@ -1177,7 +1177,7 @@ public sealed partial class EditorViewModel : ObservableObject
             ClipControls = VoxClip.Core.Domain.Clips.ClipControlsProject.Pruned(project.ClipControls, clipIds) };
     }
 
-    private void Refresh(bool previewAffected = true, bool editsChanged = true)
+    private void Refresh(bool previewAffected = true, bool editsChanged = true, bool transcriptLayoutAffected = true)
     {
         PreviewUpdateNeeded = previewAffected;
         if (previewAffected) PreviewRequestRevision++;
@@ -1200,8 +1200,11 @@ public sealed partial class EditorViewModel : ObservableObject
         else if (project.PendingSpokenRetakes is not null) project = project with { PendingSpokenRetakes = null };
         // Another scope, or another transcript, leaves the exact range behind (issue #41).
         if (exactRange is not null && (state is null || state.ActiveClipId != exactRangeScope)) DropExactRange();
-        RefreshClipParts();
-        RefreshTranscriptParagraphs();
+        if (transcriptLayoutAffected)
+        {
+            RefreshClipParts();
+            RefreshTranscriptParagraphs();
+        }
         Clips.Clear();
         if (state is not null)
         {

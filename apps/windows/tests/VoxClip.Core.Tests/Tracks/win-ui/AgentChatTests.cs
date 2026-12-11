@@ -2568,17 +2568,23 @@ public sealed class AgentChatTests
         var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        static RawCompletion ProposalReply(string model, string clipId, string reason, string field, JsonNode value) => new(null,
-            new JsonObject
-            {
-                ["say"] = reason,
-                ["done"] = true,
-                ["calls"] = new JsonArray(new JsonObject
+        static RawCompletion ProposalReply(string model, string clipId, string reason, string field, JsonNode value, JsonObject? extra = null)
+        {
+            var args = new JsonObject { ["clipId"] = clipId, ["reason"] = reason, [field] = value };
+            if (extra is not null)
+                foreach (var (key, node) in extra) args[key] = node?.DeepClone();
+            return new(null,
+                new JsonObject
                 {
-                    ["tool"] = "propose_timeline",
-                    ["args"] = new JsonObject { ["clipId"] = clipId, ["reason"] = reason, [field] = value }
-                })
-            }, model, new StopKind.Complete(), null, null);
+                    ["say"] = reason,
+                    ["done"] = true,
+                    ["calls"] = new JsonArray(new JsonObject
+                    {
+                        ["tool"] = "propose_timeline",
+                        ["args"] = args
+                    })
+                }, model, new StopKind.Complete(), null, null);
+        }
 
         var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
         {
@@ -2594,8 +2600,22 @@ public sealed class AgentChatTests
                 if (Interlocked.Increment(ref entered) == 2) bothIn.TrySetResult();
                 await release.Task.WaitAsync(cancellation);
                 return isClip2
-                    ? ProposalReply(model, clip2, "Speed up Clip 2", "speed", new JsonObject { ["rate"] = 1.2 })
+                    ? ProposalReply(model, clip2, "Reorder Clip 2 parts and speed it up", "speed", new JsonObject { ["rate"] = 1.2 },
+                        new JsonObject
+                        {
+                            ["parts"] = new JsonArray(
+                                new JsonObject { ["startWord"] = 32, ["endWord"] = 43 },
+                                new JsonObject { ["startWord"] = 22, ["endWord"] = 31 })
+                        })
                     : ProposalReply(model, clip3, "Warm up Clip 3", "look", new JsonObject { ["id"] = "softSkin", ["amount"] = 60 });
+            }
+            if (message.Contains("Shared part", StringComparison.Ordinal))
+            {
+                return ProposalReply(model, clip2, "Cut a word in a part shared with Clip 1", "parts",
+                    new JsonArray(
+                        new JsonObject { ["startWord"] = 8, ["endWord"] = 14 },
+                        new JsonObject { ["startWord"] = 22, ["endWord"] = 31 }),
+                    new JsonObject { ["cuts"] = new JsonArray(new JsonObject { ["startWord"] = 10, ["endWord"] = 10, ["kind"] = "other", ["reason"] = "Trim shared word" }) });
             }
             return ProposalReply(model, clip1, "Speed up Clip 1", "speed", new JsonObject { ["rate"] = 1.15 });
         });
@@ -2605,6 +2625,11 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
             saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
         var previewRebuilds = 0;
+        var paragraphRebuilds = 0;
+        editor.Paragraphs.CollectionChanged += (_, args) =>
+        {
+            if (args.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) paragraphRebuilds++;
+        };
         editor.Changed += (_, _) =>
         {
             if (editor.PreviewUpdateNeeded) previewRebuilds++;
@@ -2628,14 +2653,25 @@ public sealed class AgentChatTests
 
             Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"Parallel turns took {stopwatch.Elapsed.TotalMilliseconds:F0} ms");
             Assert.Equal(0, previewRebuilds);
+            Assert.Equal(0, paragraphRebuilds);
             Assert.Equal(1.2, editor.Project.ClipControls.First(item => item.ClipId == clip2).Speed);
+            Assert.Equal(2, editor.Project.Edits.Clips.First(item => item.Id == clip2).Parts?.Count);
             Assert.Contains(editor.Project.ClipControls, item => item.ClipId == clip3);
 
+            // A change to a part/word shared with the active clip MUST rebuild active transcript layout and preview.
+            chat.SetAim(AgentAim.Clip(clip2));
+            await chat.SendAsync("Shared part edit on Clip 2", ct);
+            await chat.WaitUntilIdleAsync(ct);
+            Assert.True(paragraphRebuilds > 0);
+            Assert.True(previewRebuilds > 0);
+            Assert.Contains("fq-11", editor.Project.Edits.CutWordIds);
+
             // Editing the active clip itself MUST still request a preview rebuild.
+            var preClip1Preview = previewRebuilds;
             chat.SetAim(AgentAim.Clip(clip1));
             await chat.SendAsync("Edit Clip 1", ct);
             await chat.WaitUntilIdleAsync(ct);
-            Assert.True(previewRebuilds > 0);
+            Assert.True(previewRebuilds > preClip1Preview);
             Assert.Equal(1.15, editor.Project.ClipControls.First(item => item.ClipId == clip1).Speed);
 
             // Verify WinUI page wiring gates UpdatePreviewAsync on ViewModel.PreviewUpdateNeeded and passes spendBudget.

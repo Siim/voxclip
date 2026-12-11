@@ -191,6 +191,8 @@ public sealed partial class EditorViewModel
         var previewAffected = !fromAgentChat || !AgentChatSession.ClipInputsMatch(project, next, project.Edits.ActiveClipId);
         var editsChanged = state is null || !ReferenceEquals(next.Edits, project.Edits) || !ReferenceEquals(next.Transcript, project.Transcript)
             || !ReferenceEquals(next.Media, project.Media) || (previewAffected && !ReferenceEquals(next.VoiceLab, project.VoiceLab));
+        var transcriptLayoutAffected = previewAffected || state is null || !ReferenceEquals(next.Transcript, project.Transcript)
+            || !ReferenceEquals(next.Media, project.Media) || next.Edits.ActiveClipId != project.Edits.ActiveClipId;
         var nextState = editsChanged ? EditingEngine.FromProject(next) : state;
         if (nextState is null && (!allowsUntranscribed || state is not null)) return null;
         var modifiedAt = now();
@@ -214,7 +216,7 @@ public sealed partial class EditorViewModel
         var saved = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
         project = saved;
         if (switchedProject) DetachClaudeSpendBudget();
-        Refresh(previewAffected: previewAffected, editsChanged: editsChanged);
+        Refresh(previewAffected: previewAffected, editsChanged: editsChanged, transcriptLayoutAffected: transcriptLayoutAffected);
         return saved;
     }
 

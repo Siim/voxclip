@@ -2231,11 +2231,29 @@ private struct ChatTestKeys: ProviderKeyStore {
         let bothIn = ParallelGate()
         let release = ParallelGate()
 
-        let clip2Call = call("propose_timeline", ["clipId": .string(clip2), "reason": .string("Speed up Clip 2"), "speed": .object(["rate": .number(1.2)])])
+        let clip2Call = call("propose_timeline", [
+            "clipId": .string(clip2),
+            "reason": .string("Reorder Clip 2 parts and speed it up"),
+            "speed": .object(["rate": .number(1.2)]),
+            "parts": .array([
+                .object(["startWord": .number(32), "endWord": .number(43)]),
+                .object(["startWord": .number(22), "endWord": .number(31)])
+            ])
+        ])
         let clip3Call = call("propose_timeline", ["clipId": .string(clip3), "reason": .string("Warm up Clip 3"), "look": .object(["id": .string("softSkin"), "amount": .number(60)])])
+        let sharedPartCall = call("propose_timeline", [
+            "clipId": .string(clip2),
+            "reason": .string("Cut a word in a part shared with Clip 1"),
+            "parts": .array([
+                .object(["startWord": .number(8), "endWord": .number(14)]),
+                .object(["startWord": .number(22), "endWord": .number(31)])
+            ]),
+            "cuts": .array([.object(["startWord": .number(10), "endWord": .number(10), "kind": .string("other"), "reason": .string("Trim shared word")])])
+        ])
         let clip1Call = call("propose_timeline", ["clipId": .string(clip1), "reason": .string("Speed up Clip 1"), "speed": .object(["rate": .number(1.15)])])
         let clip2Reply = reply([clip2Call])
         let clip3Reply = reply([clip3Call])
+        let sharedPartReply = reply([sharedPartCall])
         let clip1Reply = reply([clip1Call])
 
         let perfStep: ScriptedConnector.Reply = { request, model in
@@ -2249,9 +2267,12 @@ private struct ChatTestKeys: ProviderKeyStore {
                 await release.wait()
                 return .init(object: isClip2 ? clip2Reply : clip3Reply, model: model, stop: .complete)
             }
+            if message.contains("Shared part") {
+                return .init(object: sharedPartReply, model: model, stop: .complete)
+            }
             return .init(object: clip1Reply, model: model, stop: .complete)
         }
-        let connector = ScriptedConnector(script: Array(repeating: perfStep, count: 3))
+        let connector = ScriptedConnector(script: Array(repeating: perfStep, count: 4))
 
         let editor = try openFiveQuestions(connector)
         defer { editor.close(); release.open() }
@@ -2278,19 +2299,31 @@ private struct ChatTestKeys: ProviderKeyStore {
 
         let elapsed = startedAt.duration(to: .now)
         #expect(elapsed < .seconds(5))
-        // Parallel edits and 40 streamed thoughts on Clip 2 and Clip 3 must NOT pause Clip 1 or rebuild its preview/transcript.
+        // Parallel edits (including reordering Clip 2's parts) and 40 streamed thoughts on Clip 2 and Clip 3
+        // must NOT pause Clip 1 or rebuild its preview/transcript.
         #expect(editor.isPlaying)
         #expect(editor.previewRevision == baselinePreviewRevision)
         #expect(editor.transcriptLayoutRevision == baselineTranscriptRevision)
         #expect(editor.project.clipControls.first { $0.clipId == clip2 }?.speed == 1.2)
+        #expect(editor.project.edits.clips.first { $0.id == clip2 }?.parts?.count == 2)
         #expect(editor.project.clipControls.first { $0.clipId == clip3 } != nil)
 
+        // Changing a part/word that Clip 1 shares MUST rebuild the active transcript layout and preview.
+        chat.aim = .clip(clip2)
+        await chat.send("Shared part edit on Clip 2")
+        await chat.waitUntilIdle()
+        #expect(editor.transcriptLayoutRevision > baselineTranscriptRevision)
+        #expect(editor.previewRevision > baselinePreviewRevision)
+        #expect(editor.project.edits.cutWordIds.contains("fq-11"))
+
         // Editing the active playing clip itself MUST still pause and schedule a preview rebuild.
+        editor.isPlaying = true
+        let preClip1Preview = editor.previewRevision
         chat.aim = .clip(clip1)
         await chat.send("Edit Clip 1")
         await chat.waitUntilIdle()
         #expect(!editor.isPlaying)
-        #expect(editor.previewRevision > baselinePreviewRevision)
+        #expect(editor.previewRevision > preClip1Preview)
         #expect(editor.project.clipControls.first { $0.clipId == clip1 }?.speed == 1.15)
     }
 
