@@ -380,9 +380,11 @@ public sealed partial class AgentChatSession : IDisposable
 
         if (queuedTurnSaved) OnChange?.Invoke();
         if (ownRequestId is not null) BindCancellation(ownRequestId, ct);
+        // Before the launch: a started request runs on another thread and must not read what the app drops on acceptance
+        // (a sent note). The app already holds the queued row, through OnChange above.
+        onAccepted?.Invoke();
         Launch(started);
         RefreshStatusAndNotify();
-        onAccepted?.Invoke();
         if (shouldWait && ownRequestId is not null && ownScope is not null && started.Any(item => item.Id == ownRequestId))
             await WaitForEntryAsync(ownRequestId, ownScope, ct);
         return null;
