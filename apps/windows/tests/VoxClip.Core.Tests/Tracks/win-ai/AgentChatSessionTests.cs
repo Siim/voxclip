@@ -176,6 +176,44 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task MarkedSteersInOneStepEachSendTheirPictureInOrder()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark-steers.json"))!;
+        Assert.Equal(AgentChatSession.MaxMarkPictures, replay["maxPictures"]!.GetValue<int>());
+        var steers = replay["steers"]!.AsArray().Select(steer => steer.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!).ToArray();
+        static string Label(AgentAim? aim) => FormattableString.Invariant($"Marked {aim?.Shape?.Region()?.X ?? -1}");
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        foreach (var vector in replay["cases"]!.AsArray())
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+            {
+                (_, model, _) => Task.FromResult(Completion(ReadStep(), model)),
+                async (_, model, cancellationToken) =>
+                {
+                    entered.SetResult();
+                    await release.Task.WaitAsync(cancellationToken);
+                    return Completion(ReadStep(), model);
+                },
+                (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked parts."), model)),
+            }) { SupportsImages = true };
+            var session = SyntheticSession(connector);
+            session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(new(Label(aim), "image/jpeg", [255, 216, 255, 217], 320, 180));
+            var capped = 0;
+            session.PicturesCapped = () => capped++;
+            var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(steers[0].Aim!.ClipId)), Cancellation);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            try { foreach (var steer in steers.Take(vector!["steers"]!.GetValue<int>())) await session.SteerAsync(steer, Cancellation); }
+            finally { release.SetResult(); }
+            await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.Equal(3, connector.Requests.Count);
+            Assert.Equal(steers.Take(vector["pictures"]!.GetValue<int>()).Select(steer => Label(steer.Aim)), connector.Requests[2].Images.Select(image => image.Label));
+            Assert.Equal(vector["capped"]!.GetValue<bool>() ? 1 : 0, capped);
+        }
+    }
+
+    [Fact]
     public async Task QueuedSteerRechecksItsMarkWhenItGoesOut()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;

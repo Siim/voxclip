@@ -492,6 +492,14 @@ mark_aim = dict(aim_requests[1]["aim"], kind="mark", seconds=9.9, shape=dict(kin
 mark_region = dict(x=0.25, y=0.125, width=0.5, height=0.25)
 footage_cases = json.loads((ROOT / "clip-effects/footage-project-cases.json").read_text(encoding="utf-8"))
 companion = footage_cases["companion"]
+# Several marked steers in one step (ADR-R48): each carries its own picture, in order, at most maxPictures per request;
+# the rest go as their positions and the composer says so.
+write(replays / "mark-steers.json", dict(
+    maxPictures=3,
+    steers=[dict(text=f"And this one ({n}).", context=[], aim=dict(mark_aim, shape=dict(kind="box", x=0.1 * n, y=0.125, w=0.2, h=0.25)))
+            for n in range(1, 5)],
+    cases=[dict(steers=2, pictures=2, capped=False), dict(steers=4, pictures=3, capped=True)],
+))
 write(replays / "mark.json", dict(
     request=dict(text="Blur this.", context=[], aim=mark_aim),
     region=mark_region,

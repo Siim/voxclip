@@ -76,6 +76,11 @@ public sealed partial class AgentChatSession
     /// <summary>Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile; the
     /// composer then asks the creator to mark it again.</summary>
     public Action? MarkCut { get; set; }
+    /// <summary>Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
+    /// positions, and the composer says so.</summary>
+    public Action? PicturesCapped { get; set; }
+    /// <summary>The most marked pictures one request carries (ADR-R48).</summary>
+    public const int MaxMarkPictures = 3;
     private readonly HarnessMusicLibrary? music;
     private readonly Func<ClipProject, string, IReadOnlyList<string>, System.Text.Json.JsonElement>? check;
     private readonly Func<DateTimeOffset> now;
@@ -103,8 +108,10 @@ public sealed partial class AgentChatSession
         internal bool DidMatchRetry;
         internal List<string> Claims { get; } = [];
         internal bool Asked;
-        /// <summary>The mark whose picture already went out in this run; a steer with a new mark sends its own (ADR-R48).</summary>
-        internal AgentAim? SentMark;
+        /// <summary>The marks whose pictures already went out in this run; a steer with a new mark sends its own (ADR-R48).</summary>
+        internal List<AgentAim> SentMarks { get; } = [];
+        /// <summary>The marks on the messages going out with the next request, in order: the turn's own, then each steer's.</summary>
+        internal List<AgentAim> OutgoingMarks { get; } = [];
     }
 
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
@@ -250,6 +257,7 @@ public sealed partial class AgentChatSession
 
     private async Task ExecuteAsync(Run run, CancellationToken ct)
     {
+        if (run.SentMarks.Count == 0 && run.OutgoingMarks.Count == 0 && run.Turn.Request.Aim is { Kind: AgentAimKind.Mark } own) run.OutgoingMarks.Add(own);
         var harness = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex && connector is LlmConnector;
         var harnessName = connector.Id == ConnectorId.Codex ? "Codex" : "Claude Code";
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -273,8 +281,10 @@ public sealed partial class AgentChatSession
                 if (stopping || ct.IsCancellationRequested) break;
                 if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
                 Retarget(run);
-                foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(Outgoing(addition), Wire.AgentRequest));
+                var steers = steering.Select(Outgoing).ToArray();
                 steering.Clear();
+                foreach (var addition in steers) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
+                run.OutgoingMarks.AddRange(steers.Select(addition => addition.Aim).OfType<AgentAim>().Where(aim => aim.Kind == AgentAimKind.Mark));
                 SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
                 var expectedProposalInputs = Project;
                 if (stopping || ct.IsCancellationRequested) break;
@@ -286,7 +296,7 @@ public sealed partial class AgentChatSession
                     else
                     {
                         var request = await MakeRequestAsync(run, ct);
-                        if (await NewMarkImageAsync(run, ct) is { } mark) request = request with { Images = [mark] };
+                        if (await NewMarkImagesAsync(run, ct) is { Count: > 0 } marked) request = request with { Images = marked };
                         if (stopping || ct.IsCancellationRequested) break;
                         raw = await CompleteAsync(request, ct);
                     }
@@ -409,7 +419,7 @@ public sealed partial class AgentChatSession
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
-            if (await NewMarkImageAsync(run, turnToken) is { } mark) request = request with { Images = [mark] };
+            if (await NewMarkImagesAsync(run, turnToken) is { Count: > 0 } marked) request = request with { Images = marked };
             var answer = await SendWithThoughtsAsync(request, turnToken);
             if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
             return answer;
@@ -658,13 +668,22 @@ public sealed partial class AgentChatSession
 
     public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
 
-    /// <summary>The marked picture travels with the message that carried the mark: the first message or a steer, at any
-    /// step. Without an image, the step's prompt still carries the mark's time and coordinates.</summary>
-    private Task<LlmImage?> NewMarkImageAsync(Run run, CancellationToken ct)
+    /// <summary>Each marked picture travels with the message that carried the mark: the first message or a steer, at any step,
+    /// in order, at most <see cref="MaxMarkPictures"/> per request. Each goes once per run. Without an image, the step's prompt
+    /// still carries the mark's time and coordinates; marks past the cap go that way and the composer says so.</summary>
+    private async Task<IReadOnlyList<LlmImage>> NewMarkImagesAsync(Run run, CancellationToken ct)
     {
-        if (run.Turn.Request.Aim is not { Kind: AgentAimKind.Mark } aim || aim.IsSameMark(run.SentMark)) return Task.FromResult<LlmImage?>(null);
-        run.SentMark = aim;
-        return MarkImageAsync(aim, ct);
+        var marks = new List<AgentAim>();
+        foreach (var aim in run.OutgoingMarks)
+            if (!run.SentMarks.Any(aim.IsSameMark) && !marks.Any(aim.IsSameMark)) marks.Add(aim);
+        run.OutgoingMarks.Clear();
+        if (marks.Count == 0) return [];
+        run.SentMarks.AddRange(marks);
+        var images = new List<LlmImage>();
+        foreach (var aim in marks.Take(MaxMarkPictures))
+            if (await MarkImageAsync(aim, ct) is { } image) images.Add(image);
+        if (marks.Count > MaxMarkPictures) PicturesCapped?.Invoke();
+        return images;
     }
 
     private async Task<LlmImage?> MarkImageAsync(AgentAim? aim, CancellationToken ct)

@@ -75,6 +75,11 @@ import Foundation
     /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile; the
     /// composer then asks the creator to mark it again.
     public var onMarkCut: (@MainActor () -> Void)?
+    /// Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
+    /// positions, and the composer says so.
+    public var onPicturesCapped: (@MainActor () -> Void)?
+    /// The most marked pictures one request carries (ADR-R48).
+    public static let maxMarkPictures = 3
     private let model: String
     private let effort: Effort
     private let stepBudget: Int
@@ -121,8 +126,10 @@ import Foundation
         var didMatchRetry = false
         var claims: [String] = []
         var asked = false
-        /// The mark whose picture already went out in this run; a steer with a new mark sends its own (ADR-R48).
-        var sentMark: AgentAim?
+        /// The marks whose pictures already went out in this run; a steer with a new mark sends its own (ADR-R48).
+        var sentMarks: [AgentAim] = []
+        /// The marks on the messages going out with the next request, in order: the turn's own, then each steer's.
+        var outgoingMarks: [AgentAim] = []
     }
 
     public init(project: Project, shared: SharedResources, connector: any LLMConnector, model: String,
@@ -261,6 +268,7 @@ import Foundation
             steering.removeAll()
         }
         var run = initial
+        if run.sentMarks.isEmpty, run.outgoingMarks.isEmpty, let aim = run.turn.request.aim, aim.kind == .mark { run.outgoingMarks = [aim] }
         next = []
         if activityTurnID != run.turn.id {
             activityTurnID = run.turn.id
@@ -279,8 +287,10 @@ import Foundation
                     return
                 }
                 try retarget(&run)
-                run.steering += steering.map { AgentChatPrompt.json(outgoing($0)) }
+                let steers = steering.map(outgoing)
                 steering.removeAll()
+                run.steering += steers.map(AgentChatPrompt.json)
+                run.outgoingMarks += steers.compactMap(\.aim).filter { $0.kind == .mark }
                 let activeStep = index + 1
                 setStatus(.running(run.turn.summary, step: activeStep))
                 var expectedProposalInputs = project
@@ -291,7 +301,8 @@ import Foundation
                     if harness { raw = try await completeHarness(&run) }
                     else {
                         var request = await makeRequest(run)
-                        if let image = await newMarkImage(&run) { request.images = [image] }
+                        let marked = await newMarkImages(&run)
+                        if !marked.isEmpty { request.images = marked }
                         guard !stopping, !Task.isCancelled else { break }
                         raw = try await complete(request)
                     }
@@ -429,7 +440,8 @@ import Foundation
             timeout: .seconds(120), tag: "agent-chat-session-v1")
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         request.harnessConnection = host.connection
-        if let image = await newMarkImage(&run) { request.images = [image] }
+        let marked = await newMarkImages(&run)
+        if !marked.isEmpty { request.images = marked }
         let finalRequest = request
         let task = Task { try await self.sendWithThoughts(finalRequest) }
         harnessTask = task
@@ -633,12 +645,23 @@ import Foundation
 
     public var reviewLevel: AgentReviewLevel = .balanced
 
-    /// The marked picture travels with the message that carried the mark: the first message or a steer, at any step.
-    /// Without an image, the step's prompt still carries the mark's time and coordinates.
-    private func newMarkImage(_ run: inout Run) async -> LLMImage? {
-        guard let aim = run.turn.request.aim, aim.kind == .mark, !aim.isSameMark(run.sentMark) else { return nil }
-        run.sentMark = aim
-        return await markImage(aim)
+    /// Each marked picture travels with the message that carried the mark: the first message or a steer, at any step, in
+    /// order, at most `maxMarkPictures` per request. Each goes once per run. Without an image, the step's prompt still
+    /// carries the mark's time and coordinates; marks past the cap go that way and the composer says so.
+    private func newMarkImages(_ run: inout Run) async -> [LLMImage] {
+        var marks: [AgentAim] = []
+        for aim in run.outgoingMarks where !run.sentMarks.contains(where: { aim.isSameMark($0) }) && !marks.contains(where: { aim.isSameMark($0) }) {
+            marks.append(aim)
+        }
+        run.outgoingMarks = []
+        guard !marks.isEmpty else { return [] }
+        run.sentMarks += marks
+        var images: [LLMImage] = []
+        for aim in marks.prefix(Self.maxMarkPictures) {
+            if let image = await markImage(aim) { images.append(image) }
+        }
+        if marks.count > Self.maxMarkPictures { onPicturesCapped?() }
+        return images
     }
 
     private func markImage(_ aim: AgentAim?) async -> LLMImage? {
