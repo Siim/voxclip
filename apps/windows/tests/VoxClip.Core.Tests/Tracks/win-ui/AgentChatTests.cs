@@ -3409,6 +3409,23 @@ public sealed class AgentChatTests
         finally { releaseProbe.TrySetResult(); releaseAll.TrySetResult(); }
     }
 
+    // Adding an earlier clip renumbers a running request's clip. Its Stop button keeps the visible text "Stop", but its
+    // UI Automation name must follow the new label so Narrator names the right clip.
+    [Fact]
+    public void RenumberedClipRenamesItsStopButtonEvenWhenTheVisibleTextStays()
+    {
+        Assert.Equal((false, true), ChatChipStrip.ButtonLabelChanges("Stop", "Stop Clip 1", "Stop", "Stop Clip 2"));
+        Assert.Equal((true, false), ChatChipStrip.ButtonLabelChanges("Stop", "Stop Clip 2", "Stopping…", "Stop Clip 2"));
+        Assert.Equal((false, false), ChatChipStrip.ButtonLabelChanges("Stop", "Stop Clip 2", "Stop", "Stop Clip 2"));
+        Assert.Equal((true, true), ChatChipStrip.ButtonLabelChanges(null, null, "Stop", "Stop Clip 1"));
+
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var composer = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.Composer.cs"));
+        var inbox = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.Inbox.cs"));
+        Assert.Contains("ChatChipStrip.ButtonLabelChanges(", composer);
+        Assert.Contains("SetButtonText(stop, stopText, $\"Stop {turn.ScopeLabel}\")", inbox);
+    }
+
     private sealed class FakeWorkingControl(string key)
     {
         public string Key { get; } = key;

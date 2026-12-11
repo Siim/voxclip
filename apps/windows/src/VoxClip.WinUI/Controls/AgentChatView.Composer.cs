@@ -372,9 +372,10 @@ public sealed partial class AgentChatView
 
     private static void SetButtonText(Button button, string text, string name)
     {
-        if (button.Content is TextBlock current && current.Text == text) return;
-        button.Content = Line(text);
-        AutomationProperties.SetName(button, name);
+        var (changesText, changesName) = ChatChipStrip.ButtonLabelChanges(
+            (button.Content as TextBlock)?.Text, AutomationProperties.GetName(button), text, name);
+        if (changesText) button.Content = Line(text);
+        if (changesName) AutomationProperties.SetName(button, name);
     }
 
     private static void SetLine(TextBlock line, string? text)

@@ -45,6 +45,11 @@ internal static class ChatChipStrip
         return null;
     }
 
+    /// <summary>What an in-place button label update replaces: its visible text when that changed, and its UI Automation
+    /// name whenever that changed, even when the text stays (a renumbered clip's Stop still reads "Stop").</summary>
+    internal static (bool Text, bool Name) ButtonLabelChanges(string? currentText, string? currentName, string text, string name) =>
+        (currentText != text, currentName != name);
+
     /// <summary>Updates keyed rows in place so unchanged controls and their buttons keep keyboard and Narrator focus.</summary>
     internal static void ReconcileByKey<TControl, TItem>(IList<TControl> rows, IReadOnlyList<TItem> items,
         Func<TControl, string> controlKey, Func<TItem, string> itemKey,
