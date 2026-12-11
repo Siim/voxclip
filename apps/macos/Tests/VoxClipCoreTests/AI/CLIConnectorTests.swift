@@ -196,7 +196,9 @@ struct CLIConnectorTests {
             await session.send(.init(text: "Stop the fixture."))
             if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        // A hosted 3-core runner can take well over 5 s to start the fake CLI under a full parallel run. Only the wait for
+        // its first thought is long; the stop itself must still land within 1.5 s.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while session.activity.thoughtSummary.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         #expect(!session.activity.thoughtSummary.isEmpty)
         let stoppedAt = ContinuousClock.now
