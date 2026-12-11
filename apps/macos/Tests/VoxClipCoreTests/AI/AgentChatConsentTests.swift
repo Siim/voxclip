@@ -42,7 +42,9 @@ import VoxClipTestSupport
         #expect(approval.connector == id)
         #expect(approval.estimatedUSD == 0.02...0.06)
         #expect(await connector.requests.isEmpty)
-        #expect(session.project.agentThread == nil)
+        // The waiting request is saved as queued (nothing sent) so closing the chat keeps it for Resume.
+        #expect(session.project.agentThread?.turns.map(\.state) == [.queued])
+        #expect(session.project.agentThread?.turns.map(\.request.text) == ["Look at this clip"])
 
         await session.respond(to: approval, allow: true)
         await session.send(.init(text: "Look again"))

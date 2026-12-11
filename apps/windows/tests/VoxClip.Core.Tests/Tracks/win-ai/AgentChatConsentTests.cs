@@ -30,7 +30,10 @@ public sealed class AgentChatConsentTests
         Assert.Equal(id, approval.Connector);
         Assert.Equal((0.02m, 0.06m), approval.EstimatedUSD);
         Assert.Empty(connector.Requests);
-        Assert.Null(session.Project.AgentThread);
+        // The waiting request is saved as queued (nothing sent) so closing the chat keeps it for Resume.
+        var waiting = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal(AgentTurnState.Queued, waiting.State);
+        Assert.Equal("Look at this clip", waiting.Request.Text);
 
         await session.RespondAsync(approval, allow: true, Cancellation);
         await session.SendAsync(new("Look again", []), Cancellation);
