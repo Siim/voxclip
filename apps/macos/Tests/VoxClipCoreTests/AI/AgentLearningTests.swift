@@ -150,6 +150,77 @@ import VoxClipTestSupport
         #expect(try store.load().map(\.rule) == ["Keep it under a minute."])
     }
 
+    private struct Transitions: Decodable {
+        struct From: Decodable { let state: Learning.State; let request: String?; let reason: String? }
+        struct Expect: Decodable {
+            let state: Learning.State
+            let request: String?
+            let error: String?
+            let discarded: Bool?
+            let skillSaved: Bool?
+        }
+        struct Case: Decodable {
+            let name: String
+            let from: From
+            let op: String
+            let rule: String?
+            let skill: String?
+            let request: String?
+            let expect: Expect
+        }
+        let learning: JSONValue
+        let edit: JSONValue
+        let errors: [String: String]
+        let cases: [Case]
+    }
+
+    @Test func approvalWritesAreCompareAndSetFromTheSharedVector() throws {
+        let vector = try FixtureLoader.decode(Transitions.self, at: "fixtures/learnings/transitions.json")
+        let shared = try SharedResources.locate()
+        guard case .object(var base) = vector.learning, let id = base["id"]?.aiString else { Issue.record("No learning"); return }
+        for item in vector.cases {
+            let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: data) }
+            let store = LearningsStore(data: data)
+            let skills = SkillEditorStore(shared: shared.root, data: data)
+            base["state"] = .string(item.from.state.rawValue)
+            base["request"] = item.from.request.map(JSONValue.string)
+            base["reason"] = item.from.reason.map(JSONValue.string)
+            try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+            let file = JSONValue.object(["schema": .string(LearningsStore.schema), "learnings": .array([.object(base)])])
+            try JSONEncoder().encode(file).write(to: store.file)
+            let before = try #require(try store.load().first)
+            var thrown: String?
+            var discarded = false
+            do {
+                switch item.op {
+                case "begin": _ = try store.begin(id, rule: item.rule ?? before.rule, skill: item.skill ?? before.skill)
+                case "approve": _ = try store.approve(id, request: item.request ?? "", edit: vector.edit, skills: skills)
+                case "notSaved": _ = try store.notSaved(id, request: item.request ?? "", reason: "VoxClip couldn’t reach the connector.")
+                case "reword": _ = try store.reword(id, rule: item.rule ?? "")
+                case "retarget": _ = try store.retarget(id, skill: item.skill ?? "", library: skills.library())
+                case "decline": _ = try store.decline(id)
+                case "restore": _ = try store.restore(id)
+                default: Issue.record("Unknown op \(item.op)")
+                }
+            } catch is LearningsStore.Superseded {
+                discarded = true
+            } catch let error as SkillEditorStore.EditError {
+                thrown = error.message
+            }
+            let after = try #require(try store.load().first)
+            #expect(after.state == item.expect.state, "\(item.name)")
+            switch item.expect.request {
+            case "new": #expect(after.request != nil && after.request != before.request, "\(item.name)")
+            case "kept": #expect(after.request != nil && after.request == before.request, "\(item.name)")
+            default: #expect(after.request == nil, "\(item.name)")
+            }
+            #expect(thrown == item.expect.error.flatMap { vector.errors[$0] }, "\(item.name)")
+            #expect(discarded == (item.expect.discarded ?? false), "\(item.name)")
+            if let saved = item.expect.skillSaved { #expect(try skills.history(before.skill).isEmpty == !saved, "\(item.name)") }
+        }
+    }
+
     @Test func offersALearningFromTheCreatorsWords() async throws {
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/learnings.json")
         let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -222,6 +293,9 @@ import VoxClipTestSupport
                                                          evidence: [.init(kind: .said, turnId: "t1", summary: rule)]))
             return try store.add(offer, projectId: "p", turnId: "t1", connector: "claude-code", model: "fixture", at: Date())
         }
+        func begin(_ learning: Learning) throws -> String {
+            try #require(try store.begin(learning.id, rule: learning.rule, skill: learning.skill).request)
+        }
         let connector = ScriptedConnector(script: [
             { request, model in
                 #expect(request.tag == "learn-into-skill-v1" && request.exactSingleSend)
@@ -240,13 +314,13 @@ import VoxClipTestSupport
         let first = try offer(replay.words.rule)
         let notSaved = try await AgentSkillDraft.prepareLearning(first, skills: skills, shared: shared, connector: connector)
         #expect(notSaved.maximumUSD == nil)
-        let failed = try store.approve(first.id, edit: try await notSaved.sendEdit(approved: false), skills: skills)
+        let failed = try store.approve(first.id, request: try begin(first), edit: try await notSaved.sendEdit(approved: false), skills: skills)
         #expect(failed.state == .notSaved && failed.reason == replay.notSaved.reason)
         #expect(try skills.history(replay.skill).isEmpty)
         #expect(skills.library().entries.first { $0.name == replay.skill }?.markdown == shipped)
 
         let prepared = try await AgentSkillDraft.prepareLearning(failed, skills: skills, shared: shared, connector: connector)
-        let approved = try store.approve(first.id, edit: try await prepared.sendEdit(approved: false), skills: skills)
+        let approved = try store.approve(first.id, request: try begin(first), edit: try await prepared.sendEdit(approved: false), skills: skills)
         #expect(approved.state == .approved && approved.reason == nil)
         let recipe = try #require(skills.library().entries.first { $0.name == replay.skill })
         #expect(recipe.markdown.contains(replay.approve.expectedContains) && recipe.isOverride)
@@ -254,7 +328,7 @@ import VoxClipTestSupport
 
         let second = try store.reword(try offer(replay.words.rule).id, rule: replay.reword.rule)
         let reworded = try await AgentSkillDraft.prepareLearning(second, skills: skills, shared: shared, connector: connector)
-        #expect(try store.approve(second.id, edit: try await reworded.sendEdit(approved: false), skills: skills).state == .approved)
+        #expect(try store.approve(second.id, request: try begin(second), edit: try await reworded.sendEdit(approved: false), skills: skills).state == .approved)
         let latest = try #require(skills.library().entries.first { $0.name == replay.skill }?.markdown)
         #expect(latest.hasSuffix(replay.reword.rule + "\n") && latest.contains(replay.approve.expectedContains))
         #expect(try skills.history(replay.skill).count == 2)

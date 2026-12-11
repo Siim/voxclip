@@ -202,6 +202,62 @@ public sealed class AgentLearningTests
         finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
     }
 
+    private static string Begin(LearningsStore store, Learning learning) => store.Begin(learning.Id, learning.Rule, learning.Skill).Request!;
+
+    [Fact]
+    public void ApprovalWritesAreCompareAndSetFromTheSharedVector()
+    {
+        var vector = Fixture("fixtures/learnings/transitions.json");
+        var errors = vector["errors"]!.AsObject();
+        foreach (var item in vector["cases"]!.AsArray().Select(node => node!.AsObject()))
+        {
+            var name = item["name"]!.GetValue<string>();
+            var data = Temporary();
+            try
+            {
+                var store = new LearningsStore(data);
+                var skills = new SkillEditorStore(FixtureLoader.SharedRoot, data);
+                var learning = vector["learning"]!.DeepClone().AsObject();
+                foreach (var (field, value) in item["from"]!.AsObject()) learning[field] = value?.DeepClone();
+                Directory.CreateDirectory(data);
+                File.WriteAllText(store.FilePath, new JsonObject { ["schema"] = LearningsStore.Schema, ["learnings"] = new JsonArray(learning) }.ToJsonString());
+                var before = store.Load().Single();
+                string? Arg(string key) => item[key]?.GetValue<string>();
+                string? thrown = null;
+                var discarded = false;
+                try
+                {
+                    _ = item["op"]!.GetValue<string>() switch
+                    {
+                        "begin" => store.Begin(before.Id, Arg("rule") ?? before.Rule, Arg("skill") ?? before.Skill),
+                        "approve" => store.Approve(before.Id, Arg("request")!, vector["edit"]!.DeepClone(), skills),
+                        "notSaved" => store.NotSaved(before.Id, Arg("request")!, "VoxClip couldn’t reach the connector."),
+                        "reword" => store.Reword(before.Id, Arg("rule")!),
+                        "retarget" => store.Retarget(before.Id, Arg("skill")!, skills.Library()),
+                        "decline" => store.Decline(before.Id),
+                        "restore" => store.Restore(before.Id),
+                        var op => throw new InvalidOperationException($"Unknown op {op}")
+                    };
+                }
+                catch (LearningsStore.SupersededException) { discarded = true; }
+                catch (SkillEditorStore.EditException error) { thrown = error.Message; }
+                var after = store.Load().Single();
+                var expect = item["expect"]!.AsObject();
+                Assert.True(AgentLearning.ReadState(expect["state"]!.GetValue<string>()) == after.State, name);
+                switch (expect["request"]?.GetValue<string>())
+                {
+                    case "new": Assert.True(after.Request is not null && after.Request != before.Request, name); break;
+                    case "kept": Assert.True(after.Request is not null && after.Request == before.Request, name); break;
+                    default: Assert.True(after.Request is null, name); break;
+                }
+                Assert.True(expect["error"]?.GetValue<string>() is not { } key ? thrown is null : thrown == errors[key]!.GetValue<string>(), name);
+                Assert.True(discarded == (expect["discarded"]?.GetValue<bool>() ?? false), name);
+                if (expect["skillSaved"]?.GetValue<bool>() is { } saved) Assert.True(skills.History(before.Skill).Count == 0 != saved, name);
+            }
+            finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
+        }
+    }
+
     [Fact]
     public async Task ApprovingWorksTheRuleIntoTheSkillAsANewVersion()
     {
@@ -240,13 +296,13 @@ public sealed class AgentLearningTests
             var first = Offer(rule);
             var notSaved = await AgentSkillDraft.PrepareLearningAsync(first, skills, FixtureLoader.SharedRoot, connector, Cancellation);
             Assert.Null(notSaved.MaximumUsd);
-            var failed = store.Approve(first.Id, await notSaved.SendEditAsync(false, Cancellation), skills);
+            var failed = store.Approve(first.Id, Begin(store, first), await notSaved.SendEditAsync(false, Cancellation), skills);
             Assert.Equal((LearningState.NotSaved, replay["notSaved"]!["reason"]!.GetValue<string>()), (failed.State, failed.Reason));
             Assert.Empty(skills.History(skill));
             Assert.Equal(shipped, skills.Library().Entries.Single(entry => entry.Name == skill).Markdown);
 
             var prepared = await AgentSkillDraft.PrepareLearningAsync(failed, skills, FixtureLoader.SharedRoot, connector, Cancellation);
-            var approved = store.Approve(first.Id, await prepared.SendEditAsync(false, Cancellation), skills);
+            var approved = store.Approve(first.Id, Begin(store, first), await prepared.SendEditAsync(false, Cancellation), skills);
             Assert.Equal((LearningState.Approved, (string?)null), (approved.State, approved.Reason));
             var recipe = skills.Library().Entries.Single(entry => entry.Name == skill);
             Assert.True(recipe.IsOverride);
@@ -255,7 +311,7 @@ public sealed class AgentLearningTests
 
             var second = store.Reword(Offer(rule).Id, reworded);
             var rewordedPrepared = await AgentSkillDraft.PrepareLearningAsync(second, skills, FixtureLoader.SharedRoot, connector, Cancellation);
-            Assert.Equal(LearningState.Approved, store.Approve(second.Id, await rewordedPrepared.SendEditAsync(false, Cancellation), skills).State);
+            Assert.Equal(LearningState.Approved, store.Approve(second.Id, Begin(store, second), await rewordedPrepared.SendEditAsync(false, Cancellation), skills).State);
             var latest = skills.Library().Entries.Single(entry => entry.Name == skill).Markdown;
             Assert.EndsWith(reworded + "\n", latest);
             Assert.Contains(replay["approve"]!["expectedContains"]!.GetValue<string>(), latest);

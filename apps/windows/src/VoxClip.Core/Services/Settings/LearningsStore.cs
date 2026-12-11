@@ -69,35 +69,65 @@ public sealed class LearningsStore(string data)
         return learnings[index];
     }
 
+    public const string Changed = "The rule changed. Approve it again.";
+    public const string DeclinedReason = "This rule was declined.";
+
+    /// <summary>A reply or failure for a request the creator has since reworded, retargeted, declined or finished. It is discarded.</summary>
+    public sealed class SupersededException() : Exception("This Approve request was superseded.");
+
     public Learning Reword(string id, string rule)
     {
         var trimmed = AgentLearning.Rule(rule) ?? throw new SkillEditorStore.EditException(
             $"Write the rule on one line, in at most {AgentLearning.MaxRuleCharacters} characters.");
-        return Update(id, learning => Open(learning) with { Rule = trimmed });
+        return Update(id, learning => Drop(Open(learning) with { Rule = trimmed }));
     }
 
     public Learning Retarget(string id, string skill, SkillLibrary library)
     {
         if (!library.Entries.Any(entry => entry.Name == skill && entry.Reason is null))
             throw new SkillEditorStore.EditException("Choose a skill in your library.");
-        return Update(id, learning => Open(learning) with { Skill = skill });
+        return Update(id, learning => Drop(Open(learning) with { Skill = skill }));
     }
 
-    public Learning Decline(string id) => Update(id, learning => Open(learning) with { State = LearningState.Declined, Reason = null });
+    /// <summary>Decline also ends an approval in flight: its reply is discarded.</summary>
+    public Learning Decline(string id) => Update(id, learning => Open(learning) with { State = LearningState.Declined, Reason = null, Request = null });
 
     /// <summary>Undo for Decline: the rule is offered again.</summary>
     public Learning Restore(string id) => Update(id, learning =>
         learning.State == LearningState.Declined ? learning with { State = LearningState.Offered } : learning);
 
-    public Learning NotSaved(string id, string reason) => Update(id, learning => learning with { State = LearningState.NotSaved, Reason = reason });
+    /// <summary>Approve, before anything is dispatched: binds a new request to the wording the creator approved. If this write fails, nothing may be sent.</summary>
+    public Learning Begin(string id, string rule, string skill) => Update(id, learning =>
+    {
+        Open(learning);
+        if (learning.State == LearningState.Declined) throw new SkillEditorStore.EditException(DeclinedReason);
+        if (learning.Rule != rule || learning.Skill != skill) throw new SkillEditorStore.EditException(Changed);
+        return learning with { State = LearningState.Approving, Reason = null, Request = Guid.NewGuid().ToString() };
+    });
+
+    /// <summary>A failed request: only the request the offer is waiting on can mark it Not saved.</summary>
+    public Learning NotSaved(string id, string request, string reason) => Update(id, learning =>
+        Current(learning, request) with { State = LearningState.NotSaved, Reason = reason, Request = null });
+
+    private static Learning Current(Learning learning, string request) =>
+        learning.State == LearningState.Approving && learning.Request == request ? learning : throw new SupersededException();
+
+    /// <summary>A new wording or skill needs a new request.</summary>
+    private static Learning Drop(Learning learning) => learning with
+    {
+        Request = null,
+        State = learning.State == LearningState.Approving ? LearningState.Offered : learning.State
+    };
 
     /// <summary>
     /// Works the rule into its skill through the skill editor, so history, rotation and Reset to shipped still apply.
-    /// Any failure leaves the skill unchanged and marks the rule Not saved with the reason.
+    /// Only the request the offer is waiting on is saved; any other reply is discarded. Any failure leaves the skill unchanged
+    /// and marks the rule Not saved with the reason.
     /// </summary>
-    public Learning Approve(string id, JsonNode? edit, SkillEditorStore skills)
+    public Learning Approve(string id, string request, JsonNode? edit, SkillEditorStore skills)
     {
-        var learning = Load().FirstOrDefault(item => item.Id == id) ?? throw new SkillEditorStore.EditException("This rule is no longer in your learnings.");
+        var learning = Current(Load().FirstOrDefault(item => item.Id == id) ??
+            throw new SkillEditorStore.EditException("This rule is no longer in your learnings."), request);
         string? reason = null;
         try
         {
@@ -108,7 +138,10 @@ public sealed class LearningsStore(string data)
         catch (SkillPassages.FailureException failure) { reason = failure.Message; }
         catch (SkillEditorStore.EditException error) { reason = error.Message; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { reason = "VoxClip couldn’t save the skill."; }
-        return Update(id, item => item with { State = reason is null ? LearningState.Approved : LearningState.NotSaved, Reason = reason });
+        return Update(id, item => Current(item, request) with
+        {
+            State = reason is null ? LearningState.Approved : LearningState.NotSaved, Reason = reason, Request = null
+        });
     }
 
     private static Learning Open(Learning learning) =>
@@ -123,7 +156,7 @@ public sealed class LearningsStore(string data)
         return new(Required(item["id"]), Required(item["rule"]), Required(item["skill"]), evidence, Required(item["projectId"]),
             Required(item["turnId"]), Required(item["connector"]), Required(item["model"]),
             DateTimeOffset.Parse(Required(item["createdAt"]), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal),
-            AgentLearning.ReadState(Text(item["state"])) ?? throw new FormatException(), Text(item["reason"]));
+            AgentLearning.ReadState(Text(item["state"])) ?? throw new FormatException(), Text(item["reason"]), Text(item["request"]));
     }
 
     private static JsonObject Write(Learning learning)
@@ -137,6 +170,7 @@ public sealed class LearningsStore(string data)
             ["state"] = AgentLearning.Wire(learning.State)
         };
         if (learning.Reason is { } reason) json["reason"] = reason;
+        if (learning.Request is { } request) json["request"] = request;
         return json;
     }
 

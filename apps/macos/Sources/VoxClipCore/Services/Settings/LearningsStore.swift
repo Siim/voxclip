@@ -64,13 +64,21 @@ public struct LearningsStore: Sendable {
         return learnings[index]
     }
 
+    public static let alreadyApproved = "This rule is already in the skill."
+    public static let changed = "The rule changed. Approve it again."
+    public static let declined = "This rule was declined."
+
+    /// A reply or failure for a request the creator has since reworded, retargeted, declined or finished. It is discarded.
+    public struct Superseded: Error {}
+
     public func reword(_ id: String, rule: String) throws -> Learning {
         guard let rule = AgentLearning.rule(rule) else {
             throw SkillEditorStore.EditError(message: "Write the rule on one line, in at most \(AgentLearning.maxRuleCharacters) characters.")
         }
         return try update(id) { learning in
-            guard learning.state != .approved else { throw SkillEditorStore.EditError(message: "This rule is already in the skill.") }
+            try Self.open(learning)
             learning.rule = rule
+            Self.drop(&learning)
         }
     }
 
@@ -79,16 +87,19 @@ public struct LearningsStore: Sendable {
             throw SkillEditorStore.EditError(message: "Choose a skill in your library.")
         }
         return try update(id) { learning in
-            guard learning.state != .approved else { throw SkillEditorStore.EditError(message: "This rule is already in the skill.") }
+            try Self.open(learning)
             learning.skill = skill
+            Self.drop(&learning)
         }
     }
 
+    /// Decline also ends an approval in flight: its reply is discarded.
     public func decline(_ id: String) throws -> Learning {
         try update(id) { learning in
-            guard learning.state != .approved else { throw SkillEditorStore.EditError(message: "This rule is already in the skill.") }
+            try Self.open(learning)
             learning.state = .declined
             learning.reason = nil
+            learning.request = nil
         }
     }
 
@@ -99,19 +110,51 @@ public struct LearningsStore: Sendable {
         }
     }
 
-    public func notSaved(_ id: String, reason: String) throws -> Learning {
+    /// Approve, before anything is dispatched: binds a new request to the wording the creator approved.
+    /// If this write fails, nothing may be sent.
+    public func begin(_ id: String, rule: String, skill: String) throws -> Learning {
         try update(id) { learning in
-            learning.state = .notSaved
-            learning.reason = reason
+            try Self.open(learning)
+            guard learning.state != .declined else { throw SkillEditorStore.EditError(message: Self.declined) }
+            guard learning.rule == rule, learning.skill == skill else { throw SkillEditorStore.EditError(message: Self.changed) }
+            learning.state = .approving
+            learning.reason = nil
+            learning.request = UUID().uuidString.lowercased()
         }
     }
 
+    /// A failed request: only the request the offer is waiting on can mark it Not saved.
+    public func notSaved(_ id: String, request: String, reason: String) throws -> Learning {
+        try update(id) { learning in
+            try Self.current(learning, request)
+            learning.state = .notSaved
+            learning.reason = reason
+            learning.request = nil
+        }
+    }
+
+    private static func open(_ learning: Learning) throws {
+        guard learning.state != .approved else { throw SkillEditorStore.EditError(message: alreadyApproved) }
+    }
+
+    private static func current(_ learning: Learning, _ request: String) throws {
+        guard learning.state == .approving, learning.request == request else { throw Superseded() }
+    }
+
+    /// A new wording or skill needs a new request.
+    private static func drop(_ learning: inout Learning) {
+        learning.request = nil
+        if learning.state == .approving { learning.state = .offered }
+    }
+
     /// Works the rule into its skill through the skill editor, so history, rotation and Reset to shipped still apply.
-    /// Any failure leaves the skill unchanged and marks the rule Not saved with the reason.
-    public func approve(_ id: String, edit: JSONValue, skills: SkillEditorStore) throws -> Learning {
+    /// Only the request the offer is waiting on is saved; any other reply is discarded. Any failure leaves the skill
+    /// unchanged and marks the rule Not saved with the reason.
+    public func approve(_ id: String, request: String, edit: JSONValue, skills: SkillEditorStore) throws -> Learning {
         guard let learning = try load().first(where: { $0.id == id }) else {
             throw SkillEditorStore.EditError(message: "This rule is no longer in your learnings.")
         }
+        try Self.current(learning, request)
         let reason: String?
         do {
             guard let entry = skills.library().entries.first(where: { $0.name == learning.skill }) else {
@@ -126,8 +169,10 @@ public struct LearningsStore: Sendable {
             reason = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn’t save the skill."
         }
         return try update(id) { learning in
+            try Self.current(learning, request)
             learning.state = reason == nil ? .approved : .notSaved
             learning.reason = reason
+            learning.request = nil
         }
     }
 }

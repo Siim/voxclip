@@ -1,0 +1,45 @@
+{
+  "description": "#113 Approve: each write is compare-and-set on the offer's state. An approval belongs to one request, bound to the rule and skill the creator approved. Each case starts from `learning` with `from` applied, runs `op` on LearningsStore, and expects the stored state, the request (\"new\", \"kept\" or null), an error message, or a discarded reply. `approve` saves `edit` into the skill only when it is accepted.",
+  "learning": {
+    "id": "learn-cas",
+    "rule": "Keep music at least 12 dB under my voice.",
+    "skill": "music-bed",
+    "evidence": [{"kind": "said", "turnId": "t1", "summary": "From now on keep the music at least 12 dB under my voice."}],
+    "projectId": "5d7c3a10-4b2e-4f61-9c8a-2e1f0b7a9d44",
+    "turnId": "t1",
+    "connector": "claude-code",
+    "model": "default",
+    "createdAt": "2026-11-27T14:21:00Z",
+    "state": "offered"
+  },
+  "otherSkill": "tighten",
+  "edit": {"replace": [], "append": "Keep music at least 12 dB under my voice."},
+  "errors": {
+    "changed": "The rule changed. Approve it again.",
+    "approved": "This rule is already in the skill.",
+    "declined": "This rule was declined."
+  },
+  "cases": [
+    {"name": "begin binds a new request to the wording shown", "from": {"state": "offered"}, "op": "begin", "expect": {"state": "approving", "request": "new"}},
+    {"name": "begin after Not saved retries with a new request", "from": {"state": "notSaved", "reason": "Claude quoted a passage that isn’t in the skill."}, "op": "begin", "expect": {"state": "approving", "request": "new"}},
+    {"name": "begin with the wording before a reword dispatches nothing", "from": {"state": "offered"}, "op": "begin", "rule": "Keep music low.", "expect": {"state": "offered", "request": null, "error": "changed"}},
+    {"name": "begin for the skill before a retarget dispatches nothing", "from": {"state": "offered"}, "op": "begin", "skill": "tighten", "expect": {"state": "offered", "request": null, "error": "changed"}},
+    {"name": "begin on an approved rule", "from": {"state": "approved"}, "op": "begin", "expect": {"state": "approved", "request": null, "error": "approved"}},
+    {"name": "begin on a declined rule", "from": {"state": "declined"}, "op": "begin", "expect": {"state": "declined", "request": null, "error": "declined"}},
+    {"name": "the reply to the current request is saved", "from": {"state": "approving", "request": "r1"}, "op": "approve", "request": "r1", "expect": {"state": "approved", "request": null, "skillSaved": true}},
+    {"name": "a reply to an older request is discarded", "from": {"state": "approving", "request": "r2"}, "op": "approve", "request": "r1", "expect": {"state": "approving", "request": "kept", "discarded": true, "skillSaved": false}},
+    {"name": "a reply after Decline is discarded", "from": {"state": "declined"}, "op": "approve", "request": "r1", "expect": {"state": "declined", "request": null, "discarded": true, "skillSaved": false}},
+    {"name": "a reply after a reword is discarded", "from": {"state": "offered"}, "op": "approve", "request": "r1", "expect": {"state": "offered", "request": null, "discarded": true, "skillSaved": false}},
+    {"name": "a reply after approval is discarded", "from": {"state": "approved"}, "op": "approve", "request": "r1", "expect": {"state": "approved", "request": null, "discarded": true, "skillSaved": false}},
+    {"name": "a failure for the current request is Not saved", "from": {"state": "approving", "request": "r1"}, "op": "notSaved", "request": "r1", "expect": {"state": "notSaved", "request": null}},
+    {"name": "a failure after Decline keeps Declined", "from": {"state": "declined"}, "op": "notSaved", "request": "r1", "expect": {"state": "declined", "request": null, "discarded": true}},
+    {"name": "a failure after approval keeps Approved", "from": {"state": "approved"}, "op": "notSaved", "request": "r1", "expect": {"state": "approved", "request": null, "discarded": true}},
+    {"name": "a reword drops the request", "from": {"state": "approving", "request": "r1"}, "op": "reword", "rule": "Keep music low under my voice.", "expect": {"state": "offered", "request": null}},
+    {"name": "a retarget drops the request", "from": {"state": "approving", "request": "r1"}, "op": "retarget", "skill": "tighten", "expect": {"state": "offered", "request": null}},
+    {"name": "Decline during an approval drops the request", "from": {"state": "approving", "request": "r1"}, "op": "decline", "expect": {"state": "declined", "request": null}},
+    {"name": "an approved rule can't be declined", "from": {"state": "approved"}, "op": "decline", "expect": {"state": "approved", "request": null, "error": "approved"}},
+    {"name": "an approved rule can't be reworded", "from": {"state": "approved"}, "op": "reword", "rule": "Keep music low under my voice.", "expect": {"state": "approved", "request": null, "error": "approved"}},
+    {"name": "Undo after Decline offers the rule again", "from": {"state": "declined"}, "op": "restore", "expect": {"state": "offered", "request": null}},
+    {"name": "Undo never reopens an approved rule", "from": {"state": "approved"}, "op": "restore", "expect": {"state": "approved", "request": null}}
+  ]
+}

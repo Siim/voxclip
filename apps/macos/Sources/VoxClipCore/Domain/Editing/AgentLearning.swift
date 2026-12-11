@@ -2,7 +2,7 @@ import Foundation
 
 /// A rule Claude offered for one of the creator's skills (#113). Stored in `<data dir>/learnings.json`, never in a project.
 public struct Learning: Codable, Sendable, Equatable, Identifiable {
-    public enum State: String, Codable, Sendable { case offered, approved, declined, notSaved }
+    public enum State: String, Codable, Sendable { case offered, approving, approved, declined, notSaved }
 
     public struct Evidence: Codable, Sendable, Equatable {
         public enum Kind: String, Codable, Sendable { case said, undid, kept }
@@ -29,6 +29,8 @@ public struct Learning: Codable, Sendable, Equatable, Identifiable {
     public var createdAt: Date
     public var state: State
     public var reason: String?
+    /// The Approve request this offer is waiting on. A reply to any other request is discarded.
+    public var request: String?
 
     public init(id: String, rule: String, skill: String, evidence: [Evidence], projectId: String, turnId: String,
                 connector: String, model: String, createdAt: Date, state: State = .offered, reason: String? = nil) {

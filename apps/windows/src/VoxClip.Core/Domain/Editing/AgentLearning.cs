@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace VoxClip.Core.Domain.Editing;
 
 #pragma warning disable CS1591
-public enum LearningState { Offered, Approved, Declined, NotSaved }
+public enum LearningState { Offered, Approving, Approved, Declined, NotSaved }
 
 public enum LearningEvidenceKind { Said, Undid, Kept }
 
@@ -19,7 +19,8 @@ public sealed record LearningEvidence(LearningEvidenceKind Kind, string TurnId, 
 /// &lt;data dir&gt;/learnings.json, never in a project.
 /// </summary>
 public sealed record Learning(string Id, string Rule, string Skill, IReadOnlyList<LearningEvidence> Evidence, string ProjectId,
-    string TurnId, string Connector, string Model, DateTimeOffset CreatedAt, LearningState State = LearningState.Offered, string? Reason = null);
+    string TurnId, string Connector, string Model, DateTimeOffset CreatedAt, LearningState State = LearningState.Offered, string? Reason = null,
+    string? Request = null);
 
 /// <summary>The <c>learn</c> field of the agent's final step, and the decisions the model bases it on.</summary>
 public static partial class AgentLearning
@@ -37,12 +38,12 @@ public static partial class AgentLearning
 
     public static string Wire(LearningState state) => state switch
     {
-        LearningState.Offered => "offered", LearningState.Approved => "approved", LearningState.Declined => "declined", _ => "notSaved"
+        LearningState.Offered => "offered", LearningState.Approving => "approving", LearningState.Approved => "approved", LearningState.Declined => "declined", _ => "notSaved"
     };
 
     public static LearningState? ReadState(string? value) => value switch
     {
-        "offered" => LearningState.Offered, "approved" => LearningState.Approved, "declined" => LearningState.Declined,
+        "offered" => LearningState.Offered, "approving" => LearningState.Approving, "approved" => LearningState.Approved, "declined" => LearningState.Declined,
         "notSaved" => LearningState.NotSaved, _ => null
     };
 
