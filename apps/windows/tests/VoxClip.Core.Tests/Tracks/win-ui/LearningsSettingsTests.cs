@@ -150,6 +150,32 @@ public sealed class LearningsSettingsTests
         Assert.Equal(LearningsSettingsModel.DetailKeys(cleared), details.Select(part => parts.Single(item => ReferenceEquals(item.Value, part)).Key));
     }
 
+    /// <summary>
+    /// P3: evidence parts are keyed by each record's index and kind, never by its text. A learning whose only evidence is a two-line
+    /// message builds one part, shown on one line, and keeps it when the row updates.
+    /// </summary>
+    [Fact]
+    public void ATwoLineMessageIsOneEvidencePart()
+    {
+        using var fixture = Open();
+        var model = fixture.Model;
+        var offer = AgentLearning.Offer.Create("Keep the music low.", "music-bed",
+            [new(LearningEvidenceKind.Said, "t1", null, "Keep the music low.\nAnd no drums under my voice.")])!;
+        var id = model.Store.Add(offer, fixture.Project.Id, "t1", "claude-code", "fixture", DateTimeOffset.UtcNow).Id;
+        model.Reload();
+        IReadOnlyList<string> Parts() => [.. LearningsSettingsModel.DetailKeys(model.RowState(model.Learnings.Single(item => item.Id == id)))
+            .Where(key => key.StartsWith("evidence:", StringComparison.Ordinal))];
+        var parts = Parts();
+        var learning = model.Learnings.Single(item => item.Id == id);
+        Assert.Equal([learning.Evidence[0]], parts.Select(key => LearningsSettingsModel.EvidenceAt(learning, key)));
+        Assert.Equal("You said: “Keep the music low. And no drums under my voice.”", LearningsSettingsModel.EvidenceLabel(learning.Evidence[0]));
+        Assert.Equal(model.RowState(learning), model.RowState(model.Learnings.Single(item => item.Id == id)));
+
+        Assert.True(model.Reword(id, "Keep the music quiet."));
+        Assert.False(model.RowErrors.ContainsKey(id));
+        Assert.Equal(parts, Parts());
+    }
+
     [Fact]
     public void ALongRuleKeepsItsFullTextInTheToolTipAndName()
     {

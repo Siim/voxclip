@@ -160,12 +160,11 @@ internal sealed class LearningsSettingsPane : UserControl
         {
             if (key.StartsWith("evidence:", StringComparison.Ordinal))
             {
-                var index = int.Parse(key.Split(':')[1], System.Globalization.CultureInfo.InvariantCulture);
-                var evidence = learning.Evidence[index];
+                var evidence = LearningsSettingsModel.EvidenceAt(learning, key);
                 var label = LearningsSettingsModel.EvidenceLabel(evidence);
                 if (pane.model.OpenChat(learning.ProjectId) is not { } chat || evidence.ChangeId is not { } changeId) return Text(label, small: true);
                 var link = new HyperlinkButton { Content = label, Padding = new(0) };
-                AutomationProperties.SetName(link, $"Open the change: {evidence.Summary}");
+                AutomationProperties.SetName(link, $"Open the change: {LearningsSettingsModel.OneLine(evidence.Summary)}");
                 link.Click += (_, _) => chat.RevealChange(evidence.TurnId, changeId);
                 return link;
             }

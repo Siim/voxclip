@@ -8,7 +8,17 @@ namespace VoxClip.App.ViewModels;
 
 /// <summary>The quiet line under an agent turn: "💡 Learned for music-bed: “…”" with Review and Decline, or "Declined." with Undo.</summary>
 internal sealed record LearningRowState(string Id, string Skill, LearningState State, DateTimeOffset CreatedAt, string? Status,
-    string? Error, bool Busy, decimal? Price, string? Reason, bool Focused, string Evidence, bool ProjectOpen, bool Checking);
+    string? Error, bool Busy, decimal? Price, string? Reason, bool Focused, EvidenceKinds Evidence, bool ProjectOpen, bool Checking);
+
+/// <summary>
+/// The kinds of a learning's evidence records, in order. A row's evidence parts are keyed by each record's index and kind, never by its
+/// text, which may span lines.
+/// </summary>
+internal sealed record EvidenceKinds(IReadOnlyList<LearningEvidenceKind> Kinds)
+{
+    public bool Equals(EvidenceKinds? other) => other is not null && Kinds.SequenceEqual(other.Kinds);
+    public override int GetHashCode() => Kinds.Count;
+}
 
 internal sealed record AgentLearningLine(string Id, string Skill, string Rule, LearningState State, bool DeclinedHere, string? Checking = null)
 {
@@ -141,7 +151,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         Status(learning), rowErrors.GetValueOrDefault(learning.Id), Busy == learning.Id,
         Quote is { } quote && quote.Id == learning.Id ? quote.Prepared.MaximumUsd : null,
         Quote?.Id == learning.Id ? PriceReason(learning) : ApproveReason(learning), Focused == learning.Id,
-        string.Join("\n", learning.Evidence.Select(evidence => $"{evidence.TurnId}/{evidence.ChangeId}/{EvidenceLabel(evidence)}")),
+        new([.. learning.Evidence.Select(evidence => evidence.Kind)]),
         OpenChat(learning.ProjectId) is not null, CheckingReason(learning) is not null);
 
     /// <summary>
@@ -151,7 +161,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     /// </summary>
     internal static IReadOnlyList<string> DetailKeys(LearningRowState state)
     {
-        var keys = state.Evidence.Length == 0 ? [] : state.Evidence.Split('\n').Select((line, index) => $"evidence:{index}:{state.ProjectOpen}:{line}").ToList();
+        var keys = state.Evidence.Kinds.Select((kind, index) => $"evidence:{index}:{kind}:{state.ProjectOpen}").ToList();
         if (state.Error is not null) keys.Add("error");
         if (state.Status is not null) keys.Add("status");
         if (state.State == LearningState.Approved) return keys;
@@ -468,12 +478,19 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { rowErrors[id] = reason; }
     }
 
+    /// <summary>The evidence record an evidence part's key names.</summary>
+    internal static LearningEvidence EvidenceAt(Learning learning, string key) =>
+        learning.Evidence[int.Parse(key.Split(':')[1], CultureInfo.InvariantCulture)];
+
+    /// <summary>An evidence line: its summary, a chat message that may span lines, is shown with line breaks collapsed to spaces.</summary>
     internal static string EvidenceLabel(LearningEvidence evidence) => evidence.Kind switch
     {
-        LearningEvidenceKind.Said => $"You said: “{evidence.Summary}”",
-        LearningEvidenceKind.Undid => $"You undid: {evidence.Summary}",
-        _ => $"You kept: {evidence.Summary}"
+        LearningEvidenceKind.Said => $"You said: “{OneLine(evidence.Summary)}”",
+        LearningEvidenceKind.Undid => $"You undid: {OneLine(evidence.Summary)}",
+        _ => $"You kept: {OneLine(evidence.Summary)}"
     };
+
+    internal static string OneLine(string text) => text.ReplaceLineEndings(" ");
 
     internal static string? StatusText(Learning learning) => learning.State switch
     {
