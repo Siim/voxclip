@@ -43,6 +43,7 @@ import VoxClipMedia
     var proposalFocus: ProposalFocus?
     var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
     var showingAlternateID: String?
+    var changeCardFocused = false
     var reviewDoneOpen = false
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose

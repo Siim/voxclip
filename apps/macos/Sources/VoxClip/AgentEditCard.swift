@@ -79,6 +79,7 @@ extension AgentChatViewModel {
     func closeChangeCard() {
         changeCard = nil
         showingAlternateID = nil
+        changeCardFocused = false
         proposalCursor = nil
         proposalFocus = nil
         cancelUndo()
@@ -186,14 +187,18 @@ extension AgentChatViewModel {
         editor.playChangePreview(row.cursor, change: row.change, alternateID: altID)
     }
 
-    func handleChangeKey(_ key: String, editingText: Bool = false) -> Bool {
+    func handleChangeKey(_ key: String, editingText: Bool = false, focusInCard: Bool = false, isRepeat: Bool = false) -> Bool {
         guard !editingText, let row = openChange else { return false }
+        if key == "tab" {
+            guard focusInCard, row.change.hasAlternates else { return false }
+            return isRepeat ? true : cycleChangeAlternate(row)
+        }
+        if isRepeat && key != "up" && key != "down" { return false }
         switch key {
         case "k": keepChangeCard(row)
         case "r": reviseChangeCard(row)
         case "x": undo(row.turnID, change: row.change.id)
         case "\\": compareChangeCard(row)
-        case "tab": return cycleChangeAlternate(row)
         case "up": stepChangeCard(-1)
         case "down": stepChangeCard(1)
         case "escape": closeChangeCard()
@@ -204,8 +209,13 @@ extension AgentChatViewModel {
 }
 
 @MainActor struct AgentEditCard: View {
+    private enum CardFocus: Hashable {
+        case pill(String), row(String), generate, topUp, compare, nextVersion, revise, undo, keep, undoConfirmation
+    }
+
     let chat: AgentChatViewModel
     let row: AgentChatViewModel.ReviewRow
+    @FocusState private var focusedControl: CardFocus?
 
     var body: some View {
         let alternates = row.change.alternates ?? []
@@ -228,6 +238,7 @@ extension AgentChatViewModel {
             controlsRow(hasAlternates: hasAlternates, mode: mode, compareReason: compareReason)
             if let plan = chat.undoConfirmation, plan.turnId == row.turnID, plan.changeId == row.change.id {
                 AgentUndoConfirmation(chat: chat, plan: plan, agent: chat.turns.first { $0.id == row.turnID }?.displayAgent ?? "the agent")
+                    .focused($focusedControl, equals: .undoConfirmation)
             }
         }
         .font(.caption)
@@ -235,6 +246,8 @@ extension AgentChatViewModel {
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
         .padding(.horizontal, 6)
         .accessibilityIdentifier("agent-change-card")
+        .onChange(of: focusedControl) { _, next in chat.changeCardFocused = next != nil }
+        .onDisappear { chat.changeCardFocused = false }
     }
 
     private func cardTitle(alternatesCount: Int) -> String {
@@ -279,6 +292,7 @@ extension AgentChatViewModel {
         }
         .buttonStyle(.plain)
         .disabled(chat.versionWaitReason(for: row) != nil)
+        .focused($focusedControl, equals: .pill(alt.id))
         .help(chat.versionWaitReason(for: row) ?? versionHelpText(alt: alt, total: total))
         .accessibilityLabel(versionSpokenLabel(alt: alt, total: total))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -304,6 +318,7 @@ extension AgentChatViewModel {
                 }
                 .buttonStyle(.plain)
                 .disabled(chat.versionWaitReason(for: row) != nil)
+                .focused($focusedControl, equals: .row(alt.id))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(versionSpokenLabel(alt: alt, total: alternates.count))
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -315,12 +330,14 @@ extension AgentChatViewModel {
                 let title = chat.generateToHearTitle(for: offer)
                 let reason = chat.offerReason(offer)
                 ChatAction(title: title, reason: reason) { chat.openOffer(offer) }
+                    .focused($focusedControl, equals: .generate)
                     .accessibilityLabel(title)
                 if let topUp = chat.topUp(for: offer), offer.state == .offered {
                     let topUpTitle = "Continue · \(EditorModel.makeItDollars(topUp))"
                     ChatAction(title: topUpTitle, reason: chat.offerReason(offer, ignoringCap: true)) {
                         chat.approveTopUp(for: offer, amount: topUp, in: chat.editor.app.shell)
                     }
+                    .focused($focusedControl, equals: .topUp)
                     .accessibilityLabel(topUpTitle)
                 }
             }
@@ -345,6 +362,7 @@ extension AgentChatViewModel {
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
                     .disabled(compareReason != nil)
+                    .focused($focusedControl, equals: .compare)
                     .help(compareReason ?? "Compare this change (\\)")
                     .accessibilityLabel(compareSpoken)
                     if let compareReason { Text(compareReason).foregroundStyle(.secondary) }
@@ -357,6 +375,7 @@ extension AgentChatViewModel {
                         }
                     }
                     .buttonStyle(.plain)
+                    .focused($focusedControl, equals: .nextVersion)
                     .help("Switch to the next version (Tab)")
                     .accessibilityLabel("Next version, Tab")
                     .accessibilityIdentifier("agent-change-next-version")
@@ -364,12 +383,15 @@ extension AgentChatViewModel {
             }
             Spacer()
             ChatAction(title: "Revise  R", reason: chat.reviseCardReason(row)) { chat.reviseChangeCard(row) }
+                .focused($focusedControl, equals: .revise)
                 .help("Revise this change (R)")
                 .accessibilityLabel("Revise, R")
             ChatAction(title: "Undo  X", reason: chat.undoReason(row.turnID, change: row.change.id)) { chat.undo(row.turnID, change: row.change.id) }
+                .focused($focusedControl, equals: .undo)
                 .help("Undo this change (X)")
                 .accessibilityLabel("Undo, X")
             ChatAction(title: keepTitle, reason: chat.keepCardReason(row)) { chat.keepChangeCard(row) }
+                .focused($focusedControl, equals: .keep)
                 .help(keepSpoken)
                 .accessibilityLabel(keepSpoken)
         }

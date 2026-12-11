@@ -2654,8 +2654,10 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.keepCardTitle(for: row) == "Keep A  K")
         #expect(chat.keepCardAccessibilityLabel(for: row) == "Keep A, K")
 
-        // Tab cycles A -> B -> C -> A without mutating the saved project.
-        let tab1 = chat.handleChangeKey("tab")
+        // Tab cycles A -> B -> C -> A only when focus is inside the card, without mutating the saved project.
+        #expect(!chat.handleChangeKey("tab"))
+        #expect(chat.activeAlternateID(for: row) == "A")
+        let tab1 = chat.handleChangeKey("tab", focusInCard: true)
         #expect(tab1)
         #expect(chat.activeAlternateID(for: row) == "B")
         #expect(chat.keepCardTitle(for: row) == "Keep B  K")
@@ -2708,9 +2710,10 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(keptAgain)
         let doneAfterKeep = try #require(chat.doneReviewRows.first)
         chat.openReviewRow(doneAfterKeep)
-        // Non-alternate card does not steal Tab.
-        let tabIgnored = chat.handleChangeKey("tab")
+        // Non-alternate card does not steal Tab, even when focus is inside the card or held.
+        let tabIgnored = chat.handleChangeKey("tab", focusInCard: true)
         #expect(!tabIgnored)
+        #expect(!chat.handleChangeKey("tab", focusInCard: true, isRepeat: true))
         undo.beginUndoGrouping()
         let undoneHandled = chat.handleChangeKey("x")
         undo.endUndoGrouping()
@@ -2781,4 +2784,98 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.edits.cutWordIds == projectA.edits.cutWordIds)
         #expect(chat.reviewMarker(try #require(chat.doneReviewRows.first)) == "2 other versions")
     }
+
+    #if DEBUG
+    /// #114 A1: Tab cycles versions only while focus is inside a card with versions; outside the card or with Shift-Tab,
+    /// ordinary focus traversal stays untouched.
+    @Test func tabCyclesVersionsOnlyWhenFocusIsInsideAVersionedCard() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-tab-a1-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        let shared = try SharedResources.locate()
+        let basis = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/clip-from-long-take.voxclip")))
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = basis.transcript?.words.filter { $0.kind == .word } ?? []
+        try #require(words.count >= 3)
+
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        var projectB = basis
+        projectB.edits.cutWordIds = [words[1].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
+        var multiChange = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                      review: .needsYou, version: 1,
+                                      alternates: [.init(id: "A", label: "Hook A", patch: patchA),
+                                                   .init(id: "B", label: "Hook B", patch: patchB)],
+                                      chosenAlternate: "A")
+        multiChange.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Two hooks"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [multiChange])
+        let proposed = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
+        await app.shell.attachForTesting(VoxClipDocument(project: proposed, demo: true), selection: .clip(clipID), preview: DemoPreviewEngine())
+        let controller = MainWindowController(shell: app.shell)
+        defer { controller.window?.close(); app.shell.editor?.close() }
+        let editor = try #require(app.shell.editor)
+        let delegate = AppDelegate(model: app)
+        delegate.commandWindowForTesting = controller.window
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+
+        func tabEvent(shift: Bool = false, repeating: Bool = false) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? .shift : [],
+                                          timestamp: 0, windowNumber: 0, context: nil,
+                                          characters: shift ? "\u{19}" : "\t", charactersIgnoringModifiers: "\t",
+                                          isARepeat: repeating, keyCode: 48))
+        }
+
+        // Focus on a non-text control outside the card (e.g. Viewer's Play button): Tab must not hijack focus traversal.
+        let playButton = NSButton(title: "Play", target: nil, action: nil)
+        controller.window?.contentView?.addSubview(playButton)
+        controller.window?.makeFirstResponder(playButton)
+        #expect(!delegate.handleCompareKey(try tabEvent()))
+        #expect(chat.activeAlternateID(for: row) == "A")
+        #expect(!delegate.handleCompareKey(try tabEvent(repeating: true)))
+        #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
+        #expect(chat.activeAlternateID(for: row) == "A")
+
+        // Focus inside a versioned card: plain Tab cycles versions, Shift-Tab stays ordinary focus traversal.
+        let cardContainer = NSView()
+        cardContainer.identifier = NSUserInterfaceItemIdentifier("agent-change-card")
+        let cardButton = NSButton(title: "Keep A", target: nil, action: nil)
+        cardContainer.addSubview(cardButton)
+        controller.window?.contentView?.addSubview(cardContainer)
+        controller.window?.makeFirstResponder(cardButton)
+        #expect(delegate.handleCompareKey(try tabEvent()))
+        #expect(chat.activeAlternateID(for: row) == "B")
+        #expect(delegate.handleCompareKey(try tabEvent(repeating: true)))
+        #expect(chat.activeAlternateID(for: row) == "B")
+        #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
+        #expect(chat.activeAlternateID(for: row) == "B")
+
+        // Moving focus back to the viewer control restores ordinary Tab traversal.
+        controller.window?.makeFirstResponder(playButton)
+        #expect(!delegate.handleCompareKey(try tabEvent()))
+        #expect(chat.activeAlternateID(for: row) == "B")
+
+        // SwiftUI FocusState tracking inside the card also enables Tab cycling on a versioned card.
+        chat.changeCardFocused = true
+        #expect(delegate.handleCompareKey(try tabEvent()))
+        #expect(chat.activeAlternateID(for: row) == "A")
+        #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
+        chat.changeCardFocused = false
+
+        // On a single-version card, Tab is never taken even with focus inside the card or held.
+        chat.keepChangeCard(row)
+        let keptRow = try #require(chat.doneReviewRows.first)
+        chat.openReviewRow(keptRow)
+        controller.window?.makeFirstResponder(cardButton)
+        #expect(!delegate.handleCompareKey(try tabEvent()))
+        #expect(!delegate.handleCompareKey(try tabEvent(repeating: true)))
+        #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
+    }
+    #endif
 }
