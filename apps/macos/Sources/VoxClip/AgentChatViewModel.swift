@@ -496,6 +496,18 @@ import VoxClipMedia
         }
     }
 
+    /// A request Core refused after it was sent: its reason goes on the composer line, never in a status another turn
+    /// can hide, and its text comes back into an empty draft so nothing the creator typed is lost.
+    private func showRefusal(_ refused: AgentChatSession.RefusedRequest) {
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft = refused.request.text
+            draftSelection = nil
+            if attachments.isEmpty { attachments = refused.request.context }
+        }
+        notice = refused.reason
+        editor.announce(refused.reason)
+    }
+
     func submitDraft(steer: Bool = false) async {
         guard !closed, draftReason == nil else { return }
         let skill = chosenSkill
@@ -799,6 +811,7 @@ import VoxClipMedia
                 self.status = session.status
                 self.refreshActivity()
                 self.next = session.next
+                for refused in session.takeRefusedRequests() { self.showRefusal(refused) }
                 if session.projectRevision != self.syncedSessionProjectRevision {
                     self.syncedSessionProjectRevision = session.projectRevision
                     self.update(session.project, name: "Chat proposal")

@@ -2102,6 +2102,51 @@ private struct ChatTestKeys: ProviderKeyStore {
         return editor
     }
 
+    @Test func aFullChatRefusalDuringPreflightStaysOnTheComposerAndRestoresTheDraft() async throws {
+        let release = ParallelGate()
+        let okReply = reply([])
+        let connector = ScriptedConnector(authMethod: "plan", script: (0..<3).map { _ in
+            { request, model in
+                if Self.currentPromptMessage(request.instruction).contains("Start on Clip 1") { await release.wait() }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...199).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "default", state: .pending)
+        })
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        defer { editor.close(); release.open() }
+        let chat = editor.agentChat
+
+        chat.aim = .clip("fq-clip-1")
+        let running = Task { await chat.send("Start on Clip 1") }
+        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        // The CLI switches to a key: Clip 2 is admitted, then its preflight can't save it to wait for approval.
+        await connector.setAuthMethod("api_key")
+        chat.aim = .clip("fq-clip-2")
+        chat.draft = "Tighten Clip 2"
+        await chat.submitDraft()
+        try #require(await TestDeadline.until { chat.notice != nil })
+        #expect(chat.notice == "This chat is full. Start a new chat or remove queued requests.")
+        #expect(chat.draft == "Tighten Clip 2")
+
+        release.open()
+        await running.value
+        await chat.waitUntilIdle()
+        // Clip 1's finish doesn't overwrite the refusal.
+        #expect(chat.notice == "This chat is full. Start a new chat or remove queued requests.")
+        #expect(await !connector.requests.contains { Self.currentPromptMessage($0.instruction).contains("Tighten Clip 2") })
+    }
+
     @Test func queuedSendIntoAFullChatShowsTheReasonInline() async throws {
         let release = ParallelGate()
         let okReply = reply([])
