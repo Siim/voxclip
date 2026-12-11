@@ -1021,6 +1021,8 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
             cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
         session.ConfigureChatOffer(offer, chat);
+        // An offer outside a version set opens an untagged session: Use Takes applies its own edit.
+        Assert.Null(session.VersionTake);
         AgentOffer CurrentOffer() => Assert.Single(Assert.Single(project.AgentThread!.Turns).Offers);
         var approvals = 0;
         Task Generate() => session.GenerateWindowsAsync((_, _, _, _) => { approvals++; return Task.FromResult(true); },

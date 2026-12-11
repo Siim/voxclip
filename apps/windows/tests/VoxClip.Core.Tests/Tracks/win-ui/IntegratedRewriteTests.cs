@@ -510,6 +510,43 @@ public sealed class IntegratedRewriteTests
         Assert.False(await test.Session.ApplyTakeAsync()); Assert.False(test.Editor.CanUndo);
     }
 
+    /// <summary>#114 S3: Generate to hear opens Rewrite tagged with its version; Use Takes binds the take to that version through
+    /// Core and makes no separate edit, so the timeline still plays the applied version and preview of B plays the take.</summary>
+    [Fact]
+    public async Task TaggedUseTakesBindsTheVersionAndMakesNoSeparateEdit()
+    {
+        await using var test = new Harness();
+        var words = test.Editor.Project.Transcript!.Words.Skip(8).Take(3).Select(word => word.Id).ToArray();
+        var offers = new[] { "A", "B" }.Select(letter => new AgentOffer($"t1-o{letter}", AgentOfferKind.Revoice, $"Spoken {letter}", "1.00",
+            AgentOfferState.Offered, Brief: $"Spoken {letter}", Words: words)).ToArray();
+        var change = new AgentChange("t1-c1", "Hook voice", "Agent edit", AgentChangeState.Applied, [], Review: AgentReviewState.NeedsYou,
+            Version: 1, Alternates: offers.Select(offer => new AgentChangeAlternate(offer.Id[^1..], offer.Label, [], OfferId: offer.Id)).ToArray(),
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Two spoken hooks", []),
+            "fixture", "fixture", "Two spoken hooks", [], AgentTurnState.Pending, [change], offers, []);
+        Assert.True(test.Editor.ReplaceChatProject(AgentTurns.Record(turn, test.Editor.Project, "fixture"), "Chat proposal"));
+        var segmentsBefore = test.Editor.Project.VoiceLab.Segments.Select(segment => segment.Id).ToArray();
+        await test.PrepareAsync();
+        await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+        // This harness can't price a chat purchase, so the takes are made first and B's receipt recorded as Rewrite's would be.
+        var chat = new AgentChatViewModel(() => test.Editor.Project, test.Editor.ReplaceChatProject);
+        test.Session.ConfigureChatOffer(offers[1], chat);
+        var tag = Assert.IsType<RewriteVersionTake>(test.Session.VersionTake);
+        Assert.Equal(("t1", "t1-c1", "B"), (tag.TurnId, tag.ChangeId, tag.AlternateId));
+        Assert.True(test.Editor.ReplaceChatProject(AgentOffers.RecordPurchase(test.Editor.Project, offers[1], new("take-b", 0.05m),
+            DateTimeOffset.UnixEpoch, continuingRewrite: true), "Record chat purchase"));
+        Assert.True(await test.Session.ApplyTakeAsync(), test.Session.Problem);
+        // No separate edit: A still plays and nothing else was logged; B holds the placed take.
+        Assert.Equal(segmentsBefore, test.Editor.Project.VoiceLab.Segments.Select(segment => segment.Id));
+        var after = Assert.Single(test.Editor.Project.AgentThread!.Turns);
+        Assert.DoesNotContain(after.Events, item => item.Kind != AgentEventKind.Bought);
+        Assert.Equal("A", after.Changes[0].ChosenAlternate);
+        Assert.Contains(after.Changes[0].Alternates!.Single(alt => alt.Id == "B").Patch, patch => patch.Path.StartsWith("/voiceLab/segments[id=", StringComparison.Ordinal));
+        Assert.Equal(AgentOfferState.Bought, after.Offers.Single(offer => offer.Id == offers[1].Id).State);
+        var preview = AgentTurns.PreviewAlternate(test.Editor.Project, "t1", "t1-c1", "B");
+        Assert.True(preview.VoiceLab.Segments.Count > segmentsBefore.Length);
+    }
+
     [Fact]
     public async Task ExcludedChangeIsNotInTheQuotedWindowsOrAcceptedProject()
     {
