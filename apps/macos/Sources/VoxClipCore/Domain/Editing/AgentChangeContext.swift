@@ -31,7 +31,9 @@ public struct AgentChangeContext: Equatable, Sendable {
             for (patch, tokens) in patches where tokens == order {
                 let old = patch.before.aiArray, new = patch.after.aiArray
                 if let changed = zip(old, new).enumerated().first(where: { $0.element.0 != $0.element.1 })?.offset {
-                    let join = max(0, changed - 1)
+                    // Seams sit between parts that render, so a part whose words are all cut doesn't count.
+                    let rendered = renderedPartIDs(project, clipID: clipID)
+                    let join = max(0, new.prefix(changed).filter { $0.aiString.map(rendered.contains) == true }.count - 1)
                     if seams.indices.contains(join) {
                         let time = Double(seams[join]) / timeline.sampleRate
                         return padded(time, time)
@@ -129,6 +131,18 @@ public struct AgentChangeContext: Equatable, Sendable {
             result.append("\(heading): \(value(patch.before))", "\(heading): \(value(patch.after))")
         }
         return result
+    }
+
+    /// The clip's parts with at least one word left uncut: the parts its render plan plays.
+    static func renderedPartIDs(_ project: Project, clipID: String) -> Set<String> {
+        guard let parts = project.edits.clips.first(where: { $0.id == clipID })?.parts else { return [] }
+        let words = ProjectClock.build(project).words
+        let cut = Set(project.edits.cutWordIds)
+        return Set(parts.compactMap { part in
+            guard let range = StoryClips.indices([(part.startWordId, part.endWordId)], words: words)?.first,
+                  words[range].contains(where: { !cut.contains($0.id) }) else { return nil }
+            return part.id
+        })
     }
 
     /// The source seconds the effects and overlays a change touches cover in `project`, from the first start to the last end.

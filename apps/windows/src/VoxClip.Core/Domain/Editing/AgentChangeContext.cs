@@ -38,7 +38,9 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
             for (var index = 0; index < Math.Min(old.Length, current.Length); index++)
             {
                 if (JsonElement.DeepEquals(old[index], current[index])) continue;
-                var join = Math.Max(0, index - 1);
+                // Seams sit between parts that render, so a part whose words are all cut doesn't count.
+                var rendered = RenderedPartIds(project, clipId);
+                var join = Math.Max(0, current.Take(index).Count(id => id.ValueKind == JsonValueKind.String && rendered.Contains(id.GetString()!)) - 1);
                 if (join >= seams.Count) break;
                 var time = seams[join] / timeline.SampleRate;
                 return Padded(time, time);
@@ -173,6 +175,20 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
     private static string? Text(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     private static HashSet<string> Ids(JsonElement value) => value.ValueKind == JsonValueKind.Array
         ? value.EnumerateArray().Select(Text).OfType<string>().ToHashSet(StringComparer.Ordinal) : new(StringComparer.Ordinal);
+
+    /// <summary>The clip's parts with at least one word left uncut: the parts its render plan plays.</summary>
+    internal static HashSet<string> RenderedPartIds(Project project, string clipId)
+    {
+        var rendered = new HashSet<string>(StringComparer.Ordinal);
+        if (project.Edits.Clips.FirstOrDefault(clip => clip.Id == clipId)?.Parts is not { } parts) return rendered;
+        var words = ProjectClock.Build(project).Words;
+        var cut = project.Edits.CutWordIds.ToHashSet(StringComparer.Ordinal);
+        foreach (var part in parts)
+            if (StoryClips.Indices([(part.StartWordId, part.EndWordId)], words) is [var range, ..] &&
+                Enumerable.Range(range.Start, range.End - range.Start + 1).Any(index => !cut.Contains(words[index].Id)))
+                rendered.Add(part.Id);
+        return rendered;
+    }
 
     /// <summary>The source seconds the effects and overlays a change touches cover in <paramref name="project"/>, from the first
     /// start to the last end.</summary>
