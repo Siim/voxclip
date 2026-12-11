@@ -30,7 +30,7 @@ import Testing
         let shared = try ClipAutopilotTests.shared()
         let prompt = try ClipAutopilotPrompt(shared: shared)
         let library = try ClipLookLibrary.load(shared: shared)
-        #expect(prompt.promptVersion == 22)
+        #expect(prompt.promptVersion == 23)
         #expect(prompt.looks.map(\.rawValue) == library.visible.map(\.id))
         let document = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data(ClipAutopilotPrompt.path))
         #expect(document[ai: "schemaVersion"].aiInt == 3)
@@ -40,7 +40,7 @@ import Testing
             #expect(line.hasPrefix("\(look.id): \(look.label) (") && line.contains(look.line) && line.hasSuffix("Start at \(look.plannerAmount)."))
             #expect(prompt.system.contains("\n- \(line)"), "\(look.id)")
         }
-        #expect(prompt.system.contains("Use the frames' light notes") && !prompt.system.contains("You cannot see the footage"))
+        #expect(!prompt.system.contains("Use the frames' light notes") && !prompt.system.contains("You cannot see the footage"))
         #expect(prompt.system.contains("Never choose or describe a look by skin colour."))
         let required = Set(prompt.schema[ai: "required"].aiArray.compactMap(\.aiString))
         #expect(required.isSuperset(of: ["look", "lookAmount", "lookFix", "lookAlternatives", "lookReason"]))

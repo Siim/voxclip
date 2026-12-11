@@ -1,0 +1,86 @@
+{
+  "schema": "voxclip-learnings/1",
+  "learnings": [
+    {
+      "id": "learn-1",
+      "rule": "Keep music at least 12 dB under my voice.",
+      "skill": "music-bed",
+      "evidence": [
+        {
+          "kind": "said",
+          "turnId": "t1",
+          "summary": "From now on keep the music at least 12 dB under my voice."
+        }
+      ],
+      "projectId": "5d7c3a10-4b2e-4f61-9c8a-2e1f0b7a9d44",
+      "turnId": "t1",
+      "connector": "claude-code",
+      "model": "default",
+      "createdAt": "2026-11-27T14:21:00Z",
+      "state": "offered"
+    },
+    {
+      "id": "learn-2",
+      "rule": "Don't raise the music bed above -12 dB.",
+      "skill": "music-bed",
+      "evidence": [
+        {
+          "kind": "undid",
+          "turnId": "t2",
+          "changeId": "t2-c1",
+          "summary": "Music · louder bed"
+        },
+        {
+          "kind": "undid",
+          "turnId": "t3",
+          "changeId": "t3-c1",
+          "summary": "Music · louder bed"
+        }
+      ],
+      "projectId": "5d7c3a10-4b2e-4f61-9c8a-2e1f0b7a9d44",
+      "turnId": "t3",
+      "connector": "claude-code",
+      "model": "default",
+      "createdAt": "2026-11-27T14:22:00Z",
+      "state": "approved"
+    },
+    {
+      "id": "learn-3",
+      "rule": "Use Vox Bold captions.",
+      "skill": "captions",
+      "evidence": [
+        {
+          "kind": "kept",
+          "turnId": "t3",
+          "changeId": "t3-c2",
+          "summary": "Captions · Vox Bold"
+        }
+      ],
+      "projectId": "5d7c3a10-4b2e-4f61-9c8a-2e1f0b7a9d44",
+      "turnId": "t3",
+      "connector": "claude-code",
+      "model": "default",
+      "createdAt": "2026-11-27T14:23:00Z",
+      "state": "declined"
+    },
+    {
+      "id": "learn-4",
+      "rule": "Open on the strongest line.",
+      "skill": "hook",
+      "evidence": [
+        {
+          "kind": "said",
+          "turnId": "t4",
+          "summary": "Tighten the opening."
+        }
+      ],
+      "projectId": "5d7c3a10-4b2e-4f61-9c8a-2e1f0b7a9d44",
+      "turnId": "t4",
+      "connector": "claude-code",
+      "model": "default",
+      "createdAt": "2026-11-27T14:24:00Z",
+      "state": "notSaved",
+      "reason": "Claude quoted a passage that isn’t in the skill."
+    }
+  ]
+}

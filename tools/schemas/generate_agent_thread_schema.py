@@ -103,6 +103,7 @@ def populate(schema):
         'clipId': {**nullable(identifier), 'description': 'Schema v10 and later (ADR-R60).'},
         'alternates': {**alternates, 'description': 'Schema v10 and later (ADR-R60, ADR-R61). A, B, then C, in that order.'},
         'chosenAlternate': {**choice('A', 'B', 'C'), 'description': 'Schema v10 and later (ADR-R60, ADR-R61). One of the IDs in alternates.'},
+        'decidedAt': {**ref('timestamp'), 'description': 'Schema v10 and later (ADR-R60, #113).'},
     })
     defs['agentChange']['dependentRequired'] = {'alternates': ['chosenAlternate'], 'chosenAlternate': ['alternates']}
     defs['agentChange']['if'] = {'required': ['alternates'], 'properties': {'alternates': {'maxItems': 2}}}
@@ -142,10 +143,10 @@ def populate(schema):
     without_region = {'items': {'not': {'required': ['region']}}}
     change_fields = {'not': {'anyOf': [
         {'required': ['clipId']}, {'required': ['previousLabel']},
-        {'required': ['alternates']}, {'required': ['chosenAlternate']},
+        {'required': ['alternates']}, {'required': ['chosenAlternate']}, {'required': ['decidedAt']},
     ]}}
     agent_fields_rule = {
-        '$comment': 'Change-row clips and alternates (ADR-R60) and picture marks (ADR-R61) need v10.',
+        '$comment': 'Change-row clips and alternates (ADR-R60), change-row decision stamps (#113) and picture marks (ADR-R61) need v10.',
         'if': {'properties': {'schemaVersion': {'maximum': 9}}},
         'then': {'properties': {
             'agentThread': {'properties': {'turns': {'items': {'properties': {

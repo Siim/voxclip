@@ -1,0 +1,1016 @@
+{
+  "format": "voxclip-project",
+  "schemaVersion": 10,
+  "id": "5d7c3a10-4b2e-4f61-9c8a-2e1f0b7a9d44",
+  "createdAt": "2026-11-27T13:00:00Z",
+  "modifiedAt": "2026-11-27T14:12:03Z",
+  "savedBy": {
+    "app": "VoxClip",
+    "version": "0.1.0",
+    "platform": "macos"
+  },
+  "media": {
+    "source": {
+      "absolutePath": "/synthetic/take.mov",
+      "relativePath": "take.mov",
+      "sizeBytes": 1024,
+      "durationSeconds": 5,
+      "contentKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "video": {
+        "width": 1920,
+        "height": 1080,
+        "frameRate": 30,
+        "rotationDegrees": 0
+      },
+      "audio": null
+    }
+  },
+  "transcript": null,
+  "edits": {
+    "pauseThresholdSeconds": 0.8,
+    "pauseKeepSeconds": 0.05,
+    "cutWordIds": [],
+    "cutPauseIds": [],
+    "corrections": {},
+    "clips": [],
+    "activeClipId": null
+  },
+  "captions": {
+    "styleId": "vox-bold",
+    "overrides": {},
+    "position": null,
+    "positionByAspect": {}
+  },
+  "export": {
+    "aspect": "9:16",
+    "quality": "standard",
+    "srt": false,
+    "folder": null
+  },
+  "share": {
+    "captions": {}
+  },
+  "ai": {
+    "results": []
+  },
+  "voiceLab": {
+    "segments": [],
+    "assets": [],
+    "cleanAudio": {
+      "mode": "off",
+      "assetId": null,
+      "mix": null
+    },
+    "voices": [],
+    "videoAssets": []
+  },
+  "agentThread": {
+    "id": "th-learn",
+    "mode": "propose",
+    "turns": [
+      {
+        "id": "old",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:00:00Z",
+        "completedAt": "2026-11-27T14:00:30Z",
+        "request": {
+          "text": "Set the music to -3 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · louder bed.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "undone",
+        "changes": [
+          {
+            "id": "old-c1",
+            "label": "Music · louder bed",
+            "undoName": "Agent edit",
+            "state": "undone",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -3
+              }
+            ],
+            "version": 1,
+            "review": "undone",
+            "decidedAt": "2026-11-27T14:59:00Z"
+          }
+        ],
+        "offers": [],
+        "events": []
+      },
+      {
+        "id": "r1",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:01:00Z",
+        "completedAt": "2026-11-27T14:01:30Z",
+        "request": {
+          "text": "Set the music to -1 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 1 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r1-c1",
+            "label": "Music · 1 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -1
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:01:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r2",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:02:00Z",
+        "completedAt": "2026-11-27T14:02:30Z",
+        "request": {
+          "text": "Set the music to -2 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 2 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r2-c1",
+            "label": "Music · 2 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -2
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:02:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r3",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:03:00Z",
+        "completedAt": "2026-11-27T14:03:30Z",
+        "request": {
+          "text": "Set the music to -3 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 3 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r3-c1",
+            "label": "Music · 3 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -3
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:03:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r4",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:04:00Z",
+        "completedAt": "2026-11-27T14:04:30Z",
+        "request": {
+          "text": "Set the music to -4 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 4 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r4-c1",
+            "label": "Music · 4 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -4
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:04:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r5",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:05:00Z",
+        "completedAt": "2026-11-27T14:05:30Z",
+        "request": {
+          "text": "Set the music to -5 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 5 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r5-c1",
+            "label": "Music · 5 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -5
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:05:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r6",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:06:00Z",
+        "completedAt": "2026-11-27T14:06:30Z",
+        "request": {
+          "text": "Set the music to -6 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 6 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r6-c1",
+            "label": "Music · 6 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -6
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:06:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r7",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:07:00Z",
+        "completedAt": "2026-11-27T14:07:30Z",
+        "request": {
+          "text": "Set the music to -7 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 7 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r7-c1",
+            "label": "Music · 7 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -7
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:07:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r8",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:08:00Z",
+        "completedAt": "2026-11-27T14:08:30Z",
+        "request": {
+          "text": "Set the music to -8 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 8 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r8-c1",
+            "label": "Music · 8 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -8
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:08:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r9",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:09:00Z",
+        "completedAt": "2026-11-27T14:09:30Z",
+        "request": {
+          "text": "Set the music to -9 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 9 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r9-c1",
+            "label": "Music · 9 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -9
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:09:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r10",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:10:00Z",
+        "completedAt": "2026-11-27T14:10:30Z",
+        "request": {
+          "text": "Set the music to -10 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 10 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r10-c1",
+            "label": "Music · 10 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -10
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:10:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r11",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:11:00Z",
+        "completedAt": "2026-11-27T14:11:30Z",
+        "request": {
+          "text": "Set the music to -11 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 11 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r11-c1",
+            "label": "Music · 11 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -11
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:11:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r12",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:12:00Z",
+        "completedAt": "2026-11-27T14:12:30Z",
+        "request": {
+          "text": "Set the music to -12 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 12 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r12-c1",
+            "label": "Music · 12 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -12
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:12:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r13",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:13:00Z",
+        "completedAt": "2026-11-27T14:13:30Z",
+        "request": {
+          "text": "Set the music to -13 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 13 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r13-c1",
+            "label": "Music · 13 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -13
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:13:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r14",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:14:00Z",
+        "completedAt": "2026-11-27T14:14:30Z",
+        "request": {
+          "text": "Set the music to -14 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 14 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r14-c1",
+            "label": "Music · 14 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -14
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:14:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r15",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:15:00Z",
+        "completedAt": "2026-11-27T14:15:30Z",
+        "request": {
+          "text": "Set the music to -15 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 15 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r15-c1",
+            "label": "Music · 15 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -15
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:15:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r16",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:16:00Z",
+        "completedAt": "2026-11-27T14:16:30Z",
+        "request": {
+          "text": "Set the music to -16 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 16 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r16-c1",
+            "label": "Music · 16 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -16
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:16:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r17",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:17:00Z",
+        "completedAt": "2026-11-27T14:17:30Z",
+        "request": {
+          "text": "Set the music to -17 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 17 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r17-c1",
+            "label": "Music · 17 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -17
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:17:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r18",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:18:00Z",
+        "completedAt": "2026-11-27T14:18:30Z",
+        "request": {
+          "text": "Set the music to -18 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 18 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r18-c1",
+            "label": "Music · 18 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -18
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:18:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r19",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:19:00Z",
+        "completedAt": "2026-11-27T14:19:30Z",
+        "request": {
+          "text": "Set the music to -19 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 19 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r19-c1",
+            "label": "Music · 19 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -19
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:19:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "r20",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:20:00Z",
+        "completedAt": "2026-11-27T14:20:30Z",
+        "request": {
+          "text": "Set the music to -20 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · 20 dB down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "r20-c1",
+            "label": "Music · 20 dB down",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -20
+              }
+            ],
+            "version": 1,
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:20:45Z"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "claude",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:50:00Z",
+        "completedAt": "2026-11-27T14:50:30Z",
+        "request": {
+          "text": "Set the music to -9 dB.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Music · Claude mode bed.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "claude-c1",
+            "label": "Music · Claude mode bed",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": 0,
+                "after": -9
+              }
+            ],
+            "version": 1,
+            "review": "applied"
+          }
+        ],
+        "offers": [],
+        "events": []
+      }
+    ]
+  }
+}

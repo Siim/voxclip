@@ -1,4 +1,6 @@
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Settings;
 using System.Net.Http;
 using System.Runtime.InteropServices;
@@ -13,6 +15,7 @@ using VoxClip.App.ViewModels;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Models;
 using VoxClip.Core.Services.Music;
+using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.VoiceLab;
 
 namespace VoxClip.App;
@@ -21,6 +24,7 @@ public sealed partial class SettingsWindow : Window
 {
     private static readonly SkillsSettingsModel skills = new() { LibraryChanged = App.NotifySkillLibraryChanged };
     private SkillsSettingsPane? skillsPane;
+    private LearningsSettingsPane? learningsPane;
     private readonly CancellationTokenSource lifetime = new();
     private readonly InfoBar notice = Ui.Notice();
     private Func<Task>? refreshFalCleanup;
@@ -82,7 +86,9 @@ public sealed partial class SettingsWindow : Window
         // Downloads and removals in the Transcribe dialog or the welcome tour show up on an open Local Models page.
         App.Services.ModelsChanged += ModelsChanged;
         App.Services.FalCleanup.Changed += FalCleanupChanged;
-        Closed += (_, _) => { lifetime.Cancel(); download?.Cancel(); App.Services.SettingsChanged -= SettingsChanged; App.Services.ModelsChanged -= ModelsChanged; App.Services.FalCleanup.Changed -= FalCleanupChanged; };
+        App.Learnings.Changed += LearningsChanged;
+        App.Learnings.Reload();
+        Closed += (_, _) => { lifetime.Cancel(); download?.Cancel(); App.Services.SettingsChanged -= SettingsChanged; App.Services.ModelsChanged -= ModelsChanged; App.Services.FalCleanup.Changed -= FalCleanupChanged; App.Learnings.Changed -= LearningsChanged; };
     }
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr window);
@@ -121,9 +127,11 @@ public sealed partial class SettingsWindow : Window
         currentSection = item;
         pageGeneration++;
         textCommits.Clear();
+        learningsPane?.Close();
         Body.Children.Clear(); notice.IsOpen = false;
         voiceLabPane = null; followModels = null;
         skillsPane = null;
+        learningsPane = null;
         if ((string)item.Tag != "Voice Lab") Body.Children.Add(Ui.Text((string)item.Tag, "TitleTextBlockStyle"));
         Body.Children.Add(notice);
         await Ui.RunAsync(notice, async () =>
@@ -144,12 +152,34 @@ public sealed partial class SettingsWindow : Window
                     skillsPane = new(skills);
                     Body.Children.Add(skillsPane);
                     break;
+                case "Learnings":
+                    learningsPane = new(App.Learnings, lifetime.Token);
+                    Body.Children.Add(learningsPane);
+                    learningsPane.Refresh();
+                    break;
                 case "About": await AboutAsync(); break;
             }
         }, "Settings");
         }
         finally { navigating = false; Navigation.IsEnabled = !preparing; }
     }
+    /// <summary>Settings → Learnings at one rule (Review on the chat line).</summary>
+    internal void ShowLearning(string id)
+    {
+        App.Learnings.Focus(id);
+        if (learningsPane is { } pane) pane.Refresh();
+        else ShowSection("Learnings");
+    }
+
+    /// <summary>The count badge for new offers, and the open Learnings pane.</summary>
+    private void LearningsChanged()
+    {
+        var count = App.Learnings.OfferedCount;
+        LearningsItem.InfoBadge = count > 0 ? new InfoBadge { Value = count } : null;
+        AutomationProperties.SetName(LearningsItem, App.Learnings.TabName);
+        learningsPane?.Refresh();
+    }
+
     internal void ShowSkillDraft(string markdown)
     {
         skills.OpenDraft(markdown);
@@ -271,10 +301,34 @@ public sealed partial class SettingsWindow : Window
         var cap = Ui.Choice("Spend per video", ClipsMode.CapsUsd.Select(value => value == 0 ? "$0 · no paid voice" : $"Up to ${value}"), ClipsMode.CapsUsd.ToList().IndexOf(settings.CapUsd));
         cap.SelectionChanged += (_, _) => { if (cap.SelectedIndex >= 0) Save(ClipsMode.CapKey, ClipsMode.CapsUsd[cap.SelectedIndex]); };
         AddSetting(cap);
+        try
+        {
+            var library = SkillLibrary.Load(SharedResources.ResolveRoot(), DataLocations.Resolve().Root);
+            AddClipSkillChoice("Claude mode skill", new(ClipSkillPicker.Use.ClaudeMode, library, settings, Save));
+            AddClipSkillChoice("Make it postable skill", new(ClipSkillPicker.Use.MakeItPostable, library, settings, Save));
+        }
+        catch (VoxClipException exception) { Body.Children.Add(Ui.Text(exception.Message, "HelperText")); }
         Body.Children.Add(Ui.Text("✦ Claude does it all: after a new video is transcribed and its clips found, Claude (Opus, extra high) makes the top clips " +
             "postable by itself: cuts, rewording in your voice, captions and shape. The spend cap is your approval for ElevenLabs voice; Claude never spends " +
             "past it and asks inline for more. I'll pick: Claude suggests clips and you press ✦ Make it postable on the ones you want.", "HelperText"));
         YourTones();
+    }
+
+    private void AddClipSkillChoice(string label, ClipSkillPicker model)
+    {
+        var picker = Ui.Radios(label, model.Options, model.SelectedIndex);
+        picker.IsEnabled = model.Options.Count > 1;
+        var fallback = Ui.Text(model.Notice ?? "", "HelperText");
+        fallback.Visibility = fallback.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        picker.SelectionChanged += (_, _) =>
+        {
+            if (picker.SelectedIndex < 0) return;
+            model.SelectedIndex = picker.SelectedIndex;
+            fallback.Text = model.Notice ?? "";
+            fallback.Visibility = fallback.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        };
+        AddSetting(picker);
+        AddSetting(fallback);
     }
 
     /// <summary>Settings › Clips › Your tones: the saved tones (rewrite.myTones), renamed inline or deleted. A rename keeps the id, so a

@@ -712,7 +712,9 @@ import VoxClipTestSupport
         #expect(turns.first?.state == .stopped)
         #expect(turns.last?.request.skill == skill)
         let instruction = try #require(await connector.requests.last?.instruction)
-        #expect(instruction.contains("The creator's skill for this request: \(skill.name)\n\(skill.text)"))
+        let lines = instruction.components(separatedBy: "\n")
+        let messageLine = try #require(lines.firstIndex(of: "CURRENT USER MESSAGE AND CONTEXT (data)")) + 1
+        #expect(try JSONDecoder().decode(AgentTurn.Request.self, from: Data(lines[messageLine].utf8)).skill == skill)
         #expect(!instruction.contains("The user added while you worked:"))
     }
 
@@ -772,7 +774,8 @@ import VoxClipTestSupport
             let skillName: String
             let message: String
             let reply: String
-            let expectedBlock: String
+            let dataHeading: String
+            let expectedSkillStart: String
             let suggestionId: String
             let suggestionLabel: String
             let builtInAction: String
@@ -790,7 +793,16 @@ import VoxClipTestSupport
         #expect(chip.label == replay.suggestionLabel)
         await session.send(chip.request(using: library))
         let requests = await connector.requests
-        #expect(requests.count == 2 && requests.allSatisfy { $0.instruction.contains(replay.expectedBlock) })
+        #expect(requests.count == 2)
+        for request in requests {
+            // The recipe travels as data inside the message block (ADR-R57), never as prompt prose.
+            let lines = request.instruction.components(separatedBy: "\n")
+            let data = try #require(lines.firstIndex(of: replay.dataHeading))
+            let message = try JSONDecoder().decode(JSONValue.self, from: Data(lines[data + 1].utf8))
+            #expect(message[ai: "skill"][ai: "name"].aiString == replay.skillName)
+            #expect(message[ai: "skill"][ai: "text"].aiString?.hasPrefix(replay.expectedSkillStart) == true)
+            #expect(lines.filter { $0.contains(replay.expectedSkillStart) }.count == 1)
+        }
         let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         #expect(saved.agentThread?.turns.map(\.request.skill) == [skill, skill])
 

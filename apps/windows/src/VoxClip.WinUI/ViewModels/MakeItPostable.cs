@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Collections.Immutable;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
@@ -341,6 +342,20 @@ public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true, Func<deci
 public enum MakeItPhase { Planning, Applying, Ready, Stopped, Failed }
 
 /// <summary>One clip's run, from the click to the review.</summary>
+internal sealed class SkillRunNotices
+{
+    private ImmutableDictionary<string, string> notices = ImmutableDictionary<string, string>.Empty.WithComparers(StringComparer.Ordinal);
+
+    internal ImmutableDictionary<string, string> Snapshot => Volatile.Read(ref notices);
+
+    internal void Merge(string name, string text) => ImmutableInterlocked.TryAdd(ref notices, name, text);
+
+    internal void Merge(IEnumerable<KeyValuePair<string, string>> entries)
+    {
+        foreach (var (name, text) in entries) Merge(name, text);
+    }
+}
+
 public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget = null, MakeItBudget? videoBudget = null)
 {
     public string ClipId { get; } = clipId;
@@ -352,6 +367,8 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
     public string Failure { get; internal set; } = "";
     /// <summary>Progress lines, newest last: "Reading the clip…", "Cutting 6 fillers…", "Voicing 2 fixes…".</summary>
     public List<string> Lines { get; } = [];
+    internal SkillRunNotices Notices { get; init; } = new();
+    internal IEnumerable<string> SkillNotices => Notices.Snapshot.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Value);
     internal string? RateLimitLine => Lines.LastOrDefault() is { } line && line.StartsWith("Waiting for Claude (rate limited)", StringComparison.Ordinal) ? line : null;
     public ClipAutopilotPlan? Plan { get; internal set; }
     internal bool SeriesColourPending { get; set; }

@@ -1,5 +1,6 @@
 #pragma warning disable CS1591
 using System.Text.RegularExpressions;
+using VoxClip.Core.Services.Project;
 using System.Text.Json.Nodes;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -7,15 +8,30 @@ using VoxClip.Core.Services.Settings;
 
 namespace VoxClip.Core.Domain.Editing;
 
-public sealed record ResolvedSkill(string Name, string Text);
+public sealed record ResolvedSkill(string Name, string Text)
+{
+    internal string TasteBlock(string heading = "The creator's skill for this request:") => $"{heading} {Name}\n{Text}";
+}
 
 public sealed partial class SkillLibrary
 {
+    public const string ClaudeMode = "Claude mode";
+    public const string FindClips = "Find clips";
+    public const string ShowreelShape = "Showreel shape";
+    public const string SingleStretchShape = "Single stretch shape";
+    public const string MakeItPostable = "Make it postable";
+    public const string LookChoices = "Look choices";
+    public const string BRollChoices = "B-roll choices";
+    public static IReadOnlyList<string> Runs { get; } = Array.AsReadOnly(new[] { ClaudeMode, FindClips, ShowreelShape, SingleStretchShape, MakeItPostable, LookChoices, BRollChoices });
+    public sealed record FallbackNotice(string Name, string Text);
+    public sealed record Binding(ResolvedSkill Skill, string? Notice)
+    {
+        internal FallbackNotice? Fallback => Notice is { } text ? new(Skill.Name, text) : null;
+    }
     public static IReadOnlyList<string> Categories { get; } = Array.AsReadOnly(new[] { "Clips", "Story and pacing", "Sound", "Picture and captions", "Posting" });
     public sealed record Preference(
         [property: JsonPropertyName("enabled"), JsonRequired] bool Enabled = true,
         [property: JsonPropertyName("starred"), JsonRequired] bool Starred = false);
-    public sealed record BoundRecipe(ResolvedSkill Skill, string? Notice);
     public sealed record Entry(string Name, string Description, string Category, string? Runs, ResolvedSkill? Resolved,
         string? Reason, string Markdown, IReadOnlyList<string> Bases, bool HasShipped, bool IsOverride, Preference Preference)
     {
@@ -24,17 +40,20 @@ public sealed partial class SkillLibrary
     private sealed record Source(string Name, string Description, string Category, string? Runs, string[] Bases, string Body, bool Valid);
     private sealed record Resolution(string? Text, string? Reason, HashSet<string>? Cycle = null);
     public IReadOnlyList<Entry> Entries { get; }
+    private readonly IReadOnlyList<Entry> shippedEntries;
 
-    private readonly IReadOnlyDictionary<string, string> shipped;
-
-    public static SkillLibrary Load(string shared, string data)
+    public static SkillLibrary Load(string shared, string? data)
     {
+        if (data is null) return new(Read(Path.Combine(shared, "skills")), new Dictionary<string, string>());
         var root = Path.Combine(data, "skills");
         Dictionary<string, Preference>? preferences;
         try { preferences = SkillEditorStore.ReadPreferences(Path.Combine(root, "preferences.json")); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { preferences = null; }
         return new(Read(Path.Combine(shared, "skills")), Read(root), preferences);
     }
+
+    internal static SkillLibrary ForRequests(string shared) => Load(shared,
+        TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR")) ? null : DataLocations.Resolve().Root);
 
     public static IReadOnlyDictionary<string, string> SuggestionBindings(string shared)
     {
@@ -55,11 +74,86 @@ public sealed partial class SkillLibrary
     public SkillLibrary(IReadOnlyDictionary<string, string> shipped, IReadOnlyDictionary<string, string> creator,
         IReadOnlyDictionary<string, Preference>? preferences = null)
     {
-        this.shipped = shipped;
+        shippedEntries = ResolveEntries(shipped, new Dictionary<string, string>(), null);
+        Entries = creator.Count == 0 && (preferences is null || preferences.Count == 0)
+            ? shippedEntries : ResolveEntries(shipped, creator, preferences);
+    }
+
+    private HashSet<string> ValidCreatorOverrides => Entries
+        .Where(entry => entry.IsOverride && entry.Preference.Enabled && entry.Resolved is not null)
+        .Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
+
+    private IEnumerable<Entry> EffectiveEntries(string run) => Entries
+        .Where(entry => entry.Preference.Enabled && entry.Resolved is not null && Actions(entry.Runs).Contains(run));
+
+    public IReadOnlyList<ResolvedSkill> Choices(string run) => !Runs.Contains(run) ? [] :
+        EffectiveEntries(run).Select(entry => entry.Resolved!).Concat(ActiveShippedChoices(run))
+            .DistinctBy(skill => skill.Name, StringComparer.Ordinal).OrderBy(skill => skill.Name, StringComparer.Ordinal).ToArray();
+
+    public IReadOnlyList<ResolvedSkill> CreatorChoices(string run) => !Runs.Contains(run) ? [] :
+        EffectiveEntries(run).Where(entry => entry.IsOverride).Select(entry => entry.Resolved!)
+            .OrderBy(skill => skill.Name, StringComparer.Ordinal).ToArray();
+
+    public Binding? Bind(string run, string? preferred = null)
+    {
+        if (!Runs.Contains(run)) return null;
+        var effective = EffectiveEntries(run).ToArray();
+        var shipped = ActiveShippedChoices(run).ToArray();
+        var defaultName = ShippedChoices(run).FirstOrDefault()?.Name;
+        if (preferred is not null)
+        {
+            // An enabled, valid choice that no longer declares this action has moved: the action runs as if nothing were chosen.
+            if (Entries.FirstOrDefault(entry => entry.Name == preferred && entry.IsOverride && entry.Preference.Enabled) is { Resolved: { } chosen } choice)
+                return Actions(choice.Runs).Contains(run) ? new(chosen, null) : Bind(run);
+            var fallback = shipped.FirstOrDefault(choice => choice.Name == preferred) ?? shipped.FirstOrDefault()
+                ?? effective.FirstOrDefault(entry => entry.Name == defaultName)?.Resolved;
+            return fallback is null ? null : new(fallback, UnavailableNotice(fallback, run));
+        }
+        var selected = (effective.FirstOrDefault(entry => entry.IsOverride)
+            ?? effective.FirstOrDefault(entry => entry.Name == defaultName) ?? effective.FirstOrDefault())?.Resolved;
+        if (selected is not null) return new(selected, null);
+        if (shipped.FirstOrDefault() is { } fallbackShipped)
+            return new(fallbackShipped, UnavailableNotice(fallbackShipped, run));
+        return null;
+    }
+
+    /// <summary>A fallback notice names the text that went out: the shipped recipe, or the creator's own override of the default.</summary>
+    private string UnavailableNotice(ResolvedSkill fallback, string run) => ShippedChoices(run).Contains(fallback)
+        ? $"Using the shipped skill {fallback.Name} because your skill is unavailable."
+        : $"Using your skill {fallback.Name} because your chosen skill is unavailable.";
+
+    internal Binding? Bind(string run, string? preferred, int? contextTokens, Func<string, int> estimate)
+    {
+        var binding = Bind(run, preferred);
+        if (binding is null || contextTokens is not { } context || estimate(binding.Skill.Text) <= context / 4) return binding;
+        var shipped = ShippedChoices(run).ToArray();
+        if (shipped.Contains(binding.Skill)) return binding;
+        var overridden = ValidCreatorOverrides;
+        var eligible = shipped.Where(skill => skill.Name == binding.Skill.Name || !overridden.Contains(skill.Name)).ToArray();
+        var fallback = eligible.FirstOrDefault(skill => skill.Name == binding.Skill.Name) ?? eligible.FirstOrDefault()
+            ?? (shipped.FirstOrDefault()?.Name is { } defaultName
+                ? Choices(run).FirstOrDefault(skill => skill.Name == defaultName && estimate(skill.Text) <= context / 4) : null);
+        if (fallback is not null)
+            return new(fallback, $"Your {binding.Skill.Name} skill is too long for this model, so VoxClip used {(shipped.Contains(fallback) ? "the shipped one" : $"your {fallback.Name}")}.");
+        return shipped.Length == 0 ? binding : null;
+    }
+
+    private IEnumerable<ResolvedSkill> ActiveShippedChoices(string run)
+    {
+        var overridden = ValidCreatorOverrides;
+        return ShippedChoices(run).Where(skill => !overridden.Contains(skill.Name));
+    }
+
+    private IEnumerable<ResolvedSkill> ShippedChoices(string run) =>
+        shippedEntries.Where(entry => Actions(entry.Runs).Contains(run)).Select(entry => entry.Resolved).OfType<ResolvedSkill>();
+
+    private static IReadOnlyList<Entry> ResolveEntries(IReadOnlyDictionary<string, string> shipped, IReadOnlyDictionary<string, string> creator,
+        IReadOnlyDictionary<string, Preference>? preferences)
+    {
         var sources = new Dictionary<string, Source>(StringComparer.Ordinal);
+        var shippedSources = new Dictionary<string, Source>(StringComparer.Ordinal);
         var files = new Dictionary<string, (string Folder, string Markdown)>(StringComparer.Ordinal);
         var shippedNames = new HashSet<string>(StringComparer.Ordinal);
-        var shippedBindings = new Dictionary<string, string?>(StringComparer.Ordinal);
         var creatorNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (library, names) in new[] { (shipped, shippedNames), (creator, creatorNames) })
         {
@@ -67,19 +161,20 @@ public sealed partial class SkillLibrary
             {
                 var source = Parse(folder, markdown);
                 sources[source.Name] = source;
+                if (ReferenceEquals(names, shippedNames)) shippedSources[source.Name] = source;
                 files[source.Name] = (folder, markdown);
                 names.Add(source.Name);
-                if (ReferenceEquals(names, shippedNames)) shippedBindings[source.Name] = source.Runs;
             }
         }
 
         var resolved = new Dictionary<string, Resolution>(StringComparer.Ordinal);
-        Resolution Resolve(string name, List<string> path)
+        Resolution Resolve(Source source, bool local, List<string> path)
         {
-            if (resolved.TryGetValue(name, out var cached)) return cached;
+            var name = source.Name;
+            var key = (local ? "creator/" : "shipped/") + name;
+            if (resolved.TryGetValue(key, out var cached)) return cached;
             if (path.IndexOf(name) is var cycleStart && cycleStart >= 0)
                 return new(null, "Skill inheritance contains a cycle.", path.Skip(cycleStart).ToHashSet(StringComparer.Ordinal));
-            var source = sources[name];
             if (!source.Valid) return new(null, "This skill has an invalid header.");
             var parts = new List<string>();
             path.Add(name);
@@ -87,8 +182,7 @@ public sealed partial class SkillLibrary
             {
                 foreach (var basis in source.Bases)
                 {
-                    if (!sources.ContainsKey(basis)) return new(null, $"Base skill is missing: {basis}.");
-                    var inherited = Resolve(basis, path);
+                    if (Inherit(basis, path) is not { } inherited) return new(null, $"Base skill is missing: {basis}.");
                     if (inherited.Text is not { } text)
                         return inherited.Cycle?.Contains(name) == true ? inherited : new(null, $"Base skill is unavailable: {basis}.");
                     parts.Add(text);
@@ -96,20 +190,33 @@ public sealed partial class SkillLibrary
             }
             finally { path.RemoveAt(path.Count - 1); }
             parts.Add(source.Body);
-            return resolved[name] = new(string.Join("\n\n---\n\n", parts), null);
+            return resolved[key] = new(string.Join("\n\n---\n\n", parts), null);
         }
 
-        Entries = sources.Values.OrderBy(source => source.Name, StringComparer.Ordinal).Select(source =>
+        // A base resolves through its effective entry: the creator's recipe while it is on and valid, otherwise the shipped
+        // recipe of that name. Off or invalid creator text is never inherited.
+        Resolution? Inherit(string name, List<string> path)
         {
-            var result = Resolve(source.Name, []);
+            if (creatorNames.Contains(name) && sources.TryGetValue(name, out var own))
+            {
+                if (preferences?.GetValueOrDefault(name)?.Enabled ?? true)
+                {
+                    var result = Resolve(own, true, path);
+                    if (result.Text is not null || !shippedSources.ContainsKey(name)) return result;
+                }
+                else if (!shippedSources.ContainsKey(name)) return new(null, $"Base skill is unavailable: {name}.");
+            }
+            return shippedSources.TryGetValue(name, out var basis) ? Resolve(basis, false, path) : null;
+        }
+
+        return sources.Values.OrderBy(source => source.Name, StringComparer.Ordinal).Select(source =>
+        {
+            var result = Resolve(source, creatorNames.Contains(source.Name), []);
             var file = files[source.Name];
             var preference = preferences?.GetValueOrDefault(source.Name) ?? new();
-            var hasShipped = shippedNames.Contains(source.Name);
-            var shippedBinding = shippedBindings.GetValueOrDefault(source.Name);
-            var runs = hasShipped && (!preference.Enabled || result.Text is null) ? shippedBinding : source.Runs ?? shippedBinding;
-            return new Entry(source.Name, source.Description, source.Category, runs,
+            return new Entry(source.Name, source.Description, source.Category, source.Runs,
                 result.Text is { } text ? new(source.Name, text) : null, result.Reason, file.Markdown, source.Bases,
-                hasShipped, creatorNames.Contains(source.Name), preference) { Folder = file.Folder };
+                shippedNames.Contains(source.Name), creatorNames.Contains(source.Name), preference) { Folder = file.Folder };
         }).ToArray();
     }
 
@@ -122,31 +229,36 @@ public sealed partial class SkillLibrary
 
     public ResolvedSkill? EnabledSkill(string name) => Entries.FirstOrDefault(entry => entry.Name == name && entry.Preference.Enabled)?.Resolved;
 
-    public BoundRecipe? BoundSkill(string action)
-    {
-        var matches = Entries.Where(entry => entry.Runs == action);
-        foreach (var entry in matches)
-            if (entry.IsOverride && entry.Preference.Enabled && entry.Resolved is { } skill) return new(skill, null);
-        foreach (var entry in matches)
-            if (entry.HasShipped && BoundSkillNamed(entry.Name) is { } fallback) return fallback;
-        return null;
-    }
-
-    public BoundRecipe? BoundSkillNamed(string name)
-    {
-        if (Entries.FirstOrDefault(entry => entry.Name == name) is not { } entry) return null;
-        if (entry.Preference.Enabled && entry.Resolved is { } selected) return new(selected, null);
-        var reason = entry.Preference.Enabled ? "invalid" : "off";
-        return new SkillLibrary(shipped, new Dictionary<string, string>()).EnabledSkill(name) is { } fallback
-            ? new(fallback, $"Using the shipped {name}; yours is {reason}") : null;
-    }
-
     public static string? DraftName(string markdown) => Parse("", markdown) is { Valid: true } source ? source.Name : null;
+
+    /// <summary>
+    /// The recipe's lines, split at CR, LF or CRLF alike, the index of the closing <c>---</c> line (-1 without a header),
+    /// and the offset where the header ends (after the closing line's break; 0 without a header). Skill parsing and
+    /// Approve's header guard both read the header here.
+    /// </summary>
+    internal static (string[] Lines, int Closing, int End) Header(string markdown)
+    {
+        var lines = new List<string>();
+        var ends = new List<int>();
+        var start = 0;
+        for (var index = 0; index < markdown.Length; index++)
+        {
+            var character = markdown[index];
+            if (character is not ('\r' or '\n')) continue;
+            lines.Add(markdown[start..index]);
+            if (character == '\r' && index + 1 < markdown.Length && markdown[index + 1] == '\n') index++;
+            ends.Add(index + 1);
+            start = index + 1;
+        }
+        lines.Add(markdown[start..]);
+        ends.Add(markdown.Length);
+        var closing = lines[0] == "---" ? lines.IndexOf("---", 1) : -1;
+        return ([.. lines], closing, closing < 0 ? 0 : ends[closing]);
+    }
 
     private static Source Parse(string folder, string markdown)
     {
-        var lines = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
-        var end = lines[0] == "---" ? Array.IndexOf(lines, "---", 1) : -1;
+        var (lines, end, _) = Header(markdown);
         var fields = new Dictionary<string, string>(StringComparer.Ordinal);
         var valid = end > 0;
         for (var index = 1; index < end; index++)
@@ -178,8 +290,11 @@ public sealed partial class SkillLibrary
         var named = SkillName().IsMatch(name);
         var categorized = Categories.Contains(category, StringComparer.Ordinal);
         return new(named ? name : folder, description, categorized ? category : Categories[0], fields.GetValueOrDefault("runs"), bases, body,
-            valid && named && categorized && description.Length > 0 && body.Length > 0 && bases.All(SkillName().IsMatch));
+            valid && named && categorized && description.Length > 0 && body.Length > 0 && bases.All(SkillName().IsMatch)
+            && Actions(fields.GetValueOrDefault("runs")).All(Runs.Contains));
     }
+
+    private static string[] Actions(string? runs) => runs?.Split(',', StringSplitOptions.TrimEntries) ?? [];
 
     internal static Dictionary<string, string> Read(string root)
     {

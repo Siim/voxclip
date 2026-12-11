@@ -9,6 +9,7 @@
     "changeClip": "/agentThread/turns/0/changes/0/clipId",
     "changeAlternates": "/agentThread/turns/0/changes/0/alternates",
     "changeChosenAlternate": "/agentThread/turns/0/changes/0/chosenAlternate",
+    "changeDecided": "/agentThread/turns/0/changes/0/decidedAt",
     "notes": "/notes"
   },
   "cases": [
@@ -21,6 +22,7 @@
         "changeClip",
         "changeAlternates",
         "changeChosenAlternate",
+        "changeDecided",
         "notes"
       ],
       "writes": 10
@@ -73,6 +75,13 @@
       "keep": [
         "changeAlternates",
         "changeChosenAlternate"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a change row's decidedAt only",
+      "keep": [
+        "changeDecided"
       ],
       "writes": 10
     },

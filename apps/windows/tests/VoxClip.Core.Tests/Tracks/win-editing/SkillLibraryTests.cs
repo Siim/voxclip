@@ -186,12 +186,12 @@ public sealed class SkillLibraryTests
             [duplicateName] = duplicate["valid"]!.GetValue<string>()
         };
         var shippedOff = new Dictionary<string, SkillLibrary.Preference> { ["sample-recipe"] = new(Enabled: false) };
-        Assert.Equal(duplicateName, new SkillLibrary(shipped, creator, shippedOff).BoundSkill("sample-action")?.Skill.Name);
+        Assert.Equal(duplicateName, new SkillLibrary(shipped, creator, shippedOff).Bind(SkillLibrary.ClaudeMode)?.Skill.Name);
         var off = new SkillLibrary(shipped, creator, new Dictionary<string, SkillLibrary.Preference>(shippedOff) { [duplicateName] = new(Enabled: false) });
         var invalid = new SkillLibrary(shipped, new Dictionary<string, string>(creator) { [duplicateName] = duplicate["invalid"]!.GetValue<string>() }, shippedOff);
         foreach (var library in new[] { off, invalid })
         {
-            var fallback = library.BoundSkill("sample-action");
+            var fallback = library.Bind(SkillLibrary.ClaudeMode);
             Assert.Equal("sample-recipe", fallback?.Skill.Name);
             Assert.Equal(vector["fallback"]!.GetValue<string>(), fallback?.Notice);
         }
@@ -217,20 +217,19 @@ public sealed class SkillLibraryTests
     }
 
     [Fact]
-    public void InheritsTheShippedBindingAndFallsBackForAnUnavailableOverride()
+    public void ReplacesTheShippedBindingAndFallsBackForAnUnavailableOverride()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/editor.json"))!;
         string Text(string key) => vector[key]!.GetValue<string>();
         var shipped = new Dictionary<string, string> { ["sample-recipe"] = Text("shipped") };
         var creator = new Dictionary<string, string> { ["sample-recipe"] = Text("unboundOverride") };
-        var enabled = new SkillLibrary(shipped, creator).BoundSkill("sample-action");
-        Assert.Equal("Use the alternate beat.", enabled?.Skill.Text);
+        Assert.Null(new SkillLibrary(shipped, creator).Bind(SkillLibrary.ClaudeMode));
         var preferences = new Dictionary<string, SkillLibrary.Preference> { ["sample-recipe"] = new(false, false) };
-        var disabled = new SkillLibrary(shipped, creator, preferences).BoundSkill("sample-action");
+        var disabled = new SkillLibrary(shipped, creator, preferences).Bind(SkillLibrary.ClaudeMode);
         Assert.Equal(Text("fallback"), disabled?.Notice);
         Assert.Equal("Shipped beats.", disabled?.Skill.Text);
         creator["sample-recipe"] = Text("invalidOverride");
-        var invalid = new SkillLibrary(shipped, creator).BoundSkill("sample-action");
+        var invalid = new SkillLibrary(shipped, creator).Bind(SkillLibrary.ClaudeMode);
         Assert.Equal(Text("invalidFallback"), invalid?.Notice);
         Assert.Equal("Shipped beats.", invalid?.Skill.Text);
 
@@ -240,16 +239,16 @@ public sealed class SkillLibraryTests
             ["sample-recipe"] = Text(key).Replace("category: Clips\n", $"category: Clips\nruns: {movedAction}\n"),
         };
         var movedEnabled = new SkillLibrary(shipped, Moved("unboundOverride"));
-        Assert.Null(movedEnabled.BoundSkill("sample-action"));
-        Assert.Equal("Use the alternate beat.", movedEnabled.BoundSkill(movedAction)?.Skill.Text);
+        Assert.Null(movedEnabled.Bind(SkillLibrary.ClaudeMode));
+        Assert.Equal("Use the alternate beat.", movedEnabled.Bind(movedAction)?.Skill.Text);
         var movedDisabled = new SkillLibrary(shipped, Moved("unboundOverride"), preferences);
         var movedInvalid = new SkillLibrary(shipped, Moved("invalidOverride"));
         foreach (var (library, notice) in new[] { (movedDisabled, Text("fallback")), (movedInvalid, Text("invalidFallback")) })
         {
-            var fallback = library.BoundSkill("sample-action");
+            var fallback = library.Bind(SkillLibrary.ClaudeMode);
             Assert.Equal(notice, fallback?.Notice);
             Assert.Equal("Shipped beats.", fallback?.Skill.Text);
-            Assert.Null(library.BoundSkill(movedAction));
+            Assert.Null(library.Bind(movedAction));
         }
     }
 
@@ -327,8 +326,8 @@ public sealed class SkillLibraryTests
             Assert.True(JsonNode.DeepEquals(JsonNode.Parse(payload.RootElement.GetRawText()), vector["preferences"]));
             var disabled = store.Library();
             Assert.Equal(new[] { "a-draft" }, disabled.Matching("").Select(entry => entry.Name));
-            Assert.Equal(Text("fallback"), disabled.BoundSkill("sample-action")?.Notice);
-            Assert.Equal("Shipped beats.", disabled.BoundSkill("sample-action")?.Skill.Text);
+            Assert.Equal(Text("fallback"), disabled.Bind(SkillLibrary.ClaudeMode)?.Notice);
+            Assert.Equal("Shipped beats.", disabled.Bind(SkillLibrary.ClaudeMode)?.Skill.Text);
             store.Reset("sample-recipe");
             Assert.Equal(retained, store.History("sample-recipe").Count);
             Assert.False(store.Library().Entries.Single(entry => entry.Name == "sample-recipe").IsOverride);
@@ -341,6 +340,25 @@ public sealed class SkillLibraryTests
             Assert.Equal(Text("shipped"), resetVersion.Markdown);
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ResolvesBoundSkills()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/bindings.json"))!;
+        static Dictionary<string, string> Read(JsonNode node) => node.AsObject().ToDictionary(pair => pair.Key, pair => pair.Value!.GetValue<string>());
+        Assert.Equal(vector["runs"]!.AsArray().Select(value => (string?)value).Order(), SkillLibrary.Runs.Order());
+        foreach (var example in vector["cases"]!.AsArray())
+        {
+            var preferences = example!["preferences"]?.Deserialize<Dictionary<string, SkillLibrary.Preference>>();
+            var library = new SkillLibrary(Read(vector["shipped"]!), Read(example["creator"]!), preferences);
+            var binding = library.Bind((string)example["action"]!, (string?)example["preferred"]);
+            Assert.Equal((string?)example["text"], binding?.Skill.Text);
+            Assert.Equal((bool)example["fallback"]!, binding?.Notice is not null);
+            if ((string?)example["notice"] is { } notice) Assert.Equal(notice, binding?.Notice);
+            if ((string?)example["invalid"] is { } invalid)
+                Assert.NotNull(Assert.Single(library.Entries, entry => entry.Name == invalid).Reason);
+        }
     }
 
     [Fact]

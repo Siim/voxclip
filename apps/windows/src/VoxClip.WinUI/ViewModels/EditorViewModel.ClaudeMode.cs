@@ -93,6 +93,7 @@ public sealed partial class EditorViewModel
     {
         if (ClaudeMode.Phase != ClaudeModePhase.Idle || IsReadOnly) return;
         ClaudeMode.Armed = true;
+        ClaudeMode.Notices = new();
         ClaudeMode.ApprovedThinTranscript = null;
         // Numbers only: the transcribe stage runs from the video's arming until its transcript is in.
         ClaudeMode.Clock = importClock ?? new();
@@ -218,8 +219,8 @@ public sealed partial class EditorViewModel
         ClaudeMode.Budget = budget;
         ClaudeMode.Clock ??= new();
         var started = story is null
-            ? MakeTopPostable(ClipsAutopilot.Count, budget, ClaudeMode.Clock, fallbackClipIds)
-            : MakeStoryPostable(story, budget, ClaudeMode.Clock);
+            ? MakeTopPostable(ClipsAutopilot.Count, budget, ClaudeMode.Clock, fallbackClipIds, ClaudeMode.Notices)
+            : MakeStoryPostable(story, budget, ClaudeMode.Clock, ClaudeMode.Notices);
         if (!started)
         {
             Block(new ClaudeModeBlocker.FindAgain("Claude couldn't start on these clips."));
@@ -313,6 +314,8 @@ public sealed partial class EditorViewModel
             else steps.Add(new("transcribed", ClaudeModeStepState.Now, "Waiting for the transcript"));
             if (ClaudeMode.Services?.Finding() == true) steps.Add(new("found", ClaudeModeStepState.Now, "Finding clips…"));
             else if (ClaudeMode.Found > 0) steps.Add(new("found", ClaudeModeStepState.Done, "Found the best moments", $"{ClaudeMode.Found} · top {ClaudeMode.ClipIds.Count} kept"));
+            foreach (var (name, text) in ClaudeMode.Notices.Snapshot.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                steps.Add(new("skill-" + name, ClaudeModeStepState.Note, text));
             var runs = ClaudeModeRuns;
             for (var index = 0; index < runs.Count; index++)
             {

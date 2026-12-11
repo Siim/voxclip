@@ -20,11 +20,11 @@ internal static class ConnectorPreflight
         return true;
     }
     internal static async Task<VoxClip.Core.Domain.Clips.AiResult?> FindAsync(IClipFinder finder, ClipFinderRequest request,
-        Func<CancellationToken, Task<bool>> consent, CancellationToken ct)
+        Func<CancellationToken, Task<bool>> consent, CancellationToken ct, IProgress<ClipFinderProgress>? progress = null)
     {
         if (!await consent(ct).WaitAsync(ct)) return null;
         ct.ThrowIfCancellationRequested();
-        return await finder.FindClipsAsync(request, null, ct);
+        return await finder.FindClipsAsync(request, progress, ct);
     }
 
     internal static async Task<LlmConnectionTestResult?> TestAsync(LlmRunner runner, ILlmConnector connector, string model,

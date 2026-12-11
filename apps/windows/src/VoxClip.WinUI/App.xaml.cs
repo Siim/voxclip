@@ -15,6 +15,15 @@ public partial class App : Application
     internal static List<MainWindow> Windows { get; } = [];
     internal static UpdateRestartCoordinator Restart { get; } = new(() => Windows.Cast<IUpdateRestartWindow>().ToArray());
     internal static SettingsWindow? Settings { get; private set; }
+    private static VoxClip.App.ViewModels.LearningsSettingsModel? learnings;
+    /// <summary>The creator's learnings (#113), shared by every chat and Settings → Learnings.</summary>
+    internal static VoxClip.App.ViewModels.LearningsSettingsModel Learnings => learnings ??= new(
+        new VoxClip.Core.Services.Settings.LearningsStore(VoxClip.Core.Services.Project.DataLocations.Resolve().Root), Services.SharedRoot)
+    {
+        Connector = wire => Enum.TryParse<VoxClip.Core.Services.LLM.ConnectorId>(wire.Replace("-", ""), true, out var id) ? Services.Connector(id)
+            : throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The connector that offered this rule is unavailable."),
+        CliUsesApiKey = id => VoxClip.Core.Services.LLM.AgentChatApproval.UsesKey(Services.Connector(id).KnownCliAuthMethod, id)
+    };
     internal static event EventHandler? SkillLibraryChanged;
     internal static void NotifySkillLibraryChanged() => SkillLibraryChanged?.Invoke(null, EventArgs.Empty);
     /// <summary>Initialize theme-aware WinUI resources.</summary>

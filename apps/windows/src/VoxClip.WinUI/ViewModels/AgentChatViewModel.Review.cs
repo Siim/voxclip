@@ -48,7 +48,7 @@ internal sealed partial class AgentChatViewModel
 
     internal bool IsOpenReviewRow(ReviewRow row) => cursor == (row.Entry.Turn.Id, row.Change.Id);
     internal void OpenReviewRow(ReviewRow row) => OpenChangeCard(row.Entry, ChangeCardSource.Changes);
-    internal void KeepSafeReviewRows() => Edit("Keep safe changes", AgentTurns.KeepSafe);
+    internal void KeepSafeReviewRows() => Edit("Keep safe changes", current => AgentTurns.KeepSafe(current));
     internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
     internal void KeepAlternateRow(ReviewRow row, string alternateId) => Edit($"Keep version {alternateId}",
         current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId, PublishingTurnId),

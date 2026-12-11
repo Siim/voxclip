@@ -1,6 +1,6 @@
 # Agent chat proposals
 
-An agent change row can store a one-line model `check` reason (at most 140 characters), a `review` state and a positive `version`. The review metadata is optional in the v8 project wire and is omitted when absent. For older rows, the review state follows the original apply, Keep and Undo decisions, and the version is 1. Review metadata does not change or replace the row's undo patch. A row's `clipId`, `previousLabel`, `alternates` and `chosenAlternate` are written only in project schema v10 ([ADR-R60](../adr/R60-change-rows-name-their-clip.md), [ADR-R61](../adr/R61-agent-fields-need-v10.md)); older builds refuse such a file as made with a newer VoxClip.
+An agent change row can store a one-line model `check` reason (at most 140 characters), a `review` state, a positive `version` and `decidedAt`, the time the creator last kept or undid it. Claude mode's automatic keeps leave `decidedAt` empty, and a change that leaves Keep or Undo (redo, revise) drops it. The review metadata is optional in the v8 project wire and is omitted when absent. For older rows, the review state follows the original apply, Keep and Undo decisions, and the version is 1. Review metadata does not change or replace the row's undo patch. A row's `clipId`, a revised row's `previousLabel`, `alternates`, `chosenAlternate` and `decidedAt` are written only in project schema v10 ([ADR-R60](../adr/R60-change-rows-name-their-clip.md), [ADR-R61](../adr/R61-agent-fields-need-v10.md)); older builds refuse such a file as made with a newer VoxClip.
 
 In agent chat, `propose_timeline` accepts `check` on parts, new clips, word cuts, pause cuts, effects (including text overlays), and music. A part arrangement applies as one edit, but each changed part with a check has its own review row. Unchecked parts stay together in the arrangement row and do not inherit another part's reason. Only the edit that produced a patch inherits its reason. In Claude mode a reason remains attached for later review and does not hold up the run.
 
@@ -88,9 +88,29 @@ Type `/` at the start of the composer to list recipes by category. Filter by
 name or description; use ↑ and ↓ to move, Return to pick, or Esc to close.
 Disabled recipes show why they cannot run. A picked recipe is a removable tag
 beside the aim tag. Picking or clearing a recipe leaves the aim in place.
-Send the tag on its own or add a message. Bound suggestion chips keep their
-labels and send the same kind of recipe snapshot. Without a recipe, the ordinary
-chat and built-in actions still work. See [ADR-R57](../adr/R57-taste-lives-in-skills.md).
+Send the tag on its own or add a message. A shape chip shows its bound recipe
+next to the shape and sends the recipe snapshot separately from the chat note.
+Other bound suggestion chips keep their labels and send the same kind of recipe
+snapshot. Find Clips, Claude mode and Make it postable use `runs` to resolve
+their recipes; choosing another recipe does not expand the tools, change
+consent, or spend. Without a recipe, the ordinary chat and built-in actions
+still work. See [ADR-R57](../adr/R57-taste-lives-in-skills.md).
+
+## Learning line (macOS and Windows, issue #113)
+
+When a finished turn offered a rule, one quiet caption line sits under its
+reply: "💡 Learned for music-bed: “Keep music at least 12 dB under my voice.”"
+with **Review** and **Decline**. It never blocks, asks nothing and is the same
+in Claude mode. **Review** opens Settings → Learnings at that rule. **Decline**
+collapses the line to "Declined." with **Undo** for the rest of the session; a
+rule declined earlier shows no line. An approved rule reads "Added to <skill>"
+with **Review** only. At the chat's 420 px minimum the text wraps to two lines
+and then trims, with the whole rule in its tooltip and accessible name, and
+**Review** and **Decline** stay visible beside it. VoiceOver and Narrator read "Learned for <skill>: <rule>",
+name the actions "Review the rule for <skill>" and "Decline the rule for
+<skill>", and announce a new offer when the turn ends. See
+[ADR-R57](../adr/R57-taste-lives-in-skills.md#learnings) and the
+[skill library spec](skills.md#learnings).
 
 ## Paid offers (macOS and Windows)
 

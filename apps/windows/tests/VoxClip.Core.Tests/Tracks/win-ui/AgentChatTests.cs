@@ -13,6 +13,7 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Process;
+using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Tests.Tracks.WinAi;
 using VoxClip.Core.Tests.Tracks.WinUi;
@@ -732,31 +733,61 @@ public sealed class AgentChatTests
     [Fact]
     public async Task ShapeIdeasSendChatNotesAndStayVisibleWhenDisabled()
     {
+        using var data = new ShapeSkillData();
         var (editor, _) = AskClaudeAppTests.Open();
         var project = editor.Project;
         string? sendReason = "Choose an AI in Settings to chat.";
-        var chat = new AgentChatViewModel(() => project, (_, _) => false, sendReason: () => sendReason);
+        var chat = new AgentChatViewModel(() => project, (_, _) => false, sendReason: () => sendReason, data: data.Locations);
         var catalog = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "data/agent-shape-chips.json")))!;
         var ideas = catalog["ideas"]!.AsArray();
         chat.Refresh();
         var chips = chat.Chips.Where(chip => chip.Id.StartsWith("shape-", StringComparison.Ordinal)).ToArray();
         Assert.Equal(ideas.Select(idea => idea!["id"]!.GetValue<string>()), chips.Select(chip => chip.Id));
-        Assert.Equal(ideas.Select(idea => idea!["label"]!.GetValue<string>()), chips.Select(chip => chip.Label));
+        Assert.Equal("Story · story-clip", Assert.Single(chips, chip => chip.Id == "shape-story").Label);
+        Assert.Equal("Showreel · showreel", Assert.Single(chips, chip => chip.Id == "shape-showreel").Label);
+        Assert.Equal("Single stretch · single-stretch", Assert.Single(chips, chip => chip.Id == "shape-single").Label);
         Assert.All(chips, chip => { Assert.False(chip.Enabled); Assert.Equal(sendReason, chip.Reason); });
 
         sendReason = null;
         chat.Refresh();
         var story = Assert.Single(chat.Chips, chip => chip.Id == "shape-story");
         Assert.True(story.Enabled);
-        string? sent = null;
-        await chat.UseChipAsync(story, (request, _) => { sent = request.Text; return Task.CompletedTask; });
-        Assert.Equal(story.Label, sent);
+        AgentRequest? sent = null;
+        await chat.UseChipAsync(story, (request, _) => { sent = request; return Task.CompletedTask; });
+        Assert.Equal("Make a story from the whole take", sent?.Text);
+        Assert.Equal("story-clip", sent?.Skill?.Name);
+        Assert.Contains("Use a transition only where time or place changes between parts.", sent?.Skill?.Text);
 
         project = project with { Transcript = project.Transcript! with { Words = [] } };
         chat.Refresh();
         var disabled = chat.Chips.Where(chip => chip.Id.StartsWith("shape-", StringComparison.Ordinal)).ToArray();
         Assert.Equal(chips.Select(chip => chip.Id), disabled.Select(chip => chip.Id));
         Assert.All(disabled, chip => { Assert.False(chip.Enabled); Assert.Equal(catalog["noWordsReason"]!.GetValue<string>(), chip.Reason); });
+    }
+
+    private sealed class ShapeSkillData : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("voxclip-shape-chips-");
+        internal DataLocations Locations => DataLocations.Resolve(directory.FullName, directory.FullName, testing: true);
+        public void Dispose() => directory.Delete(recursive: true);
+    }
+
+    [Fact]
+    public void PickedSkillSendsTheTextSavedAfterItWasPicked()
+    {
+        using var data = new ShapeSkillData();
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false, data: data.Locations);
+        chat.Draft = "/stakes";
+        chat.PickHighlightedSkill();
+        Assert.Equal("hook", chat.ChosenSkill?.Name);
+        var shipped = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "skills", "hook", "SKILL.md"));
+        var header = shipped.IndexOf("\n---\n", 1, StringComparison.Ordinal) + "\n---\n".Length;
+        const string body = "Open on the invented crash, then the fix.";
+        new SkillEditorStore(FixtureLoader.SharedRoot, data.Locations.Root).Save(shipped[..header] + body + "\n", "hook");
+        var request = Assert.IsType<AgentRequest>(chat.TakeDraft());
+        Assert.Equal("hook", request.Skill?.Name);
+        Assert.Equal(body, request.Skill?.Text);
     }
 
     [Fact]

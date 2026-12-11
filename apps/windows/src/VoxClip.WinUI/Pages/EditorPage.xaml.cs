@@ -1579,7 +1579,7 @@ public sealed partial class EditorPage : Page
     internal async Task CloseAsync()
     {
         if (disposed) return;
-        disposed = true; autosave?.Cancel();
+        disposed = true; autosave?.Cancel(); agentChat?.DetachLearnings();
         CloseRecordingNotes();
         harnessTimer?.Stop();
         // Work still reading the entry, such as a waveform load, holds its own lease.

@@ -1,0 +1,105 @@
+{
+  "description": "#113 frame 7: the skill editor marks each approved learning's passage with \"← learned, approved <day>\". Approve records the UTF-16 offset where the passage sits in the version it created. A note sits at the 1-based line of that offset (CR, LF and CRLF alike), and only while the text at the offset is still the passage: it never moves to another copy, and a learning with no offset gets none. Only approved learnings for this skill get one, sorted by line.",
+  "skill": "music-bed",
+  "markdown": "---\r\nname: music-bed\r\ndescription: Support the voice with music.\r\ncategory: Sound\r\n---\r\nChoose a bed that fits the pace.\r\nKeep music at least 12 dB under my voice.\r\nLeave music out when silence makes the point.\r\nDuck music in intros.\r\n## Outro\r\nKeep music at least 12 dB under my voice.\r\n",
+  "learnings": [
+    {
+      "id": "a",
+      "skill": "music-bed",
+      "state": "approved",
+      "passage": "Duck music in intros.",
+      "approvedAt": "2026-12-09T10:00:00Z",
+      "offset": 212
+    },
+    {
+      "id": "b",
+      "skill": "music-bed",
+      "state": "approved",
+      "passage": "Keep music at least 12 dB under my voice.",
+      "approvedAt": "2026-12-10T09:30:00Z",
+      "offset": 122
+    },
+    {
+      "id": "c",
+      "skill": "music-bed",
+      "state": "approved",
+      "passage": "A passage the creator later deleted.",
+      "approvedAt": "2026-12-10T09:31:00Z",
+      "offset": 165
+    },
+    {
+      "id": "d",
+      "skill": "hook",
+      "state": "approved",
+      "passage": "Choose a bed that fits the pace.",
+      "approvedAt": "2026-12-10T09:32:00Z",
+      "offset": 88
+    },
+    {
+      "id": "e",
+      "skill": "music-bed",
+      "state": "offered",
+      "passage": "Leave music out when silence makes the point.",
+      "approvedAt": "2026-12-10T09:33:00Z",
+      "offset": 165
+    },
+    {
+      "id": "f",
+      "skill": "music-bed",
+      "state": "approved",
+      "passage": "Keep music at least 12 dB under my voice.",
+      "offset": 245,
+      "approvedAt": "2026-12-10T09:34:00Z"
+    },
+    {
+      "id": "g",
+      "skill": "music-bed",
+      "state": "approved",
+      "passage": "Duck music in intros.",
+      "offset": 88,
+      "approvedAt": "2026-12-10T09:35:00Z"
+    },
+    {
+      "id": "h",
+      "skill": "music-bed",
+      "state": "approved",
+      "passage": "Choose a bed that fits the pace.",
+      "approvedAt": "2026-12-10T09:36:00Z"
+    }
+  ],
+  "expected": [
+    {
+      "id": "b",
+      "line": 7,
+      "passage": "Keep music at least 12 dB under my voice."
+    },
+    {
+      "id": "a",
+      "line": 9,
+      "passage": "Duck music in intros."
+    },
+    {
+      "id": "f",
+      "line": 11,
+      "passage": "Keep music at least 12 dB under my voice."
+    }
+  ],
+  "note": "← learned, approved {day}",
+  "days": [
+    {
+      "approvedAt": "2026-12-11T08:00:00",
+      "now": "2026-12-11T18:00:00",
+      "day": "today"
+    },
+    {
+      "approvedAt": "2026-12-10T23:00:00",
+      "now": "2026-12-11T01:00:00",
+      "day": "yesterday"
+    },
+    {
+      "approvedAt": "2026-12-03T12:00:00",
+      "now": "2026-12-11T12:00:00",
+      "day": "Dec 3"
+    }
+  ]
+}

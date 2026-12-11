@@ -435,13 +435,13 @@ extension AgentChatSession {
             if mode == .claude {
                 keptProject = (revisionAlternates?.count ?? 0) > 1
                     ? try AgentTurns.keepVersions(revised, turnId: revision, changeId: replacingChangeID)
-                    : try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID)
+                    : try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID, at: nil)
             } else {
                 keptProject = revised
             }
             return (keptProject, clipIDs, changes.filter { $0.id == replacingChangeID })
         }
-        return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision) : revised, clipIDs, changes)
+        return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision, at: nil) : revised, clipIDs, changes)
     }
 
     func digest() async -> JSONValue {

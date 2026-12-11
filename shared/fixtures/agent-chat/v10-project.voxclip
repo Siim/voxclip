@@ -362,7 +362,8 @@
                 ]
               }
             ],
-            "chosenAlternate": "A"
+            "chosenAlternate": "A",
+            "decidedAt": "2026-10-25T09:16:00Z"
           }
         ],
         "offers": [],

@@ -473,9 +473,9 @@ public sealed partial class AgentChatSession
         var changes = revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [];
         if (replacingChangeId is not null) changes = changes.Where(change => change.Id == replacingChangeId).ToArray();
         fields["changes"] = ChangeList(changes);
-        if (Mode == AgentMode.Claude) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision)
+        if (Mode == AgentMode.Claude) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision, automatic: true)
             : revisionAlternates is { Count: > 1 } ? AgentTurns.KeepVersions(revised, revision, replacingChangeId)
-            : AgentTurns.KeepChange(revised, revision, replacingChangeId), turn);
+            : AgentTurns.KeepChange(revised, revision, replacingChangeId, automatic: true), turn);
         run.Claims.AddRange(AgentChatMatch.Kinds(changes));
         return (revised, turn);
 

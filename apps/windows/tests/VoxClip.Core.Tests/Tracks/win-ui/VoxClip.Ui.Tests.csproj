@@ -26,6 +26,7 @@
     <Compile Include="TextFocusStubs.cs" />
     <Compile Include="../../../../src/VoxClip.WinUI/Controls/InputState.TextFocus.cs" Link="App/InputState.TextFocus.cs" />
     <Compile Include="SkillsSettingsTests.cs" />
+    <Compile Include="LearningsSettingsTests.cs" />
     <Compile Include="../../../../src/VoxClip.WinUI/Controls/ChatChipStrip.cs" Link="App/ChatChipStrip.cs" />
     <Compile Include="../../../../src/VoxClip.WinUI/Controls/KeyedParts.cs" Link="App/KeyedParts.cs" />
     <Compile Include="../../../../src/VoxClip.WinUI/Controls/ChangeCardPresentation.cs" Link="App/ChangeCardPresentation.cs" />

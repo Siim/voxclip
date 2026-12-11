@@ -36,7 +36,7 @@ public sealed partial class EditorPage
             editReason: () => ViewModel.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null,
             offerReason: ChatOfferReason, openOffer: OpenChatOfferAsync,
             duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ViewModel.VideoSpendBudget, sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp,
-            saveProposal: ViewModel.SaveChatProposal)
+            saveProposal: ViewModel.SaveChatProposal, data: App.Services.Data)
         {
             WorkspaceEditor = ViewModel,
             OpenStyleKits = MainWindow.OpenStyleKitLibrary,
@@ -46,6 +46,12 @@ public sealed partial class EditorPage
             PrepareSkill = PrepareSkillAsync,
             OpenSkill = OpenSkillDraft
         };
+        chat.ReviewLearning = id =>
+        {
+            App.OpenSettings();
+            App.Settings?.ShowLearning(id);
+        };
+        chat.AttachLearnings(App.Learnings);
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
         chat.ReadReviewLevel = () => Enum.TryParse<AgentReviewLevel>(App.Services.Get("llm.reviewLevel", "balanced"), true, out var level)

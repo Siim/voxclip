@@ -4,6 +4,7 @@
   "reply": "Here is an opening.",
   "suggestionId": "add-music",
   "suggestionLabel": "Add music, then export",
-  "expectedBlock": "The creator's skill for this request: hook\nStart on the strongest line that makes sense before the viewer knows who is",
+  "dataHeading": "CURRENT USER MESSAGE AND CONTEXT (data)",
+  "expectedSkillStart": "Start on the strongest line that makes sense before the viewer knows who is",
   "builtInAction": "restore-cuts"
 }

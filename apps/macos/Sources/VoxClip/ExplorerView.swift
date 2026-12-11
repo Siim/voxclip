@@ -432,6 +432,7 @@ extension EditorModel {
             if editor.claudeModeOn, editor.claudeMode.phase != .idle { ClaudeModeCard(editor: editor) }
             if editor.showsClipStyleCard { ClipStyleCard(editor: editor) }
             if let note = editor.fallbackNote, !editor.suggestedClips.isEmpty { FallbackNote(note: note) }
+            ForEach(editor.findSkillNotices, id: \.self) { FallbackNote(note: $0) }
             if editor.finding { FindingRow(editor: editor) }
             if editor.clipError == EditorModel.noClipsMatched { NoMatchRow(editor: editor) }
             if editor.suggestedClips.count > 1, editor.capabilities.ai {

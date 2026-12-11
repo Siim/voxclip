@@ -95,7 +95,7 @@ private struct RefusingAssetHTTP: MusicHTTP {
     private func fixture(plan: ClipAutopilotPlan = Self.plan(), candidates: [MusicCandidate]? = nil,
                          notes: [MusicSource: String] = [:],
                          voice: MakeItRewriteOutcome = MakeItRewriteOutcome(result: .voiced(segments: []), spent: Decimal(string: "0.01")!),
-                         suggestion: Bool = false, projectFixture: String = "passage-render-v3", storyPacing: Bool = false) throws -> Fixture {
+                         suggestion: Bool = false, showreelSuggestion: Bool = false, projectFixture: String = "passage-render-v3", storyPacing: Bool = false) throws -> Fixture {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-make-it-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -121,8 +121,11 @@ private struct RefusingAssetHTTP: MusicHTTP {
                 preset: .best, inputSha256: String(repeating: "0", count: 64),
                 clips: [ProjectAIClip(title: "Suggested", reason: "Good", score: 7, startWordId: "w3", endWordId: "w8")])
             project.ai.results = [result]
+            let parts = showreelSuggestion ? [ClipPart(id: "p1", startWordId: "w3", endWordId: "w5"),
+                                              ClipPart(id: "p2", startWordId: "w6", endWordId: "w8")] : nil
             project.edits.clips = [ClipRange(id: "clip-main", startWordId: "w3", endWordId: "w8", title: "Suggested", origin: .ai,
-                                             aiResultId: "result-1", aiClipIndex: 0, selected: false)]
+                                             aiResultId: "result-1", aiClipIndex: 0, selected: false, parts: parts,
+                                             kind: showreelSuggestion ? .showreel : nil)]
         }
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
@@ -563,6 +566,159 @@ private struct RefusingAssetHTTP: MusicHTTP {
         let result = try await run(fixture)
         #expect(fixture.editor.currentMusic?.source == .generated && result.spent == Decimal(string: "0.001")!)
         #expect(fixture.calls.all.filter { $0.hasPrefix("fetch") } == ["fetch eleven-1"])
+    }
+
+    @Test func claudeProposalChangeSendsTheChosenRecipeOnce() async throws {
+        struct Vector: Decodable {
+            let choice: String
+            let recipe: String
+            let expectedChoice: String
+            let changeInstruction: String
+        }
+        let fixture = try fixture(plan: Self.plan(music: false, rewrite: false), suggestion: true)
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let shared = try SharedResources.locate()
+        let vector = try JSONDecoder().decode(Vector.self, from: Data(contentsOf: shared.root.appending(path: "fixtures/skills/request.json")))
+        let folder = fixture.root.appending(path: "skills/\(vector.choice)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try vector.recipe.write(to: folder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        #expect(editor.app.set(ClipsMode.claudeSkillKey, .string(vector.choice)))
+        let catalog = try LLMCatalog(shared: shared)
+        let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: editor.app.log)
+        let service = ClipAutopilotService(runner: runner, shared: shared, data: fixture.root)
+        var sends: [LLMRequest] = []
+        editor.makeIt.services?.plan = { request, _, _, _ in
+            sends.append(try await service.request(request, connector: .claudeCode))
+            var plan = request.revision?.plan ?? Self.plan(music: false, rewrite: false)
+            if request.revision != nil { plan.title = "A quiet title" }
+            return ClipAutopilotSeries(plans: [plan])
+        }
+        editor.makeTopPostable(1, budget: nil, clock: ClaudeModeClock())
+        await editor.makeIt.waitForQueue()
+        let first = try #require(editor.makeIt.run(for: "clip-main"))
+        editor.reviseCreativeProposal(first, instruction: vector.changeInstruction)
+        await first.task?.value
+        #expect(sends.count == 2)
+        #expect(sends.last?.instruction.contains(vector.changeInstruction) == true)
+        #expect(sends.map { ($0.cachedBlock ?? "").components(separatedBy: vector.expectedChoice).count - 1 } == [1, 1])
+    }
+
+    @Test func movedShowreelOverrideCarriesOnlyOverrideThroughPlanAndChangeWithoutNotice() async throws {
+        struct Vector: Decodable {
+            struct MovedOverride: Decodable {
+                let choice: String
+                let recipe: String
+                let expectedChoice: String
+                let shippedText: String
+            }
+            let changeInstruction: String
+            let movedOverride: MovedOverride
+        }
+        actor ShowreelStubConnector: LLMConnector {
+            nonisolated let id = ConnectorID.ollama
+            private(set) var requests: [LLMRequest] = []
+            func status() -> ConnectorStatus { .ready }
+            func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 256_000, source: .curated)] }
+            func contextTokens(model: String) -> Int? { 256_000 }
+            func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
+                requests.append(request)
+                throw LLMError.cancelled
+            }
+        }
+        let fixture = try fixture(plan: Self.plan(music: false, rewrite: false), suggestion: true, showreelSuggestion: true)
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let shared = try SharedResources.locate()
+        let vector = try JSONDecoder().decode(Vector.self, from: Data(contentsOf: shared.root.appending(path: "fixtures/skills/request.json")))
+        let moved = vector.movedOverride
+        let folder = fixture.root.appending(path: "skills/\(moved.choice)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try moved.recipe.write(to: folder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        #expect(editor.app.set(ClipsMode.claudeSkillKey, .string(moved.choice)))
+        let catalog = try LLMCatalog(shared: shared)
+        let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: editor.app.log)
+        let service = ClipAutopilotService(runner: runner, shared: shared, data: fixture.root)
+        let stub = ShowreelStubConnector()
+        editor.makeIt.services?.plan = { request, _, _, progress in
+            _ = try? await service.plan(request, connector: stub, model: "fixture", progress: progress)
+            var plan = request.revision?.plan ?? Self.plan(music: false, rewrite: false)
+            plan.orderedParts = [.init(startWord: 2, endWord: 4), .init(startWord: 5, endWord: 7)]
+            plan.shape = .showreel
+            if request.revision != nil { plan.title = "A quiet title" }
+            return ClipAutopilotSeries(plans: [plan])
+        }
+        editor.makeTopPostable(1, budget: nil, clock: ClaudeModeClock())
+        await editor.makeIt.waitForQueue()
+        let first = try #require(editor.makeIt.run(for: "clip-main"))
+        #expect(first.skillNotices.isEmpty)
+        editor.reviseCreativeProposal(first, instruction: vector.changeInstruction)
+        await first.task?.value
+        let revised = try #require(editor.makeIt.run(for: "clip-main"))
+        #expect(revised !== first)
+        #expect(revised.skillNotices.isEmpty)
+        let sends = await stub.requests.filter { $0.schemaName == "clip_autopilot_plan" }
+        #expect(sends.count == 2)
+        #expect(sends.last?.instruction.contains(vector.changeInstruction) == true)
+        #expect(sends.map { ($0.cachedBlock ?? "").components(separatedBy: moved.expectedChoice).count - 1 } == [1, 1])
+        #expect(sends.allSatisfy { !($0.cachedBlock ?? "").contains(moved.shippedText) })
+    }
+
+    @Test func revisionsKeepOneNoticeThroughFailuresAndSuccess() async throws {
+        let fixture = try fixture(plan: Self.plan(music: false, rewrite: false))
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let first = try await run(fixture)
+        let text = "Using the shipped skill looks because your skill is unavailable."
+        fixture.editor.makeIt.services?.plan = { _, _, _, progress in
+            progress(.skillNotice(.init(name: "looks", text: text)))
+            throw LLMError.cliFailed("Synthetic failure")
+        }
+        for _ in 0..<2 {
+            fixture.editor.reviseCreativeProposal(first, instruction: "Change the title")
+            await first.task?.value
+            #expect(first.revisionError != nil)
+            #expect(first.skillNotices == [text])
+        }
+        fixture.editor.makeIt.services?.plan = { request, _, _, _ in
+            var revised = try #require(request.revision?.plan)
+            revised.title = "A revised title"
+            return ClipAutopilotSeries(plans: [revised])
+        }
+        fixture.editor.reviseCreativeProposal(first, instruction: "Change the title")
+        await first.task?.value
+        let revised = try #require(fixture.editor.makeIt.run(for: first.clipID))
+        #expect(revised !== first)
+        #expect(revised.skillNotices == [text])
+    }
+
+    @Test func tryAgainAfterFailedRunKeepsNoticesWhileANewRunClearsThem() async throws {
+        let fixture = try fixture(plan: Self.plan(music: false, rewrite: false))
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let notice = "Using the shipped skill looks because your skill is unavailable."
+        fixture.editor.makeIt.services?.plan = { _, _, _, progress in
+            progress(.skillNotice(.init(name: "looks", text: notice)))
+            throw LLMError.cliFailed("Transient failure")
+        }
+        fixture.editor.makeItPostable("clip-main")
+        let failed = try #require(fixture.editor.makeIt.run(for: "clip-main"))
+        await failed.task?.value
+        if case .failed = failed.phase {} else { Issue.record("Expected first attempt to fail") }
+        #expect(failed.skillNotices == [notice])
+
+        fixture.editor.makeIt.services?.plan = { _, _, _, _ in ClipAutopilotSeries(plans: [Self.plan(music: false, rewrite: false)]) }
+        fixture.editor.retryMakeItPostable(failed)
+        let retried = try #require(fixture.editor.makeIt.run(for: "clip-main"))
+        await retried.task?.value
+        #expect(retried !== failed)
+        #expect(retried.phase == .ready)
+        #expect(retried.skillNotices == [notice])
+
+        fixture.editor.makeItPostable("clip-main")
+        let fresh = try #require(fixture.editor.makeIt.run(for: "clip-main"))
+        await fresh.task?.value
+        #expect(fresh !== retried)
+        #expect(fresh.phase == .ready)
+        #expect(fresh.skillNotices.isEmpty)
     }
 
     @Test(arguments: [true, false]) func undoThenChangeReusesPaidMusicAndKeepsTheOriginalCap(reuseByID: Bool) async throws {

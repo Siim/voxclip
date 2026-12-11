@@ -75,7 +75,7 @@ enum FoundationModelsSchema {
 
 enum FoundationModelsLocale {
     static func language(for request: LLMRequest, supports: (Locale) -> Bool) throws -> String {
-        let language = request.language ?? dominantLanguage(in: request.cachedBlock ?? "")
+        let language = request.language ?? dominantLanguage(in: request.transcriptLanguageSample ?? request.cachedBlock ?? "")
         guard let language, !language.isEmpty, supports(Locale(identifier: language)) else {
             throw LLMError.unsupportedLanguage(language ?? "unknown")
         }
