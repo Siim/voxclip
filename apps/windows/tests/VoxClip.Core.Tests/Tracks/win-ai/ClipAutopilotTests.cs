@@ -500,6 +500,31 @@ public sealed class ClipAutopilotTests
         Assert.DoesNotContain(shippedText, followUpBlock, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ChoiceMovedOffClaudeModeRunsTheDefaultBindingWithoutNotice()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var moved = vector["movedBack"]!;
+        var choice = (string)moved["choice"]!;
+        var expectedChoice = (string)moved["expectedChoice"]!;
+        using var data = new RecipeData(new Dictionary<string, string> { [choice] = (string)moved["recipe"]! });
+        var service = data.Service();
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null))
+        {
+            DiscoveryRun = SkillLibrary.ClaudeMode,
+            DiscoverySkill = choice
+        };
+        var stub = Stub((string)vector["momentsReply"]!);
+        var notices = new List<string>();
+        var picked = await service.PickMomentsAsync(input, stub, "fixture-style", TestContext.Current.CancellationToken,
+            notice => notices.Add(notice.Text));
+        var block = Assert.Single(stub.Requests).CachedBlock ?? "";
+        Assert.Contains((string)moved["defaultText"]!, block, StringComparison.Ordinal);
+        Assert.Equal(2, block.Split(expectedChoice, StringSplitOptions.None).Length);
+        Assert.Empty(notices);
+        Assert.Empty(picked.Result.SkillNotices);
+    }
+
     [Theory]
     [InlineData("stretch")]
     [InlineData("showreel")]

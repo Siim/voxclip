@@ -283,6 +283,34 @@ import Testing
         #expect(result.skillNotices.isEmpty)
     }
 
+    @Test func choiceMovedOffClaudeModeRunsTheDefaultBindingWithoutNotice() async throws {
+        struct Vector: Decodable {
+            struct MovedBack: Decodable { let choice: String; let recipe: String; let expectedChoice: String; let defaultText: String }
+            let momentsReply: String
+            let movedBack: MovedBack
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/request.json")
+        let moved = vector.movedBack
+        let shared = try Self.shared()
+        let root = FileManager.default.temporaryDirectory.appending(path: "voxclip-moved-back-\(UUID().uuidString)")
+        let folder = root.appending(path: "skills/\(moved.choice)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try moved.recipe.write(to: folder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: .load(shared: shared.root, data: root))
+        var input = ClipAutopilotRequest(transcript: try Self.transcript(), mode: .series(nil))
+        input.discoveryRun = .claudeMode
+        input.discoverySkill = moved.choice
+        let stub = AutopilotStub(replies: [vector.momentsReply])
+        let notices = SkillNoticeLog()
+        let picked = try await service.pickMoments(input, connector: stub, model: "fixture-style", skillNotice: { await notices.add($0.text) })
+        let block = try #require(await stub.requests.first?.cachedBlock)
+        #expect(block.contains(moved.defaultText))
+        #expect(block.components(separatedBy: moved.expectedChoice).count - 1 == 1)
+        #expect(await notices.lines.isEmpty)
+        #expect(picked.result.skillNotices.isEmpty)
+    }
+
     @Test func fixedShapesCarryHookAndPayoff() async throws {
         struct Vector: Decodable { let shapeGuidance: String }
         let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/request.json")

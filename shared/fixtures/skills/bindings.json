@@ -19,6 +19,9 @@
     {"creator": {"my-showreel": "---\nname: my-showreel\ndescription: My showreel.\ncategory: Clips\nruns: Showreel shape\n---\nOpen on the loudest beat."}, "action": "Showreel shape", "text": "Open on the loudest beat.", "fallback": false},
     {"creator": {"my-finds": "---\nname: my-finds\ndescription: My finds.\ncategory: Clips\nruns: Find clips\n---\nKeep the quiet setup."}, "action": "Find clips", "text": "Keep the quiet setup.", "fallback": false},
     {"creator": {"my-finds": "---\nname: my-finds\ndescription: My finds.\ncategory: Clips\nruns: Find clips\n---\nKeep the quiet setup.", "aaa-finds": "---\nname: aaa-finds\ndescription: Another find.\ncategory: Clips\nruns: Find clips\n---\nKeep the opening laugh."}, "action": "Find clips", "text": "Keep the opening laugh.", "fallback": false},
+    {"creator": {"showreel": "---\nname: showreel\ndescription: Moved back to showreels.\ncategory: Clips\nruns: Showreel shape\n---\nOpen on the quiet setup."}, "action": "Claude mode", "preferred": "showreel", "text": "Keep the first payoff.", "fallback": false},
+    {"creator": {"my-recipe": "---\nname: my-recipe\ndescription: Moved to showreels.\ncategory: Clips\nruns: Showreel shape\n---\nKeep both payoffs."}, "action": "Claude mode", "preferred": "my-recipe", "text": "Keep the first payoff.", "fallback": false},
+    {"creator": {"my-recipe": "---\nname: my-recipe\ndescription: Moved to showreels.\ncategory: Clips\nruns: Showreel shape\n---\nKeep both payoffs.", "aaa-claude": "---\nname: aaa-claude\ndescription: Another Claude recipe.\ncategory: Clips\nruns: Claude mode\n---\nKeep the closing line."}, "action": "Claude mode", "preferred": "my-recipe", "text": "Keep the closing line.", "fallback": false},
     {"creator": {}, "action": "Unknown action", "fallback": false}
   ],
   "plannerNotices": [

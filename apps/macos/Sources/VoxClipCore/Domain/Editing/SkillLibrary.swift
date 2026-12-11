@@ -128,8 +128,10 @@ public struct SkillLibrary: Sendable {
         let shipped = activeShippedChoices(for: run)
         let defaultName = shippedChoices(for: run).first?.name
         if let preferred {
-            if let skill = effective.first(where: { $0.name == preferred && $0.isOverride })?.resolved {
-                return Binding(skill: skill, notice: nil)
+            // An enabled, valid choice that no longer declares this action has moved: the action runs as if nothing were chosen.
+            if let chosen = entries.first(where: { $0.name == preferred && $0.isOverride && $0.preference.enabled }), let skill = chosen.resolved {
+                if Self.actions(chosen.runs).contains(run.rawValue) { return Binding(skill: skill, notice: nil) }
+                return binding(for: run)
             }
             if let fallback = shipped.first(where: { $0.name == preferred }) ?? shipped.first {
                 return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")

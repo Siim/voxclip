@@ -102,8 +102,9 @@ public sealed partial class SkillLibrary
         var defaultName = ShippedChoices(run).FirstOrDefault()?.Name;
         if (preferred is not null)
         {
-            if (effective.FirstOrDefault(entry => entry.Name == preferred && entry.IsOverride)?.Resolved is { } chosen)
-                return new(chosen, null);
+            // An enabled, valid choice that no longer declares this action has moved: the action runs as if nothing were chosen.
+            if (Entries.FirstOrDefault(entry => entry.Name == preferred && entry.IsOverride && entry.Preference.Enabled) is { Resolved: { } chosen } choice)
+                return Actions(choice.Runs).Contains(run) ? new(chosen, null) : Bind(run);
             var fallback = shipped.FirstOrDefault(choice => choice.Name == preferred) ?? shipped.FirstOrDefault();
             if (fallback is not null) return new(fallback, $"Using the shipped skill {fallback.Name} because your skill is unavailable.");
             if (effective.FirstOrDefault(entry => entry.Name == defaultName)?.Resolved is { } overrideDefault)

@@ -27,5 +27,11 @@
     "expectedChoice": "The creator's skill for this request: showreel\nOpen with the quiet setup, then land the single turn.",
     "shippedText": "When the take has several short, high-energy beats, make one showreel, music-led, opening on a title card or logo sting.",
     "parts": [[2, 10], [14, 24]]
+  },
+  "movedBack": {
+    "choice": "showreel",
+    "recipe": "---\nname: showreel\ndescription: Lead with the quiet setup before the turn.\ncategory: Clips\nruns: Showreel shape\n---\nOpen with the quiet setup, then land the single turn.",
+    "expectedChoice": "The creator's skill for this request: showreel\nOpen with the quiet setup, then land the single turn.",
+    "defaultText": "Prefer one strong story to five single stretches that each hold a fragment of it."
   }
 }
