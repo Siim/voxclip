@@ -2723,6 +2723,80 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project == before)
     }
 
+    /// #114 W4: a three-version card with wrapping labels, in the narrowest Stage with the timeline at its floor while a card
+    /// is open, keeps its action row inside the space it is given; its body scrolls instead, and the canvas keeps room.
+    @Test func aTallCardKeepsItsActionsInsideTheMinimumStage() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-card-fit-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        let shared = try SharedResources.locate()
+        let basis = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/clip-from-long-take.voxclip")))
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = basis.transcript?.words.filter { $0.kind == .word } ?? []
+        try #require(words.count >= 3)
+        var patches: [[AgentPatch]] = []
+        for index in 0..<3 {
+            var cut = basis
+            cut.edits.cutWordIds = [words[index].id]
+            patches.append(try #require(AgentTurns.change(from: basis, to: cut, id: "v\(index)", label: "V", undoName: "Cut")?.patch))
+        }
+        let labels = ["Open on the moment the client finally signed after three long weeks of calls",
+                      "Open on the partner who sells the work before anyone asks them for it",
+                      "Open on the simple takeaway that every small studio should hear first"]
+        var change = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patches[0],
+                                 review: .needsYou, version: 1,
+                                 alternates: [.init(id: "A", label: labels[0], patch: patches[0],
+                                                    check: "The opening runs long before the first word lands on the beat."),
+                                              .init(id: "B", label: labels[1], patch: patches[1]),
+                                              .init(id: "C", label: labels[2], patch: patches[2])],
+                                 chosenAlternate: "A")
+        change.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Three hooks"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        var applied = basis
+        applied.edits.cutWordIds = [words[0].id]
+        let proposed = try AgentTurns.record(turn, in: applied, threadId: "fixture")
+        await app.shell.attachForTesting(VoxClipDocument(project: proposed, demo: true), selection: .clip(clipID), preview: DemoPreviewEngine())
+        let editor = try #require(app.shell.editor)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(row)
+
+        let stage = CGSize(width: WorkspaceLayout.rightRange.lowerBound, height: ShellMetrics.timelineWithCard)
+        let panel = NSHostingView(rootView: TimelinePanel(model: editor, shell: app.shell).frame(width: stage.width, height: stage.height))
+        panel.frame = CGRect(origin: .zero, size: stage)
+        let window = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = panel
+        defer { window.close() }
+        panel.layoutSubtreeIfNeeded()
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let host = try #require(views(panel).first { $0.identifier == ChangeCardHost.identifier })
+        let visible = host.convert(host.bounds, to: nil).intersection(panel.convert(panel.bounds, to: nil))
+        let natural = NSHostingController(rootView: AgentEditCard(chat: chat, row: row))
+            .sizeThatFits(in: CGSize(width: stage.width, height: .greatestFiniteMagnitude))
+        // The card doesn't fit whole here, so this is the case where it must scroll.
+        #expect(visible.height < natural.height)
+        let canvas = try #require(views(panel).first { $0 is TimelineCanvasView })
+        #expect(canvas.convert(canvas.bounds, to: nil).intersection(panel.convert(panel.bounds, to: nil)).height > 0)
+
+        // The card stays inside the pane's height and scrolls its body. (The timeline toolbar is wider than this Stage and
+        // shifts every row sideways alike; that isn't the card's doing.)
+        let panelFrame = panel.convert(panel.bounds, to: nil)
+        let hostFrame = host.convert(host.bounds, to: nil)
+        #expect(hostFrame.minY >= panelFrame.minY - 0.5 && hostFrame.maxY <= panelFrame.maxY + 0.5, "\(hostFrame) in \(panelFrame)")
+        #expect(views(host).contains { $0 is NSScrollView })
+        // The card's controls outside its scrolling body are its action row: Compare, Next version, Revise, Undo and Keep.
+        let actions = host.subviews.filter { view in !views(view).contains { $0 is NSScrollView } && !view.frame.isEmpty }
+        #expect(actions.count >= 3)
+        for action in actions {
+            #expect(host.bounds.insetBy(dx: -0.5, dy: -0.5).contains(action.frame), "\(action.frame) outside \(host.bounds)")
+        }
+    }
+
     /// #114 S8: a Rewrite purchase that settles after its offer was declined is recorded by the offer's ID, and the asset
     /// is kept.
     @Test func lateReceiptForADeclinedOfferIsRecorded() throws {
