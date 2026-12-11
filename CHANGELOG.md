@@ -4,10 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
-- Answering a paid chat question now reserves its reply inside the spend cap or says why it can't, a paused question no longer ties up the cap, steering that was never sent is never charged, chat spend still counts after old chat rows are cleared, and a request the full chat can't hold shows its reason on the composer with your text restored.
-- Stop all counts requests still starting, chat rows follow the clip tabs, a chat request never runs beside another AI job on Windows, the open clip's preview keeps up while other clips save, and Change… after Undo reuses a paid voice again instead of charging twice.
-- Paid chat replies now count against the video's spend cap, steering a paid turn reserves its cost first, and a chat too full to save another queued request says so instead of losing it.
-- Keep chatting while Claude works: queue follow-ups that survive reopening with inline Resume or × to cancel, run up to three different clips in parallel with per-clip Working rows, per-turn Stop, or Stop all, and share the video spend cap without interrupting the active clip.
+- Keep chatting while Claude works: queue follow-ups that survive reopening with inline Resume or × to cancel, and run up to three different clips in parallel, each with its own Working row and Stop, or Stop all. Paid purchases in each turn stay inside the video's spend cap, a chat too full to keep a request says why on the composer with your text restored, and Change… after Undo reuses a paid voice instead of charging twice.
 - Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
 - A style kit's caption choice affects only the clip you apply it to.
 - Name a clip style, pick it with `@` in chat, and save effects you like back to the kit.
