@@ -177,6 +177,15 @@ public sealed class LearningsSettingsTests
         Assert.Contains(replay["approve"]!["expectedContains"]!.GetValue<string>(), recipe.Markdown);
         Assert.Single(skills.History("music-bed"));
         Assert.NotNull(model.ApproveReason(model.Learnings.Single()));
+        var approved = model.Learnings.Single();
+        Assert.Equal((2, "Keep music at least 12 dB under my voice"), (approved.Version, approved.Passage));
+        // Frame 7: the skill editor marks the learned passage beside its line, and Narrator reads it.
+        var editor = new SkillsSettingsModel();
+        editor.Load(skills);
+        editor.Open("music-bed");
+        var note = Assert.Single(editor.LearnedNotes(model.Learnings));
+        Assert.EndsWith("Keep music at least 12 dB under my voice  ← learned, approved today", note.Text);
+        Assert.EndsWith("Keep music at least 12 dB under my voice Learned, approved today.", note.Spoken);
     }
 
     private sealed class PricedChat : ILearningsChat
