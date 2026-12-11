@@ -85,9 +85,18 @@ extension AgentChatViewModel {
         let project = editor.project
         let staged = change.state == .undone ? try? AgentTurns.redo(project, turnId: turnID, changeId: change.id) : nil
         let target = staged ?? project
-        let scope = clip(for: change)?.id
-            ?? target.music.first { change.touches("/music", id: $0.id) }?.clipId
-            ?? target.clipEffects.first { change.touches("/clipEffects", id: $0.id) }?.clipId
+        // The change's own clip, as on Windows: its row's clip, or the clip of what it touches now or, for an item it deleted,
+        // before the change. Before/After then plays that clip whichever clip was active.
+        func owner(in display: Project) -> String? {
+            display.music.first { change.touches("/music", id: $0.id) }?.clipId
+                ?? display.clipEffects.first { change.touches("/clipEffects", id: $0.id) }?.clipId
+                ?? display.motionCues.first { change.touches("/motionCues", id: $0.id) }?.clipID
+        }
+        let earlier = { try? AgentTurns.undo(project, plan: AgentTurns.planUndo(project, turnId: turnID, changeId: change.id)) }
+        let scope = change.clipId.flatMap { id in project.edits.clips.contains { $0.id == id } ? id : nil }
+            ?? clip(for: change)?.id
+            ?? owner(in: target)
+            ?? (staged == nil ? earlier().flatMap(owner(in:)) : nil)
             ?? project.edits.clips.first { change.touchesCaptions(in: $0.id) && !change.touchesCaptions(in: nil) }?.id
         if let scope, scope != editor.activeClip?.id,
            let clip = project.edits.clips.first(where: { $0.id == scope }) { editor.activate(clip) }

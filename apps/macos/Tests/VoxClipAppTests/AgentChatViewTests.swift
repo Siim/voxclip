@@ -1557,6 +1557,46 @@ private struct ChatTestKeys: ProviderKeyStore {
         }
     }
 
+    /// A title deleted in clip A, opened from Changes while clip B is active, previews in clip A where the title was.
+    @Test func deletedOverlayFromAnotherClipPreviewsInItsOwnClip() throws {
+        let shared = try SharedResources.locate().root
+        let vector = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.appendingPathComponent("fixtures/agent-chat/deleted-item-preview.json")))
+        var prior = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(try #require(vector[ai: "project"].aiString)))))
+        var effect = try JSONDecoder().decode(ClipEffect.self, from: vector[ai: "effect"].aiEncoded())
+        let at = try #require(vector[ai: "at"].aiDouble), within = try #require(vector[ai: "within"].aiDouble)
+        let words = try #require(prior.transcript?.words)
+        let owner = try #require(prior.edits.clips.first { clip in
+            words.firstIndex { $0.id == clip.startWordId }.map { words[$0].start <= at } == true &&
+                words.firstIndex { $0.id == clip.endWordId }.map { words[$0].end >= at } == true
+        })
+        let other = try #require(prior.edits.clips.last { $0.id != owner.id })
+        effect.clipId = owner.id
+        prior.clipEffects = [effect]
+        var after = prior
+        after.clipEffects = []
+        var change = try #require(try AgentTurns.change(from: prior, to: after, id: "t1-c1", label: "Remove title", undoName: "Remove title"))
+        change.clipId = owner.id
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                             request: .init(text: "Remove the title."), connector: "fixture", model: "fixture", summary: "Removed the title.",
+                             steps: [], state: .pending, changes: [change], offers: [], events: [])
+        after.schemaVersion = 10
+        after.agentThread = AgentThread(id: "thread", mode: .propose, turns: [turn])
+        let editor = try open()
+        defer { editor.close() }
+        editor.replace(after, name: "Fixture deleted overlay in another clip")
+        editor.activate(other)
+        try #require(editor.activeClip?.id == other.id)
+
+        editor.agentChat.revealProposal(turnID: turn.id, change: change)
+        #expect(editor.activeClip?.id == owner.id)
+        for before in [true, false] {
+            let timeline = try RenderCallerInputs.timeline(project: before ? prior : editor.project, clipID: owner.id)
+            let span = editor.changePreviewSpan(ProposalCursor(turnID: turn.id, changeID: change.id), change: change, before: before, on: timeline)
+            let mapped = timeline.mapTime(at)
+            #expect(span.contains(mapped) && span.lowerBound >= mapped - within, "\(before) \(span)")
+        }
+    }
+
     @Test func changePlaybackStartsBeforeTheAffectedTime() async throws {
         let editor = try open()
         defer { editor.close() }
