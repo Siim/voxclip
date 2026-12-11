@@ -910,6 +910,7 @@ literal "/cancel"
 literal "/candidates"
 literal "/chunks"
 literal "/clipControls"
+literal "/clipEffects"
 literal "/clipID"
 literal "/clipId"
 literal "/clips"
@@ -942,6 +943,8 @@ literal "/match"
 literal "/mcp"
 literal "/microPause"
 literal "/model"
+literal "/motionCues"
+literal "/music"
 literal "/notInTake"
 literal "/offsetSeconds"
 literal "/origin"
@@ -6904,8 +6907,9 @@ member VoxClip.Core.Domain.Editing.AgentChange :: method public set_UndoName(str
 member VoxClip.Core.Domain.Editing.AgentChange :: method public set_Version(System.Nullable`1<int>)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: field public PreviewPadding
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal Display(System.Text.Json.JsonElement)
-member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal EffectSpan(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal Items(VoxClip.Core.Domain.Editing.AgentChange)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal RenderedPartIds(VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal RevisionStaysOnChange(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private .ctor(VoxClip.Core.Domain.Editing.AgentChangeContext)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private Ids(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private PrintMembers(System.Text.StringBuilder)
@@ -7236,7 +7240,6 @@ member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Escape(stri
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal HandFields(VoxClip.Core.Domain.Editing.AgentPatch,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>,bool)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal IsValid(VoxClip.Core.Domain.Editing.AgentPatch)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Overlaps(VoxClip.Core.Domain.Editing.AgentPatch,VoxClip.Core.Domain.Editing.AgentPatch)
-member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal SameChange(VoxClip.Core.Domain.Editing.AgentPatch,VoxClip.Core.Domain.Editing.AgentPatch)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Tokens(string)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal ValueAt(string,System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private .cctor()
