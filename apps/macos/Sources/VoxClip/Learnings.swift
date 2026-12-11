@@ -48,6 +48,16 @@ import VoxClipCore
 
     static func lineLabel(_ learning: Learning) -> String { "Learned for \(learning.skill): \(learning.rule)" }
 
+    /// An evidence line: its summary, a chat message that may span lines, is shown with line breaks collapsed to spaces.
+    static func evidenceLabel(_ evidence: Learning.Evidence) -> String {
+        let summary = evidence.summary.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: " ")
+        return switch evidence.kind {
+        case .said: "You said: “\(summary)”"
+        case .undid: "You undid: \(summary)"
+        case .kept: "You kept: \(summary)"
+        }
+    }
+
     func decline(_ id: String, fromChat: Bool = false) {
         if busy == id { task?.cancel() }
         let skills = skills
@@ -425,11 +435,7 @@ import VoxClipCore
     }
 
     @ViewBuilder private func evidenceRow(_ evidence: Learning.Evidence) -> some View {
-        let label = switch evidence.kind {
-        case .said: "You said: “\(evidence.summary)”"
-        case .undid: "You undid: \(evidence.summary)"
-        case .kept: "You kept: \(evidence.summary)"
-        }
+        let label = LearningsModel.evidenceLabel(evidence)
         if let changeID = evidence.changeId, let chat = app.openChat(project: learning.projectId),
            let change = chat.turns.first(where: { $0.id == evidence.turnId })?.changes.first(where: { $0.id == changeID }) {
             Button(label) { chat.revealProposal(turnID: evidence.turnId, change: change) }.buttonStyle(.link)

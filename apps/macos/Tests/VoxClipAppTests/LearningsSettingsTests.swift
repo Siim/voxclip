@@ -324,6 +324,14 @@ import VoxClipTestSupport
         #expect(fixture.editor.project.agentThread?.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount).count == 2)
     }
 
+    /// P3 parity: an evidence line shows a chat message that spans lines with its line breaks collapsed to spaces, as on Windows.
+    @Test func aTwoLineMessageShowsOnOneEvidenceLine() {
+        let said = Learning.Evidence(kind: .said, turnId: "t1", summary: "Keep the music low.\nAnd no drums\r\nunder my voice.")
+        #expect(LearningsModel.evidenceLabel(said) == "You said: “Keep the music low. And no drums under my voice.”")
+        #expect(LearningsModel.evidenceLabel(.init(kind: .undid, turnId: "t2", changeId: "t2-c1", summary: "Music · louder bed"))
+            == "You undid: Music · louder bed")
+    }
+
     /// P2: a paid learning request is recorded as a purchase on the turn that offered the rule when it is sent, so a reopened
     /// editor still counts an interrupted one against the video's cap. With earlier purchases leaving just this price, Try
     /// again is over the cap after reopening.
