@@ -139,8 +139,8 @@ public struct SkillLibrary: Sendable {
             }
             return nil
         }
-        if let skill = (effective.first(where: { $0.name == defaultName })
-                        ?? effective.first(where: \.isOverride) ?? effective.first)?.resolved {
+        if let skill = (effective.first(where: \.isOverride)
+                        ?? effective.first(where: { $0.name == defaultName }) ?? effective.first)?.resolved {
             return Binding(skill: skill, notice: nil)
         }
         if let fallback = shipped.first {

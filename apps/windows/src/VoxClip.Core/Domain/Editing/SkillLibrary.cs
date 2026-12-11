@@ -110,8 +110,8 @@ public sealed partial class SkillLibrary
                 return new(overrideDefault, $"Using the shipped skill {overrideDefault.Name} because your skill is unavailable.");
             return null;
         }
-        var selected = (effective.FirstOrDefault(entry => entry.Name == defaultName)
-            ?? effective.FirstOrDefault(entry => entry.IsOverride) ?? effective.FirstOrDefault())?.Resolved;
+        var selected = (effective.FirstOrDefault(entry => entry.IsOverride)
+            ?? effective.FirstOrDefault(entry => entry.Name == defaultName) ?? effective.FirstOrDefault())?.Resolved;
         if (selected is not null) return new(selected, null);
         if (shipped.FirstOrDefault() is { } fallbackShipped)
             return new(fallbackShipped, $"Using the shipped skill {fallbackShipped.Name} because your skill is unavailable.");

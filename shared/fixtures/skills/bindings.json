@@ -2,6 +2,7 @@
   "runs": ["Claude mode", "Find clips", "Showreel shape", "Single stretch shape", "Make it postable", "Look choices", "B-roll choices"],
   "shipped": {
     "default-recipe": "---\nname: default-recipe\ndescription: A shipped recipe.\ncategory: Clips\nruns: Claude mode, Find clips\n---\nKeep the first payoff.",
+    "showreel": "---\nname: showreel\ndescription: A shipped showreel.\ncategory: Clips\nruns: Showreel shape\n---\nCut on the music.",
     "looks": "---\nname: looks\ndescription: A shipped look recipe.\ncategory: Picture and captions\nruns: Look choices\n---\nKeep the natural color."
   },
   "cases": [
@@ -15,6 +16,9 @@
     {"creator": {"default-recipe": "---\nname: default-recipe\ndescription: Moved to Claude mode only.\ncategory: Clips\nruns: Claude mode\n---\nKeep only the final payoff."}, "action": "Find clips", "fallback": false},
     {"creator": {"default-recipe": "---\nname: default-recipe\ndescription: Disabled override.\ncategory: Clips\nruns: Claude mode, Find clips\n---\nKeep the final payoff."}, "preferences": {"default-recipe": {"enabled": false, "starred": false}}, "action": "Claude mode", "text": "Keep the first payoff.", "fallback": true},
     {"creator": {"my-recipe": "---\nname: my-recipe\ndescription: Disabled preferred recipe.\ncategory: Clips\nruns: Claude mode\n---\nKeep both payoffs."}, "preferences": {"my-recipe": {"enabled": false, "starred": false}}, "action": "Claude mode", "preferred": "my-recipe", "text": "Keep the first payoff.", "fallback": true},
+    {"creator": {"my-showreel": "---\nname: my-showreel\ndescription: My showreel.\ncategory: Clips\nruns: Showreel shape\n---\nOpen on the loudest beat."}, "action": "Showreel shape", "text": "Open on the loudest beat.", "fallback": false},
+    {"creator": {"my-finds": "---\nname: my-finds\ndescription: My finds.\ncategory: Clips\nruns: Find clips\n---\nKeep the quiet setup."}, "action": "Find clips", "text": "Keep the quiet setup.", "fallback": false},
+    {"creator": {"my-finds": "---\nname: my-finds\ndescription: My finds.\ncategory: Clips\nruns: Find clips\n---\nKeep the quiet setup.", "aaa-finds": "---\nname: aaa-finds\ndescription: Another find.\ncategory: Clips\nruns: Find clips\n---\nKeep the opening laugh."}, "action": "Find clips", "text": "Keep the opening laugh.", "fallback": false},
     {"creator": {}, "action": "Unknown action", "fallback": false}
   ],
   "plannerNotices": [
