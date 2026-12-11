@@ -249,6 +249,59 @@ import VoxClipTestSupport
         #expect(fixture.app.learnings.learnings.first?.pending == nil)
     }
 
+    /// N1: a priced approval whose connector fails after the request went out is Interrupted, never resent on its own. Try
+    /// again is a fresh priced click with a new request.
+    @Test func aFailureAfterDispatchIsInterruptedAndTryAgainIsAFreshPricedClick() async throws {
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
+            .appending(path: "fixtures/agent-chat/replays/learnings.json")))
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { request, _ in
+                request.skillDraftDispatch?.markSent()
+                throw URLError(.networkConnectionLost)
+            },
+            { _, model in RawCompletion(object: replay[ai: "approve"][ai: "edit"], model: model, stop: .complete) },
+        ])
+        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5")
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.editor.mediaResolved = true
+        fixture.editor.refresh()
+        fixture.app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        fixture.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        await fixture.chat.send("Approve the key for this thread.")
+        guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
+        await fixture.chat.respond(approval, allow: true)
+        let model = fixture.app.learnings
+        await model.approve(fixture.learning)?.value
+        await model.confirmQuote()?.value
+        let interrupted = try #require(model.learnings.first)
+        #expect(interrupted.state == .approving && interrupted.request != nil)
+        #expect(model.isInterrupted(interrupted))
+        #expect(model.approveTitle(interrupted) == "Try again")
+
+        await model.approve(interrupted)?.value
+        #expect(await connector.requests.count == 2, "Try again shows a price before anything is sent")
+        #expect(model.approveTitle(interrupted).hasPrefix("Try again · up to $"))
+        await model.confirmQuote()?.value
+        #expect(await connector.requests.count == 3)
+        #expect(model.learnings.first?.state == .approved)
+    }
+
+    /// N1: reopening Learnings after VoxClip stopped before the reply shows the row as Interrupted.
+    @Test func anApprovalCutOffBeforeItsReplyIsInterruptedAfterReopening() throws {
+        let fixture = try fixture()
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: fixture.root)
+        let recipe = try #require(skills.library().entries.first { $0.name == "music-bed" }?.markdown)
+        _ = try LearningsStore(data: fixture.root).begin(fixture.learning.id, rule: fixture.learning.rule, skill: "music-bed",
+                                                         recipe: SkillPassages.hash(recipe), skills: skills)
+        let model = fixture.app.learnings
+        model.reload()
+        let row = try #require(model.learnings.first)
+        #expect(model.isInterrupted(row) && model.approveTitle(row) == "Try again")
+        #expect(model.approveReason(row) == nil)
+    }
+
     @Test func declineWhileTheConnectorWaitsEndsDeclined() async throws {
         let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
             .appending(path: "fixtures/agent-chat/replays/learnings.json")))

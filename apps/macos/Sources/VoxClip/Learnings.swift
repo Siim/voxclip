@@ -120,6 +120,20 @@ import VoxClipCore
         return chat.learningKeyApproved(connector) ? nil : AgentSkillDraft.keyApprovalReason
     }
 
+    static let interruptedText = "Interrupted. The last try may have been charged."
+
+    /// Approving with no reply while nothing here waits on it: VoxClip stopped, or the connector failed after sending.
+    func isInterrupted(_ learning: Learning) -> Bool {
+        learning.isInterrupted && busy != learning.id && held[learning.id]?.request != learning.request
+    }
+
+    /// "Approve", or "Try again" after an interruption, with the price once it is shown.
+    func approveTitle(_ learning: Learning) -> String {
+        let verb = isInterrupted(learning) ? "Try again" : "Approve"
+        guard quote?.id == learning.id, let price = quote?.prepared.maximumUSD else { return verb }
+        return "\(verb) · up to \(EditorModel.makeItDollars(price))"
+    }
+
     func priceReason(_ learning: Learning) -> String? {
         guard let prepared = quote?.prepared, quote?.id == learning.id, let amount = prepared.maximumUSD else { return nil }
         guard let chat = app?.openChat(project: learning.projectId) else { return "Open the project this rule came from to approve it with an API key." }
@@ -132,15 +146,16 @@ import VoxClipCore
     func approve(_ learning: Learning) -> Task<Void, Never>? {
         guard approveReason(learning) == nil, let app, let shared = app.shared, let store else { return nil }
         let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
-        if let paid = learning.request, learning.reply != nil || held[learning.id]?.request == paid {
-            // Claude already answered this request: finish the save, with no second request.
-            let recipe = skills.library().entries.first { $0.name == learning.skill }.map { SkillPassages.hash($0.markdown) } ?? ""
+        if let paid = learning.request, learning.reply == nil, let reply = held[learning.id], reply.request == paid {
+            // Claude answered and learnings.json couldn't take the reply: store it now and save, with no second request.
+            complete(learning.id, request: paid, edit: reply.reply, store: store, skills: skills)
+            return Task {}
+        }
+        let recipe = skills.library().entries.first { $0.name == learning.skill }.map { SkillPassages.hash($0.markdown) }
+        if let paid = learning.request, learning.reply != nil, learning.recipe == recipe, let recipe {
+            // Claude already answered this request for this recipe: finish the save, with no second request.
             guard begin(learning.id, rule: learning.rule, skill: learning.skill, recipe: recipe, store: store, skills: skills) == paid else { return nil }
-            if learning.reply == nil, let reply = held[learning.id]?.reply {
-                complete(learning.id, request: paid, edit: reply, store: store, skills: skills)
-            } else {
-                finish(learning.id, request: paid, store: store, skills: skills)
-            }
+            finish(learning.id, request: paid, store: store, skills: skills)
             return Task {}
         }
         busy = learning.id
@@ -158,11 +173,12 @@ import VoxClipCore
                 }
                 guard let request = begin(learning.id, rule: learning.rule, skill: learning.skill, recipe: prepared.recipe ?? "", store: store,
                                           skills: skills) else { return }
+                let dispatch = AgentSkillDraft.Dispatch()
                 do {
-                    let edit = try await prepared.sendEdit(approved: false)
+                    let edit = try await prepared.sendEdit(approved: false, dispatch: dispatch)
                     try Task.checkCancellation()
                     complete(learning.id, request: request, edit: edit, store: store, skills: skills)
-                } catch { fail(learning.id, request: request, error) }
+                } catch { fail(learning.id, request: request, error, sent: dispatch.wasSent) }
             } catch is CancellationError {
             } catch {
                 rowErrors[learning.id] = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn’t reach the connector. The skill is unchanged."
@@ -211,7 +227,7 @@ import VoxClipCore
                 let edit = try await prepared.sendEdit(approved: true, keyApproved: keyApproved, dispatch: dispatch)
                 try Task.checkCancellation()
                 complete(learning.id, request: request, edit: edit, store: store, skills: skills)
-            } catch { fail(learning.id, request: request, error) }
+            } catch { fail(learning.id, request: request, error, sent: dispatch.wasSent) }
         }
         self.task = task
         return task
@@ -245,6 +261,7 @@ import VoxClipCore
         do {
             _ = try store.record(id, request: request, reply: edit)
             held[id] = nil
+            rowErrors[id] = nil
         } catch is LearningsStore.Superseded {
             held[id] = nil
             reload()
@@ -266,8 +283,14 @@ import VoxClipCore
         if let app, app.skillsSettings.store != nil, !app.skillsSettings.hasUnsaved { app.skillsSettings.load(skills) }
     }
 
-    private func fail(_ id: String, request: String, _ error: Error) {
+    /// A failed request. Once it went out it may have been charged, so unless Claude's reply itself was unusable, the offer
+    /// keeps its request and shows as interrupted; the creator retries it knowingly. Before that, nothing started: Not saved.
+    private func fail(_ id: String, request: String, _ error: Error, sent: Bool) {
         guard !(error is CancellationError), let store else { return }
+        if sent && !(error is SkillEditorStore.EditError) {
+            reload()
+            return
+        }
         let reason = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn’t reach the connector. The skill is unchanged."
         _ = try? store.notSaved(id, request: request, reason: reason)
         reload()
@@ -390,6 +413,8 @@ import VoxClipCore
                 Button("Undo") { model.undoDecline(learning.id) }.buttonStyle(.link).font(.caption)
             }
         case .notSaved: Text("\(SkillPassages.notSavedPrefix) \(learning.reason ?? "")").font(.caption).foregroundStyle(.secondary)
+        case .approving where model.isInterrupted(learning):
+            Text(LearningsModel.interruptedText).font(.caption).foregroundStyle(.secondary)
         case .offered, .approving: EmptyView()
         }
     }
@@ -397,10 +422,10 @@ import VoxClipCore
     @ViewBuilder private var actions: some View {
         if learning.state != .approved {
             if model.busy == learning.id { Text("Working the rule into \(learning.skill)…").font(.caption).foregroundStyle(.secondary) }
-            if model.quote?.id == learning.id, let price = model.quote?.prepared.maximumUSD {
+            if model.quote?.id == learning.id, model.quote?.prepared.maximumUSD != nil {
                 Text("Billed to your key.").font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    ChatAction(title: "Approve · up to \(EditorModel.makeItDollars(price))", reason: model.priceReason(learning)) {
+                    ChatAction(title: model.approveTitle(learning), reason: model.priceReason(learning)) {
                         model.reword(learning.id, draft)
                         model.confirmQuote()
                     }
@@ -408,7 +433,7 @@ import VoxClipCore
                 }
             } else {
                 HStack(alignment: .top) {
-                    ChatAction(title: "Approve", reason: model.approveReason(learning)) {
+                    ChatAction(title: model.approveTitle(learning), reason: model.approveReason(learning)) {
                         model.reword(learning.id, draft)
                         if let current = model.learnings.first(where: { $0.id == learning.id }) { model.approve(current) }
                     }
