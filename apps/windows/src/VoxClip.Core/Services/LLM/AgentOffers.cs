@@ -22,6 +22,21 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
         .Sum(entry => entry.UndoName.LastIndexOf('$') is var dollar && dollar >= 0 &&
             AgentOfferCatalog.Amount(entry.UndoName[(dollar + 1)..]) is { } amount ? amount : 0m);
 
+    /// <summary>
+    /// A paid learning request (#113), recorded when it is sent as a purchase on the turn that offered the rule (or the last turn), so a
+    /// reopened editor counts it against the video's cap through <see cref="Spent"/>.
+    /// </summary>
+    public static ClipProject RecordCharge(ClipProject project, string turnId, string label, decimal charge, DateTimeOffset at)
+    {
+        if (project.AgentThread is not { } thread || thread.Turns.Count == 0 || charge < 0) return project;
+        var turns = thread.Turns.ToList();
+        var index = turns.FindLastIndex(turn => turn.Id == turnId);
+        if (index < 0) index = turns.Count - 1;
+        var amount = charge.ToString("0.00##########################", CultureInfo.InvariantCulture);
+        turns[index] = turns[index] with { Events = [.. turns[index].Events, new(AgentEventKind.Bought, $"Bought: {label} · ${amount}", turnId, at)] };
+        return project with { AgentThread = thread with { Turns = turns } };
+    }
+
     public static ClipProject RecordPurchase(ClipProject project, AgentOffer offer, Receipt receipt, DateTimeOffset at, bool continuingRewrite = false)
     {
         if (project.AgentThread is not { } thread || receipt.ChargeUSD < 0 ||

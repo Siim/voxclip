@@ -238,12 +238,18 @@ public sealed class LearningsSettingsTests
         Assert.Equal(["Line 9: Duck the bed.  ← learned, approved today"], editor.LearnedNotes(fixture.Model.Learnings).Select(note => note.Text));
     }
 
-    private sealed class PricedChat : ILearningsChat
+    private sealed class PricedChat(Action<string, string, decimal>? record = null) : ILearningsChat
     {
-        public MakeItBudget? Cap { get; } = new(5m);
+        public MakeItBudget? Cap { get; set; } = new(5m);
+        public List<decimal> Charges { get; } = [];
         public bool IsRunning => false;
         public bool KeyApproved(ConnectorId connector) => true;
         public bool RevealChange(string turnId, string changeId) => false;
+        public void RecordCharge(string turnId, string skill, decimal amount)
+        {
+            Charges.Add(amount);
+            record?.Invoke(turnId, skill, amount);
+        }
     }
 
     private static RawCompletion Edit(JsonNode edit, string model) => new(null, edit.DeepClone().AsObject(), model, new StopKind.Complete(), null, null);
@@ -395,10 +401,15 @@ public sealed class LearningsSettingsTests
                 request.SkillDraftDispatch?.MarkSent();
                 return Task.FromException<RawCompletion>(new HttpRequestException("The connection was lost."));
             },
-            (_, model, _) => Task.FromResult(Edit(replay["approve"]!["edit"]!, model)),
+            (request, model, _) =>
+            {
+                request.SkillDraftDispatch?.MarkSent();
+                return Task.FromResult(Edit(replay["approve"]!["edit"]!, model));
+            },
         }, authMethod: "api_key");
         fixture.Model.Connector = _ => billed;
-        fixture.Model.Register(fixture.Project.Id, new PricedChat());
+        var priced = new PricedChat();
+        fixture.Model.Register(fixture.Project.Id, priced);
         await fixture.Model.ApproveAsync(fixture.Learning, Cancellation);
         await fixture.Model.ConfirmQuoteAsync(Cancellation);
         var interrupted = fixture.Model.Learnings.Single();
@@ -413,6 +424,51 @@ public sealed class LearningsSettingsTests
         await fixture.Model.ConfirmQuoteAsync(Cancellation);
         Assert.Equal(2, billed.Requests.Count);
         Assert.Equal(LearningState.Approved, fixture.Model.Learnings.Single().State);
+        // P2: each request is recorded once, when it is sent: the interrupted one and the fresh Try again.
+        Assert.Equal(2, priced.Charges.Count);
+    }
+
+    /// <summary>
+    /// P2: a paid learning request is recorded as a purchase on the turn that offered the rule when it is sent, so a reopened editor
+    /// still counts an interrupted one against the video's cap. With earlier purchases leaving just this price, Try again is over the
+    /// cap after reopening.
+    /// </summary>
+    [Fact]
+    public async Task AnInterruptedChargeStillCountsAfterReopening()
+    {
+        using var fixture = Open(usesApiKey: true);
+        var billed = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (request, _, _) =>
+            {
+                request.SkillDraftDispatch?.MarkSent();
+                return Task.FromException<RawCompletion>(new HttpRequestException("The connection was lost."));
+            },
+        }, authMethod: "api_key");
+        var project = fixture.Project;
+        ILearningsChat chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        var priced = new PricedChat(chat.RecordCharge);
+        var model = fixture.Model;
+        model.Connector = _ => billed;
+        model.Register(fixture.Project.Id, priced);
+        await model.ApproveAsync(fixture.Learning, Cancellation);
+        var price = model.Quote!.Value.Prepared.MaximumUsd!.Value;
+        priced.Cap = new MakeItBudget(price);
+        await model.ConfirmQuoteAsync(Cancellation);
+        var interrupted = model.Learnings.Single();
+        Assert.True(model.IsInterrupted(interrupted));
+        Assert.Equal(price, AgentOffers.Spent(project));
+        Assert.Contains(project.AgentThread!.Turns.Single(turn => turn.Id == fixture.Learning.TurnId).Events, entry => entry.Kind == AgentEventKind.Bought);
+
+        // Reopen the editor with earlier purchases that leave just this price.
+        var earlier = AgentOffers.RecordCharge(project, project.AgentThread.Turns[0].Id, "Earlier purchase", new ClipsAutopilotSettings().CapUsd - price,
+            DateTimeOffset.UtcNow);
+        var reopened = new EditorViewModel(earlier);
+        Assert.Equal(0m, reopened.VideoSpendBudget.Remaining);
+        priced.Cap = reopened.VideoSpendBudget;
+        await model.ApproveAsync(interrupted, Cancellation);
+        Assert.Equal("This request would exceed the video's cap.", model.PriceReason(model.Learnings.Single()));
+        Assert.Single(billed.Requests);
     }
 
     /// <summary>N1: reopening Learnings after VoxClip stopped before the reply shows the row as Interrupted.</summary>

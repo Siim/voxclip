@@ -26,6 +26,8 @@ internal interface ILearningsChat
     MakeItBudget? Cap { get; }
     bool IsRunning { get; }
     bool RevealChange(string turnId, string changeId);
+    /// <summary>Records a paid learning request on the project as it is sent, so a reopened editor counts it against the video's cap.</summary>
+    void RecordCharge(string turnId, string skill, decimal amount);
 }
 
 /// <summary>The creator's learnings (#113): the line under an agent turn and Settings → Learnings.</summary>
@@ -389,9 +391,13 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             using var cancellation = Track(cancellationToken);
             var ui = SynchronizationContext.Current;
             var captured = 0;
+            // Charged once, when the request is sent: held against the cap now, and recorded on the project so a reopened editor
+            // still counts it.
             void Capture()
             {
-                if (Interlocked.Exchange(ref captured, 1) == 0) hold.Capture(amount);
+                if (Interlocked.Exchange(ref captured, 1) != 0) return;
+                hold.Capture(amount);
+                chat.RecordCharge(learning.TurnId, quote.Skill, amount);
             }
             var dispatch = new AgentSkillDraft.Dispatch(() =>
             {

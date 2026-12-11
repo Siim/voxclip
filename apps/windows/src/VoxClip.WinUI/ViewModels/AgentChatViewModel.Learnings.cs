@@ -59,6 +59,14 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
     MakeItBudget? ILearningsChat.Cap => cap();
     bool ILearningsChat.IsRunning => IsRunning;
 
+    /// <summary>The record agent purchases use: a reopened editor rebuilds the video's spend from it.</summary>
+    void ILearningsChat.RecordCharge(string turnId, string skill, decimal amount)
+    {
+        var live = project();
+        var next = AgentOffers.RecordCharge(live, turnId, $"Learning for {skill}", amount, DateTimeOffset.UtcNow);
+        if (!ReferenceEquals(live, next)) replaceProject(next, "Chat purchase");
+    }
+
     bool ILearningsChat.RevealChange(string turnId, string changeId)
     {
         if (ReviewRows.FirstOrDefault(row => row.Entry.Turn.Id == turnId && row.Change.Id == changeId) is not { } row) return false;
