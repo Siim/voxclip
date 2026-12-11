@@ -746,8 +746,10 @@ public sealed partial class AgentChatSession : IDisposable
         try
         {
             SessionStatus? blocker;
+            var cancelledDuringPreflight = false;
             try { blocker = await PreflightAsync(cts.Token); }
-            catch (OperationCanceledException) { blocker = null; }
+            catch (OperationCanceledException) { blocker = null; cancelledDuringPreflight = true; }
+            catch (LlmException error) when (error.Error.Kind == LlmErrorKind.Cancelled) { blocker = null; cancelledDuringPreflight = true; }
 
             bool wasStopping;
             lock (gate)
@@ -756,7 +758,7 @@ public sealed partial class AgentChatSession : IDisposable
                 preflightingIds.Remove(entry.Id);
             }
 
-            if (wasStopping || cts.IsCancellationRequested)
+            if (wasStopping || cancelledDuringPreflight || cts.IsCancellationRequested)
             {
                 string? removedTurnId = null;
                 lock (gate)

@@ -854,4 +854,51 @@ public sealed class AgentChatParallelReplayTests
         await session2.WaitUntilIdleAsync(Cancellation);
         Assert.Equal(2.00m, pool.Remaining);
     }
+
+    [Fact]
+    public async Task CancellingDuringCliAuthProbePreflightReleasesHoldAndMarksStopped()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var pool = new AgentSpendPool(2.00m);
+        var enteredProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
+            Task.FromResult(new RawCompletion(null, Reply("Done after retry.", true), model, new StopKind.Complete(), null, null)))
+        {
+            StatusProbe = async (callIndex, ct) =>
+            {
+                if (callIndex == 1)
+                {
+                    enteredProbe.TrySetResult();
+                    try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw new LlmException(new LlmError(LlmErrorKind.Cancelled, VoxClipErrorCode.Cancelled, "Cancelled."));
+                    }
+                }
+                return new ConnectorStatus.Ready();
+            }
+        };
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture",
+            spendBudget: pool, spendQuote: _ => 2.00m);
+        var running = session.SendAsync(new("Work on Clip 1", [], AgentAim.Clip(clip1)), Cancellation);
+        await enteredProbe.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(0m, pool.Remaining);
+        Assert.True(session.IsRunning);
+
+        session.Stop();
+        await running.WaitAsync(TimeSpan.FromSeconds(3), Cancellation);
+        Assert.False(session.IsRunning);
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Equal(2.00m, pool.Remaining);
+
+        // A later request can now take the released hold and finish cleanly.
+        await session.SendAsync(new("Follow up on Clip 1", [], AgentAim.Clip(clip1)), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Equal(2.00m, pool.Remaining);
+        Assert.Single(session.Project.AgentThread!.Turns);
+    }
 }
