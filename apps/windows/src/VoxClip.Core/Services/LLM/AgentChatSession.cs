@@ -4,6 +4,7 @@ using System.Text.Json;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
 using System.Text.Json.Nodes;
 
@@ -63,6 +64,11 @@ public sealed partial class AgentChatSession
     public Context LiveContext { get; set; }
     public Action? OnChange { get; set; }
     public Func<ClipProject, ClipProject?>? SaveProposal { get; set; }
+    /// <summary>
+    /// The creator's learnings (#113). When set, each request carries the skills and recent decisions, and a valid
+    /// <c>learn</c> offer on a finished turn is added here. Null sends neither and drops every offer.
+    /// </summary>
+    public LearningsStore? Learnings { get; set; }
 
     private readonly string sharedRoot;
     private readonly ILlmConnector connector;
@@ -378,6 +384,7 @@ public sealed partial class AgentChatSession
                 }
                 if (mismatch is not null) AppendCheck(run, $"Claude said it added {mismatch}, but nothing changed there.");
                 if (run.Refusal is not null) AppendCheck(run, $"Couldn't make this change: {run.Refusal}");
+                if (reply.Learn is not null) RecordLearning(reply.Learn, run.Turn);
                 Finish(run, new SessionStatus.Finished());
                 return;
             }
@@ -431,7 +438,7 @@ public sealed partial class AgentChatSession
             var marked = RecheckMarks(run, await NewMarkImagesAsync(run, turnToken));
             var aim = AimContext(run);
             var instruction = prompt.HarnessInstruction(run.Turn, History(run.Turn.Id), aim, SteeringJson(run),
-                ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim), Project.StyleKit);
+                ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim), Project.StyleKit, LearningsBlock(run.Turn));
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId), HarnessConnection = host.Connection };
@@ -760,13 +767,34 @@ public sealed partial class AgentChatSession
         return RecordingNotes.RequestBlock(Project, range);
     }
 
+    private IReadOnlyList<string> SkillNames(LearningsStore store) =>
+        [.. SkillLibrary.Load(sharedRoot, store.Data).Entries.Where(entry => entry.Reason is null).Select(entry => entry.Name)];
+
+    private JsonObject? LearningsBlock(AgentTurn turn) =>
+        Learnings is { } store ? AgentLearning.RequestBlock(turn.Id, SkillNames(store), Project.AgentThread) : null;
+
+    /// <summary>Stores a valid offer from the turn's final step. An invalid offer, or a learnings file VoxClip can't read, drops it.</summary>
+    private void RecordLearning(JsonNode learn, AgentTurn turn)
+    {
+        if (Learnings is not { } store) return;
+        var turns = (Project.AgentThread?.Turns ?? []).ToList();
+        var index = turns.FindIndex(item => item.Id == turn.Id);
+        if (index >= 0) turns[index] = turn;
+        else turns.Add(turn);
+        if (AgentLearning.Read(learn, SkillNames(store).ToHashSet(StringComparer.Ordinal), turns) is not { } offer) return;
+        try { store.Add(offer, Project.Id, turn.Id, turn.Connector, turn.Model, now()); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
         var message = run.Turn.Request with { StyleKit = run.Turn.Request.StyleKit ?? Project.StyleKit };
         var digest = await DigestAsync(ct);
         var aim = AimContext(run);
         var instruction = prompt.Instruction(digest, History(run.Turn.Id), message,
-            aim, run.Results, SteeringJson(run), run.Feedback, ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim));
+            aim, run.Results, SteeringJson(run), run.Feedback, ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim),
+            LearningsBlock(run.Turn));
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }

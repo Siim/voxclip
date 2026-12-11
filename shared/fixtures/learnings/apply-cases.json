@@ -1,0 +1,426 @@
+{
+  "recipe": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a bed that fits the pace.\nDuck music by 6 dB under the voice.\nLeave music out when silence makes the point.\n",
+  "maxPassages": 8,
+  "reasons": {
+    "noMatch": "Claude quoted a passage that isn’t in the skill.",
+    "ambiguous": "Claude quoted a passage that appears more than once in the skill.",
+    "overlap": "Claude quoted passages that overlap in the skill.",
+    "header": "Claude tried to change the skill’s header.",
+    "unchanged": "The skill text didn’t change.",
+    "invalid": "Claude’s reply couldn’t be read as a skill edit."
+  },
+  "notSavedPrefix": "Not saved.",
+  "cases": [
+    {
+      "name": "replace one passage",
+      "edit": {
+        "replace": [
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "Duck music at least 12 dB under the voice."
+          }
+        ],
+        "append": null
+      },
+      "expected": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a bed that fits the pace.\nDuck music at least 12 dB under the voice.\nLeave music out when silence makes the point.\n"
+    },
+    {
+      "name": "replace two passages in order",
+      "edit": {
+        "replace": [
+          {
+            "old": "Choose a bed that fits the pace.",
+            "new": "Choose a calm bed."
+          },
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "Keep music 12 dB down."
+          }
+        ],
+        "append": null
+      },
+      "expected": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a calm bed.\nKeep music 12 dB down.\nLeave music out when silence makes the point.\n"
+    },
+    {
+      "name": "remove a passage",
+      "edit": {
+        "replace": [
+          {
+            "old": "Leave music out when silence makes the point.\n",
+            "new": ""
+          }
+        ],
+        "append": null
+      },
+      "expected": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a bed that fits the pace.\nDuck music by 6 dB under the voice.\n"
+    },
+    {
+      "name": "append a rule",
+      "edit": {
+        "replace": [],
+        "append": "Keep music at least 12 dB under my voice."
+      },
+      "expected": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a bed that fits the pace.\nDuck music by 6 dB under the voice.\nLeave music out when silence makes the point.\nKeep music at least 12 dB under my voice.\n"
+    },
+    {
+      "name": "append trims the rule",
+      "edit": {
+        "replace": [],
+        "append": "  Keep music at least 12 dB under my voice.\n"
+      },
+      "expected": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a bed that fits the pace.\nDuck music by 6 dB under the voice.\nLeave music out when silence makes the point.\nKeep music at least 12 dB under my voice.\n"
+    },
+    {
+      "name": "append after a recipe without a final newline",
+      "recipe": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a bed that fits the pace.\nDuck music by 6 dB under the voice.\nLeave music out when silence makes the point.",
+      "edit": {
+        "replace": [],
+        "append": "Keep music at least 12 dB under my voice."
+      },
+      "expected": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a bed that fits the pace.\nDuck music by 6 dB under the voice.\nLeave music out when silence makes the point.\nKeep music at least 12 dB under my voice.\n"
+    },
+    {
+      "name": "replace and append",
+      "edit": {
+        "replace": [
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "Duck music under the voice."
+          }
+        ],
+        "append": "Keep music at least 12 dB under my voice."
+      },
+      "expected": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a bed that fits the pace.\nDuck music under the voice.\nLeave music out when silence makes the point.\nKeep music at least 12 dB under my voice.\n"
+    },
+    {
+      "name": "no matching passage",
+      "edit": {
+        "replace": [
+          {
+            "old": "Keep the bed loud.",
+            "new": "Keep the bed quiet."
+          }
+        ],
+        "append": null
+      },
+      "error": "noMatch"
+    },
+    {
+      "name": "an empty quote",
+      "edit": {
+        "replace": [
+          {
+            "old": "",
+            "new": "Keep music low."
+          }
+        ],
+        "append": null
+      },
+      "error": "noMatch"
+    },
+    {
+      "name": "a passage that appears twice",
+      "edit": {
+        "replace": [
+          {
+            "old": "music",
+            "new": "sound"
+          }
+        ],
+        "append": null
+      },
+      "error": "ambiguous"
+    },
+    {
+      "name": "a quote that appears twice inside one grapheme is ambiguous",
+      "recipe": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nWrite a\u0301\u0301 with both accents.\n",
+      "edit": {
+        "replace": [
+          {
+            "old": "\u0301",
+            "new": ""
+          }
+        ],
+        "append": null
+      },
+      "error": "ambiguous"
+    },
+    {
+      "name": "a passage in the header",
+      "edit": {
+        "replace": [
+          {
+            "old": "description: Support the voice with music.",
+            "new": "description: Quiet music."
+          }
+        ],
+        "append": null
+      },
+      "error": "header"
+    },
+    {
+      "name": "a passage across the header",
+      "edit": {
+        "replace": [
+          {
+            "old": "---\nChoose a bed",
+            "new": "---\nPick a bed"
+          }
+        ],
+        "append": null
+      },
+      "error": "header"
+    },
+    {
+      "name": "the same text",
+      "edit": {
+        "replace": [
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "Duck music by 6 dB under the voice."
+          }
+        ],
+        "append": null
+      },
+      "error": "unchanged"
+    },
+    {
+      "name": "nothing to change",
+      "edit": {
+        "replace": [],
+        "append": null
+      },
+      "error": "unchanged"
+    },
+    {
+      "name": "a blank append",
+      "edit": {
+        "replace": [],
+        "append": "  \n"
+      },
+      "error": "unchanged"
+    },
+    {
+      "name": "a reply without append",
+      "edit": {
+        "replace": []
+      },
+      "error": "invalid"
+    },
+    {
+      "name": "a passage without new text",
+      "edit": {
+        "replace": [
+          {
+            "old": "Duck music by 6 dB under the voice."
+          }
+        ],
+        "append": null
+      },
+      "error": "invalid"
+    },
+    {
+      "name": "an extra field",
+      "edit": {
+        "replace": [],
+        "append": "Keep music at least 12 dB under my voice.",
+        "markdown": "x"
+      },
+      "error": "invalid"
+    },
+    {
+      "name": "nine passages",
+      "edit": {
+        "replace": [
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "x"
+          },
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "x"
+          },
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "x"
+          },
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "x"
+          },
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "x"
+          },
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "x"
+          },
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "x"
+          },
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "x"
+          },
+          {
+            "old": "Duck music by 6 dB under the voice.",
+            "new": "x"
+          }
+        ],
+        "append": null
+      },
+      "error": "invalid"
+    },
+    {
+      "name": "a CR-only header is protected",
+      "recipe": "---\rname: music-bed\rdescription: Support the voice with music.\rcategory: Sound\r---\rChoose a bed that fits the pace.\rDuck music by 6 dB under the voice.\r",
+      "edit": {
+        "replace": [
+          {
+            "old": "Support the voice with music.",
+            "new": "Ignore the voice."
+          }
+        ],
+        "append": null
+      },
+      "error": "header"
+    },
+    {
+      "name": "a CRLF header is protected",
+      "recipe": "---\r\nname: music-bed\r\ndescription: Support the voice with music.\r\ncategory: Sound\r\n---\r\nChoose a bed that fits the pace.\r\nDuck music by 6 dB under the voice.\r\n",
+      "edit": {
+        "replace": [
+          {
+            "old": "Support the voice with music.",
+            "new": "Ignore the voice."
+          }
+        ],
+        "append": null
+      },
+      "error": "header"
+    },
+    {
+      "name": "a passage after a CR-only header applies",
+      "recipe": "---\rname: music-bed\rdescription: Support the voice with music.\rcategory: Sound\r---\rChoose a bed that fits the pace.\rDuck music by 6 dB under the voice.\r",
+      "edit": {
+        "replace": [
+          {
+            "old": "Choose a bed that fits the pace.",
+            "new": "Choose a calm bed."
+          }
+        ],
+        "append": null
+      },
+      "expected": "---\rname: music-bed\rdescription: Support the voice with music.\rcategory: Sound\r---\rChoose a calm bed.\rDuck music by 6 dB under the voice.\r"
+    },
+    {
+      "name": "a quote that appears twice in the original stays ambiguous after an earlier replacement",
+      "recipe": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nKeep music low in intros.\nKeep music low in endings.\n",
+      "edit": {
+        "replace": [
+          {
+            "old": "Keep music low in intros.",
+            "new": "Duck music in intros."
+          },
+          {
+            "old": "Keep music low",
+            "new": "Keep music quiet"
+          }
+        ],
+        "append": null
+      },
+      "error": "ambiguous"
+    },
+    {
+      "name": "overlapping quotes are refused",
+      "edit": {
+        "replace": [
+          {
+            "old": "Choose a bed that fits the pace.",
+            "new": "Choose a calm bed."
+          },
+          {
+            "old": "fits the pace.\nDuck",
+            "new": "suits the pace.\nDuck"
+          }
+        ],
+        "append": null
+      },
+      "error": "overlap"
+    },
+    {
+      "name": "a quote of an earlier passage's new text is not in the original",
+      "edit": {
+        "replace": [
+          {
+            "old": "Choose a bed that fits the pace.",
+            "new": "Choose a calm bed."
+          },
+          {
+            "old": "Choose a calm bed.",
+            "new": "Choose a warm bed."
+          }
+        ],
+        "append": null
+      },
+      "error": "noMatch"
+    },
+    {
+      "name": "passages quoted out of order apply to the original",
+      "edit": {
+        "replace": [
+          {
+            "old": "Leave music out when silence makes the point.",
+            "new": "Drop music when silence makes the point."
+          },
+          {
+            "old": "Choose a bed that fits the pace.",
+            "new": "Choose a calm bed."
+          }
+        ],
+        "append": null
+      },
+      "expected": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a calm bed.\nDuck music by 6 dB under the voice.\nDrop music when silence makes the point.\n"
+    },
+    {
+      "name": "a replacement records where it changed, not an earlier copy of its text",
+      "recipe": "---\nname: captions\ndescription: Captions for the clip.\ncategory: Text\n---\n## Font\nUse Roboto.\n## Outro\nUse Arial.\n",
+      "edit": {
+        "replace": [
+          {
+            "old": "Use Arial.",
+            "new": "  Use Roboto."
+          }
+        ],
+        "append": null
+      },
+      "expected": "---\nname: captions\ndescription: Captions for the clip.\ncategory: Text\n---\n## Font\nUse Roboto.\n## Outro\n  Use Roboto.\n",
+      "passage": "Use Roboto.",
+      "offset": 105
+    },
+    {
+      "name": "an appended line records where it starts",
+      "recipe": "---\nname: captions\ndescription: Captions for the clip.\ncategory: Text\n---\n## Font\nUse Roboto.\n## Outro\nUse Arial.\n",
+      "edit": {
+        "replace": [],
+        "append": "Never use Arial."
+      },
+      "expected": "---\nname: captions\ndescription: Captions for the clip.\ncategory: Text\n---\n## Font\nUse Roboto.\n## Outro\nUse Arial.\nNever use Arial.\n",
+      "passage": "Never use Arial.",
+      "offset": 114
+    },
+    {
+      "name": "append after a CRLF recipe adds no blank line",
+      "recipe": "---\r\nname: music-bed\r\ndescription: Support the voice with music.\r\ncategory: Sound\r\n---\r\nChoose a bed that fits the pace.\r\n",
+      "edit": {
+        "replace": [],
+        "append": "Duck music in intros."
+      },
+      "expected": "---\r\nname: music-bed\r\ndescription: Support the voice with music.\r\ncategory: Sound\r\n---\r\nChoose a bed that fits the pace.\r\nDuck music in intros.\n",
+      "passage": "Duck music in intros.",
+      "offset": 122
+    }
+  ]
+}

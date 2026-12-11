@@ -337,7 +337,8 @@
                 "after": "vox-bold"
               }
             ],
-            "clipId": "clip-main"
+            "clipId": "clip-main",
+            "decidedAt": "2026-10-25T09:16:00Z"
           }
         ],
         "offers": [],

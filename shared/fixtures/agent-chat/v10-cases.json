@@ -7,6 +7,7 @@
     "footageRegion": "/media/footage/0/region",
     "motionCueRegion": "/motionCues/0/region",
     "changeClip": "/agentThread/turns/0/changes/0/clipId",
+    "changeDecided": "/agentThread/turns/0/changes/0/decidedAt",
     "notes": "/notes"
   },
   "cases": [
@@ -17,6 +18,7 @@
         "footageRegion",
         "motionCueRegion",
         "changeClip",
+        "changeDecided",
         "notes"
       ],
       "writes": 10
@@ -61,6 +63,13 @@
       "name": "a change row's clip",
       "keep": [
         "changeClip"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a change row's decidedAt only",
+      "keep": [
+        "changeDecided"
       ],
       "writes": 10
     },

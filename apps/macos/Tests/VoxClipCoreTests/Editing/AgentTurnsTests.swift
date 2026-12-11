@@ -192,8 +192,9 @@ import Testing
                                       region: .init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))]
         let change = try #require(try AgentTurns.change(from: before, to: after, id: "change", label: "Punch in", undoName: "Edit clip"))
         let recorded = try Self.record("t1", [change], in: after)
-        // Undo leaves no v10 field; Redo brings the region back in memory, and only the writer picks the version.
-        let undone = try AgentTurns.undo(recorded, plan: AgentTurns.planUndo(recorded, turnId: "t1", changeId: "change"))
+        // Undo leaves no v10 field; Redo brings the region back in memory, and only the writer picks the version. The Undo
+        // records no decidedAt here, which is a v10 field of its own (#113).
+        let undone = try AgentTurns.undo(recorded, plan: AgentTurns.planUndo(recorded, turnId: "t1", changeId: "change"), at: nil)
         #expect(try ProjectJSON.decode(ProjectJSON.encode(undone)).schemaVersion == 8)
         let redone = try AgentTurns.redo(undone, turnId: "t1", changeId: "change")
         #expect(redone.motionCues.first?.region != nil)

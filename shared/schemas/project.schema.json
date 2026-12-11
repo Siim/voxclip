@@ -747,7 +747,7 @@
       }
     },
     {
-      "$comment": "Change-row clips (ADR-R60) and picture marks (ADR-R61) need v10.",
+      "$comment": "Change-row clips (ADR-R60), change-row decision stamps (#113) and picture marks (ADR-R61) need v10.",
       "if": {
         "properties": {
           "schemaVersion": {
@@ -790,6 +790,11 @@
                             {
                               "required": [
                                 "previousLabel"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "decidedAt"
                               ]
                             }
                           ]
@@ -6159,6 +6164,10 @@
             }
           ],
           "description": "Schema v10 and later (ADR-R60)."
+        },
+        "decidedAt": {
+          "$ref": "#/$defs/timestamp",
+          "description": "Schema v10 and later (ADR-R60, #113)."
         }
       }
     },

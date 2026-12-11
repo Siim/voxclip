@@ -91,6 +91,7 @@ def populate(schema):
         'version': positive,
         'previousLabel': {**nullable(text), 'description': 'Schema v10 and later (ADR-R60).'},
         'clipId': {**nullable(identifier), 'description': 'Schema v10 and later (ADR-R60).'},
+        'decidedAt': {**ref('timestamp'), 'description': 'Schema v10 and later (ADR-R60, #113).'},
     })
     defs['agentPatch'] = obj({'path': path, 'before': {}, 'after': {}}, {
         'beforeMissing': nullable({'const': True}), 'afterMissing': nullable({'const': True}),
@@ -125,9 +126,9 @@ def populate(schema):
     notes_rule = {'if': {'properties': {'schemaVersion': {'maximum': 8}}},
                   'then': {'not': {'required': ['notes']}}}
     without_region = {'items': {'not': {'required': ['region']}}}
-    change_fields = {'not': {'anyOf': [{'required': ['clipId']}, {'required': ['previousLabel']}]}}
+    change_fields = {'not': {'anyOf': [{'required': ['clipId']}, {'required': ['previousLabel']}, {'required': ['decidedAt']}]}}
     agent_fields_rule = {
-        '$comment': 'Change-row clips (ADR-R60) and picture marks (ADR-R61) need v10.',
+        '$comment': 'Change-row clips (ADR-R60), change-row decision stamps (#113) and picture marks (ADR-R61) need v10.',
         'if': {'properties': {'schemaVersion': {'maximum': 9}}},
         'then': {'properties': {
             'agentThread': {'properties': {'turns': {'items': {'properties': {

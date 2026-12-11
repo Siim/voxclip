@@ -13,7 +13,7 @@ struct AgentChatPrompt {
     init(shared: SharedResources) throws {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
         let prompt = try JSONDecoder().decode(JSONValue.self, from: data)
-        guard prompt[ai: "promptVersion"].aiInt == 10, let mark = prompt[ai: "mark"].aiString,
+        guard prompt[ai: "promptVersion"].aiInt == 11, let mark = prompt[ai: "mark"].aiString,
               let system = prompt[ai: "system"].aiString, let headings = prompt[ai: "request"].aiObject,
               let schemaName = prompt[ai: "output"][ai: "name"].aiString else {
             throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
@@ -41,29 +41,29 @@ struct AgentChatPrompt {
     }
 
     func harnessInstruction(turn: AgentTurn, thread: [JSONValue], aim: JSONValue, steering: [JSONValue],
-                            reviewLevel: AgentReviewLevel, claude: Bool, recordingNotes: String = "", projectKit: StyleKit? = nil) -> String {
+                            reviewLevel: AgentReviewLevel, claude: Bool, recordingNotes: String = "", projectKit: StyleKit? = nil,
+                            learnings: JSONValue? = nil) -> String {
         var sections = [(headings["thread"]?.aiString ?? "Thread", Self.text(.array(thread))),
                         (headings["message"]?.aiString ?? "Message", Self.text(Self.messageData(turn.request, projectKit: projectKit))),
                         (headings["aim"]?.aiString ?? "Aim", Self.text(aim) + recordingNotes)]
-        if let skill = turn.request.skill, let heading = headings["skill"]?.aiString { sections.append((heading + " " + skill.name, skill.text)) }
         if !turn.changes.isEmpty {
             let pending = JSONValue.object(["id": .string(turn.id), "summary": .string(turn.summary),
                 "changes": .array(turn.changes.map { .object(["id": .string($0.id), "label": .string($0.label)]) })])
             sections.append((pendingHeading, Self.text(pending)))
         }
         if !steering.isEmpty { sections.append((headings["steer"]?.aiString ?? "Steer", Self.text(.array(steering)))) }
+        if let learnings, let heading = headings["learnings"]?.aiString { sections.append((heading, Self.text(learnings))) }
         return (sections.map { "\($0.0)\n\($0.1)" } + reviewGuidance(reviewLevel, claude: claude)).joined(separator: "\n\n")
     }
 
     func instruction(digest: JSONValue, thread: [JSONValue], message: AgentTurn.Request, aim: JSONValue, results: [JSONValue],
-                     steering: [JSONValue], feedback: String?, reviewLevel: AgentReviewLevel, claude: Bool, recordingNotes: String) -> String {
+                     steering: [JSONValue], feedback: String?, reviewLevel: AgentReviewLevel, claude: Bool, recordingNotes: String,
+                     learnings: JSONValue? = nil) -> String {
         let sections = [("tools", tools), ("project", Self.text(digest)), ("thread", Self.text(.array(thread))),
                         ("message", Self.text(Self.messageData(message))), ("aim", Self.text(aim) + recordingNotes), ("results", Self.text(.array(results)))]
         var blocks = sections.map { key, value in "\(headings[key]?.aiString ?? key)\n\(value)" }
         blocks.append(contentsOf: reviewGuidance(reviewLevel, claude: claude))
-        if let skill = message.skill, let heading = headings["skill"]?.aiString {
-            blocks.append(skill.tasteBlock(heading: heading))
-        }
+        if let learnings, let heading = headings["learnings"]?.aiString { blocks.append("\(heading)\n\(Self.text(learnings))") }
         if let strictArgs = headings["strictArgs"]?.aiString { blocks.append(strictArgs) }
         if !steering.isEmpty { blocks.append("\(headings["steer"]?.aiString ?? "Steer:")\n\(Self.text(.array(steering)))") }
         if let feedback { blocks.append(feedback) }
@@ -76,7 +76,8 @@ struct AgentChatPrompt {
             kit?.effectTemplates = templates.isEmpty ? nil : templates
         }
         if let candidate = kit, (try? candidate.validate()) == nil { kit = nil }
-        return Self.json(AgentTurn.Request(text: message.text, context: message.context, styleKit: kit))
+        // The skill recipe travels here as data, like the style kit, never as prompt prose (ADR-R57).
+        return Self.json(AgentTurn.Request(text: message.text, context: message.context, skill: message.skill, styleKit: kit))
     }
 
     private func reviewGuidance(_ reviewLevel: AgentReviewLevel, claude: Bool) -> [String] {
@@ -99,12 +100,14 @@ struct AgentChatReply {
     let done: Bool
     let question: AgentChatSession.Question?
     let next: [String]
+    /// The raw `learn` offer; `AgentLearning.offer` validates it and drops anything invalid without failing the turn.
+    let learn: JSONValue?
 
     init(_ raw: RawCompletion, harness: Bool = false) throws {
         let error = LLMError.invalidOutput(reason: "Expected an agent_step with say, calls and done, and valid optional question and next fields.")
         guard raw.stop == .complete else { throw error }
         let root = try raw.object ?? CanonicalResponseParser.extract(raw.text ?? "")
-        guard let fields = root.aiObject, Set(fields.keys).isSubset(of: harness ? ["say", "done", "question", "next"] : ["say", "calls", "done", "question", "next"]),
+        guard let fields = root.aiObject, Set(fields.keys).isSubset(of: harness ? ["say", "done", "question", "next", "learn"] : ["say", "calls", "done", "question", "next", "learn"]),
               !StrictJSON.nests(root, deeperThan: StrictJSON.maxDepth),
               let say = fields["say"]?.aiString, say.unicodeScalars.count <= 600,
               case .array(let calls) = harness ? .array([]) : fields["calls"], calls.count <= 6,
@@ -129,5 +132,6 @@ struct AgentChatReply {
             guard case .array(let items) = next, items.count <= 2, items.allSatisfy({ $0.aiString != nil }) else { throw error }
             self.next = items.compactMap(\.aiString)
         } else { next = [] }
+        learn = fields["learn"].flatMap { $0 == .null ? nil : $0 }
     }
 }
