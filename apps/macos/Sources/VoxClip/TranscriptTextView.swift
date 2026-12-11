@@ -133,7 +133,7 @@ import VoxClipCore
                 pauseThreshold = model.project.edits.pauseThresholdSeconds; scope = model.scopeBounds; openEnds = model.openFoldEnds
                 cutWords = model.cutWordIDs; cutPauses = model.transcriptCutPauseIDs
                 proposal = model.proposalDisplay
-                agentProposalRevision = model.agentChat.pendingCount > 0 ? model.projectRevision : nil
+                agentProposalRevision = model.showsSurroundingContext ? model.transcriptContextProposalRevision : model.transcriptProposalRevision
                 recordingScope = model.hasSeveralRecordings ? model.transcriptRecordingScope : nil
                 recordingOpenLineID = model.recordingOpenLineID
                 thread = model.rewriteThreadSlot(proposal)

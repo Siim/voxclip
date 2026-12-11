@@ -2365,6 +2365,51 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.clipControls.first { $0.clipId == clip1 }?.speed == 1.15)
     }
 
+    /// With a proposal pending in Clip 1, rearranging only Clip 2's parts changes nothing Clip 1's transcript shows, so
+    /// its content key (what decides a rebuild) stays the same: it follows the open clip's layout and proposal marks, not
+    /// the project's revision.
+    @Test func disjointEditKeepsTheTranscriptContentWhileAProposalIsPending() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let clip1Cut = call("propose_timeline", [
+            "clipId": .string(clip1), "reason": .string("Open on the answer"),
+            "parts": .array([
+                .object(["startWord": .number(11), "endWord": .number(21)]),
+                .object(["startWord": .number(0), "endWord": .number(10)])
+            ])
+        ])
+        let clip2Reorder = call("propose_timeline", [
+            "clipId": .string(clip2), "reason": .string("Reorder Clip 2 parts"),
+            "parts": .array([
+                .object(["startWord": .number(32), "endWord": .number(43)]),
+                .object(["startWord": .number(22), "endWord": .number(31)])
+            ])
+        ])
+        let clip1Reply = reply([clip1Cut]), clip2Reply = reply([clip2Reorder])
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            return .init(object: message.contains("Reorder Clip 2") ? clip2Reply : clip1Reply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 3))
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        editor.setScope(clip1)
+        let chat = editor.agentChat
+        chat.aim = .clip(clip1)
+        await chat.send("Trim Clip 1")
+        await chat.waitUntilIdle()
+        try #require(chat.pendingCount > 0)
+        let before = TranscriptTextView.Coordinator.Content(model: editor)
+        let revision = editor.projectRevision
+
+        chat.aim = .clip(clip2)
+        await chat.send("Reorder Clip 2")
+        await chat.waitUntilIdle()
+        try #require(editor.project.edits.clips.first { $0.id == clip2 }?.parts?.count == 2)
+        try #require(editor.projectRevision != revision)
+        #expect(editor.activeClip?.id == clip1)
+        #expect(TranscriptTextView.Coordinator.Content(model: editor) == before)
+    }
+
     @Test func questionOnClipOneKeepsInboxNeedsYouAccurateWhileClipTwoRuns() async throws {
         let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
         let qReply: JSONValue = .object([

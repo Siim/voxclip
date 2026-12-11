@@ -713,6 +713,13 @@ struct EditorRenderSnapshot {
     var summary = EditSummary()
     var transcriptRevision = 0
     var transcriptLayoutRevision = 0
+    /// Revisions of the pending agent marks the transcript shows (spec/agent-chat-proposals.md): the open clip's words,
+    /// and every word while the surrounding context shows. A disjoint edit to another clip bumps neither, so the
+    /// transcript keeps its text.
+    private(set) var transcriptProposalRevision = 0
+    private(set) var transcriptContextProposalRevision = 0
+    @ObservationIgnored private var shownAgentMarks: [String: TranscriptAgentMark] = [:]
+    @ObservationIgnored private var allAgentMarks: [String: TranscriptAgentMark] = [:]
     var wordIndex: [String: Int] = [:]
     var pauseByAfterIndex: [Int: Pause] = [:]
     var transcriptPauseByAfterIndex: [Int: Pause] = [:]
@@ -1153,7 +1160,16 @@ struct EditorRenderSnapshot {
         state.keptPauseIds = Set(edits.keptPauseIds)
         return state
     }
+    /// Bumps the transcript's proposal revisions when the pending agent marks it shows change (see `refresh`).
+    func refreshTranscriptProposalRevisions() {
+        let all = transcriptAgentMarks()
+        let shown = scopeBounds.map { bounds in all.filter { wordIndex[$0.key].map(bounds.contains) ?? false } } ?? all
+        if shown != shownAgentMarks { shownAgentMarks = shown; transcriptProposalRevision &+= 1 }
+        if all != allAgentMarks { allAgentMarks = all; transcriptContextProposalRevision &+= 1 }
+    }
+
     func refresh(activeClipAffected: Bool = true) {
+        defer { refreshTranscriptProposalRevisions() }
         let project = project
         dropRestoredSpokenRetakeCuts(keeping: project.edits.cutWordIds)
         agentChat.syncProject()
