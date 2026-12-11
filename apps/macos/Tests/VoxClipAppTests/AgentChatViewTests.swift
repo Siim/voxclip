@@ -2930,4 +2930,55 @@ private struct ChatTestKeys: ProviderKeyStore {
         let single = try #require(chat.doneReviewRows.first)
         #expect(chat.cardCheckReason(for: single) == "Ends mid-breath.")
     }
+
+    /// #114 A8: reopening the same card resets any temporary alternate or Before preview back to the applied version.
+    @Test func reopeningSameCardResetsTemporaryPreviewToAppliedVersion() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = editor.words
+        try #require(words.count >= 3)
+
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        var projectB = basis
+        projectB.edits.cutWordIds = [words[1].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
+
+        var claudeChange = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                       review: .kept, version: 1,
+                                       alternates: [.init(id: "A", label: "First hook", patch: patchA),
+                                                    .init(id: "B", label: "Second hook", patch: patchB)],
+                                       chosenAlternate: "A")
+        claudeChange.clipId = clipID
+        var turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Pick a hook"),
+                             connector: "fixture", model: "fixture", state: .kept, changes: [claudeChange])
+        turn.wasKept = true
+        let saved = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
+        editor.replace(saved, name: "Claude pick", fromAgentChat: true)
+
+        let chat = editor.agentChat
+        let doneRow = try #require(chat.doneReviewRows.first)
+        chat.openReviewRow(doneRow)
+        chat.selectChangeAlternate(doneRow, id: "B")
+        #expect(chat.activeAlternateID(for: doneRow) == "B")
+        #expect(editor.changePreviewCursor == doneRow.cursor)
+        #expect(editor.changePreviewAlternateID == "B")
+
+        // Reopening the same Done row resets both the visible version and the preview back to applied A.
+        chat.openReviewRow(doneRow)
+        #expect(chat.activeAlternateID(for: doneRow) == "A")
+        #expect(editor.changePreviewCursor == nil)
+        #expect(editor.changePreviewAlternateID == nil)
+        #expect(editor.agentPreviewMode == .proposed)
+
+        // Reopening after toggling Before also restores applied A.
+        #expect(chat.handleChangeKey("\\"))
+        #expect(editor.agentPreviewMode == .before)
+        chat.openReviewRow(doneRow)
+        #expect(editor.changePreviewCursor == nil)
+        #expect(editor.agentPreviewMode == .proposed)
+    }
 }

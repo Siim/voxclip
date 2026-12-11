@@ -71,7 +71,9 @@ extension AgentChatViewModel {
 
     func openChangeCard(_ row: ReviewRow, from source: ChangeCardSource) {
         let cursor = row.cursor
-        if changeCard?.cursor != cursor { editor.endChangePreview(); cancelUndo() }
+        editor.endChangePreview()
+        if editor.agentPreviewMode == .before { editor.setAgentPreviewMode(.proposed) }
+        if changeCard?.cursor != cursor { cancelUndo() }
         changeCard = (cursor, source)
         showingAlternateID = row.change.chosenAlternate ?? row.change.alternates?.first?.id
         if !editor.app.shell.timelineShown { editor.app.shell.toggleTimeline() }
