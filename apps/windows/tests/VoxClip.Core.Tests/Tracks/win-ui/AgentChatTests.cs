@@ -2814,7 +2814,8 @@ public sealed class AgentChatTests
         await chat.WaitUntilIdleAsync(ct);
         Assert.Equal(1, sonnetCalls);
 
-        budget.Charge(1.96m);
+        // The first pass charged its $0.06 quote. Spend down to $0.04 remaining — below the $0.06 displayed quote.
+        budget.Charge(1.90m);
         Assert.Equal(0.04m, budget.Remaining);
 
         chat.SetAim(AgentAim.Clip("fq-clip-1"));
