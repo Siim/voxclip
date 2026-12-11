@@ -135,7 +135,12 @@ public sealed partial class AgentChatSession : IDisposable
     private int nextRequestOrdinal;
     private int nextTurnOrdinal;
     private readonly Dictionary<string, (AgentRequest Request, decimal SpendQuoteUsd, string? TurnId)> pendingRequests = new(StringComparer.Ordinal);
-    private bool awaitingResume;
+    private bool awaitingResumeValue;
+    private bool awaitingResume
+    {
+        get => awaitingResumeValue;
+        set { awaitingResumeValue = value; SyncPromotionHoldLocked(); }
+    }
     public bool NeedsResume { get { lock (gate) return awaitingResume && scheduler.Queued.Count > 0; } }
     private readonly Dictionary<string, LiveRun> activeRuns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveRun> pausedRuns = new(StringComparer.Ordinal);
@@ -147,7 +152,16 @@ public sealed partial class AgentChatSession : IDisposable
     // Requests stopped while in neither preflight nor a live run; they must never start.
     private readonly HashSet<string> cancelledRequestIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CancellationTokenRegistration> requestBindings = new(StringComparer.Ordinal);
-    private AgentChatApproval? pendingApproval;
+    private AgentChatApproval? pendingApprovalValue;
+    private AgentChatApproval? pendingApproval
+    {
+        get => pendingApprovalValue;
+        set { pendingApprovalValue = value; SyncPromotionHoldLocked(); }
+    }
+    /// Requests whose own check asked for the pending spending approval; Decline drops only these.
+    private readonly HashSet<string> approvalRequestIds = new(StringComparer.Ordinal);
+
+    private void SyncPromotionHoldLocked() => scheduler.HoldsPromotion = pendingApprovalValue is not null || awaitingResumeValue;
     private SessionStatus lastTerminalStatus = new SessionStatus.Idle();
     private sealed class EntryWaiter(string requestId, AgentChatScope scope, TaskCompletionSource completion)
     {
@@ -440,6 +454,7 @@ public sealed partial class AgentChatSession : IDisposable
             resumableRun = null;
             pendingRequests.Clear();
             pendingApproval = null;
+            approvalRequestIds.Clear();
             awaitingResume = false;
             scheduler.Close();
             lastTerminalStatus = new SessionStatus.Idle();
@@ -565,19 +580,28 @@ public sealed partial class AgentChatSession : IDisposable
             // Another clip can still be checking its connector when the creator answers; the answer
             // applies to the thread, so it must not wait for that check or be dropped by it.
             if (pendingApproval != approval || approval.ThreadId != ThreadIdLocked) return;
-            pendingApproval = null;
+            var asked = approvalRequestIds.ToArray();
+            approvalRequestIds.Clear();
             lastTerminalStatus = new SessionStatus.Idle();
             if (!allow)
             {
-                scheduler.ClearQueued();
-                droppedTurnIds = pendingRequests.Values.Select(item => item.TurnId).OfType<string>().ToArray();
-                pendingRequests.Clear();
-                awaitingResume = false;
+                // Drop only what the creator just declined. Other waiting requests stay queued, hold
+                // nothing, and wait for an explicit Resume so they don't ask again at once.
+                var dropped = new List<string>();
+                foreach (var id in asked)
+                {
+                    if (!scheduler.RemoveQueuedWithoutScheduling(id)) continue;
+                    if (pendingRequests.Remove(id, out var declined) && declined.TurnId is { } turnId) dropped.Add(turnId);
+                }
+                droppedTurnIds = dropped.ToArray();
+                awaitingResume = scheduler.Queued.Count > 0;
+                pendingApproval = null;
                 resumingRuns.Clear();
                 resumableRun = null;
             }
             else
             {
+                pendingApproval = null;
                 keyApprovedThreads.Add(approval.ThreadId);
                 if (connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex) detectedCliUsesKey = true;
                 foreach (var item in scheduler.Queued.ToArray())
@@ -962,6 +986,7 @@ public sealed partial class AgentChatSession : IDisposable
                         else
                         {
                             scheduler.RequeueFront(entry.Id);
+                            approvalRequestIds.Add(entry.Id);
                             requeuedSaved = PersistQueuedLocked(entry.Id);
                         }
                         // Keep the card already on screen so an Allow aimed at it still matches.

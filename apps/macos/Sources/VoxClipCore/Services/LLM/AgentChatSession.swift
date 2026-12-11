@@ -160,7 +160,7 @@ import Foundation
     private var nextRequestOrdinal = 0
     private var nextTurnOrdinal = 0
     private var pendingRequests: [String: (request: AgentTurn.Request, spendQuoteUSD: Decimal, turnID: String?)] = [:]
-    private var awaitingResume = false
+    private var awaitingResume = false { didSet { syncPromotionHold() } }
     public var needsResume: Bool { awaitingResume && !scheduler.queued.isEmpty }
     private var activeRuns: [String: LiveRun] = [:]
     private var pausedRuns: [String: LiveRun] = [:]
@@ -170,7 +170,9 @@ import Foundation
     private var preflightStoppingIDs: Set<String> = []
     private var preflightTasks: [String: Task<Void, Never>] = [:]
     private var preflightingCount: Int { preflightingIDs.count }
-    private var pendingApproval: AgentChatApproval?
+    private var pendingApproval: AgentChatApproval? { didSet { syncPromotionHold() } }
+    /// Requests whose own check asked for the pending spending approval; Decline drops only these.
+    private var approvalRequestIDs: Set<String> = []
     private var lastTerminalStatus: Status = .idle
     private final class EntryWaiter {
         let requestID: String
@@ -292,6 +294,10 @@ import Foundation
 
     /// Saves a queued row for a request that is waiting in the queue and has none yet.
     @discardableResult
+    private func syncPromotionHold() {
+        scheduler.holdsPromotion = pendingApproval != nil || awaitingResume
+    }
+
     private func persistQueuedRequest(_ requestID: String) -> Bool {
         guard let pending = pendingRequests[requestID], pending.turnID == nil else { return false }
         let turnID = allocateTurnID()
@@ -437,6 +443,7 @@ import Foundation
         resumableRun = nil
         pendingRequests.removeAll()
         pendingApproval = nil
+        approvalRequestIDs.removeAll()
         awaitingResume = false
         scheduler.close()
         lastTerminalStatus = .idle
@@ -488,19 +495,23 @@ import Foundation
         // Another clip can still be checking its connector when the creator answers; the answer
         // applies to the thread, so it must not wait for that check or be dropped by it.
         guard pendingApproval == approval, approval.threadID == threadID else { return }
-        pendingApproval = nil
+        let asked = approvalRequestIDs
+        approvalRequestIDs.removeAll()
         lastTerminalStatus = .idle
         if !allow {
-            scheduler.clearQueued()
-            let dropped = pendingRequests.values.compactMap(\.turnID)
-            pendingRequests.removeAll()
-            for turnID in dropped { removePersistedQueuedTurn(turnID) }
-            awaitingResume = false
+            // Drop only what the creator just declined. Other waiting requests stay queued, hold
+            // nothing, and wait for an explicit Resume so they don't ask again at once.
+            for id in asked where scheduler.removeQueuedWithoutScheduling(id: id) {
+                if let turnID = pendingRequests.removeValue(forKey: id)?.turnID { removePersistedQueuedTurn(turnID) }
+            }
+            awaitingResume = !scheduler.queued.isEmpty
+            pendingApproval = nil
             resumingRuns.removeAll()
             resumableRun = nil
             refreshStatusAndNotify()
             return
         }
+        pendingApproval = nil
         keyApprovedThreads.insert(approval.threadID)
         if connector.id == .claudeCode || connector.id == .codex { detectedCLISignIn = .apiKey }
         for item in scheduler.queued {
@@ -707,6 +718,7 @@ import Foundation
                     scheduler.stopWithoutScheduling(id: entry.id)
                 } else {
                     scheduler.requeueFront(id: entry.id)
+                    approvalRequestIDs.insert(entry.id)
                     persistQueuedRequest(entry.id)
                 }
                 // Keep the card already on screen so an Allow aimed at it still matches.

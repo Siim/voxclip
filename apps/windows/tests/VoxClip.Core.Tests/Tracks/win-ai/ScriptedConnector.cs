@@ -11,7 +11,7 @@ internal sealed class ScriptedConnector : ILlmConnector
     private readonly List<LlmRequest> requests = [];
     private readonly Func<int, LlmRequest, string, CancellationToken, Task<RawCompletion>> respond;
     public ConnectorId Id { get; }
-    internal string? AuthMethod { get; }
+    internal string? AuthMethod { get; set; }
     public string? KnownCliAuthMethod => AuthMethod;
     internal ConnectorStatus Status { get; set; } = new ConnectorStatus.Ready();
     internal Func<int, CancellationToken, Task<ConnectorStatus>>? StatusProbe { get; init; }

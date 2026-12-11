@@ -209,6 +209,9 @@ public struct AgentChatScheduler {
     public private(set) var queued: [Entry] = []
     private let spendBudget: (any AgentSpendBudget)?
     private var holds: [String: any AgentSpendHold] = [:]
+    /// While set, nothing is promoted, so no hold is taken for an entry the session cannot launch yet
+    /// (spending approval pending, or a queue waiting for explicit Resume).
+    public var holdsPromotion = false
 
     public init(maxConcurrent: Int = defaultMaxConcurrent, spendBudget: (any AgentSpendBudget)? = nil) {
         self.maxConcurrent = max(1, maxConcurrent)
@@ -344,6 +347,7 @@ public struct AgentChatScheduler {
 
     @discardableResult
     public mutating func schedule() -> [Entry] {
+        guard !holdsPromotion else { return [] }
         var started: [Entry] = []
         var progressed = true
         while progressed {

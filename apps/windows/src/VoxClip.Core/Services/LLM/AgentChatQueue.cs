@@ -211,6 +211,10 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     private readonly List<Entry> paused = [];
     private readonly List<Entry> queued = [];
     private readonly Dictionary<string, IAgentSpendHold> holds = new(StringComparer.Ordinal);
+
+    /// While set, nothing is promoted, so no hold is taken for an entry the session cannot launch yet
+    /// (spending approval pending, or a queue waiting for explicit Resume).
+    public bool HoldsPromotion { get; set; }
     private bool inMutation;
 
     public IReadOnlyList<Entry> Running => running;
@@ -388,7 +392,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
 
     public IReadOnlyList<Entry> Schedule()
     {
-        if (inMutation) return [];
+        if (inMutation || HoldsPromotion) return [];
         inMutation = true;
         try
         {

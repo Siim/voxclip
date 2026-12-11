@@ -943,6 +943,85 @@ import VoxClipTestSupport
         #expect(!turns.contains { $0.request.text == "Second fails preflight" })
     }
 
+    private final class CallLog: Sendable {
+        private let calls = Mutex<[String]>([])
+        func add(_ value: String) { calls.withLock { $0.append(value) } }
+        var all: [String] { calls.withLock { $0 } }
+    }
+
+    /// Clip 1 runs on a CLI seat with a follow-up queued behind it. The CLI then switches to an API key and
+    /// Clip 2's check asks for spending approval while Clip 1 still runs. Returns once Clip 1 has finished.
+    private func approvalPendingWhenClipOneFinishes() async throws -> (AgentChatSession, CallLog) {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let enteredFirst = AsyncGate()
+        let releaseFirst = AsyncGate()
+        let log = CallLog()
+        let done = reply("Done.")
+        let connector = ScriptedConnector(script: (0..<4).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                log.add(current)
+                if current.contains("Tighten clip one") {
+                    enteredFirst.open()
+                    await releaseFirst.wait()
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
+        await enteredFirst.wait()
+        await session.send(.init(text: "Clip one follow-up", aim: .clip(fixture.clip1)))
+        await connector.setAuthMethod("api_key")
+        await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while session.queuedRequests.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(session.queuedRequests.count == 2)
+        releaseFirst.open()
+        // Bounded: a promoted entry that never launches would keep clip one's scope busy forever.
+        let finished = ContinuousClock.now + .seconds(5)
+        while session.isRunning || log.all.count < 1, ContinuousClock.now < finished {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        _ = first
+        return (session, log)
+    }
+
+    @Test func acceptingSpendLaunchesRequestsThatWaitedBehindTheCard() async throws {
+        let (session, log) = try await approvalPendingWhenClipOneFinishes()
+        guard case .approvalRequired(let approval) = session.status else {
+            Issue.record("Expected spending approval after clip one, got \(session.status)")
+            return
+        }
+        await session.respond(to: approval, allow: true)
+        await session.waitUntilIdle()
+
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(turns.contains { $0.request.text == "Clip one follow-up" && $0.state == .kept })
+        #expect(turns.contains { $0.request.text == "Tighten clip two" && $0.state == .kept })
+        #expect(session.queuedRequests.isEmpty)
+        #expect(log.all.count == 3)
+    }
+
+    @Test func decliningSpendDropsTheRequestThatAskedAndKeepsTheRestQueued() async throws {
+        let (session, log) = try await approvalPendingWhenClipOneFinishes()
+        guard case .approvalRequired(let approval) = session.status else {
+            Issue.record("Expected spending approval after clip one, got \(session.status)")
+            return
+        }
+        await session.respond(to: approval, allow: false)
+
+        #expect(session.queuedRequests.map(\.request.text) == ["Clip one follow-up"])
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(turns.filter { $0.state == .queued }.map(\.request.text) == ["Clip one follow-up"])
+        #expect(!turns.contains { $0.request.text == "Tighten clip two" })
+        #expect(!session.isRunning)
+        #expect(log.all.count == 1)
+    }
+
     @Test func sendWithCancellationAlreadyRequestedNeverStartsAParallelTurn() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

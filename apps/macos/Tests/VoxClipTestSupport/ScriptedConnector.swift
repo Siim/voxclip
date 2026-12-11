@@ -10,6 +10,7 @@ package actor ScriptedConnector: LLMConnector {
     private let availability: @Sendable () async -> ConnectorStatus
     private let contextSize: Int?
     package private(set) var requests: [LLMRequest] = []
+    private var signInOverride: String??
 
     package init(id: ConnectorID = .claudeCode, authMethod: String? = "plan", script: [Reply],
          contextSize: Int? = nil,
@@ -32,7 +33,9 @@ package actor ScriptedConnector: LLMConnector {
     }
 
     package func status() async -> ConnectorStatus { await availability() }
-    package func knownCLIAuthMethod() -> String? { authMethod }
+    package func knownCLIAuthMethod() -> String? { signInOverride ?? authMethod }
+    /// Changes how the fake CLI reports its sign-in, as when the creator switches it to an API key.
+    package func setAuthMethod(_ value: String?) { signInOverride = .some(value) }
     package func models(refresh: Bool) -> [LLMModel] { [] }
     package func contextTokens(model: String) -> Int? { contextSize }
 

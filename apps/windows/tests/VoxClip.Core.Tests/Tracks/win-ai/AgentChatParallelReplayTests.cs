@@ -1100,6 +1100,76 @@ public sealed class AgentChatParallelReplayTests
         return new(session, fixture["clip1"]!.GetValue<string>(), fixture["clip2"]!.GetValue<string>(), calls, enteredFirst, releaseFirst, enteredSecond);
     }
 
+    private sealed record ApprovalRig(AgentChatSession Session, List<string> Calls);
+
+    // Clip 1 runs on a CLI seat with a follow-up queued behind it. The CLI then switches to an API key and
+    // Clip 2's check asks for spending approval while Clip 1 still runs. Returns once Clip 1 has finished.
+    private static async Task<ApprovalRig> ApprovalPendingWhenClipOneFinishesAsync(CancellationToken cancellation)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var calls = new List<string>();
+        var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            lock (calls) calls.Add(current);
+            if (current.Contains("Tighten clip one", StringComparison.Ordinal))
+            {
+                enteredFirst.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+            }
+            return new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        _ = session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), cancellation);
+        await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await session.SendAsync(new("Clip one follow-up", [], AgentAim.Clip(clip1)), cancellation);
+        connector.AuthMethod = "api_key";
+        await session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(clip2)), cancellation);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (session.QueuedRequests.Count < 2 && DateTimeOffset.UtcNow < deadline) await Task.Delay(5, cancellation);
+        Assert.Equal(2, session.QueuedRequests.Count);
+        releaseFirst.SetResult();
+        // Bounded: a promoted entry that never launches would keep clip one's scope busy forever.
+        deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (session.IsRunning && DateTimeOffset.UtcNow < deadline) await Task.Delay(5, cancellation);
+        return new(session, calls);
+    }
+
+    [Fact]
+    public async Task AcceptingSpendLaunchesRequestsThatWaitedBehindTheCard()
+    {
+        var rig = await ApprovalPendingWhenClipOneFinishesAsync(Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(rig.Session.Status);
+        await rig.Session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        var turns = rig.Session.Project.AgentThread!.Turns;
+        Assert.Contains(turns, turn => turn.Request.Text == "Clip one follow-up" && turn.State == AgentTurnState.Kept);
+        Assert.Contains(turns, turn => turn.Request.Text == "Tighten clip two" && turn.State == AgentTurnState.Kept);
+        Assert.Empty(rig.Session.QueuedRequests);
+        lock (rig.Calls) Assert.Equal(3, rig.Calls.Count);
+    }
+
+    [Fact]
+    public async Task DecliningSpendDropsTheRequestThatAskedAndKeepsTheRestQueued()
+    {
+        var rig = await ApprovalPendingWhenClipOneFinishesAsync(Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(rig.Session.Status);
+        await rig.Session.RespondAsync(approval.Approval, false, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.Equal(["Clip one follow-up"], rig.Session.QueuedRequests.Select(item => item.Request.Text));
+        var turns = rig.Session.Project.AgentThread!.Turns;
+        Assert.Equal(["Clip one follow-up"], turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Request.Text));
+        Assert.DoesNotContain(turns, turn => turn.Request.Text == "Tighten clip two");
+        Assert.False(rig.Session.IsRunning);
+        lock (rig.Calls) Assert.Single(rig.Calls);
+    }
+
     [Fact]
     public async Task SendWithCancellationAlreadyRequestedNeverStartsAParallelTurn()
     {
