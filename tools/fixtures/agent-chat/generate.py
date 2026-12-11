@@ -64,8 +64,9 @@ take_cases = {case["id"]: case["recordings"] for case in
 thread = json.loads((ROOT / "agent-chat/pending-turn.voxclip").read_text())["agentThread"]
 track = json.loads((ROOT / "music/music-project.voxclip").read_text())["music"][0]
 
-# The v10 step (ADR-R61): a project holding every field older builds refuse. Each case keeps some of them; the rest are
-# removed by JSON pointer. A v8 file reads only with none kept; the writer picks 10 with any kept and the v8 frame otherwise.
+# The v10 step (ADR-R61): a project holding every field older builds refuse, plus v9 recording notes (ADR-R59). Each case
+# keeps some of them; the rest are removed by JSON pointer. The writer picks the lowest version the kept fields need: 10 with
+# any v10 field, 9 with notes alone and the v8 frame otherwise. A file at an older version reads only when that is enough.
 v10 = deepcopy(json.loads((ROOT / "recordings/two-recordings.voxclip").read_text()))
 v10_key = v10["media"]["source"]["contentKey"]
 v10_region = dict(x=0.25, y=0.125, width=0.5, height=0.25)
@@ -80,20 +81,25 @@ v10["agentThread"] = deepcopy(thread)
 v10["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="mark", clipId="clip-main", seconds=0.3, shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25),
     recordingKey=v10_key, sourceSeconds=0.3)
+v10["notes"] = [dict(id="note-mark", recordingKey=v10_key, seconds=0.3, text="Try the marked corner closer.", spoken=False,
+                     createdAt="2026-10-25T09:14:00Z")]
 write(ROOT / "agent-chat/v10-project.voxclip", v10)
 noncanonical = deepcopy(v10)
+del noncanonical["notes"]
 del noncanonical["media"]["footage"][0]["region"]
 del noncanonical["motionCues"][0]["region"]
 noncanonical["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="clip", clipId="clip-main", shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25), sourceSeconds=0.3)
 write(ROOT / "agent-chat/v10-noncanonical.json", noncanonical)
 v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/media/footage/0/region",
-                  motionCueRegion="/motionCues/0/region")
+                  motionCueRegion="/motionCues/0/region", notes="/notes")
 write(ROOT / "agent-chat/v10-cases.json", dict(
-    project="agent-chat/v10-project.voxclip", version=10, previous=8, fields=v10_fields,
-    cases=[dict(name=name, keep=keep, writes=10 if keep else 8) for name, keep in [
-        ("every v10 field", list(v10_fields)),
+    project="agent-chat/v10-project.voxclip", version=10, previous=9, fields=v10_fields,
+    cases=[dict(name=name, keep=keep, writes=10 if set(keep) - {"notes"} else 9 if keep else 8) for name, keep in [
+        ("every v10 field and notes", list(v10_fields)),
         ("a picture-mark aim", ["markAim"]),
+        ("a picture-mark aim with notes", ["markAim", "notes"]),
+        ("recording notes alone", ["notes"]),
         ("a marked B-roll region", ["footageRegion"]),
         ("a marked zoom region", ["motionCueRegion"]),
         ("no v10 field", []),

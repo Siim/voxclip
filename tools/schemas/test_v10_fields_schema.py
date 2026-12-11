@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Schema checks for the v10 step (ADR-R61) against shared/fixtures/agent-chat/v10-cases.json.
 
-Each case keeps some v10 fields of the golden project and removes the rest. The schema admits the result at v10, and at
-v8 only when no v10 field is left, as both Cores' readers do."""
+Each case keeps some v10 fields and v9 recording notes of the golden project and removes the rest. The schema admits the
+result at each version from the one the writer picks for it (`writes`) on, as both Cores' readers do: at v9 only when no v10
+field is left."""
 import copy
 import json
 import pathlib
@@ -43,7 +44,7 @@ class V10FieldsSchemaTests(unittest.TestCase):
             for version in (CASES["previous"], CASES["version"]):
                 with self.subTest(case=case["name"], version=version):
                     valid = not list(self.validator.iter_errors(variant(case, version)))
-                    self.assertEqual(valid, version == CASES["version"] or not case["keep"])
+                    self.assertEqual(valid, case["writes"] <= version)
 
     def test_noncanonical_aims_are_outside_the_schema(self):
         # Mark fields belong on mark aims only. The apps still read a clip aim another producer left with them and keep the

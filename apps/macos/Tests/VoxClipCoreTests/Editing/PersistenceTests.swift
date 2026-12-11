@@ -210,8 +210,8 @@ private actor SettingsDebounceClock {
         let noncanonical: Set
     }
 
-    /// The v10 step (ADR-R61): picture marks read only at v10, the writer picks 10 only while one is present, and an older
-    /// reader refuses v10 as too new.
+    /// The v10 step (ADR-R61): picture marks read only at v10 and recording notes from v9, the writer picks the lowest version
+    /// the kept fields need, and an older reader refuses v10 as too new.
     @Test func pictureMarksNeedV10AndOlderReadersRefuseIt() throws {
         func removing(_ keys: ArraySlice<String>, from value: Any) -> Any {
             guard let key = keys.first else { return value }
@@ -236,7 +236,7 @@ private actor SettingsDebounceClock {
                     var root = try #require(document as? [String: Any])
                     root["schemaVersion"] = version
                     let data = try JSONSerialization.data(withJSONObject: root)
-                    guard version == vectors.version || vector.keep.isEmpty else {
+                    guard vector.writes <= version else {
                         #expect(throws: (any Error).self, "\(vector.name) read at v\(version)") { try ProjectJSON.decode(data) }
                         continue
                     }

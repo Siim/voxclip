@@ -194,8 +194,8 @@ public sealed class EditingProjectTests
         Assert.True(JsonNode.DeepEquals(media, JsonNode.Parse(ProjectSerialization.Serialize(spoken))!["media"]));
     }
 
-    /// <summary>The v10 step (ADR-R61): picture marks read only at v10, the writer picks 10 only while one is present, and an older
-    /// reader refuses v10 as too new.</summary>
+    /// <summary>The v10 step (ADR-R61): picture marks read only at v10 and recording notes from v9, the writer picks the lowest
+    /// version the kept fields need, and an older reader refuses v10 as too new.</summary>
     [Fact]
     public void PictureMarksNeedV10AndOlderReadersRefuseIt()
     {
@@ -223,7 +223,7 @@ public sealed class EditingProjectTests
                     else parent.AsObject().Remove(keys[^1]);
                 }
                 var json = document.ToJsonString();
-                if (schemaVersion != version && keep.Count > 0)
+                if (vector["writes"]!.GetValue<int>() > schemaVersion)
                 {
                     Assert.True(Record.Exception(() => ProjectSerialization.Deserialize(json)) is VoxClipException, $"{name} read at v{schemaVersion}");
                     continue;

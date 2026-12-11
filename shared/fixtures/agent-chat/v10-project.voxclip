@@ -349,5 +349,15 @@
         "events": []
       }
     ]
-  }
+  },
+  "notes": [
+    {
+      "id": "note-mark",
+      "recordingKey": "a12b2e004311fcd7687a1e7dce95e15790e043ee2af00b39fed7b06fd5c88393",
+      "seconds": 0.3,
+      "text": "Try the marked corner closer.",
+      "spoken": false,
+      "createdAt": "2026-10-25T09:14:00Z"
+    }
+  ]
 }
