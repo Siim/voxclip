@@ -21,6 +21,31 @@ public struct LearningsStore: Sendable {
 
     public init(data: URL) { self.data = data }
 
+    /// Runs `body` as this library's only store caller in the process: every store on the same learnings file shares one
+    /// recursive lock, so each write reads the file, checks the row and replaces it without another caller in between.
+    /// Another process writing the same file isn't guarded against, as with the rest of the same-user data dir.
+    func serialized<T>(_ body: () throws -> T) rethrows -> T {
+        let lock = Locks.shared.lock(file.resolvingSymlinksInPath().standardizedFileURL.path)
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
+    private final class Locks: @unchecked Sendable {
+        static let shared = Locks()
+        private let guardLock = NSLock()
+        private var locks: [String: NSRecursiveLock] = [:]
+
+        func lock(_ path: String) -> NSRecursiveLock {
+            guardLock.lock()
+            defer { guardLock.unlock() }
+            if let lock = locks[path] { return lock }
+            let lock = NSRecursiveLock()
+            locks[path] = lock
+            return lock
+        }
+    }
+
     public static func offeredCount(_ learnings: [Learning]) -> Int { learnings.filter { $0.state == .offered }.count }
 
     public func load() throws -> [Learning] {
@@ -34,6 +59,10 @@ public struct LearningsStore: Sendable {
     }
 
     public func save(_ learnings: [Learning]) throws {
+        try serialized { try write(learnings) }
+    }
+
+    private func write(_ learnings: [Learning]) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -44,23 +73,32 @@ public struct LearningsStore: Sendable {
     @discardableResult
     public func add(_ offer: AgentLearning.Offer, projectId: String, turnId: String, connector: String, model: String,
                     at time: Date) throws -> Learning {
+        try serialized { try append(offer, projectId: projectId, turnId: turnId, connector: connector, model: model, at: time) }
+    }
+
+    private func append(_ offer: AgentLearning.Offer, projectId: String, turnId: String, connector: String, model: String,
+                        at time: Date) throws -> Learning {
         var learnings = try load()
         let learning = Learning(id: UUID().uuidString.lowercased(), rule: offer.rule, skill: offer.skill, evidence: offer.evidence,
                                 projectId: projectId, turnId: turnId, connector: connector, model: model,
                                 createdAt: Date(timeIntervalSince1970: time.timeIntervalSince1970.rounded(.down)))
         learnings.append(learning)
-        try save(learnings)
+        try write(learnings)
         return learning
     }
 
     @discardableResult
     public func update(_ id: String, _ change: (inout Learning) throws -> Void) throws -> Learning {
+        try serialized { try replace(id, change) }
+    }
+
+    private func replace(_ id: String, _ change: (inout Learning) throws -> Void) throws -> Learning {
         var learnings = try load()
         guard let index = learnings.firstIndex(where: { $0.id == id }) else {
             throw SkillEditorStore.EditError(message: "This rule is no longer in your learnings.")
         }
         try change(&learnings[index])
-        try save(learnings)
+        try write(learnings)
         return learnings[index]
     }
 
@@ -167,6 +205,10 @@ public struct LearningsStore: Sendable {
     /// this reply (saved before the offer could be marked), it isn't saved twice. A reply that can't be applied leaves
     /// the skill unchanged and marks the rule Not saved with the reason; a failed save also keeps the reply for a retry.
     public func approve(_ id: String, request: String, skills: SkillEditorStore, at now: Date = Date()) throws -> Learning {
+        try serialized { try commit(id, request: request, skills: skills, at: now) }
+    }
+
+    private func commit(_ id: String, request: String, skills: SkillEditorStore, at now: Date) throws -> Learning {
         guard let learning = try load().first(where: { $0.id == id }) else {
             throw SkillEditorStore.EditError(message: "This rule is no longer in your learnings.")
         }

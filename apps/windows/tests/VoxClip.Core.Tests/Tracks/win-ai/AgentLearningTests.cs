@@ -264,6 +264,43 @@ public sealed class AgentLearningTests
         return store.Approve(learning.Id, request, skills);
     }
 
+    /// <summary>N4: two stores on one library take turns, so a Decline can't land between an approval's skill save and its final write.</summary>
+    [Fact]
+    public void SameLibraryStoresTakeTurns()
+    {
+        var vector = Fixture("fixtures/learnings/transitions.json");
+        var data = Temporary();
+        try
+        {
+            LearningsStore first = new(data), second = new(data);
+            var skills = new SkillEditorStore(FixtureLoader.SharedRoot, data);
+            var offer = AgentLearning.Offer.Create("Keep music at least 12 dB under my voice.", "music-bed",
+                [new(LearningEvidenceKind.Said, "t1", null, "Keep the music low.")])!;
+            var learning = first.Add(offer, "p", "t1", "claude-code", "default", DateTimeOffset.UtcNow);
+            var request = Begin(first, learning);
+            first.Record(learning.Id, request, (JsonObject)vector["edit"]!.DeepClone());
+            string? outcome = null;
+            using var done = new ManualResetEventSlim();
+            first.Serialized(() =>
+            {
+                var other = new Thread(() =>
+                {
+                    try { outcome = $"declined {second.Decline(learning.Id).State}"; }
+                    catch (SkillEditorStore.EditException error) { outcome = error.Message; }
+                    done.Set();
+                });
+                other.Start();
+                Assert.False(done.Wait(300, Cancellation), "The second store waits for the first");
+                return first.Approve(learning.Id, request, skills);
+            });
+            done.Wait(Cancellation);
+            Assert.Equal("This rule is already in the skill.", outcome);
+            Assert.Equal(LearningState.Approved, first.Load().Single().State);
+            Assert.Single(skills.History("music-bed"));
+        }
+        finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
+    }
+
     [Fact]
     public void ApprovalWritesAreCompareAndSetFromTheSharedVector()
     {

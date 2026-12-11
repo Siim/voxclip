@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -23,6 +24,18 @@ public sealed class LearningsStore(string data)
     public string Data => data;
     public string FilePath => Path.Combine(data, "learnings.json");
 
+    private static readonly ConcurrentDictionary<string, object> Locks = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Runs <paramref name="body"/> as this library's only store caller in the process: every store on the same learnings file
+    /// shares one lock (keyed by its full path), so each write reads the file, checks the row and replaces it without another
+    /// caller in between. Another process writing the same file isn't guarded against, as with the rest of the same-user data dir.
+    /// </summary>
+    internal T Serialized<T>(Func<T> body)
+    {
+        lock (Locks.GetOrAdd(Path.GetFullPath(FilePath), _ => new object())) return body();
+    }
+
     public static int OfferedCount(IEnumerable<Learning> learnings) => learnings.Count(learning => learning.State == LearningState.Offered);
 
     public IReadOnlyList<Learning> Load()
@@ -40,32 +53,43 @@ public sealed class LearningsStore(string data)
         }
     }
 
-    public void Save(IReadOnlyList<Learning> learnings)
+    public void Save(IReadOnlyList<Learning> learnings) => Serialized(() =>
+    {
+        Write(learnings);
+        return true;
+    });
+
+    private void Write(IReadOnlyList<Learning> learnings)
     {
         Directory.CreateDirectory(data);
         var root = new JsonObject { ["schema"] = Schema, ["learnings"] = new JsonArray([.. learnings.Select(Write)]) };
-        var temporary = FilePath + ".tmp";
+        var temporary = $"{FilePath}.{Guid.NewGuid():N}.tmp";
         File.WriteAllText(temporary, root.ToJsonString(Options) + "\n");
         File.Move(temporary, FilePath, overwrite: true);
     }
 
-    public Learning Add(AgentLearning.Offer offer, string projectId, string turnId, string connector, string model, DateTimeOffset at)
+    public Learning Add(AgentLearning.Offer offer, string projectId, string turnId, string connector, string model, DateTimeOffset at) =>
+        Serialized(() => Append(offer, projectId, turnId, connector, model, at));
+
+    private Learning Append(AgentLearning.Offer offer, string projectId, string turnId, string connector, string model, DateTimeOffset at)
     {
         var learnings = Load().ToList();
         var learning = new Learning(Guid.NewGuid().ToString(), offer.Rule, offer.Skill, offer.Evidence, projectId, turnId, connector, model,
             DateTimeOffset.FromUnixTimeSeconds(at.ToUnixTimeSeconds()));
         learnings.Add(learning);
-        Save(learnings);
+        Write(learnings);
         return learning;
     }
 
-    public Learning Update(string id, Func<Learning, Learning> change)
+    public Learning Update(string id, Func<Learning, Learning> change) => Serialized(() => Replace(id, change));
+
+    private Learning Replace(string id, Func<Learning, Learning> change)
     {
         var learnings = Load().ToList();
         var index = learnings.FindIndex(learning => learning.Id == id);
         if (index < 0) throw new SkillEditorStore.EditException("This rule is no longer in your learnings.");
         learnings[index] = change(learnings[index]);
-        Save(learnings);
+        Write(learnings);
         return learnings[index];
     }
 
@@ -138,7 +162,10 @@ public sealed class LearningsStore(string data)
     /// before the offer could be marked), it isn't saved twice. A reply that can't be applied leaves the skill unchanged and
     /// marks the rule Not saved with the reason; a failed save also keeps the reply for a retry.
     /// </summary>
-    public Learning Approve(string id, string request, SkillEditorStore skills, DateTimeOffset? at = null)
+    public Learning Approve(string id, string request, SkillEditorStore skills, DateTimeOffset? at = null) =>
+        Serialized(() => Commit(id, request, skills, at));
+
+    private Learning Commit(string id, string request, SkillEditorStore skills, DateTimeOffset? at)
     {
         var learning = Current(Load().FirstOrDefault(item => item.Id == id) ??
             throw new SkillEditorStore.EditException("This rule is no longer in your learnings."), request);

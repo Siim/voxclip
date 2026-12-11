@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import VoxClipTestSupport
 @testable import VoxClipCore
@@ -280,6 +281,36 @@ import VoxClipTestSupport
                 #expect(after.passage == passage && after.version == item.expect.version && after.approvedAt != nil, "\(item.name)")
             }
         }
+    }
+
+    /// N4: two stores on one library take turns, so a Decline can't land between an approval's skill save and its final write.
+    @Test func sameLibraryStoresTakeTurns() throws {
+        let vector = try FixtureLoader.decode(Transitions.self, at: "fixtures/learnings/transitions.json")
+        let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: data) }
+        let first = LearningsStore(data: data), second = LearningsStore(data: data)
+        let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: data)
+        let offer = try #require(AgentLearning.Offer(rule: "Keep music at least 12 dB under my voice.", skill: "music-bed",
+                                                     evidence: [.init(kind: .said, turnId: "t1", summary: "Keep the music low.")]))
+        let id = try first.add(offer, projectId: "p", turnId: "t1", connector: "claude-code", model: "default", at: Date()).id
+        let request = try #require(try first.begin(id, rule: offer.rule, skill: offer.skill).request)
+        _ = try first.record(id, request: request, reply: vector.edit)
+        let done = DispatchSemaphore(value: 0)
+        let outcome = OSAllocatedUnfairLock<String?>(initialState: nil)
+        try first.serialized {
+            DispatchQueue.global().async {
+                let message: String
+                do { message = "declined \(try second.decline(id).state)" } catch { message = (error as? SkillEditorStore.EditError)?.message ?? "\(error)" }
+                outcome.withLock { $0 = message }
+                done.signal()
+            }
+            #expect(done.wait(timeout: .now() + 0.3) == .timedOut, "The second store waits for the first")
+            _ = try first.approve(id, request: request, skills: skills)
+        }
+        done.wait()
+        #expect(outcome.withLock { $0 } == LearningsStore.alreadyApproved)
+        #expect(try first.load().first?.state == .approved)
+        #expect(try skills.history("music-bed").count == 1)
     }
 
     @Test func offersALearningFromTheCreatorsWords() async throws {
