@@ -227,7 +227,8 @@ private struct ChatTestKeys: ProviderKeyStore {
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
 
-    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false) throws -> EditorModel {
+    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false,
+                      savedThread: AgentThread? = nil) throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
         app.providerKeyStoreOverride = ChatTestKeys()
         app.connectorOverride = { _ in connector ?? ScriptedConnector(replies: []) }
@@ -250,6 +251,7 @@ private struct ChatTestKeys: ProviderKeyStore {
                 TimedWord(id: "last", text: "lanterns", start: 12, end: 12.4)
             ]
         }
+        if let savedThread { project.agentThread = savedThread }
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
         editor.refresh()
@@ -2145,6 +2147,12 @@ private struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         await chat.send("First attempt")
         guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+        var finished = AgentTurn(id: "previous", createdAt: Date(timeIntervalSince1970: 0),
+                                 request: .init(text: "Keep the first invented beat."), connector: ConnectorID.anthropic.rawValue,
+                                 model: "claude-sonnet-5-5", summary: "Kept the first invented beat.", state: .kept)
+        finished.completedAt = finished.createdAt
+        try #require(chat.skillDraftReason(for: finished) != nil)
+        #expect(chat.prepareSkillDraft(finished) == nil)
         #expect(approval.estimatedUSD == (Decimal(2) / 100)...(Decimal(6) / 100))
         #expect(await connector.requests.isEmpty)
         await chat.respond(approval, allow: false)
@@ -2152,9 +2160,34 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("First approved request")
         guard case .approvalRequired(let nextApproval) = chat.status else { Issue.record("Declining must not approve the key"); return }
         await chat.respond(nextApproval, allow: true)
+        #expect(chat.skillDraftReason(for: finished) == nil)
         await chat.send("Second approved request")
         #expect(await connector.requests.count == 2)
         #expect(chat.turns.map(\.request.text) == ["First approved request", "Second approved request"])
+    }
+
+    @Test func declinedKeyKeepsTheReopenedSkillDraftDisabled() async throws {
+        let model = "claude-sonnet-5-5"
+        var finished = AgentTurn(id: "previous", createdAt: Date(timeIntervalSince1970: 0),
+                                 request: .init(text: "Keep the first invented beat."), connector: ConnectorID.anthropic.rawValue,
+                                 model: model, summary: "Kept the first invented beat.", state: .kept)
+        finished.completedAt = finished.createdAt
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply([])])
+        let editor = try open(connector, savedThread: .init(id: "reopened", turns: [finished]))
+        defer { editor.close() }
+        editor.app.set("llm.model.anthropic", .string(model))
+        let chat = editor.agentChat
+        await chat.send("Keep the next invented beat.")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+        await chat.respond(approval, allow: false)
+        let reason = chat.skillDraftReason(for: finished)
+        let attempt = chat.prepareSkillDraft(finished)
+        await attempt?.value
+        let quoted = chat.skillDraftQuote != nil
+        chat.confirmSkillDraft()
+        #expect(reason == "Approve this key for the thread to draft a skill.")
+        #expect(!quoted)
+        #expect(await connector.requests.isEmpty)
     }
 
     @Test func reselectingTheCurrentAgentKeepsKeyApproval() async throws {

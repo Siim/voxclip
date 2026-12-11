@@ -11,7 +11,7 @@ using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
 
 namespace VoxClip.App.ViewModels;
 
-internal sealed record AgentChatAgent(ConnectorId Id, string Name, string Billing, string? InstallHint = null, string? SignInHint = null);
+internal sealed record AgentChatAgent(ConnectorId Id, string Name, string Billing, string? InstallHint = null, string? SignInHint = null, bool? UsesApiKey = null);
 internal sealed record AgentChatAnnouncement(string Text, string Activity, bool Queue = false);
 internal enum AgentChatKey { None, Send, Steer, Stop }
 
@@ -39,7 +39,17 @@ internal sealed partial class AgentChatViewModel
     private int styleKitIndex;
     private bool mentionsDismissed;
 
-    internal AgentChatAgent? Provider { get; set; }
+    private AgentChatAgent? provider;
+    internal AgentChatAgent? Provider
+    {
+        get => provider;
+        set
+        {
+            provider = value;
+            if (value is { Id: ConnectorId.ClaudeCode or ConnectorId.Codex })
+                cliUsesApiKey[value.Id] = value.UsesApiKey;
+        }
+    }
     internal Func<AgentMode> DefaultMode { get; set; } = () => AgentMode.Propose;
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
@@ -137,8 +147,15 @@ internal sealed partial class AgentChatViewModel
     private string? SkillQuery => Draft.StartsWith('/') && !Draft.Contains('\r') && !Draft.Contains('\n') ? Draft[1..] : null;
     internal bool SkillPickerOpen => SkillQuery is not null && !skillsDismissed;
     internal IReadOnlyList<SkillLibrary.Entry> SkillMatches => SkillPickerOpen ? skillLibrary.Matching(SkillQuery ?? "") : [];
-    private SkillLibrary.Entry[] EnabledSkills => SkillLibrary.Categories.SelectMany(category =>
-        SkillMatches.Where(skill => skill.Category == category && skill.Resolved is not null)).ToArray();
+    private SkillLibrary.Entry[] EnabledSkills
+    {
+        get
+        {
+            var entries = SkillMatches.Where(skill => skill.Resolved is not null).ToArray();
+            return entries.Where(skill => skill.Preference.Starred).Concat(SkillLibrary.Categories.SelectMany(category =>
+                entries.Where(skill => skill.Category == category && !skill.Preference.Starred))).ToArray();
+        }
+    }
     internal SkillLibrary.Entry? HighlightedSkill => EnabledSkills.ElementAtOrDefault(skillIndex);
 
     internal void MoveSkillHighlight(int offset)
@@ -155,6 +172,15 @@ internal sealed partial class AgentChatViewModel
     }
     internal void DismissSkills() => skillsDismissed = true;
     internal void RemoveSkill() => ChosenSkill = null;
+
+    internal void RefreshSkillLibrary()
+    {
+        if (!SkillPickerOpen && ChosenSkill is null) return;
+        skillLibrary = LoadSkills();
+        skillIndex = 0;
+        if (ChosenSkill is { } chosen && skillLibrary.EnabledSkill(chosen.Name) is null) ChosenSkill = null;
+        Refresh();
+    }
 
     private static SkillLibrary LoadSkills()
     {
@@ -307,6 +333,12 @@ internal sealed partial class AgentChatViewModel
 
     internal AgentRequest? TakeDraft()
     {
+        if (ChosenSkill is { } chosen && LoadSkills().EnabledSkill(chosen.Name) is null)
+        {
+            ChosenSkill = null;
+            Refresh();
+            return null;
+        }
         if (DraftReason is not null) return null;
         ValidateWordAim();
         var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :

@@ -154,6 +154,7 @@ import VoxClipCore
                 }
             }
             if !turn.changes.isEmpty || !turn.offers.isEmpty || turn.check != nil { proposal }
+            if turn.kind == .agent { skillDraftActions }
             ForEach(Array(turn.events.enumerated()), id: \.offset) { index, event in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(eventCopy(event)).font(.caption).foregroundStyle(.secondary)
@@ -258,6 +259,26 @@ import VoxClipCore
             }
             if let plan = chat.undoConfirmation, plan.turnId == turn.id, !chat.changeCardShowsUndo(plan) {
                 AgentUndoConfirmation(chat: chat, plan: plan, agent: agent)
+            }
+        }
+    }
+
+    private var skillDraftActions: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ChatAction(title: "Save as skill", reason: chat.skillDraftReason(for: turn)) { chat.prepareSkillDraft(turn) }
+                .accessibilityIdentifier("voxclip.chat.save-as-skill")
+            if chat.skillDraftTurn == turn.id {
+                if chat.skillDraftBusy { Text("Drafting skill…").font(.caption).foregroundStyle(.secondary) }
+                if let price = chat.skillDraftQuote?.maximumUSD {
+                    Text("Billed to your key. Review the draft before saving it.").font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        ChatAction(title: "Draft skill · up to \(EditorModel.makeItDollars(price))", reason: chat.skillDraftPriceReason) {
+                            chat.confirmSkillDraft()
+                        }
+                        Button("Not now") { chat.cancelSkillDraftQuote() }.controlSize(.small)
+                    }
+                }
+                if let error = chat.skillDraftError { Text(error).font(.caption).foregroundStyle(.secondary) }
             }
         }
     }

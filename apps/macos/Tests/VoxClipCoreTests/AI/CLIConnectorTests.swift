@@ -622,6 +622,27 @@ struct CLIConnectorTests {
         #expect(generation.arguments.contains("haiku") && !generation.arguments.contains("--fallback-model"))
     }
 
+    @Test(arguments: [true, false])
+    func claudeDraftRequiresTheApprovedBudgetFlag(_ supportsBudget: Bool) async throws {
+        let catalog = try cliTestCatalog()
+        let runner = CLIFakeRunner(id: .claudeCode, catalog: catalog, extraFlags: supportsBudget ? ["--max-budget-usd"] : [])
+        let connector = cliTestConnector(.claudeCode, runner: runner, catalog: catalog)
+        var request = cliTestRequest()
+        request.claudeBudgetUSD = Decimal(string: "0.03")
+        let dispatch = AgentSkillDraft.Dispatch()
+        request.skillDraftDispatch = dispatch
+        if supportsBudget {
+            _ = try await connector.send(request, model: "haiku")
+            let generation = try #require(await runner.requests.first { $0.arguments.first == "-p" })
+            let budget = try #require(generation.arguments.firstIndex(of: "--max-budget-usd"))
+            #expect(generation.arguments.dropFirst(budget + 1).first == "0.03")
+        } else {
+            await #expect(throws: LLMError.self) { _ = try await connector.send(request, model: "haiku") }
+            #expect(await runner.requests.allSatisfy { $0.arguments.first != "-p" })
+        }
+        #expect(dispatch.wasSent == supportsBudget)
+    }
+
     @Test func claudeDefaultAndUnsupportedOptionalFlags() async throws {
         let catalog = try cliTestCatalog()
         let runner = CLIFakeRunner(id: .claudeCode, catalog: catalog)
@@ -1605,11 +1626,11 @@ private actor CLIFakeRunner: ProcessRunner {
     private var probeFailures: [[String]: LLMError] = [:]
     var versionCount: Int { requests.filter { $0.arguments == ["--version"] }.count }
 
-    init(id: ConnectorID, catalog: LLMCatalog,
+    init(id: ConnectorID, catalog: LLMCatalog, extraFlags: [String] = [],
          generation: (@Sendable (ProcessRequest) async throws -> ProcessResult)? = nil) {
         self.id = id
         let help = cliTestProvider(catalog, id)["cli"]?.testObject?["detect"]?.testObject?["help"]?.testObject ?? [:]
-        self.flags = (help["requiredFlags"]?.testStrings ?? []) + (help["optionalFlags"]?.testStrings ?? [])
+        self.flags = (help["requiredFlags"]?.testStrings ?? []) + (help["optionalFlags"]?.testStrings ?? []) + extraFlags
         self.generation = generation ?? { _ in cliTestResult(id == .claudeCode ? cliClaudeSuccess : cliCodexSuccess) }
     }
     func omit(_ flags: Set<String>) { omittedFlags = flags }
@@ -1651,6 +1672,7 @@ private actor CLIFakeRunner: ProcessRunner {
             return cliTestResult(#"{"id":1,"result":{}}"# + "\n" + #"{"id":2,"result":{"data":[{"id":"listed","displayName":"Listed model","isDefault":true,"hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"}]},{"id":"hidden","hidden":true},{"id":"listed","displayName":"duplicate"}]}}"# + "\n")
         }
         generationCount += 1
+        request.skillDraftDispatch?.markSent()
         if let schemaIndex = request.arguments.firstIndex(of: "--output-schema") {
             let schemaPath = request.arguments[schemaIndex + 1]
             schemasWereOutsideCWD = schemasWereOutsideCWD && !schemaPath.hasPrefix(request.workingDirectory.path + "/")

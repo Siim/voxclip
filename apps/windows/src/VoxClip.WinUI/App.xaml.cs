@@ -15,6 +15,8 @@ public partial class App : Application
     internal static List<MainWindow> Windows { get; } = [];
     internal static UpdateRestartCoordinator Restart { get; } = new(() => Windows.Cast<IUpdateRestartWindow>().ToArray());
     internal static SettingsWindow? Settings { get; private set; }
+    internal static event EventHandler? SkillLibraryChanged;
+    internal static void NotifySkillLibraryChanged() => SkillLibraryChanged?.Invoke(null, EventArgs.Empty);
     /// <summary>Initialize theme-aware WinUI resources.</summary>
     public App()
     {

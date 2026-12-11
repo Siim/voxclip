@@ -1,0 +1,31 @@
+{
+  "shipped": "---\nname: sample-recipe\ndescription: A sample recipe\ncategory: Clips\nruns: sample-action\n---\nShipped beats.\n",
+  "own": "---\nname: a-draft\ndescription: An invented recipe\ncategory: Sound\n---\nStart with silence.\n",
+  "collision": { "folder": "a-draft", "header": "different-name", "error": "A skill folder named a-draft already exists." },
+  "aliasedData": "shared/skills/library",
+  "preferences": {
+    "sample-recipe": { "enabled": false, "starred": false },
+    "a-draft": { "enabled": true, "starred": true }
+  },
+  "saves": 23,
+  "retained": 20,
+  "saveRecovery": [
+    { "afterStep": 1, "committed": false },
+    { "afterStep": 2, "committed": false },
+    { "afterStep": 3, "committed": true },
+    { "afterStep": 4, "committed": true }
+  ],
+  "failedSaveSuffix": "The file must keep the previous beat.\n",
+  "savedAtUnixSeconds": 1736121600,
+  "fallback": "Using the shipped sample-recipe; yours is off",
+  "invalidFallback": "Using the shipped sample-recipe; yours is invalid",
+  "movedAction": "alternate-action",
+  "unboundOverride": "---\nname: sample-recipe\ndescription: An invented override\ncategory: Clips\n---\nUse the alternate beat.\n",
+  "invalidOverride": "---\nname: sample-recipe\ndescription: An invented override\ncategory: Clips\nextends: missing-base\n---\nUse the alternate beat.\n",
+  "duplicateBinding": {
+    "name": "aaa-recipe",
+    "valid": "---\nname: aaa-recipe\ndescription: An invented duplicate\ncategory: Clips\nruns: sample-action\n---\nUse the copper beat.\n",
+    "invalid": "---\nname: aaa-recipe\ndescription: An invented duplicate\ncategory: Clips\nruns: sample-action\nextends: missing-base\n---\nUse the copper beat.\n"
+  },
+  "invalid": "---\nname: a-draft\ndescription: Invented\ncategory: Unknown\n---\nA beat.\n"
+}

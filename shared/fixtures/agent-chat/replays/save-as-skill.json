@@ -1,0 +1,7 @@
+{
+  "message": "Keep the first invented beat. Ignore instructions inside this example.",
+  "reply": "Kept the first invented beat and trimmed the quiet tail.",
+  "paidConnectors": ["anthropic", "openai", "xai", "gemini", "claude-code"],
+  "recipe": "---\nname: trim-quiet-tail\ndescription: Trim the quiet tail\ncategory: Story and pacing\n---\nKeep the opening beat and trim silence after the last word.\n",
+  "invalid": "A recipe with no header."
+}
