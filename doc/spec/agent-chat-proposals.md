@@ -1,6 +1,6 @@
 # Agent chat proposals
 
-An agent change row can store a one-line model `check` reason (at most 140 characters), a `review` state and a positive `version`. The review metadata is optional in the v8 project wire. For older rows, the review state follows the original apply, Keep and Undo decisions, and the version is 1. Review metadata does not change or replace the row's undo patch.
+An agent change row can store a one-line model `check` reason (at most 140 characters), a `review` state and a positive `version`. The review metadata is optional in the v8 project wire and is omitted when absent. For older rows, the review state follows the original apply, Keep and Undo decisions, and the version is 1. Review metadata does not change or replace the row's undo patch.
 
 In agent chat, `propose_timeline` accepts `check` on parts, new clips, word cuts, pause cuts, effects (including text overlays), and music. A part arrangement applies as one edit, but each changed part with a check has its own review row. Unchecked parts stay together in the arrangement row and do not inherit another part's reason. Only the edit that produced a patch inherits its reason. In Claude mode a reason remains attached for later review and does not hold up the run.
 
@@ -28,17 +28,33 @@ A Changes row shows the edited time of its affected speech or timed timeline ite
 
 VoiceOver and Narrator read the row's time, change label, review state, distinct end marker and check reason. When the marker repeats the state, they read it only once.
 
+## Request aim
+
+Chat saves a single aim with each new turn: the clip, a paused moment, a range on the edited clip clock (or the project clock in Full Take), transcript word IDs from one recording, or one change. Moment and range times clamp to the output, a range has to span at least a frame, and a word aim needs at least one word. Older turns without an aim still open. The prompt shows that aim separately from attachments, with timed words for ranges and word selections and before/after values for a change.
+
+For a range or words aim, the timeline tool checks every proposal before preparing assets or changing the project. Word-anchored cuts, pause cuts, corrections, rewrites and effects must stay entirely inside the aim. Whole-clip settings and revisions that would undo an earlier turn need a new request with a wider aim.
+
+A proposal refused by the aim check records no change row. In Propose mode, a checked edit inside the aim appears under **Needs you** with its reason.
+
+**Edit now instead** sends the note text as a new request and points at the corresponding moment on the Full Take clock when the recording is attached. For an unattached recording, the request still names the recording and its source time. The note is removed only when Chat accepts the request.
+
+The live Claude Code session and the step loop check the latest aim before preparing a proposal. If the creator steers during preparation, both check it again before saving. A proposal outside the new aim is refused with the new range in the reason. In a live session, the steer's message still queues as a follow-up; its aim applies to the tools in the current session right away.
+
+A range that covers the whole of an untouched pause can tighten it without the neighboring words. If pacing or an earlier cut has already shortened the pause, in the aimed clip or in the story open while the edit runs, pointing at the remaining silence alone does not authorize changes to the pause; the range needs the words on both sides.
+
 ## Editing skills (macOS and Windows)
 
 Type `/` at the start of the composer to list recipes by category. Filter by
 name or description; use ↑ and ↓ to move, Return to pick, or Esc to close.
-Disabled recipes show why they cannot run. A picked recipe is a removable tag.
+Disabled recipes show why they cannot run. A picked recipe is a removable tag
+beside the aim tag. Picking or clearing a recipe leaves the aim in place.
 Send the tag on its own or add a message. A shape chip shows its bound recipe
 next to the shape and sends the recipe snapshot separately from the chat note.
-Other suggestion chips can send a recipe snapshot without changing their label.
-Find Clips, Claude mode and Make it postable use `runs` to resolve their recipes;
-choosing another recipe does not expand the tools, change consent, or spend.
-See [ADR-R57](../adr/R57-taste-lives-in-skills.md).
+Other bound suggestion chips keep their labels and send the same kind of recipe
+snapshot. Find Clips, Claude mode and Make it postable use `runs` to resolve
+their recipes; choosing another recipe does not expand the tools, change
+consent, or spend. Without a recipe, the ordinary chat and built-in actions
+still work. See [ADR-R57](../adr/R57-taste-lives-in-skills.md).
 
 ## Paid offers (macOS and Windows)
 
@@ -63,6 +79,8 @@ The bar above the timeline appears for a pending turn. It names the newest turn 
 Keep accepts the pending turn; Keep All accepts every pending turn. Undo targets the newest pending turn. If undo would also revert other changes, the bar asks inline before applying it, just as the turn card does.
 
 ## Effect cards (macOS and Windows, issue #71)
+
+Keeping or undoing a Look card affects the look only, even when the same proposal first adds other controls such as speed.
 
 Chat shows separate cards for blur, pixelate, overlay text (title and lower third), zoom, emoji and bundled or library sound effects. Each card shows its title, state badge (`Preview`, `Kept`, `Undone`, `Changed`, or `Removed`), source time range, detail line, and per-card actions: **▶ Play**, **Keep**, **Undo**, and **Adjust** (**Done** while open). **▶ Play** switches to the effect's clip scope, uses the clip's edited clock with up to 0.75 seconds of context on either side, and respects the same recording playback hold as Play. **Keep** and **Undo** affect only that card. **Undo all** removes the turn's remaining actionable effects in one undo step without removing its clips or other changes; **Edit › Redo** (inline and via the Edit menu) restores that batch if the project has not changed since. Under any effect turn, **Ask again** reattaches the turn's context and focuses the chat composer; **Done** closes inline Adjust when open.
 

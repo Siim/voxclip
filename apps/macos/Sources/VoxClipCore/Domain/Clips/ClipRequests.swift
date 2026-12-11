@@ -38,6 +38,13 @@ public struct ClipPromptDocument: Sendable, Equatable {
     }
 }
 
+extension RecordingNotes.RequestContext {
+    func block(from first: TranscriptLine?, through last: TranscriptLine?) -> String {
+        guard let first, let last else { return block() }
+        return block(near: first.start...max(first.start, last.end))
+    }
+}
+
 public struct ClipWindow: Sendable, Equatable {
     public let lines: [TranscriptLine]
     public let estimatedTokens: Int
@@ -81,35 +88,49 @@ public struct ClipRequestBuilder: Sendable {
         AIText.prefix(AIText.trim(text ?? ""), utf16: prompt.document[ai: "request"][ai: "maxInstructionsLength"].aiInt ?? 500)
     }
 
-    public func windows(words: [ClipWord], preset: ClipPreset, instruction: String? = nil, contextTokens: Int, maxOutputTokensCap: Int? = nil, localServer: Bool = false, recordings: RecordingProposalContext? = nil) throws -> [ClipWindow] {
+    public func windows(words: [ClipWord], preset: ClipPreset, instruction: String? = nil, contextTokens: Int, maxOutputTokensCap: Int? = nil, localServer: Bool = false, recordings: RecordingProposalContext? = nil, recordingNotes: RecordingNotes.RequestContext? = nil) throws -> [ClipWindow] {
         guard !words.isEmpty else { return [] }
         let formatted = try formatTranscript(words)
         let document = prompt.document
         let outputReserve = aiOutputReserve(generation: document[ai: "generation"][ai: "maxOutputTokens"].aiInt ?? 16000, cap: maxOutputTokensCap, context: contextTokens, localServer: localServer)
         let overheadInstruction = renderInstruction(words: words, lines: AIWindowPacking.longestTimeLines(formatted.lines), preset: preset, instruction: instruction, windowCount: 2, maxClips: 99, lastTopicEnd: words.last?.index)
         let overhead = tokenPolicy.estimate(document[ai: "system"].aiString ?? "") + tokenPolicy.estimate(overheadInstruction) + tokenPolicy.estimate(try prompt.schema(for: preset.id).aiCompact()) + tokenPolicy.estimate(taste) + (localServer ? 256 : 64)
-        let budget = Int(floor(Double(contextTokens - overhead - outputReserve) * tokenPolicy.safetyFactor))
-        guard budget >= 600 else { throw LLMError.contextTooLong }
+        func transcriptBudget(_ notesCost: Int) throws -> Int {
+            let budget = Int(floor(Double(contextTokens - overhead - outputReserve - notesCost) * tokenPolicy.safetyFactor))
+            guard budget >= 600 else { throw LLMError.contextTooLong }
+            return budget
+        }
         let maxWords = document[ai: "limits"][ai: "maxWordsPerRequest"].aiInt ?? 8000
         if preset.id == .bestTakes {
+            let budget = try transcriptBudget(tokenPolicy.estimate(recordingNotes?.block(from: formatted.lines.first, through: formatted.lines.last) ?? ""))
             let metadata = recordingBlock(recordings, lines: formatted.lines)
             let cost = tokenPolicy.estimate(sentenceBlock(words: words, lines: formatted.lines) + "\n" + metadata)
             guard words.count <= maxWords, cost + tokenPolicy.estimate(document[ai: "takesSystem"].aiString ?? "") <= budget else { throw LLMError.contextTooLong }
             return [ClipWindow(lines: formatted.lines, estimatedTokens: cost, tokenBudget: budget, maxClips: preset.maxClips, maxOutputTokens: outputReserve)]
         }
         let overlap = min(preset.maxSeconds, document[ai: "limits"][ai: "windowOverlapMaxSeconds"].aiDouble ?? 90)
-        let packed = try AIWindowPacking.pack(lines: formatted.lines, budget: budget, maxWords: maxWords, overlap: overlap, tokenPolicy: tokenPolicy)
+        var notesCost = tokenPolicy.estimate(recordingNotes?.block() ?? "")
+        var budget = try transcriptBudget(notesCost)
+        var packed = try AIWindowPacking.pack(lines: formatted.lines, budget: budget, maxWords: maxWords, overlap: overlap, tokenPolicy: tokenPolicy)
+        if let recordingNotes {
+            while let needed = packed.lazy.map({ tokenPolicy.estimate(recordingNotes.block(from: formatted.lines[$0.range.lowerBound], through: formatted.lines[$0.range.upperBound - 1])) }).max(),
+                  needed > notesCost {
+                notesCost = needed
+                budget = try transcriptBudget(notesCost)
+                packed = try AIWindowPacking.pack(lines: formatted.lines, budget: budget, maxWords: maxWords, overlap: overlap, tokenPolicy: tokenPolicy)
+            }
+        }
         let factor = document[ai: "limits"][ai: "windowClipFactor"].aiDouble ?? 1.5
         let minimum = document[ai: "limits"][ai: "windowMinClips"].aiInt ?? 2
         let clipBudget = max(minimum, Int(ceil(Double(preset.maxClips) * factor / Double(packed.count))))
         return packed.map { ClipWindow(lines: Array(formatted.lines[$0.range]), estimatedTokens: $0.estimatedCost, tokenBudget: budget, maxClips: clipBudget, maxOutputTokens: outputReserve) }
     }
 
-    public func request(words: [ClipWord], window: ClipWindow, preset: ClipPreset, instruction: String? = nil, windowIndex: Int = 0, windowCount: Int = 1, lastTopicEnd: Int? = nil, timeout: Duration, language: String? = nil, recordings: RecordingProposalContext? = nil) -> LLMRequest {
+    public func request(words: [ClipWord], window: ClipWindow, preset: ClipPreset, instruction: String? = nil, windowIndex: Int = 0, windowCount: Int = 1, lastTopicEnd: Int? = nil, timeout: Duration, language: String? = nil, recordings: RecordingProposalContext? = nil, notesBlock: String = "") -> LLMRequest {
         let document = prompt.document
         let takes = preset.id == .bestTakes
         let transcript = sentenceBlock(words: words, lines: window.lines)
-        let block = transcript + (takes ? "\n" + recordingBlock(recordings, lines: window.lines) : "") + taste
+        let block = transcript + (takes ? "\n" + recordingBlock(recordings, lines: window.lines) : "") + notesBlock + taste
         let system = (document[ai: "system"].aiString ?? "") + (takes ? "\n\n" + (document[ai: "takesSystem"].aiString ?? "") : "")
         var request = LLMRequest(feature: .clipFinder, system: system, cachedBlock: block,
                           instruction: renderInstruction(words: words, lines: window.lines, preset: preset, instruction: instruction, windowCount: windowCount, maxClips: window.maxClips, lastTopicEnd: windowIndex > 0 ? lastTopicEnd : nil),

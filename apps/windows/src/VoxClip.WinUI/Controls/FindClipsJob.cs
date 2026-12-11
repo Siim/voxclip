@@ -424,7 +424,7 @@ internal sealed class FindClipsJob
                 instruction, state.Transcript.Language, chosen.Id, chosenModel,
                 Recordings: selectedPreset == ClipPreset.BestTakes && state.ProjectClock is { } clock ? RecordingProposalContext.Create(clock) : null)
             {
-                SkillRun = discoveryRun, PreferredSkill = discoverySkill
+                SkillRun = discoveryRun, PreferredSkill = discoverySkill, Notes = new RecordingNotes.RequestContext(model.Project)
             };
             var progress = new Progress<ClipFinderProgress>(update => { if (update.SkillNotice is { } notice) ReportSkillNotice(notice); });
             var result = await ConnectorPreflight.FindAsync(App.Services.ClipFinder, request, authorize, search.Token, progress);

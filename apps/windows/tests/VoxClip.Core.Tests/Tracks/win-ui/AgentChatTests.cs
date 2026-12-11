@@ -11,6 +11,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Process;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Tests.Tracks.WinAi;
@@ -22,6 +23,131 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    [Fact]
+    public async Task PaidSkillCancellationAtTheWindowsLaunchLockReleasesTheHold()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Windows process-create lock.");
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var cancellation = new CancellationTokenSource();
+            var budget = new MakeItBudget(1m);
+            var launchLock = typeof(System.Diagnostics.Process).GetField("s_createProcessLock",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+            var result = new TaskCompletionSource<Task<ProcessResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var request = new ProcessRequest(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                ["/d", "/c", "echo started>started.txt"], root.FullName, null, TimeSpan.FromSeconds(15));
+            bool waitedForLock;
+            AgentSkillDraft.Dispatch dispatch;
+            using (var hold = Assert.IsType<MakeItBudget.Purchase>(budget.ReservePurchase(0.03m)))
+            {
+                dispatch = new AgentSkillDraft.Dispatch(() => hold.Capture(0.03m));
+                var worker = new Thread(() => result.SetResult(new ProcessRunner().RunAsync(
+                    request with { SkillDraftDispatch = dispatch }, null, cancellation.Token)));
+                lock (launchLock)
+                {
+                    worker.Start();
+                    waitedForLock = SpinWait.SpinUntil(() => (worker.ThreadState & ThreadState.WaitSleepJoin) != 0,
+                        TimeSpan.FromSeconds(5));
+                    cancellation.Cancel();
+                }
+                var running = await result.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+            }
+            Assert.True(waitedForLock);
+            Assert.False(dispatch.WasSent);
+            Assert.False(File.Exists(Path.Combine(root.FullName, "started.txt")));
+            Assert.Equal(0m, budget.Spent);
+            Assert.Equal(1m, budget.Remaining);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task SaveAsSkillOpensAnUnsavedRecipeOnlyForAFinishedTurn()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/save-as-skill.json"))!;
+        string Text(string key) => fixture[key]!.GetValue<string>();
+        var connector = new ScriptedConnector(new JsonNode?[] { new JsonObject { ["markdown"] = Text("recipe") } });
+        var running = Turn() with { Id = "running", State = AgentTurnState.Running };
+        var finished = Turn() with { Request = new(Text("message"), []), Summary = Text("reply"), CompletedAt = DateTimeOffset.UnixEpoch };
+        var project = Basis() with { AgentThread = new("thread", AgentMode.Propose, [running, finished]) };
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var settings = new SkillsSettingsModel();
+            var store = new SkillEditorStore(FixtureLoader.SharedRoot, directory.FullName);
+            settings.Load(store);
+            var chat = new AgentChatViewModel(() => project, (_, _) => false)
+            {
+                Provider = new(ConnectorId.ClaudeCode, "Claude Code", "on your plan", UsesApiKey: false),
+                PrepareSkill = (turn, ct) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, ct),
+                OpenSkill = settings.OpenDraft,
+            };
+            chat.Refresh();
+            var runningRow = chat.Turns.Single(row => row.Turn.Id == running.Id);
+            var finishedRow = chat.Turns.Single(row => row.Turn.Id == finished.Id);
+            Assert.NotNull(runningRow.SkillDraft?.Reason);
+            Assert.Null(Assert.IsType<AgentSkillDraftRow>(finishedRow.SkillDraft).Reason);
+            var cancellation = TestContext.Current.CancellationToken;
+            await chat.PrepareSkillAsync(running, cancellation);
+            Assert.Empty(connector.Requests);
+            chat.Provider = new(ConnectorId.Codex, "Codex", "billed to your key", UsesApiKey: true);
+            chat.Refresh();
+            Assert.Null(Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == finished.Id).SkillDraft).Reason);
+            await chat.PrepareSkillAsync(finished, cancellation);
+            Assert.Single(connector.Requests);
+            Assert.True(settings.IsEditing && settings.HasUnsaved);
+            Assert.Equal(Text("recipe"), settings.Markdown);
+            Assert.Null(settings.Selected);
+            Assert.False(Directory.Exists(Path.Combine(directory.FullName, "skills")));
+            var editor = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.AgentChat.cs"));
+            Assert.Contains("OpenSkill = OpenSkillDraft", editor);
+            Assert.Contains("App.Settings?.ShowSkillDraft(markdown);", editor);
+            var window = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/SettingsWindow.xaml.cs"));
+            Assert.Contains("skills.OpenDraft(markdown);", window);
+            Assert.Contains("ShowSection(\"Skills\");", window);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task DeclinedKeyKeepsTheReopenedSkillDraftDisabled()
+    {
+        var connector = new ScriptedConnector(new JsonNode?[]
+        {
+            new JsonObject { ["say"] = "Kept the first invented beat.", ["done"] = true, ["calls"] = new JsonArray() },
+        }, ConnectorId.Anthropic);
+        var finished = Turn() with { Connector = "anthropic", CompletedAt = DateTimeOffset.UnixEpoch };
+        var project = Basis() with { AgentThread = new("thread", AgentMode.Propose, [finished]) };
+        var budget = new MakeItBudget(2m);
+        var chat = new AgentChatViewModel(() => project, (_, _) => false, cap: () => budget)
+        {
+            PrepareSkill = (turn, ct) => AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, ct),
+            OpenSkill = _ => throw new InvalidOperationException("No skill request should start."),
+        };
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var cancellation = TestContext.Current.CancellationToken;
+        await chat.SendAsync("Keep the first invented beat.", cancellation);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        AgentSkillDraftRow Row() => Assert.IsType<AgentSkillDraftRow>(chat.Turns.Single(row => row.Turn.Id == finished.Id).SkillDraft);
+        Assert.NotNull(Row().Reason);
+        await chat.PrepareSkillAsync(finished, cancellation);
+        Assert.Empty(connector.Requests);
+        await chat.RespondAsync(approval, false, cancellation);
+        var reason = Row().Reason;
+        await chat.PrepareSkillAsync(finished, cancellation);
+        var quote = Row().Price;
+        await chat.ConfirmSkillAsync(cancellation);
+        Assert.Equal("Approve this key for the thread to draft a skill.", reason);
+        Assert.Null(quote);
+        Assert.Empty(connector.Requests);
+        await chat.SendAsync("Keep the next invented beat.", cancellation);
+        await chat.RespondAsync(Assert.IsType<AgentChatApproval>(chat.Approval), true, cancellation);
+        Assert.Null(Row().Reason);
+        Assert.Single(connector.Requests);
+    }
+
     [Fact]
     public void ChangesViewKeepsItsSelectionAndKeepsOnlySafeRows()
     {
@@ -113,6 +239,106 @@ public sealed class AgentChatTests
     private sealed class ChipControl(AgentSuggestions.Chip chip)
     {
         internal AgentSuggestions.Chip Chip { get; set; } = chip;
+    }
+
+    [Fact]
+    public void MalformedKitImportExplainsTheFieldInline()
+    {
+        var replay = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures/agent-chat/replays/style-kit-request.json")))!;
+        var scenario = replay["importErrorReplay"]!;
+        var kit = replay["request"]!["styleKit"]!;
+        kit["clipStyle"]!["maxLengthSec"] = scenario["maxLengthSec"]!.DeepClone();
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(directory.FullName, "test.voxclipkit");
+            File.WriteAllText(file, kit.ToJsonString());
+            var library = new StyleKitLibrary(directory.FullName);
+            var error = Assert.Throws<VoxClipException>(() => library.ImportFile(file, TestContext.Current.CancellationToken));
+            Assert.Equal(scenario["expected"]!.GetValue<string>(), StyleKitSettingsModel.ImportErrorMessage(error));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void SettingsDescribeSavedEffects()
+    {
+        var kit = new StyleKit("weekend", "Weekend", 1, new ClipStyle("auto", "auto", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()),
+            EffectTemplates: new Dictionary<string, JsonElement>
+            {
+                ["overlay-text"] = JsonSerializer.SerializeToElement(new { text = "Copper lantern", position = "bottom", animation = "fade" }),
+                ["look"] = JsonSerializer.SerializeToElement(new { look = "softSkin", amount = 65 })
+            });
+        Assert.Equal(new[] { ("Look", "Look: softSkin · Amount: 65%"), ("Overlay text", "Copper lantern · Position: bottom · Animation: fade") },
+            StyleKitSettingsModel.SavedEffects(kit));
+    }
+
+    [Fact]
+    public void StaleStyleKitSaveReloadsAndKeepsTheTypedName()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            var loaded = new StyleKit("weekend", "Weekend", 1, new ClipStyle("auto", "auto", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            library.Save(loaded);
+            var latest = library.Update(loaded with { MusicTaste = "Soft bells" });
+            var result = StyleKitSettingsModel.Save(library, loaded, "  Evening  ", "");
+            Assert.Equal(latest.Version, result.Kit.Version);
+            Assert.Equal("  Evening  ", result.Name);
+            Assert.Equal("This kit changed elsewhere. Reloaded it.", result.Notice);
+            var saved = StyleKitSettingsModel.Save(library, result.Kit, result.Name, result.Kit.MusicTaste!);
+            Assert.Equal("Evening", saved.Kit.Name);
+            Assert.Equal("Soft bells", saved.Kit.MusicTaste);
+            Assert.Equal(latest.Version + 1, saved.Kit.Version);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public void StyleKitMentionSelectsAndSendsTheSavedVersion()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false) { OpenStyleKits = () => library };
+            var original = library.Kit(StyleKit.MigrationId)!;
+            library.Import((original with { Id = "weekend", Name = "Weekend" }).Data());
+            chat.Draft = "Edit @";
+            var kits = chat.StyleKitMatches("");
+            Assert.Equal(2, kits.Count);
+            var spoken = new List<string>();
+            chat.Announced += (_, message) => spoken.Add(message.Text);
+            chat.MoveStyleKitHighlight(1);
+            Assert.Equal(kits[1].Id, chat.HighlightedStyleKit?.Id);
+            Assert.Equal($"Weekend, Not current, {kits[1].Summary()}", Assert.Single(spoken));
+            chat.MoveStyleKitHighlight(-1);
+            Assert.Equal(kits[0].Id, chat.HighlightedStyleKit?.Id);
+            Assert.Equal($"{kits[0].Name}, Current kit, {kits[0].Summary()}", chat.StyleKitAccessibilityName(kits[0]));
+            Assert.Equal(chat.StyleKitAccessibilityName(kits[0]), spoken.Last());
+            spoken.Clear();
+            chat.Draft = "Edit @Week";
+            Assert.Equal(kits[1].Id, chat.HighlightedStyleKit?.Id);
+            Assert.Equal(chat.StyleKitAccessibilityName(kits[1]), Assert.Single(spoken));
+            chat.Draft = "Edit @Weeke";
+            Assert.Single(spoken);
+            var kit = chat.HighlightedStyleKit!;
+            chat.PickStyleKit(kit);
+            Assert.Equal("Edit ", chat.Draft);
+            Assert.Equal(kits[1].Id, chat.ChosenStyleKit?.Id);
+            var request = Assert.IsType<AgentRequest>(chat.TakeDraft());
+            Assert.Equal("Edit", request.Text);
+            Assert.Equal(kit.Version, request.StyleKit?.Version);
+            Assert.Null(chat.ChosenStyleKit);
+            chat.Draft = "Edit @";
+            Assert.True(chat.DismissMentions());
+            Assert.Null(chat.MentionQuery);
+            Assert.Equal("Edit @", chat.Draft);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
     [Fact]
@@ -686,10 +912,9 @@ public sealed class AgentChatTests
         var (editor, _) = AskClaudeAppTests.Open();
         var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false);
         var focusCalls = 0;
-        var adding = false;
         editor.OpenAskClaudeInChat = selection =>
         {
-            chat.AttachSelection([Assert.IsType<AgentContext>(chat.ContextFor(selection))], adding);
+            Assert.True(chat.PointAt(selection));
             focusCalls++;
             return true;
         };
@@ -698,17 +923,16 @@ public sealed class AgentChatTests
         editor.Select(10);
         editor.Select(13, extend: true);
         Assert.True(editor.OpenAskClaudeOnSelection());
-        Assert.Equal(editor.Words[10].Id, chat.Attachments[1].StartWordId);
-        Assert.Equal(editor.Words[13].Id, chat.Attachments[1].EndWordId);
+        Assert.Equal(editor.Words[10].Id, chat.CurrentAim.WordIds!.First());
+        Assert.Equal(editor.Words[13].Id, chat.CurrentAim.WordIds!.Last());
 
         editor.SetAskClaudeTimeRange((3.125, 3.875));
         Assert.True(editor.OpenAskClaudeOnTimeRange());
-        Assert.Equal(AgentContextKind.TimeRange, chat.Attachments[1].Kind);
-        Assert.Equal(3.125, chat.Attachments[1].StartSeconds);
-        Assert.Equal(3.875, chat.Attachments[1].EndSeconds);
-        adding = true;
+        Assert.Equal(AgentAimKind.Range, chat.CurrentAim.Kind);
+        Assert.Equal("Ask about this range…", chat.Placeholder);
         Assert.True(editor.OpenAskClaudeOnClip("c1"));
-        Assert.Equal([AgentContextKind.Panel, AgentContextKind.TimeRange, AgentContextKind.Clip], chat.Attachments.Select(item => item.Kind));
+        Assert.Equal(AgentAim.Clip("c1"), chat.CurrentAim);
+        Assert.Equal(manual, Assert.Single(chat.Attachments));
         Assert.Equal(3, focusCalls);
         Assert.Empty(chat.Turns);
     }
@@ -1858,6 +2082,62 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void InvalidDefaultStyleKitShowsReadErrorOnTheCard()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var file = Path.Combine(directory, "kits", $"{StyleKit.MigrationId}.json");
+            var invalid = JsonNode.Parse(File.ReadAllText(file))!;
+            invalid["clipStyle"]!["maxLengthSec"] = 4;
+            File.WriteAllText(file, invalid.ToJsonString());
+            var state = editor.ReadStyleKitsForCard(() => library);
+            Assert.Null(state.Default);
+            Assert.Null(state.Latest);
+            Assert.Equal("Couldn't read the style kit: clipStyle.maxLengthSec.", state.Error);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public async Task SavingEffectRefreshesAppliedKitImmediately()
+    {
+        var source = Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI");
+        Assert.Contains("StyleKitSettingsModel.Delete(library, current.Id)", File.ReadAllText(Path.Combine(source, "SettingsWindow.StyleKits.cs")));
+        var chatView = File.ReadAllText(Path.Combine(source, "Controls/AgentChatView.xaml.cs"));
+        Assert.Contains("StyleKitSettingsModel.KitDeleted += RefreshSaveReason", chatView);
+        Assert.Contains("StyleKitSettingsModel.KitDeleted -= RefreshSaveReason", chatView);
+        var (editor, chat) = await OpenEffectChatAsync([EffectProposal("motionTitle", "text", "Copper lantern")]);
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var snapshot = Assert.IsType<StyleKit>(library.Kit(StyleKit.MigrationId));
+            var project = editor.Project with { StyleKit = snapshot };
+            StyleKit? update = null;
+            var saving = new AgentChatViewModel(() => project, (_, _) => false)
+            {
+                OpenStyleKits = () => library,
+                StyleKitSaved = () =>
+                {
+                    var stored = library.Kit(snapshot.Id);
+                    update = stored?.IsNewerThan(snapshot) == true ? stored : null;
+                }
+            };
+            Assert.False(library.Kit(snapshot.Id)!.IsNewerThan(snapshot));
+            var overlay = Assert.Single(Assert.Single(chat.Turns).EffectCards);
+            Assert.Equal("Saved to My style", saving.SaveToStyleKit(overlay));
+            Assert.Equal(snapshot.Version + 1, update?.Version);
+            Assert.Equal(snapshot.Version, project.StyleKit?.Version);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public async Task EffectCardsFollowScriptedTimelineProposals()
     {
         var (editor, chat) = await OpenEffectChatAsync([
@@ -1868,6 +2148,37 @@ public sealed class AgentChatTests
         Assert.Equal(["Overlay text", "Zoom"], cards.Select(card => card.Title).Order());
         Assert.All(cards, card => { Assert.Equal(AgentEffectCardState.Preview, card.State); Assert.True(card.Start < card.End); });
         Assert.Equal("Copper lantern", cards.Single(card => card.Title == "Overlay text").Effect?.Text);
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(new ClipStyle("mine", "off", "auto", 30, ["9:16"], "off", new Dictionary<string, ClipCaptionPick>()));
+            var projectBeforeSaving = editor.Project;
+            var saving = new AgentChatViewModel(() => editor.Project, (_, _) => false) { OpenStyleKits = () => library };
+            Assert.Equal("Saved to My style", saving.SaveToStyleKit(cards.Single(card => card.Title == "Overlay text")));
+            var saved = Assert.IsType<StyleKit>(library.Kit(StyleKit.MigrationId));
+            Assert.Equal(2, saved.Version);
+            Assert.Contains(saved.EffectTemplates!.Values, part => part.GetProperty("text").GetString() == "Copper lantern");
+            Assert.Same(projectBeforeSaving, editor.Project);
+            var secondary = saved with { Id = "evening" };
+            library.Save(secondary);
+            var useKit = new AgentChatViewModel(() => editor.Project with { StyleKit = secondary }, (_, _) => false) { OpenStyleKits = () => library };
+            var overlay = cards.Single(card => card.Title == "Overlay text");
+            Assert.Null(useKit.StyleKitSaveReason(overlay));
+            string? observedReason = null;
+            void ObserveDeletion(string id)
+            {
+                if (id == secondary.Id) observedReason = useKit.StyleKitSaveReason(overlay);
+            }
+            StyleKitSettingsModel.KitDeleted += ObserveDeletion;
+            try { StyleKitSettingsModel.Delete(library, secondary.Id); }
+            finally { StyleKitSettingsModel.KitDeleted -= ObserveDeletion; }
+            Assert.Equal("Your style kit was deleted. Pick a kit to save to.", observedReason);
+            Assert.NotNull(StyleKit.EffectPart(overlay));
+            Assert.Equal("Your style kit was deleted. Pick a kit to save to.", useKit.StyleKitSaveReason(overlay));
+            Assert.Equal(useKit.StyleKitSaveReason(overlay), useKit.SaveToStyleKit(overlay));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
     [Fact]
@@ -2079,7 +2390,7 @@ public sealed class AgentChatTests
         var focusCalls = 0;
         editor.OpenAskClaudeInChat = selection =>
         {
-            chat.AttachSelection([Assert.IsType<AgentContext>(chat.ContextFor(selection))], false);
+            Assert.True(chat.PointAt(selection));
             focusCalls++;
             return true;
         };
@@ -2087,12 +2398,15 @@ public sealed class AgentChatTests
         editor.Select(10);
         editor.Select(12, extend: true);
         Assert.True(editor.OpenAskClaudeOnSelection());
-        Assert.Equal(editor.Words[10].Id, chat.Attachments[^1].StartWordId);
-        editor.SetAskClaudeTimeRange((2.0, 2.5));
+        Assert.Equal(editor.Words[10].Id, chat.CurrentAim.WordIds!.First());
+        var activeClip = editor.Project.Edits.Clips[0];
+        var firstClipWord = editor.Words.First(word => word.Id == activeClip.StartWordId);
+        var lastClipWord = editor.Words.First(word => word.Id == activeClip.EndWordId);
+        editor.SetAskClaudeTimeRange((firstClipWord.Start, lastClipWord.End));
         Assert.True(editor.OpenAskClaudeOnTimeRange());
-        Assert.Equal(AgentContextKind.TimeRange, chat.Attachments[^1].Kind);
+        Assert.Equal(AgentAimKind.Range, chat.CurrentAim.Kind);
         Assert.True(editor.OpenAskClaudeOnClip(editor.Project.Edits.Clips[0].Id));
-        Assert.Equal(AgentContextKind.Clip, chat.Attachments[^1].Kind);
+        Assert.Equal(AgentAimKind.Clip, chat.CurrentAim.Kind);
         Assert.Equal(3, focusCalls);
     }
 

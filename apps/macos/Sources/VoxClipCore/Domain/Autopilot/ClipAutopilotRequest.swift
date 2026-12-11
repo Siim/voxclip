@@ -66,6 +66,15 @@ public struct ClipAutopilotRequest: Sendable, Equatable {
     public var musicTracks: [String: String] = [:]
     public var selectedParts: [ClipProposal.Part]?
     public var recordings: RecordingProposalContext?
+    public var recordingNotes: RecordingNotes.RequestContext?
+
+    public func notesBlock(in scope: ClosedRange<Int>? = nil) -> String {
+        guard let recordingNotes else { return "" }
+        let words = transcript.words
+        guard let scope, words.indices.contains(scope.lowerBound), words.indices.contains(scope.upperBound) else { return recordingNotes.block() }
+        let start = words[scope.lowerBound].start
+        return recordingNotes.block(near: start...max(start, words[scope.upperBound].end))
+    }
     public var selectedKind: ClipProposal.NewClip.Kind?
     public var discoveryRun: SkillLibrary.Run = .findClips
     public var discoverySkill: String?

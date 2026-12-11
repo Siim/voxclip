@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
 @testable import VoxClipCore
 @testable import VoxClipMedia
@@ -120,7 +121,8 @@ private struct ChatTestKeys: ProviderKeyStore {
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
 
-    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false) throws -> EditorModel {
+    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false,
+                      savedThread: AgentThread? = nil) throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
         app.providerKeyStoreOverride = ChatTestKeys()
         app.connectorOverride = { _ in connector ?? ScriptedConnector(replies: []) }
@@ -143,6 +145,7 @@ private struct ChatTestKeys: ProviderKeyStore {
                 TimedWord(id: "last", text: "lanterns", start: 12, end: 12.4)
             ]
         }
+        if let savedThread { project.agentThread = savedThread }
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
         editor.refresh()
@@ -213,13 +216,13 @@ private struct ChatTestKeys: ProviderKeyStore {
         editor.openAskClaude(clip: clip.id)
         #expect(editor.app.shell.panelJob(for: editor) == .transcript)
         #expect(!PanelJob.allCases.map(\.rawValue).contains("askClaude"))
-        #expect(editor.agentChat.attachments == [.init(kind: .clip, clipId: clip.id)])
+        #expect(editor.agentChat.currentAim == .clip(clip.id))
         #expect(editor.agentChat.focusRevision == 1)
         let first = try #require(editor.project.transcript?.words.first)
-        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil), addingToChat: false)
-        #expect(editor.agentChat.attachments.last?.startWordId == first.id)
+        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil))
+        #expect(editor.agentChat.currentAim.wordIds == [first.id])
         editor.openAskClaude(.init(scope: .time(first.start...max(first.end, first.start + 0.1)), clipID: nil))
-        #expect(editor.agentChat.attachments.last?.kind == .timeRange)
+        #expect(editor.agentChat.currentAim.kind == .range)
         #expect(editor.agentChat.focusRevision == 3)
     }
 
@@ -230,15 +233,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         let word = try #require(editor.words.first)
         editor.selectedWordIDs = [word.id]
         editor.openAskClaudeOnSelection()
-        #expect(editor.agentChat.attachments.last?.startWordId == word.id)
+        #expect(editor.agentChat.currentAim.wordIds == [word.id])
 
         let clip = try #require(editor.project.edits.clips.first)
         editor.openAskClaude(clip: clip.id)
-        #expect(editor.agentChat.attachments.last == .init(kind: .clip, clipId: clip.id))
+        #expect(editor.agentChat.currentAim == .clip(clip.id))
 
-        #expect(editor.setTimelineRange(source: 0.1...0.28, anchor: 0.1))
+        #expect(editor.setScope(clip.id))
+        let clipWord = try #require(editor.words.first { $0.id == clip.startWordId })
+        #expect(editor.setTimelineRange(source: clipWord.start...clipWord.end, anchor: clipWord.start))
         editor.askClaudeOnTimelineRange()
-        #expect(editor.agentChat.attachments.last?.kind == .timeRange)
+        #expect(editor.agentChat.currentAim.kind == .range)
         #expect(editor.app.shell.panelJob(for: editor) == .transcript)
         #expect(!PanelJob.allCases.map(\.rawValue).contains("askClaude"))
         #expect(editor.agentChat.focusRevision == 3)
@@ -252,11 +257,12 @@ private struct ChatTestKeys: ProviderKeyStore {
         let clip = try #require(editor.project.edits.clips.first)
         chat.attach(panel)
         editor.openAskClaude(clip: clip.id)
-        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil), addingToChat: false)
-        #expect(chat.attachments.map(\.kind) == [.panel, .words])
-        #expect(chat.attachments.first == panel)
-        editor.openAskClaude(.init(scope: .clip(clip.id), clipID: clip.id), addingToChat: true)
-        #expect(chat.attachments.map(\.kind) == [.panel, .words, .clip])
+        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil))
+        #expect(chat.currentAim.kind == .words)
+        #expect(chat.attachments == [panel])
+        editor.openAskClaude(.init(scope: .clip(clip.id), clipID: clip.id))
+        #expect(chat.currentAim == .clip(clip.id))
+        #expect(chat.attachments == [panel])
     }
 
     @Test func timelineAskKeepsExactBoundsWithAndWithoutWords() throws {
@@ -264,21 +270,18 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let clip = try #require(editor.project.edits.clips.first)
         let word = try #require(editor.words.first { $0.id == clip.startWordId })
-        let recording = try #require(ProjectClock.build(editor.project).region(of: word.id))
         #expect(editor.setScope(clip.id))
         let partialWord = (word.start + 0.02)...(word.end - 0.02)
         #expect(editor.setTimelineRange(source: partialWord, anchor: partialWord.lowerBound))
         let marked = try #require(editor.timelineAskClaudeTimeRange)
         editor.askClaudeOnTimelineRange()
-        #expect(editor.agentChat.attachments.last == .init(kind: .timeRange, clipId: clip.id, sourceKey: recording.key,
-            startSeconds: marked.lowerBound, endSeconds: marked.upperBound))
+        #expect(editor.agentChat.currentAim == editor.chatRangeAim(marked, clipID: clip.id))
 
         #expect(editor.setScope(nil))
         #expect(editor.setTimelineRange(source: 0.1...0.28, anchor: 0.1))
         let silent = try #require(editor.timelineAskClaudeTimeRange)
         editor.askClaudeOnTimelineRange()
-        #expect(editor.agentChat.attachments.last == .init(kind: .timeRange, sourceKey: recording.key,
-            startSeconds: silent.lowerBound, endSeconds: silent.upperBound))
+        #expect(editor.agentChat.currentAim == editor.chatRangeAim(silent, clipID: nil))
     }
 
     @Test func focusChatAttachesPartsLaneItemsAndSilentRanges() async throws {
@@ -298,9 +301,10 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.attachments.last == .init(kind: .laneItem, clipId: clip.id, itemId: "test-music", itemKind: "music"))
 
         editor.selectTimelineItems([])
-        editor.askClaudeTimeRange = 0.1...0.2
+        let opening = try #require(editor.words.first { $0.id == part.startWordId })
+        editor.askClaudeTimeRange = opening.start...opening.end
         editor.app.shell.focusChat(for: editor)
-        #expect(chat.attachments.last?.kind == .timeRange && chat.focusRevision == 3)
+        #expect(chat.currentAim.kind == .range && chat.focusRevision == 3)
     }
 
     @Test func findHighlightsPendingAgentWordsWithoutLosingTheirUnderline() async throws {
@@ -718,6 +722,30 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(Set(cards.map(\.title)) == ["Overlay text", "Zoom"])
         #expect(cards.allSatisfy { $0.state == .preview && $0.start < $0.end })
         #expect(cards.first { $0.title == "Overlay text" }?.effect?.text == "Copper lantern")
+        let overlay = try #require(cards.first { $0.title == "Overlay text" })
+        let library = try editor.app.openStyleKitLibrary()
+        let before = try library.kit(id: StyleKit.migrationID)
+        let projectBeforeSaving = editor.project
+        #expect(chat.saveToStyleKit(overlay) == "Saved to My style")
+        let saved = try library.kit(id: StyleKit.migrationID)
+        #expect(saved?.version == (before?.version ?? 0) + 1)
+        #expect(saved?.effectTemplates?.values.contains { $0[ai: "text"] == .string("Copper lantern") } == true)
+        #expect(editor.project == projectBeforeSaving)
+        var secondary = try #require(saved)
+        secondary.id = "evening"
+        try library.save(secondary)
+        var useKit = editor.project
+        useKit.styleKit = secondary
+        editor.replace(useKit, name: "Use style kit")
+        #expect(chat.styleKitSaveReason(overlay) == nil)
+        let invalidated = Mutex(false)
+        withObservationTracking { _ = chat.styleKitSaveReason(overlay) } onChange: { invalidated.withLock { $0 = true } }
+        try library.remove(id: secondary.id)
+        editor.app.styleKitRevision += 1
+        #expect(invalidated.withLock { $0 })
+        #expect(StyleKit.effectPart(overlay) != nil)
+        #expect(chat.styleKitSaveReason(overlay) == "Your style kit was deleted. Pick a kit to save to.")
+        #expect(chat.saveToStyleKit(overlay) == chat.styleKitSaveReason(overlay))
     }
 
     private func effectProposal(_ effects: [(String, String, JSONValue)]) -> JSONValue {
@@ -983,16 +1011,20 @@ private struct ChatTestKeys: ProviderKeyStore {
     @Test func chatTurnWithTimeRangeContextSavesAndRoundTripsThroughProjectJSON() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([])]), syntheticWords: true)
         defer { editor.close() }
-        let start = editor.words[2].start, end = editor.words[5].end
+        let clip = try #require(editor.activeClip ?? editor.project.edits.clips.first)
+        #expect(editor.setScope(clip.id))
+        let first = try #require(editor.words.first { $0.id == clip.startWordId })
+        let last = try #require(editor.words.first { $0.id == clip.endWordId })
+        let start = first.start, end = last.end
         editor.askClaudeTimeRange = start...end
         editor.openAskClaudeOnTimeRange()
-        let attached = try #require(editor.agentChat.attachments.last)
-        #expect(attached.kind == .timeRange && attached.startSeconds == start && attached.endSeconds == end)
-        await editor.agentChat.send("Blur this moment", context: editor.agentChat.attachments)
+        let aim = editor.agentChat.currentAim
+        #expect(aim.kind == .range)
+        await editor.agentChat.send("Blur this moment")
         let encoded = try ProjectJSON.encode(editor.project)
         let reopened = try ProjectJSON.decode(encoded)
-        let savedContext = try #require(reopened.agentThread?.turns.last?.request.context.last)
-        #expect(savedContext.kind == .timeRange && savedContext.startSeconds == start && savedContext.endSeconds == end)
+        #expect(reopened.agentThread?.turns.last?.request.aim == aim)
+        #expect(editor.agentChat.currentAim == aim)
     }
 
     @Test func clipCardsFollowProposedClipsInThreadOrder() async throws {
@@ -1507,6 +1539,182 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.agentChat.capLeft == Decimal(string: "1.99"))
     }
 
+    @Test func acceptingDefaultKitRecordsItsSnapshotInOneUndo() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let style = try #require(editor.cardClipStyle)
+        var kit = StyleKit(id: "weekend", name: "Weekend", clipStyle: style)
+        try library.save(kit)
+        try library.setDefault(id: kit.id)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        editor.collapseClipStyleCard()
+        undo.endUndoGrouping()
+        #expect(editor.project.styleKit == kit)
+        kit.name = "Weekend notes"
+        let latest = try library.update(kit)
+        #expect(editor.latestStyleKit == latest)
+        undo.undo()
+        #expect(editor.project.styleKit == nil && editor.project.clipStyle == nil)
+    }
+
+    @Test func styleKitCaptionUpdatesAndUndoFollowTheSharedVector() throws {
+        struct Vector: Decodable {
+            let before: String
+            let after: String
+            let beforePin: String?
+            let afterPin: String?
+        }
+        let fixture = try SharedResources.locate().root.appending(path: "fixtures/agent-chat/style-kit-caption-updates.json")
+        let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: fixture))
+        for vector in vectors {
+            let editor = try open(syntheticWords: true)
+            defer { editor.close() }
+            let clipID = try #require(editor.project.edits.activeClipId)
+            let library = try editor.app.openStyleKitLibrary()
+            var style = try #require(editor.cardClipStyle)
+            style.captions = ClipCaptionChoice(raw: vector.before)
+            let kit = StyleKit(id: "workshop", name: "Workshop", clipStyle: style)
+            try library.save(kit)
+            editor.replace(try kit.applying(to: editor.project, captionStyles: []), name: "Apply style kit")
+            #expect(editor.project.clipStyle?.captionPicks[clipID]?.styleId == vector.beforePin)
+            var edited = kit
+            edited.clipStyle.captions = ClipCaptionChoice(raw: vector.after)
+            let latest = try library.update(edited)
+            let undo = UndoManager()
+            undo.groupsByEvent = false
+            editor.undoManager = undo
+            undo.beginUndoGrouping()
+            editor.updateToLatestStyleKit()
+            undo.endUndoGrouping()
+            #expect(editor.project.styleKit == latest)
+            #expect(editor.project.clipStyle?.captionPicks[clipID]?.styleId == vector.afterPin)
+            undo.undo()
+            #expect(editor.project.styleKit == kit)
+            #expect(editor.project.clipStyle?.captionPicks[clipID]?.styleId == vector.beforePin)
+        }
+    }
+
+    @Test func styleKitPickerAndUpdateUseTheSavedVersion() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        let kit = try #require(migrated)
+        let chat = editor.agentChat
+        chat.draft = "Edit @my"
+        #expect(chat.styleKitMatches("my").map(\.id) == [kit.id])
+        chat.pickStyleKit(kit)
+        #expect(chat.chosenStyleKit?.id == kit.id && chat.draft == "Edit ")
+        chat.removeStyleKit()
+        #expect(chat.chosenStyleKit == nil)
+        editor.replace(try kit.applying(to: editor.project, captionStyles: []), name: "Apply style kit")
+        #expect(editor.latestStyleKit == nil)
+        var renamed = kit
+        renamed.name = "Studio notes"
+        renamed.clipStyle.captions = .off
+        renamed.look = "softSkin"
+        renamed.titleTemplateId = "title"
+        let latest = try library.update(renamed)
+        #expect(editor.latestStyleKit?.version == latest.version && editor.project.styleKit?.name == kit.name)
+        let before = editor.project
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        undo.beginUndoGrouping()
+        editor.updateToLatestStyleKit()
+        undo.endUndoGrouping()
+        #expect(editor.project.styleKit?.name == latest.name)
+        #expect(editor.clipStyleState.kitNotice == "Updated captions and look. New title template applies to the next title.")
+        #expect(editor.project.captionSettings(forClip: editor.project.edits.activeClipId).styleId == "off")
+        #expect(ClipControlsProject.controls(for: editor.project.edits.activeClipId, in: editor.project)?.colorGrade?.preset == "softSkin")
+        #expect(editor.project.clipEffects == before.clipEffects)
+        undo.undo()
+        #expect(editor.project.styleKit?.name == kit.name)
+        #expect(editor.project.clipControls == before.clipControls && editor.project.clipStyle == before.clipStyle)
+    }
+
+    @Test func styleKitLookUpdateWaitsForAnActiveClip() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        let kit = try #require(migrated)
+        editor.replace(try kit.applying(to: editor.project, captionStyles: []), name: "Apply style kit")
+        let clipID = try #require(editor.project.edits.activeClipId)
+        var changed = kit
+        changed.look = "bw"
+        let latest = try library.update(changed)
+        #expect(editor.setScope(nil))
+        #expect(editor.styleKitUpdateBlockReason(editor.latestStyleKit) == "Select a clip to update it")
+        editor.updateToLatestStyleKit()
+        #expect(editor.project.styleKit == kit)
+        #expect(editor.latestStyleKit == latest)
+        #expect(editor.setScope(clipID))
+        editor.updateToLatestStyleKit()
+        #expect(editor.project.styleKit == latest)
+    }
+
+    @Test func styleKitPickerMovesSelectsAndDismisses() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        let library = try editor.app.openStyleKitLibrary()
+        let migrated = try library.kit(id: StyleKit.migrationID)
+        var other = try #require(migrated)
+        other.id = "weekend"
+        other.name = "Weekend"
+        _ = try library.importing(other.data())
+        let chat = editor.agentChat
+        chat.draft = "Edit @"
+        let kits = chat.styleKitMatches("")
+        #expect(kits.count == 2)
+        chat.moveStyleKitHighlight(1)
+        #expect(chat.highlightedStyleKit?.id == kits.last?.id)
+        #expect(chat.styleKitAccessibilityName(other) == "Weekend, Not current, \(other.summary)")
+        #if DEBUG
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(other))
+        #endif
+        chat.moveStyleKitHighlight(-1)
+        #expect(chat.highlightedStyleKit?.id == kits.first?.id)
+        let current = try #require(kits.first)
+        #expect(chat.styleKitAccessibilityName(current) == "\(current.name), Current kit, \(current.summary)")
+        #if DEBUG
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(current))
+        #endif
+        #if DEBUG
+        let announcementCount = editor.announcements.count
+        #endif
+        chat.draft = "Edit @Week"
+        #expect(chat.highlightedStyleKit?.id == other.id)
+        #if DEBUG
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(other))
+        #expect(editor.announcements.count == announcementCount + 1)
+        #endif
+        chat.draft = "Edit @Weeke"
+        #if DEBUG
+        #expect(editor.announcements.count == announcementCount + 1)
+        #endif
+        // The list appearing right after a draft edit doesn't read the kit twice; reopening it does read it.
+        chat.styleKitListAppeared()
+        #if DEBUG
+        #expect(editor.announcements.count == announcementCount + 1)
+        #endif
+        chat.styleKitListDisappeared()
+        chat.styleKitListAppeared()
+        #if DEBUG
+        #expect(editor.announcements.count == announcementCount + 2)
+        #expect(editor.lastAnnouncement == chat.styleKitAccessibilityName(other))
+        #endif
+        #expect(chat.pickHighlightedStyleKit())
+        #expect(chat.chosenStyleKit?.id == kits.last?.id && chat.draft == "Edit ")
+        chat.draft = "Edit @"
+        #expect(chat.dismissMentions())
+        #expect(chat.mentionQuery == nil && chat.draft == "Edit @")
+    }
+
     @Test func skillPickerFiltersPicksRemovesAndClosesInline() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }
@@ -1542,26 +1750,45 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.last?.request.text == text)
     }
 
+    @Test func skillAndKitTagsFitInOneComposerRow() async throws {
+        let editor = try open(ScriptedConnector(replies: []), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.draft = "/stakes"
+        chat.pickHighlightedSkill()
+        try #require(chat.chosenSkill != nil)
+        let library = try editor.app.openStyleKitLibrary()
+        let stored = try library.kit(id: StyleKit.migrationID)
+        let kit = try #require(stored)
+
+        let skillOnly = await mountedComposerHeight(chat)
+        chat.pickStyleKit(kit)
+        let bothTags = await mountedComposerHeight(chat)
+        chat.removeSkill()
+        let kitOnly = await mountedComposerHeight(chat)
+        #expect(bothTags <= max(skillOnly, kitOnly) + 1)
+    }
+
     @Test func modeShortcutDoesNotReopenMenuOnComposerRemount() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }
         let chat = editor.agentChat
 
-        func mountedHeight() async -> CGFloat {
-            let host = NSHostingView(rootView: AgentChatComposer(chat: chat).frame(width: 420))
-            host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
-            for _ in 0..<20 {
-                host.layoutSubtreeIfNeeded()
-                await Task.yield()
-            }
-            return host.fittingSize.height
-        }
-
-        let closedHeight = await mountedHeight()
+        let closedHeight = await mountedComposerHeight(chat)
         chat.toggleModeMenu()
-        let openHeight = await mountedHeight()
+        let openHeight = await mountedComposerHeight(chat)
         try #require(openHeight > closedHeight)
-        #expect(await mountedHeight() == closedHeight)
+        #expect(await mountedComposerHeight(chat) == closedHeight)
+    }
+
+    private func mountedComposerHeight(_ chat: AgentChatViewModel) async -> CGFloat {
+        let host = NSHostingView(rootView: AgentChatComposer(chat: chat).frame(width: 420))
+        host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+        }
+        return host.fittingSize.height
     }
 
     @Test func keyApprovalGatesSuggestionSendsWithTheComposerReason() async throws {
@@ -1720,6 +1947,12 @@ private struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         await chat.send("First attempt")
         guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+        var finished = AgentTurn(id: "previous", createdAt: Date(timeIntervalSince1970: 0),
+                                 request: .init(text: "Keep the first invented beat."), connector: ConnectorID.anthropic.rawValue,
+                                 model: "claude-sonnet-5-5", summary: "Kept the first invented beat.", state: .kept)
+        finished.completedAt = finished.createdAt
+        try #require(chat.skillDraftReason(for: finished) != nil)
+        #expect(chat.prepareSkillDraft(finished) == nil)
         #expect(approval.estimatedUSD == (Decimal(2) / 100)...(Decimal(6) / 100))
         #expect(await connector.requests.isEmpty)
         await chat.respond(approval, allow: false)
@@ -1727,9 +1960,34 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("First approved request")
         guard case .approvalRequired(let nextApproval) = chat.status else { Issue.record("Declining must not approve the key"); return }
         await chat.respond(nextApproval, allow: true)
+        #expect(chat.skillDraftReason(for: finished) == nil)
         await chat.send("Second approved request")
         #expect(await connector.requests.count == 2)
         #expect(chat.turns.map(\.request.text) == ["First approved request", "Second approved request"])
+    }
+
+    @Test func declinedKeyKeepsTheReopenedSkillDraftDisabled() async throws {
+        let model = "claude-sonnet-5-5"
+        var finished = AgentTurn(id: "previous", createdAt: Date(timeIntervalSince1970: 0),
+                                 request: .init(text: "Keep the first invented beat."), connector: ConnectorID.anthropic.rawValue,
+                                 model: model, summary: "Kept the first invented beat.", state: .kept)
+        finished.completedAt = finished.createdAt
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply([])])
+        let editor = try open(connector, savedThread: .init(id: "reopened", turns: [finished]))
+        defer { editor.close() }
+        editor.app.set("llm.model.anthropic", .string(model))
+        let chat = editor.agentChat
+        await chat.send("Keep the next invented beat.")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+        await chat.respond(approval, allow: false)
+        let reason = chat.skillDraftReason(for: finished)
+        let attempt = chat.prepareSkillDraft(finished)
+        await attempt?.value
+        let quoted = chat.skillDraftQuote != nil
+        chat.confirmSkillDraft()
+        #expect(reason == "Approve this key for the thread to draft a skill.")
+        #expect(!quoted)
+        #expect(await connector.requests.isEmpty)
     }
 
     @Test func reselectingTheCurrentAgentKeepsKeyApproval() async throws {

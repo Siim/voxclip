@@ -179,7 +179,7 @@ for (const [id, parts, expected] of [
   add('finalize-clips', `issue-31-${id}`, 'finalize-clips', { project: recordingsProject, preset: 'bestTakes', reply, snap: true }, expected, 'issue #31; doc/spec/ai.md §11')
 }
 add('clip-finder-requests', 'issue-31-best-versions', 'recording-request', { project: recordingsProject }, {
-  contains: ['Recording 0007: lines 1–5', 'Recording 0010: lines 6–8', '0007 lines 1–1; flags:', '0010 lines 6–6; flags:', 'Solo: lines 8–8'],
+  contains: ['Recording "0007": lines 1–5', 'Recording "0010": lines 6–8', '"0007" lines 1–1; flags:', '"0010" lines 6–6; flags:', 'Solo: lines 8–8'],
   instruction: presets.bestTakes.instruction, system: clipFinder.takesSystem, reasonSchema: clipFinder.output.takeReason, maxParts: clipFinder.output.customMaxParts
 }, 'issue #31; doc/spec/ai.md §11')
 equal(datasets.get('finalize-clips').find(test => test.id === 'invalid-numbers').expected.map(clip => clip.title), ['valid'], 'non-finite values rejected individually')

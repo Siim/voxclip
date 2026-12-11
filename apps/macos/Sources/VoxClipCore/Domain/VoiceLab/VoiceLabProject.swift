@@ -317,6 +317,8 @@ public enum VoiceLabProject {
         result.schemaVersion = 3
         result.voiceLab = ProjectVoiceLab(segments: [], assets: project.voiceLab.assets ?? [], cleanAudio: VoiceLabCleanAudio(mode: .off),
                                           voices: [], videoAssets: [])
+        // Rewrite calibrates the speaking rate without a segment; keep it, as Windows does.
+        result.voiceLab.speakingRateSamples = project.voiceLab.speakingRateSamples
         try validate(result)
         return result
     }

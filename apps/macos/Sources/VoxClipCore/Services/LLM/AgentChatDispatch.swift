@@ -9,7 +9,7 @@ extension AgentChatSession {
         snapshotEdits.cutPauseIds.sort(); currentEdits.cutPauseIds.sort()
         return snapshot.id == current.id && snapshot.transcript == current.transcript
             && snapshotEdits == currentEdits && snapshot.media == current.media
-            && snapshot.captions == current.captions && snapshot.clipStyle == current.clipStyle
+            && snapshot.captions == current.captions && snapshot.clipStyle == current.clipStyle && snapshot.styleKit == current.styleKit
             && snapshot.clipControls == current.clipControls && snapshot.motionCues == current.motionCues
             && snapshot.clipEffects == current.clipEffects && snapshot.music == current.music
             && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
@@ -17,6 +17,7 @@ extension AgentChatSession {
 
     func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project,
                  advanceOnRead: Bool = false) async throws -> Project? {
+        try retarget(&run, publish: false)
         let start = ContinuousClock.now
         let snapshot = project
         var candidate = snapshot
@@ -30,7 +31,12 @@ extension AgentChatSession {
                 throw HarnessError.invalid("stale: the words changed")
             }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
-            let revision = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args).1 : nil
+            let timeline = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args) : nil
+            if let timeline {
+                try AgentAimBounds.require(turn.request.aim, range: run.range, project: snapshot, arguments: timeline.0,
+                                           revision: timeline.1, appliesStyleKit: turn.request.styleKit != nil)
+            }
+            let revision = timeline?.1
             if let revision {
                 guard snapshot.agentThread?.turns.first(where: { $0.id == revision })?.isPending == true else {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
@@ -38,11 +44,19 @@ extension AgentChatSession {
             }
             let result = try await HarnessTools.call(tool, arguments: call.args, project: snapshot, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
-                                                     music: music, check: check, postableCap: context.capLeft)
+                                                     music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit)
             guard !stopping, !Task.isCancelled else { return nil }
+            if timeline != nil {
+                try retarget(&run, publish: false)
+                turn = run.turn
+            }
             let live = project
             guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
                 throw HarnessError.invalid("stale: the words changed")
+            }
+            if let timeline {
+                try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0,
+                                           revision: revision, appliesStyleKit: turn.request.styleKit != nil)
             }
             candidate = live
             let firstOffer = turn.offers.count
@@ -223,7 +237,7 @@ extension AgentChatSession {
                 checkpoints.append(($0, $1))
             }
             let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript,
-                                           preparedMusic: result.preparedMusic, checkpoint: capture)
+                                           preparedMusic: result.preparedMusic, styleKit: turn.request.styleKit, checkpoint: capture)
             let label = labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason
             var previous = edited
             let effectPrefix = "\(target.prefix(48))-plan-fx-"

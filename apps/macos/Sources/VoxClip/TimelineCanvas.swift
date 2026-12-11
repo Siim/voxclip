@@ -199,6 +199,21 @@ struct TimelineContent: Equatable {
     private var itemLayoutRevision: (project: Int, effects: Int)?
     private(set) var viewport = TimelineViewport(axis: .edited, ptPerSecond: 20, origin: -TimelineViewport.margin, width: 944)
     private(set) var content = TimelineContent()
+    private var chatAim: AgentAim?
+
+    func setChatAim(_ aim: AgentAim) {
+        guard chatAim != aim else { return }
+        chatAim = aim
+        needsLayout = true
+    }
+
+    private var aimedRange: ClosedRange<Double>? {
+        guard let aim = chatAim, aim.kind == .range, aim.clipId == model.renderedActiveClipID,
+              let start = aim.start, let end = aim.end, let timeline = model.renderTimeline else { return nil }
+        let lower = model.timelineTime(source: timeline.sourceTime(start), on: model.timelineAxis, edited: start)
+        let upper = model.timelineTime(source: timeline.sourceTime(end), on: model.timelineAxis, edited: end)
+        return lower < upper ? lower...upper : nil
+    }
     /// The viewport fits the scope's Edited length and follows it; a pan that moves the
     /// view ends that until the scope or the take changes.
     private var fitted = true
@@ -526,10 +541,11 @@ struct TimelineContent: Equatable {
         updateEdgeCursors()
         onZoom?(zoomValue)
         let top = rulerRow.maxY
-        overlay.showWash(content.selection.map { range in
+        let aim = aimedRange
+        overlay.showWash((aim ?? content.selection).map { range in
             let lower = viewport.x(range.lowerBound), upper = viewport.x(range.upperBound)
             return NSRect(x: lower, y: top, width: max(0, upper - lower), height: max(0, min(trackClip.frame.maxY, trackRows.last!.maxY - verticalOffset) - top))
-        })
+        }, aimed: aim != nil)
         placePlayhead()
         layoutAccessibility()
         layoutItemAccessibility()
@@ -1740,10 +1756,12 @@ struct TimelineOverviewLabel: Equatable {
     }
 
     /// The selection's 7% wash over the tracks, in lane coordinates, or none.
-    func showWash(_ rect: NSRect?) {
+    func showWash(_ rect: NSRect?, aimed: Bool = false) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         wash.isHidden = rect == nil
+        wash.borderColor = aimed ? DesignValues.nsColor("tint.default").withAlphaComponent(0.65).cgColor : nil
+        wash.borderWidth = aimed ? 1 : 0
         if let rect { wash.frame = rect }
         CATransaction.commit()
     }

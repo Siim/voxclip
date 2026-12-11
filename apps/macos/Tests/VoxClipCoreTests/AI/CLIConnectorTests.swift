@@ -3,31 +3,57 @@ import Testing
 import VoxClipTestSupport
 @testable import VoxClipCore
 
-func printAgentChatBenchmark(_ metric: AgentChatSession.RequestMetrics) {
-    print("agent-chat-benchmark macOS loop=\(metric.loop) elapsed_ms=\(metric.elapsedMS) replies=\(metric.replies) "
-          + "input_tokens=\(metric.inputTokens ?? -1) cache_read_tokens=\(metric.cacheReadTokens ?? -1) "
-          + "cache_write_tokens=\(metric.cacheWriteTokens ?? -1) output_tokens=\(metric.outputTokens ?? -1) total_tokens=\(metric.totalTokens ?? -1)")
+func agentChatBenchmarkLine(_ metric: AgentChatSession.RequestMetrics, connector: ConnectorID?) -> String {
+    "agent-chat-benchmark macOS connector=\(connector?.rawValue ?? "scripted") loop=\(metric.loop) elapsed_ms=\(metric.elapsedMS) replies=\(metric.replies) "
+        + "input_tokens=\(metric.inputTokens ?? -1) cache_read_tokens=\(metric.cacheReadTokens ?? -1) "
+        + "cache_write_tokens=\(metric.cacheWriteTokens ?? -1) output_tokens=\(metric.outputTokens ?? -1) total_tokens=\(metric.totalTokens ?? -1)"
 }
 
 @Suite("CLI connector safety and recorded outputs", .offlineFixtures)
 struct CLIConnectorTests {
-    @Test(arguments: ["", "staleRead", "noConnection", "partial", "review"]) @MainActor func claudeChatReplaysLiveToolsInOneTurn(scenario: String) async throws {
+    @Test(arguments: [ConnectorID.claudeCode, .codex], ["step", "session"])
+    func benchmarkLineNamesTheConnector(id: ConnectorID, loop: String) {
+        let metric = AgentChatSession.RequestMetrics(loop: loop, elapsedMS: 1, replies: 1, inputTokens: nil, outputTokens: nil,
+                                                     cacheReadTokens: nil, cacheWriteTokens: nil, inputIncludesCache: false)
+        let expected = id == .codex ? "codex" : "claude-code"
+        #expect(agentChatBenchmarkLine(metric, connector: id).contains(" connector=\(expected) loop=\(loop) "))
+    }
+
+    /// Claude Code replays every scenario; the Codex fake covers the shared session scenarios.
+    static let liveToolCases: [(ConnectorID, String)] =
+        ["", "staleRead", "noConnection", "partial", "rangeAim", "review", "aimReview"].map { (ConnectorID.claudeCode, $0) }
+        + ["", "staleRead", "noConnection", "partial"].map { (ConnectorID.codex, $0) }
+
+    @Test(arguments: liveToolCases)
+    @MainActor func chatReplaysLiveToolsInOneTurn(id: ConnectorID, scenario: String) async throws {
         let catalog = try cliTestCatalog()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
-        let replay = if scenario == "review" {
-            try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-review.json"))
-        } else { scenario.isEmpty ? fixture : fixture[ai: scenario] }
-        let calls = (scenario == "staleRead" || scenario == "review" ? replay : fixture)[ai: "calls"].aiArray
-        let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
-        let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
-            var scripted = request
-            scripted.executable = executable
-            return try await FoundationProcessRunner().run(scripted)
+        let replay = switch scenario {
+        case "rangeAim": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-range-aim.json"))
+        case "review": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-review.json"))
+        case "aimReview": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-aim-review.json"))
+        default: scenario.isEmpty ? fixture : fixture[ai: scenario]
         }
-        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
-        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let calls = (replay[ai: "calls"].aiArray.isEmpty ? fixture : replay)[ai: "calls"].aiArray
+        let (entered, ready) = AsyncStream<Void>.makeStream()
+        let (released, proceed) = AsyncStream<Void>.makeStream()
+        let process = try await harnessRunner(id, catalog: catalog) {
+            guard scenario == "rangeAim" else { return }
+            ready.yield(())
+            ready.finish()
+            for await _ in released {}
+        }
+        let connector = cliTestConnector(id, runner: process, catalog: catalog)
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        if let key = replay[ai: "initialAim"][ai: "recordingKey"].aiString {
+            project.notes = try replay[ai: "notes"].aiArray.map { note in
+                RecordingNote(id: try #require(note[ai: "id"].aiString), recordingKey: key,
+                              seconds: try #require(note[ai: "seconds"].aiDouble), text: try #require(note[ai: "text"].aiString),
+                              spoken: false, createdAt: Date(timeIntervalSince1970: 0))
+            }
+        }
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
-        if scenario == "review" { session.reviewLevel = .more }
+        if replay[ai: "check"].aiString != nil { session.reviewLevel = .more }
         var thoughts: [String] = []
         if scenario == "partial" {
             session.onChange = { [weak session] in
@@ -44,30 +70,61 @@ struct CLIConnectorTests {
                 session.updateProject(edited)
             }
         }
-        await session.send(.init(text: try #require(replay[ai: "message"].aiString)))
-        if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        let message = try #require(replay[ai: "message"].aiString)
+        let aim = scenario == "rangeAim" ? try JSONDecoder().decode(AgentAim.self, from: replay[ai: "aim"].aiEncoded()) : nil
+        let initialAim = replay[ai: "initialAim"].aiObject == nil ? nil : try JSONDecoder().decode(AgentAim.self, from: replay[ai: "initialAim"].aiEncoded())
+        let sending = Task {
+            defer { ready.finish() }
+            await session.send(.init(text: message, aim: initialAim))
+            if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        }
+        if let aim {
+            for await _ in entered { await session.steer(.init(text: message, aim: aim)) }
+            proceed.finish()
+        }
+        await sending.value
         if scenario == "noConnection" {
-            let error = try #require(replay[ai: "error"].aiString)
+            let error = try #require((id == .codex ? fixture[ai: "codex"][ai: scenario] : replay)[ai: "error"].aiString)
             #expect(session.status == .failed(error))
             #expect(session.project == project)
             return
         }
-        let turn = try #require(session.project.agentThread?.turns.last)
+        let turn = try #require(aim == nil ? session.project.agentThread?.turns.last : session.project.agentThread?.turns.first)
         #expect(session.status == .finished)
         #expect(turn.steps.map(\.tool) == calls.compactMap { $0[ai: "tool"].aiString })
         #expect(turn.steps.map(\.ok) == calls.compactMap { $0[ai: "ok"].aiBool })
-        if scenario == "review" {
+        if let aim {
+            let refusal = try #require(replay[ai: "refusal"].aiString)
+            let step = try #require(turn.steps.last)
+            let output = try JSONDecoder().decode(JSONValue.self, from: Data(step.digest.utf8))
+            #expect(turn.request.aim == aim)
+            #expect(output[ai: "refusal"].aiString == refusal)
+            #expect(turn.changes.isEmpty)
+            #expect(session.project.edits.clips.count == project.edits.clips.count)
+            return
+        }
+        if scenario == "aimReview" {
+            let refusal = try #require(replay[ai: "refusal"].aiString)
+            #expect(turn.request.aim == initialAim)
+            #expect(turn.steps.first?.digest.contains(refusal) == true)
+            #expect(!session.project.edits.cutWordIds.contains("w17"))
+            #expect(session.project.edits.cutWordIds.contains("w11"))
+        }
+        if let check = replay[ai: "check"].aiString {
+            #expect(turn.changes.count == 1)
             let change = try #require(turn.changes.first)
-            #expect(turn.reviewState(for: change) == .needsYou && change.check == replay[ai: "check"].aiString
+            #expect(turn.reviewState(for: change) == .needsYou && change.check == check
                     && change.reviewVersion == replay[ai: "version"].aiInt)
             return
         }
         if scenario == "partial" {
-            #expect(replay[ai: "visible"].aiArray.compactMap(\.aiString).allSatisfy(thoughts.contains))
+            let visible = (id == .codex ? fixture[ai: "codex"] : replay)[ai: "visible"].aiArray.compactMap(\.aiString)
+            #expect(!visible.isEmpty && visible.allSatisfy(thoughts.contains))
+            #expect(session.activity.finishedSteps.map(\.step.labelKey) == calls.compactMap { $0[ai: "tool"].aiString })
             return
         }
         if scenario == "staleRead" {
-            #expect(turn.steps[1].digest.contains("the words changed"))
+            #expect(turn.steps.dropFirst().first?.digest.contains("the words changed") == true)
             #expect(turn.isPending)
             return
         }
@@ -101,26 +158,22 @@ struct CLIConnectorTests {
             let undo = try AgentTurns.planUndo(chat.project, turnId: replay.id)
             #expect(try AgentTurns.undo(chat.project, plan: undo).edits.clips == project.edits.clips)
             let metric = try #require(chat.lastRequestMetrics)
-            printAgentChatBenchmark(metric)
+            print(agentChatBenchmarkLine(metric, connector: metric.loop == "session" ? id : nil))
         }
         #expect(session.lastRequestMetrics?.inputTokens == 240)
         #expect(step.lastRequestMetrics?.inputTokens == (calls.count + 1) * 300)
         #expect(session.lastRequestMetrics?.cacheReadTokens == 71)
-        #expect(session.lastRequestMetrics?.cacheWriteTokens == 13)
-        #expect(session.lastRequestMetrics?.totalTokens == 362)
+        #expect(session.lastRequestMetrics?.cacheWriteTokens == (id == .codex ? 0 : 13))
+        #expect(session.lastRequestMetrics?.totalTokens == (id == .codex ? 278 : 362))
         #expect(step.lastRequestMetrics?.totalTokens == 1_900)
     }
 
-    @Test(.timeLimit(.minutes(1))) @MainActor func stopCancelsLiveClaudeProcess() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [ConnectorID.claudeCode, .codex])
+    @MainActor func stopCancelsLiveProcess(id: ConnectorID) async throws {
         let catalog = try cliTestCatalog()
         let shared = try SharedResources.locate()
-        let executable = shared.root.appendingPathComponent("fixtures/agent-chat/replays/fake-claude.py")
-        let process = CLIFakeRunner(id: .claudeCode, catalog: catalog) { request in
-            var scripted = request
-            scripted.executable = executable
-            return try await FoundationProcessRunner().run(scripted)
-        }
-        let connector = cliTestConnector(.claudeCode, runner: process, catalog: catalog)
+        let process = try await harnessRunner(id, catalog: catalog)
+        let connector = cliTestConnector(id, runner: process, catalog: catalog)
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: shared, connector: connector, model: "default")
         let sending = Task {
@@ -136,6 +189,64 @@ struct CLIConnectorTests {
         #expect(stoppedAt.duration(to: .now) < .milliseconds(1500))
         #expect(session.status == .stopped)
         #expect(session.project.agentThread?.turns.last?.state == .stopped)
+    }
+
+    @Test(arguments: ["error", "network", "timeout", "modelUnavailable", "revision"]) @MainActor func codexRetainsThePendingCut(scenario: String) async throws {
+        let catalog = try cliTestCatalog()
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-session.json"))
+        let replay = fixture[ai: "codex"][ai: scenario]
+        let process = try await harnessRunner(.codex, catalog: catalog, timeoutExitCode: replay[ai: "exitCode"].aiInt)
+        let connector = cliTestConnector(.codex, runner: process, catalog: catalog)
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        let first = scenario == "revision" ? fixture : replay
+        await session.send(.init(text: try #require(first[ai: "message"].aiString)))
+        if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        let original = try #require(session.project.agentThread?.turns.last)
+        let clip = try #require(session.project.edits.clips.first { $0.title == "Opening cut" })
+        #expect(original.isPending)
+        if scenario != "revision" {
+            let expected: AgentChatSession.Status = switch scenario {
+            case "modelUnavailable": .modelUnavailable("default")
+            case "network", "timeout": .failed(try #require(fixture[ai: "codex"][ai: "interruptedProposalStatus"].aiString))
+            default: .failed("The chat step failed. The project and paid output are intact.")
+            }
+            #expect(session.status == expected)
+            #expect(original.steps.count == replay[ai: "afterCalls"].aiInt)
+            #expect(await process.generationCount == 1)
+            return
+        }
+        var workers: [AgentChatActivity.Worker] = []
+        session.onChange = { [weak session] in workers += session?.activity.workers ?? [] }
+        await session.send(.init(text: try #require(replay[ai: "message"].aiString)))
+        let thread = try #require(session.project.agentThread)
+        let revised = try #require(session.project.edits.clips.first { $0.id == clip.id })
+        let wordIndex = try #require(replay[ai: "startWord"].aiInt)
+        #expect(session.status == .finished)
+        #expect(thread.turns.last?.summary == replay[ai: "say"].aiString)
+        #expect(thread.turns.filter(\.isPending).map(\.id) == [original.id])
+        #expect(revised.startWordId == project.transcript?.words[wordIndex].id)
+        #expect(workers.contains { $0.state == .applying })
+        #expect(await process.generationCount == 2)
+    }
+
+    private func harnessRunner(_ id: ConnectorID, catalog: LLMCatalog, timeoutExitCode: Int? = nil,
+                               beforeRun: @escaping @Sendable () async -> Void = {}) async throws -> CLIFakeRunner {
+        let name = id == .codex ? "fake-codex.py" : "fake-claude.py"
+        let executable = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/replays/\(name)")
+        let process = CLIFakeRunner(id: id, catalog: catalog) { request in
+            await beforeRun()
+            var scripted = request
+            scripted.executable = executable
+            let result = try await FoundationProcessRunner().run(scripted)
+            if timeoutExitCode == Int(result.exitCode) { throw CLIProcessTimeout(stdout: result.stdout, stderr: result.stderr) }
+            return result
+        }
+        if id == .codex {
+            let features = cliTestProvider(catalog, id)["cli"]?.testObject?["disableFeatures"]?.testStrings ?? []
+            await process.setProbeResult(["features", "list"], cliTestResult(features.map { "\($0) stable true" }.joined(separator: "\n")))
+        }
+        return process
     }
 
     @Test func cliThoughtsExcludeOutputAndRedactSecrets() {
@@ -503,6 +614,27 @@ struct CLIConnectorTests {
         let generation = try #require(await runner.requests.first { $0.arguments.first == "-p" })
         // ai.md §12.8: the quoted model answers or the send fails; there is no fallback.
         #expect(generation.arguments.contains("haiku") && !generation.arguments.contains("--fallback-model"))
+    }
+
+    @Test(arguments: [true, false])
+    func claudeDraftRequiresTheApprovedBudgetFlag(_ supportsBudget: Bool) async throws {
+        let catalog = try cliTestCatalog()
+        let runner = CLIFakeRunner(id: .claudeCode, catalog: catalog, extraFlags: supportsBudget ? ["--max-budget-usd"] : [])
+        let connector = cliTestConnector(.claudeCode, runner: runner, catalog: catalog)
+        var request = cliTestRequest()
+        request.claudeBudgetUSD = Decimal(string: "0.03")
+        let dispatch = AgentSkillDraft.Dispatch()
+        request.skillDraftDispatch = dispatch
+        if supportsBudget {
+            _ = try await connector.send(request, model: "haiku")
+            let generation = try #require(await runner.requests.first { $0.arguments.first == "-p" })
+            let budget = try #require(generation.arguments.firstIndex(of: "--max-budget-usd"))
+            #expect(generation.arguments.dropFirst(budget + 1).first == "0.03")
+        } else {
+            await #expect(throws: LLMError.self) { _ = try await connector.send(request, model: "haiku") }
+            #expect(await runner.requests.allSatisfy { $0.arguments.first != "-p" })
+        }
+        #expect(dispatch.wasSent == supportsBudget)
     }
 
     @Test func claudeDefaultAndUnsupportedOptionalFlags() async throws {
@@ -1488,11 +1620,11 @@ private actor CLIFakeRunner: ProcessRunner {
     private var probeFailures: [[String]: LLMError] = [:]
     var versionCount: Int { requests.filter { $0.arguments == ["--version"] }.count }
 
-    init(id: ConnectorID, catalog: LLMCatalog,
+    init(id: ConnectorID, catalog: LLMCatalog, extraFlags: [String] = [],
          generation: (@Sendable (ProcessRequest) async throws -> ProcessResult)? = nil) {
         self.id = id
         let help = cliTestProvider(catalog, id)["cli"]?.testObject?["detect"]?.testObject?["help"]?.testObject ?? [:]
-        self.flags = (help["requiredFlags"]?.testStrings ?? []) + (help["optionalFlags"]?.testStrings ?? [])
+        self.flags = (help["requiredFlags"]?.testStrings ?? []) + (help["optionalFlags"]?.testStrings ?? []) + extraFlags
         self.generation = generation ?? { _ in cliTestResult(id == .claudeCode ? cliClaudeSuccess : cliCodexSuccess) }
     }
     func omit(_ flags: Set<String>) { omittedFlags = flags }
@@ -1534,6 +1666,7 @@ private actor CLIFakeRunner: ProcessRunner {
             return cliTestResult(#"{"id":1,"result":{}}"# + "\n" + #"{"id":2,"result":{"data":[{"id":"listed","displayName":"Listed model","isDefault":true,"hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"}]},{"id":"hidden","hidden":true},{"id":"listed","displayName":"duplicate"}]}}"# + "\n")
         }
         generationCount += 1
+        request.skillDraftDispatch?.markSent()
         if let schemaIndex = request.arguments.firstIndex(of: "--output-schema") {
             let schemaPath = request.arguments[schemaIndex + 1]
             schemasWereOutsideCWD = schemasWereOutsideCWD && !schemaPath.hasPrefix(request.workingDirectory.path + "/")

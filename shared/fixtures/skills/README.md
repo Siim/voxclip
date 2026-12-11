@@ -3,5 +3,7 @@
 - `bindings.json`: a deleted or otherwise unavailable selection still reports a fallback when a shipped recipe has the same name.
 - `bindings.json`: an invalid `looks` override falls back and its planner notice appears alongside the separate discovery fallback.
 - `bindings.json`: a valid override that drops an action from its `runs` leaves that action with no recipe from that name and no fallback notice.
+- `bindings.json`: an override or preferred recipe turned off in preferences falls back to the shipped skill with one notice.
+- `editor.json`: updated `runs` actions from placeholder names to valid `bindings.json` actions (`Claude mode` and `Find clips`), aligned fallback notice copy with `bindings.json`, and updated the unbound-override test expectation so a valid override without `runs:` drops the shipped binding instead of inheriting it.
 - `request.json`: the chosen Claude mode recipe appears exactly once in the initial stretch plan and a clip-scoped follow-up. The Mac app also replays Change on that proposal with the same vector.
 - `request.json`: `movedOverride` tests a valid creator override named `showreel` bound only to `Claude mode`, with an existing showreel suggestion, across discovery, planning and Mac Change.

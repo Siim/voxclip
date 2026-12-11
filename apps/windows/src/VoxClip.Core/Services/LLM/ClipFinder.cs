@@ -15,6 +15,9 @@ public sealed record ClipFinderRequest(IReadOnlyList<TimedWord> Words, IReadOnly
     public string SkillRun { get; init; } = SkillLibrary.FindClips;
     /// <summary>The selected discovery recipe, or null for the default.</summary>
     public string? PreferredSkill { get; init; }
+    /// <summary>Source notes to prioritize independently for each finder window.</summary>
+    public RecordingNotes.RequestContext? Notes { get; init; }
+    internal string NotesBlock((double Start, double End)? range = null) => Notes?.Block(range) ?? "";
 }
 /// <summary>Progress without prompt or transcript text; AI §4.9.</summary>
 public sealed record ClipFinderProgress(string Stage, double? Fraction, int Window, int WindowCount)
@@ -105,7 +108,8 @@ public sealed class ClipFinder : IClipFinder
             progress.Report(new("Finding clips…", null, 0, 0) { SkillNotice = notice });
         var plan = prompts.Plan(lines, ClipPrompts.PresetId(input.Preset), instructions, input.Words[^1].End, context, catalog.Cap(input.Connector, 16000),
             localServer: input.Connector is ConnectorId.Ollama or ConnectorId.LmStudio, model: input.Model,
-            takesBlock: input.Preset == ClipPreset.BestTakes ? ClipPrompts.RecordingBlock(input.Recordings, lines) : null);
+            takesBlock: input.Preset == ClipPreset.BestTakes ? ClipPrompts.RecordingBlock(input.Recordings, lines) : null,
+            notes: input.Notes);
         var windows = plan.Windows;
         var candidates = new List<RawClip>();
         var dryRequests = new List<LlmRequest>();
@@ -146,13 +150,18 @@ public sealed class ClipFinder : IClipFinder
                 index => input.Corrections.GetValueOrDefault(input.Words[index].Id, input.Words[index].Text));
             var checks = System.Diagnostics.Stopwatch.StartNew();
             TimeSpan Remaining() => check.TimeLimit - checks.Elapsed;
-            Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts) => check.CheckAsync(parts, LlmFeature.ClipFinder,
-                runner, connector, input.Model, Remaining(), input.Language, ct);
+            Task<ClipListenThroughVerdict?> Verdict(ClipCandidate clip)
+            {
+                var start = input.Words[clip.PlayParts.Min(part => part.Start)].Start;
+                var end = input.Words[clip.PlayParts.Max(part => part.End)].End;
+                return check.CheckAsync(Heard(clip), LlmFeature.ClipFinder, runner, connector, input.Model,
+                    Remaining(), input.Language, ct, input.NotesBlock((start, end)));
+            }
 
             for (var position = 0; position < suggestions.Length; position++)
             {
                 progress?.Report(new("Checking…", (double)position / suggestions.Length, position + 1, suggestions.Length));
-                verdicts[position] = await Verdict(Heard(suggestions[position])).ConfigureAwait(false);
+                verdicts[position] = await Verdict(suggestions[position]).ConfigureAwait(false);
             }
             for (var position = 0; position < suggestions.Length; position++)
             {
@@ -176,7 +185,7 @@ public sealed class ClipFinder : IClipFinder
                     if (items.Length != 1 || Validated(items).FirstOrDefault() is not { } revised ||
                         revised.PlayParts.Any(part => part.Start < start - check.RepairContextWords || part.End > end + check.RepairContextWords) ||
                         suggestions.Where((_, index) => position != index).Any(other => ClipValidation.ClipsConflict(revised, other, rules, windows.Count, limits))) continue;
-                    if (await Verdict(Heard(revised)).ConfigureAwait(false) is not { NotChecked: null } confirmed) continue;
+                    if (await Verdict(revised).ConfigureAwait(false) is not { NotChecked: null } confirmed) continue;
                     suggestions[position] = revised with { Score = clip.Score };
                     verdicts[position] = confirmed;
                 }

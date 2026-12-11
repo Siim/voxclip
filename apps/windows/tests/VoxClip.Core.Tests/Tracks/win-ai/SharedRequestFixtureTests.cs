@@ -138,7 +138,7 @@ internal sealed class FixtureProcessRunner : IProcessRunner, IDisposable
     internal Dictionary<string, string> GenerationFiles { get; } = [];
     internal Dictionary<string, byte[]> GenerationBytes { get; } = [];
     internal Func<ProcessRequest, ProcessResult?>? Override { get; set; }
-    internal Func<ProcessRequest, CancellationToken, Task<ProcessResult>>? ClaudeTurn { get; set; }
+    internal Func<ProcessRequest, CancellationToken, Task<ProcessResult>>? Generate { get; set; }
     internal FixtureProcessRunner(ConnectorId id, LlmCatalog catalog, JsonObject options)
     {
         this.id = id; this.catalog = catalog; this.options = options;
@@ -151,7 +151,6 @@ internal sealed class FixtureProcessRunner : IProcessRunner, IDisposable
         ct.ThrowIfCancellationRequested(); Requests.Add(request);
         Assert.Empty(Directory.EnumerateFileSystemEntries(request.WorkingDirectory!));
         if (Override?.Invoke(request) is { } replacement) return Task.FromResult(replacement);
-        if (ClaudeTurn is { } turn && request.Arguments.Contains("-p")) return turn(request, ct);
         var args = request.Arguments;
         string output;
         if (request.Executable == "/bin/zsh") output = "/usr/bin:/bin";
@@ -171,12 +170,14 @@ internal sealed class FixtureProcessRunner : IProcessRunner, IDisposable
         else
         {
             Generations.Add(request);
+            request.SkillDraftDispatch?.MarkSent();
             var index = args.ToList().IndexOf("--output-schema");
             if (index >= 0)
             {
                 GenerationFiles[args[index + 1]] = File.ReadAllText(args[index + 1]);
                 GenerationBytes[args[index + 1]] = File.ReadAllBytes(args[index + 1]);
             }
+            if (Generate is { } generate) return generate(request, ct);
             output = id == ConnectorId.ClaudeCode ? "{\"type\":\"result\",\"is_error\":false,\"structured_output\":{\"ok\":true,\"echo\":\"voxclip\"}}" : "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"{\\\"ok\\\":true,\\\"echo\\\":\\\"voxclip\\\"}\"}}\n{\"type\":\"turn.completed\"}";
         }
         return Task.FromResult(new ProcessResult(0, output, "", TimeSpan.FromMilliseconds(1), false));

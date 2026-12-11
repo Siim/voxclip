@@ -28,6 +28,7 @@ public sealed partial class AgentChatView
         composerFixes = fixes;
         chooseMode = mode;
         chooseAgent = agent;
+        AimTag.Click += (_, _) => { model.SetAim(null); FocusComposer(); };
         Composer.TextCompositionStarted += (_, _) => { composingText = true; compositionJustEnded = false; };
         Composer.TextCompositionEnded += (_, _) => { composingText = false; compositionJustEnded = true; };
         Composer.KeyUp += (_, _) => compositionJustEnded = false;
@@ -65,6 +66,16 @@ public sealed partial class AgentChatView
 
     internal Control WorkspaceFocusTarget => Composer.IsEnabled ? Composer : KeyApproval.Visibility == Visibility.Visible ? DeclineKey : ChatSteps;
 
+    internal void InsertTime(double seconds)
+    {
+        if (!Composer.IsEnabled) return;
+        var index = Composer.SelectionStart;
+        var time = AgentAim.Time(seconds);
+        Composer.SelectedText = time;
+        Composer.Select(index + time.Length, 0);
+        FocusComposer();
+    }
+
     internal void FocusComposer() => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
     {
         if (!Composer.Focus(FocusState.Programmatic) &&
@@ -81,6 +92,25 @@ public sealed partial class AgentChatView
     private void ComposerKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (composingText || compositionJustEnded) return;
+        if (!InputState.Down(VirtualKey.Shift) && args.Key == VirtualKey.Enter && model.HighlightedStyleKit is { } kit)
+        {
+            args.Handled = true;
+            if (!args.KeyStatus.WasKeyDown) SelectStyleKit(kit);
+            return;
+        }
+        if (args.Key is VirtualKey.Up or VirtualKey.Down && !InputState.Down(VirtualKey.Shift) &&
+            model.MoveStyleKitHighlight(args.Key == VirtualKey.Up ? -1 : 1))
+        {
+            args.Handled = true;
+            UpdateMentions(scrollToHighlight: true);
+            return;
+        }
+        if (args.Key == VirtualKey.Escape && model.DismissMentions())
+        {
+            args.Handled = true;
+            UpdateMentions();
+            return;
+        }
         if (model.SkillPickerOpen && !InputState.Down(VirtualKey.Shift) &&
             args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Enter or VirtualKey.Escape)
         {
@@ -107,7 +137,7 @@ public sealed partial class AgentChatView
     {
         if (model.TakeDraft() is { } request)
         {
-            _ = send(request, steer && request.Skill is null);
+            _ = send(request, steer && request.Skill is null && request.StyleKit is null);
             if (Composer.IsEnabled) FocusComposer();
         }
     }
@@ -127,6 +157,14 @@ public sealed partial class AgentChatView
         var wasFocused = Composer.FocusState != FocusState.Unfocused || SendButton.FocusState != FocusState.Unfocused;
         var showApproval = KeyApproval.Visibility != Visibility.Visible && approval is not null;
         Composer.PlaceholderText = model.Placeholder;
+        var aim = model.CurrentAim;
+        var label = model.AimLabel(aim);
+        AimTag.Visibility = label is null ? Visibility.Collapsed : Visibility.Visible;
+        if (label is not null)
+        {
+            var icon = aim.Kind switch { AgentAimKind.Moment => "◷", AgentAimKind.Range => "⟷", AgentAimKind.Words => "❝", _ => "⊙" };
+            SetButtonText(AimTag, $"{icon} {label} ×", $"Clear aim: {label}");
+        }
         SetAvailable(Composer, blocked);
         RefreshDraftActions();
         RefreshSkills();
@@ -192,6 +230,13 @@ public sealed partial class AgentChatView
         SkillsScroll.Visibility = model.SkillPickerOpen ? Visibility.Visible : Visibility.Collapsed;
         SkillOptions.Children.Clear();
         SkillTag.Children.Clear();
+        if (model.ChosenStyleKit is { } selectedKit)
+            SkillTag.Children.Add(ActionButton($"@{selectedKit.MentionName()} ✕", null, () =>
+            {
+                model.RemoveStyleKit();
+                RefreshDraftActions();
+                RefreshSkills();
+            }, $"Remove style kit {selectedKit.Name}"));
         if (model.ChosenSkill is { } chosen)
             SkillTag.Children.Add(ActionButton($"{chosen.Name} ✕", null, () =>
             {
@@ -206,9 +251,10 @@ public sealed partial class AgentChatView
         if (matches.Count == 0) SkillOptions.Children.Add(new TextBlock { Text = "No matching skills" });
         var highlighted = model.HighlightedSkill?.Name;
         Button? selected = null;
-        foreach (var category in SkillLibrary.Categories)
+        var groups = SkillLibrary.Categories.Select(category => (category, entries: matches.Where(entry => entry.Category == category && !entry.Preference.Starred).ToArray()))
+            .Prepend(("Starred", matches.Where(entry => entry.Preference.Starred).ToArray()));
+        foreach (var (category, group) in groups)
         {
-            var group = matches.Where(entry => entry.Category == category).ToArray();
             if (group.Length == 0) continue;
             var heading = new TextBlock { Text = category };
             AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
@@ -229,13 +275,26 @@ public sealed partial class AgentChatView
         if (scrollToHighlight) selected?.StartBringIntoView();
     }
 
-    private void UpdateMentions()
+    private void UpdateMentions(bool scrollToHighlight = false)
     {
         var draft = model.Draft;
         var at = draft.LastIndexOf('@');
         MentionOptions.Children.Clear();
-        if (!model.SkillPickerOpen && at >= 0 && (at == 0 || char.IsWhiteSpace(draft[at - 1])) && draft[(at + 1)..] is { } query && !query.Contains('\n') && !query.Contains('\r'))
+        Button? selected = null;
+        if (model.MentionQuery is { } query)
         {
+            var kits = model.StyleKitMatches(query);
+            if (kits.Count > 0) MentionOptions.Children.Add(new TextBlock { Text = "STYLE KITS", FontSize = 11 });
+            var current = kits.Count > 0 ? model.CurrentStyleKitId : null;
+            var highlighted = model.HighlightedStyleKit?.Id;
+            foreach (var kit in kits)
+            {
+                var name = model.StyleKitAccessibilityName(kit);
+                var button = ActionButton($"{(kit.Id == highlighted ? "✓ " : "")}{(kit.Id == current ? "● " : "")}@{kit.MentionName()} · {kit.Summary()}",
+                    null, () => SelectStyleKit(kit), name);
+                MentionOptions.Children.Add(button);
+                if (kit.Id == highlighted) selected = button;
+            }
             foreach (var item in model.Mentions().Where(item => item.Label.Contains(query, StringComparison.CurrentCultureIgnoreCase)).Take(8))
                 MentionOptions.Children.Add(ActionButton(item.Label, null, () =>
                 {
@@ -246,6 +305,17 @@ public sealed partial class AgentChatView
                 }, $"Attach {item.Label}"));
         }
         MentionsScroll.Visibility = MentionOptions.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (scrollToHighlight) selected?.StartBringIntoView();
+    }
+
+    private void SelectStyleKit(VoxClip.Core.Domain.Clips.StyleKit kit)
+    {
+        model.PickStyleKit(kit);
+        Composer.Text = model.Draft;
+        Composer.SelectionStart = Composer.Text.Length;
+        RefreshDraftActions();
+        RefreshSkills();
+        FocusComposer();
     }
 
     private void ToggleModeOptions()

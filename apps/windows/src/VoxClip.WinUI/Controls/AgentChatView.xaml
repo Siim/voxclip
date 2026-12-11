@@ -71,8 +71,7 @@
                           AutomationProperties.Name="Chat skills">
                 <StackPanel x:Name="SkillOptions" Spacing="4" />
             </ScrollViewer>
-            <StackPanel x:Name="SkillTag" Orientation="Horizontal" />
-            <ScrollViewer x:Name="MentionsScroll" MaxHeight="100" HorizontalScrollMode="Disabled" Visibility="Collapsed"
+            <ScrollViewer x:Name="MentionsScroll" MaxHeight="160" HorizontalScrollMode="Disabled" Visibility="Collapsed"
                           AutomationProperties.Name="Chat attachments to choose from">
                 <StackPanel x:Name="MentionOptions" Spacing="4" />
             </ScrollViewer>
@@ -86,13 +85,23 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="Composer" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="142"
-                         ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Chat composer"
-                         AutomationProperties.AutomationId="Chat.Composer" AutomationProperties.AcceleratorKey="Ctrl+L" />
+                <StackPanel Spacing="3">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="AimTag" HorizontalAlignment="Left" Visibility="Collapsed" Padding="6,2"
+                                Background="{ThemeResource VcTintWashBrush}" Foreground="{ThemeResource VcTintTextBrush}"
+                                AutomationProperties.AutomationId="Chat.Aim" Margin="0,0,4,0" />
+                        <StackPanel x:Name="SkillTag" Orientation="Horizontal" />
+                    </StackPanel>
+                    <TextBox x:Name="Composer" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="142"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Chat composer"
+                             AutomationProperties.AutomationId="Chat.Composer" AutomationProperties.AcceleratorKey="Ctrl+L" />
+                </StackPanel>
                 <Button x:Name="StopButton" Grid.Column="1" Content="Stop" VerticalAlignment="Top" Visibility="Collapsed"
                         AutomationProperties.AutomationId="Chat.Stop" />
                 <Button x:Name="SendButton" Grid.Column="2" Content="Send" VerticalAlignment="Top" AutomationProperties.AutomationId="Chat.Send" />
             </Grid>
+            <TextBlock Text="⇧-click the timeline to drop a time into the message" FontSize="11" TextWrapping="Wrap"
+                       Foreground="{ThemeResource VcTextSecondaryBrush}" />
             <TextBlock x:Name="ComposerReason" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" />
             <StackPanel x:Name="ComposerFixes" Spacing="4" Visibility="Collapsed" />
             <StackPanel x:Name="KeyApproval" Spacing="5" Visibility="Collapsed">

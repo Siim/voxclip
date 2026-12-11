@@ -28,6 +28,7 @@ internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collaps
     IReadOnlyList<string> RetargetedEffectPaths, string? AdjustingEffectPath, IReadOnlyList<AskClaudeDetection> AdjustingEffectFaces,
     string? EffectTrackingProgress)
 {
+    internal AgentSkillDraftRow? SkillDraft { get; init; }
     private static bool SameEffect(ClipEffect? a, ClipEffect? b)
     {
         if (ReferenceEquals(a, b)) return true;
@@ -59,7 +60,7 @@ internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collaps
         EffectUndoReasons.SequenceEqual(other.EffectUndoReasons) && UndoAllEffectsReason == other.UndoAllEffectsReason &&
         CanRedoEffectUndo == other.CanRedoEffectUndo && RetargetedEffectPaths.SequenceEqual(other.RetargetedEffectPaths) &&
         AdjustingEffectPath == other.AdjustingEffectPath && AdjustingEffectFaces.SequenceEqual(other.AdjustingEffectFaces) &&
-        EffectTrackingProgress == other.EffectTrackingProgress;
+        EffectTrackingProgress == other.EffectTrackingProgress && SkillDraft == other.SkillDraft;
 
     internal string Title => $"Turn {Number} · {(Turn.Summary.Length == 0 ? "Working…" : Turn.Summary)}";
     internal string? TurnPlaybackReason => AgentChatViewModel.FirstAppliedChange(Turn) is null ? "No applied changes remain." : PlaybackReason;
@@ -90,6 +91,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private Project? presentedProject;
     private AgentRequest? lastRequest;
     private AgentChatNotice? localNotice;
+    private bool showAimResetNotice;
     private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
     private bool buying;
     private bool purchasing;
@@ -203,11 +205,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (ShapeCatalog.Value?.Ideas.FirstOrDefault(idea => idea.Id == chip.Id)?.Runs is { } runName)
         {
             var binding = LoadSkills().Bind(runName);
-            await send(new(chip.Prompt, [], binding?.Skill), false);
+            await send(new(chip.Prompt, [], Aim: CurrentAim, Skill: binding?.Skill), false);
             if (binding?.Notice is { } fallback) { localNotice = new(fallback); Refresh(); }
         }
         else if (AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is not { } workspace)
-            await send(chip.Request(LoadSkills()), false);
+            await send(chip.Request(LoadSkills()) with { Aim = CurrentAim }, false);
         else if (workspace.IsLocalEdit)
         {
             WorkspaceEditor?.RunWorkspaceEdit(workspace);
@@ -254,6 +256,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         var current = project();
         if (ReferenceEquals(current, presentedProject)) return;
+        ValidateWordAim();
         if (effectRedo is { } redo && !SameProjectIgnoringScope(current, redo.From)) effectRedo = null;
         session?.UpdateProject(current);
         Refresh();
@@ -317,7 +320,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             else chips.Add(chip);
         }
         Chips = chips;
-        Notice = localNotice ?? (session?.Status switch
+        AgentChatNotice? sessionNotice = session?.Status switch
         {
             Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
@@ -326,7 +329,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             Status.ModelUnavailable failure => new($"{failure.Model} isn't available. Pick another in the agent menu. Your project and paid output are intact.", "AI Settings…"),
             null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
             _ => null,
-        });
+        };
+        Notice = localNotice ?? sessionNotice ?? (showAimResetNotice ? new(MissingWordsNotice) : null);
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -359,7 +363,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             : effectCards.Length > 1 ? EffectUndoReason(activeEffects) : null;
         var retargetedEffects = effectCards.Where(HasRetargetedEffect).Select(card => card.Path).ToArray();
         var trackingProgress = adjustingPath is not null ? WorkspaceEditor?.EffectTrackingProgress : null;
-        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards, effectCards, effectUndoReasons, undoAllEffectsReason, CanRedoEffectUndoFor(turn.Id), retargetedEffects, adjustingPath, adjustingFaces, trackingProgress);
+        return new(turn, index + 1, collapsed, visible, folded, label, spoken, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards, effectCards, effectUndoReasons, undoAllEffectsReason, CanRedoEffectUndoFor(turn.Id), retargetedEffects, adjustingPath, adjustingFaces, trackingProgress)
+        { SkillDraft = SkillDraftRow(turn) };
     }
 
     private AgentChatOfferRow PresentOffer(AgentOffer offer)
@@ -483,22 +488,34 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    internal Task SendAsync(string text, CancellationToken ct = default) => SendAsync(new AgentRequest(text, []), ct: ct);
-
-    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
+    internal Task SendAsync(string text, CancellationToken ct = default)
     {
-        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
+        ValidateWordAim();
+        return SendAsync(new AgentRequest(text, [], CurrentAim), ct: ct);
+    }
+
+    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null)
+    {
+        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text) ||
+            (dispatching && !IsRunning)) return Task.CompletedTask;
         current.ReviewLevel = ReadReviewLevel();
         request = request with { Text = request.Text.Trim() };
+        Task SendRequest() => current.SendAsync(request, ct, startsNewTurn, () =>
+        {
+            if (onAccepted is null) return;
+            onAccepted();
+            current.UpdateProject(project());
+        });
         localNotice = null;
+        showAimResetNotice = false;
         if (dispatching)
         {
-            if (!IsRunning) return Task.CompletedTask;
+            Refresh();
             Announced?.Invoke(this, new("Message queued.", "chat.message"));
-            return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct);
+            return steer ? current.SteerAsync(request, ct) : SendRequest();
         }
         lastRequest = request;
-        return DispatchAsync(() => current.SendAsync(request, ct));
+        return DispatchAsync(SendRequest);
     }
 
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request

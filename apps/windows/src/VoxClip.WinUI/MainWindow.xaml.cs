@@ -71,6 +71,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             RefreshProjectGroupCalendar();
             editor?.RefreshRecordingMedia();
             editor?.RefreshChatAvailability();
+            if (editor is not null) RefreshClipStyle();
             if (ContentFrame.Content is HomePage) home.RefreshCachedConnector(activated: true);
         };
         if (Content is not FrameworkElement || Root is null || ContentFrame is null || AppTitleBar is null)

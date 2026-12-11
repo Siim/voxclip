@@ -128,11 +128,11 @@ public sealed partial class EditorViewModel
     internal string? UndoGroupName => undoGroup?.Name;
 
     /// <summary>Every recorded change goes through here: inside an owning group it joins the group's step while that step is on top.</summary>
-    private void PushHistory(string? actionName = null, AgentThread? replacedThread = null)
+    private void PushHistory(string? actionName = null, AgentThread? replacedThread = null, bool independent = false)
     {
         foreach (var entry in redo) entry.RewriteFinish?.ReleaseTakes();
         redo.Clear();
-        if (replacedThread is null && undoGroup is { OwnsEdits: true } group)
+        if (!independent && replacedThread is null && undoGroup is { OwnsEdits: true } group)
         {
             if (group.Top is not null && undo.TryPeek(out var top) && ReferenceEquals(top, group.Top)) return;
             var entry = CaptureHistory(group.Name);
@@ -186,6 +186,7 @@ public sealed partial class EditorViewModel
     private Project? CommitProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false)
     {
         if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return null;
+        var notesOnly = !ReferenceEquals(next.Notes, project.Notes) && next with { Notes = project.Notes } == project;
         next = CommittingCutEdges(project, next);
         next = ListenThroughEdits.AfterVoiceEdit(project, next);
         var nextState = EditingEngine.FromProject(next);
@@ -205,7 +206,7 @@ public sealed partial class EditorViewModel
             }
             if (undoGroup is not null) undoGroup.Interrupted = true;
         }
-        else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread);
+        else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread, independent: notesOnly);
         state = nextState;
         var switchedProject = next.Id != project.Id;
         var saved = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
@@ -390,6 +391,7 @@ public sealed partial class EditorViewModel
         new(transcript, EditsForStoryTranscript(transcript), new ClipAutopilotMode.Series(null))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = findNote is null ? MakeItNoteText() : NormalizeFindClipsNote(findNote), Tone = MakeItPlannerTone(),
+            Notes = new RecordingNotes.RequestContext(project),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments,
             DiscoveryRun = claudeRun ? SkillLibrary.ClaudeMode : SkillLibrary.FindClips,
             DiscoverySkill = claudeRun ? ClipsAutopilot.ClaudeSkill : null, PostSkill = ClipsAutopilot.PostSkill
@@ -787,6 +789,7 @@ public sealed partial class EditorViewModel
         return new(transcript, project.Edits with { ActiveClipId = clipId }, new ClipAutopilotMode.Clip(new(span.First, span.Last)))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
+            Notes = new RecordingNotes.RequestContext(project),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments,
             SelectedParts = MakeItParts(clip, transcript.Words),
             SelectedKind = clip.Kind == StoryClipKind.Showreel ? "showreel" : clip.Kind == StoryClipKind.Story ? "story" : null,

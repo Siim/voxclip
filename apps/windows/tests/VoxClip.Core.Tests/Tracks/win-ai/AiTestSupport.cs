@@ -13,6 +13,15 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 
 internal static class AiTestSupport
 {
+    internal static RecordingNotes.RequestContext ReplayRecordingNotes(JsonNode fixture)
+    {
+        var wire = JsonNode.Parse(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"))!;
+        wire["schemaVersion"] = 9;
+        wire["notes"] = fixture["notes"]!.DeepClone();
+        wire["media"]!["additionalSources"]![0]!["absolutePath"] = fixture["recordingPath"]!.DeepClone();
+        return new(ProjectSerialization.Deserialize(wire.ToJsonString()));
+    }
+
     internal static LlmCatalog Catalog() => new(FixtureLoader.SharedRoot);
     internal static TimedWord Word(int index, string? text = null, double? start = null, double? end = null, WordKind kind = WordKind.Word) =>
         new("w" + index, text ?? "w" + index, kind, start ?? index, end ?? index + 0.8, null, null, null, null, TimingSource.Native);

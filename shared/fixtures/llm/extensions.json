@@ -3,7 +3,7 @@
   "id": "extensions",
   "origin": "voxclip",
   "sources": {
-    "shared/prompts/clip-finder.json": "b3773993defdc7a98194e30d27cfae77a2a2f6833a9f0219ede1c030031ffd73",
+    "shared/prompts/clip-finder.json": "c2436d4a1c5b9ce1b392d1f2cd3d0538a17aa238e6c9b03b967985ff254cfa04",
     "shared/prompts/ai-tighten.json": "1cb479c404416b426bedfbbc937c8fa9614a7ae6511d3aeae0335375e88e0f79",
     "shared/catalog/llm-providers.json": "23bfa04becec3aa4fb79f1202c98d83382dc50f2a47fc6cd8a881f3f07bb71e7",
     "shared/skills/story-clip/SKILL.md": "70e8f108842860c5a83268edd3674bd3cfd490b99911db97dc64ad0cdd94ab4b"

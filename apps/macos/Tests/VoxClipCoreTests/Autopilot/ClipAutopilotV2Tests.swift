@@ -280,7 +280,7 @@ import VoxClipTestSupport
         let shared = try ClipAutopilotTests.shared()
         let prompt = try ClipAutopilotPrompt(shared: shared)
         let fields = prompt.momentsSchema[ai: "properties"][ai: "clips"][ai: "items"][ai: "properties"]
-        #expect(prompt.promptVersion == 22)
+        #expect(prompt.promptVersion == 23)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(system.contains("pauses of 0.4 s or longer inside each part, keeping 0.12 s"))
             #expect(system.contains("the Pace line after tightening, not the recorded span"))

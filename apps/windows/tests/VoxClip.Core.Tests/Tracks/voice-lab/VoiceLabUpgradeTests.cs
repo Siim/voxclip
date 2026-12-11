@@ -122,7 +122,7 @@ public sealed class VoiceLabUpgradeTests
         var reopened = await SaveAndReload(upgraded);
         var saved = Json(reopened);
         var source = Json(original);
-        Assert.Equal(3, reopened.SchemaVersion);
+        Assert.Equal(ProjectSerialization.FrameVersion, reopened.SchemaVersion);
         Assert.True(JsonNode.DeepEquals(Json(upgraded)["voiceLab"], saved["voiceLab"]));
         foreach (var key in new[] { "id", "title", "createdAt", "transcript", "edits", "captions", "export", "share", "ai", "extensions" })
             Assert.True(JsonNode.DeepEquals(source[key], saved[key]), key);
@@ -162,17 +162,18 @@ public sealed class VoiceLabUpgradeTests
     }
 
     [Fact]
-    public async Task LoadingAndSavingNeverUpgrade()
+    public async Task SavingLegacyProjectsWithoutSegmentsUsesBaselineAndKeepsVoiceLabOff()
     {
         var reopenedV1 = await SaveAndReload(ExtendedV1());
-        Assert.Equal(1, reopenedV1.SchemaVersion);
-        Assert.Null(reopenedV1.VoiceLab.Assets);
-        Assert.Null(reopenedV1.VoiceLab.Voices);
+        Assert.Equal(ProjectSerialization.FrameVersion, reopenedV1.SchemaVersion);
+        Assert.Empty(reopenedV1.VoiceLab.Assets!);
+        Assert.Empty(reopenedV1.VoiceLab.Voices!);
+        Assert.Equal(new VoiceLabCleanAudio(VoiceLabCleanAudioMode.Off, null, null), reopenedV1.VoiceLab.CleanAudio);
         Assert.Contains("org.example.fork", reopenedV1.Extensions!);
         var reopenedV2 = await SaveAndReload(SegmentFreeV2());
-        Assert.Equal(2, reopenedV2.SchemaVersion);
+        Assert.Equal(ProjectSerialization.FrameVersion, reopenedV2.SchemaVersion);
         Assert.Single(reopenedV2.VoiceLab.Assets!);
-        Assert.Null(reopenedV2.VoiceLab.CleanAudio);
+        Assert.Equal(new VoiceLabCleanAudio(VoiceLabCleanAudioMode.Off, null, null), reopenedV2.VoiceLab.CleanAudio);
     }
 
     [Fact]

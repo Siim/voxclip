@@ -30,6 +30,16 @@ public struct SkillLibrary: Sendable {
         package init(name: String, text: String) { self.name = name; self.text = text }
     }
 
+    public struct Preference: Codable, Equatable, Sendable {
+        public var enabled: Bool
+        public var starred: Bool
+
+        public init(enabled: Bool = true, starred: Bool = false) {
+            self.enabled = enabled
+            self.starred = starred
+        }
+    }
+
     public enum Category: String, CaseIterable, Sendable {
         case clips = "Clips"
         case story = "Story and pacing"
@@ -46,6 +56,12 @@ public struct SkillLibrary: Sendable {
         public let runs: String?
         public let resolved: ResolvedSkill?
         public let reason: String?
+        public let markdown: String
+        public let bases: [String]
+        public let hasShipped: Bool
+        public let isOverride: Bool
+        public let preference: Preference
+        let folder: String
     }
 
     private struct Source {
@@ -65,10 +81,12 @@ public struct SkillLibrary: Sendable {
 
     public let entries: [Entry]
     private let shippedEntries: [Entry]
-    private let creatorNames: Set<String>
 
     public static func load(shared: URL, data: URL?) -> Self {
-        Self(shipped: read(shared.appending(path: "skills")), creator: data.map { read($0.appending(path: "skills")) } ?? [:])
+        guard let data else { return Self(shipped: read(shared.appending(path: "skills")), creator: [:]) }
+        let root = data.appending(path: "skills")
+        return Self(shipped: read(shared.appending(path: "skills")), creator: read(root),
+                    preferences: (try? SkillEditorStore.readPreferences(root.appending(path: "preferences.json"))) ?? [:])
     }
 
     static func forRequests(shared: URL) -> Self {
@@ -81,44 +99,54 @@ public struct SkillLibrary: Sendable {
         return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
     }
 
-    public init(shipped: [String: String], creator: [String: String]) {
-        creatorNames = Set(creator.map { Self.parse(folder: $0.key, markdown: $0.value).name })
-        shippedEntries = Self.resolveEntries(shipped: shipped, creator: [:])
-        entries = creator.isEmpty ? shippedEntries : Self.resolveEntries(shipped: shipped, creator: creator)
+    public init(shipped: [String: String], creator: [String: String], preferences: [String: Preference] = [:]) {
+        shippedEntries = Self.resolveEntries(shipped: shipped, creator: [:], preferences: [:])
+        entries = creator.isEmpty && preferences.isEmpty ? shippedEntries
+            : Self.resolveEntries(shipped: shipped, creator: creator, preferences: preferences)
     }
 
     private var validCreatorOverrides: Set<String> {
-        Set(entries.compactMap { creatorNames.contains($0.name) && $0.resolved != nil ? $0.name : nil })
+        Set(entries.compactMap { $0.isOverride && $0.preference.enabled && $0.resolved != nil ? $0.name : nil })
+    }
+
+    private func effectiveEntries(for run: Run) -> [Entry] {
+        entries.filter { $0.preference.enabled && $0.resolved != nil && Self.actions($0.runs).contains(run.rawValue) }
     }
 
     public func choices(for run: Run) -> [ResolvedSkill] {
-        let effective = entries.filter { Self.actions($0.runs).contains(run.rawValue) }.compactMap(\.resolved)
+        let effective = effectiveEntries(for: run).compactMap(\.resolved)
         let names = Set(effective.map(\.name))
         return (effective + activeShippedChoices(for: run).filter { !names.contains($0.name) }).sorted { $0.name < $1.name }
     }
 
     public func creatorChoices(for run: Run) -> [ResolvedSkill] {
-        entries.filter { creatorNames.contains($0.name) && Self.actions($0.runs).contains(run.rawValue) }
-            .compactMap(\.resolved).sorted { $0.name < $1.name }
+        effectiveEntries(for: run).filter(\.isOverride).compactMap(\.resolved).sorted { $0.name < $1.name }
     }
 
     public func binding(for run: Run, preferred: String? = nil) -> Binding? {
-        let choices = choices(for: run)
+        let effective = effectiveEntries(for: run)
         let shipped = activeShippedChoices(for: run)
         let defaultName = shippedChoices(for: run).first?.name
-        guard let skill = choices.first(where: { $0.name == preferred })
-            ?? choices.first(where: { $0.name == defaultName }) ?? choices.first else { return nil }
-        let effective = entries.contains { $0.name == skill.name && $0.resolved != nil && Self.actions($0.runs).contains(run.rawValue) }
-        if !effective || (preferred != nil && (preferred != skill.name || !creatorNames.contains(skill.name))) {
-            if let fallback = shipped.first(where: { $0.name == skill.name }) ?? shipped.first {
+        if let preferred {
+            if let skill = effective.first(where: { $0.name == preferred && $0.isOverride })?.resolved {
+                return Binding(skill: skill, notice: nil)
+            }
+            if let fallback = shipped.first(where: { $0.name == preferred }) ?? shipped.first {
                 return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")
             }
-            if preferred != nil, let fallback = choices.first(where: { $0.name == defaultName }) {
+            if let fallback = effective.first(where: { $0.name == defaultName })?.resolved {
                 return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")
             }
             return nil
         }
-        return Binding(skill: skill, notice: nil)
+        if let skill = (effective.first(where: { $0.name == defaultName })
+                        ?? effective.first(where: \.isOverride) ?? effective.first)?.resolved {
+            return Binding(skill: skill, notice: nil)
+        }
+        if let fallback = shipped.first {
+            return Binding(skill: fallback, notice: "Using the shipped skill \(fallback.name) because your skill is unavailable.")
+        }
+        return nil
     }
 
     func binding(for run: Run, preferred: String?, contextTokens: Int?, tokenPolicy: AITokenPolicy) -> Binding? {
@@ -147,12 +175,24 @@ public struct SkillLibrary: Sendable {
         shippedEntries.filter { Self.actions($0.runs).contains(run.rawValue) }.compactMap(\.resolved)
     }
 
-    private static func resolveEntries(shipped: [String: String], creator: [String: String]) -> [Entry] {
+    private static func resolveEntries(shipped: [String: String], creator: [String: String],
+                                       preferences: [String: Preference]) -> [Entry] {
         var sources: [String: Source] = [:]
-        for (folder, markdown) in shipped.sorted(by: { $0.key < $1.key }) + creator.sorted(by: { $0.key < $1.key }) {
-            let source = Self.parse(folder: folder, markdown: markdown)
-            sources[source.name] = source
+        var files: [String: (folder: String, markdown: String)] = [:]
+        var shippedNames: Set<String> = []
+        var creatorNames: Set<String> = []
+        for (local, library) in [(false, shipped), (true, creator)] {
+            for (folder, markdown) in library.sorted(by: { $0.key < $1.key }) {
+                let source = Self.parse(folder: folder, markdown: markdown)
+                sources[source.name] = source
+                files[source.name] = (folder, markdown)
+                if local { creatorNames.insert(source.name) }
+                else { shippedNames.insert(source.name) }
+            }
         }
+        let sourceFiles = files
+        let bundledNames = shippedNames
+        let localNames = creatorNames
 
         var resolved: [String: String] = [:]
         func resolve(_ source: Source, path: [String]) -> Resolution {
@@ -183,18 +223,37 @@ public struct SkillLibrary: Sendable {
             case .resolved(let text): (skill, reason) = (ResolvedSkill(name: source.name, text: text), nil)
             case .invalid(let message, _): (skill, reason) = (nil, message)
             }
+            let file = sourceFiles[source.name]
+            let preference = preferences[source.name] ?? Preference()
             return Entry(name: source.name, description: source.description, category: source.category,
-                         runs: source.runs, resolved: skill, reason: reason)
+                         runs: source.runs, resolved: skill, reason: reason, markdown: file?.markdown ?? "",
+                         bases: source.bases, hasShipped: bundledNames.contains(source.name),
+                         isOverride: localNames.contains(source.name), preference: preference,
+                         folder: file?.folder ?? source.name)
         }
     }
 
     public func matching(_ query: String) -> [Entry] {
+        let enabled = search(query).filter(\.preference.enabled)
+        return enabled.filter(\.preference.starred) + enabled.filter { !$0.preference.starred }
+    }
+
+    public func search(_ query: String) -> [Entry] {
         let query = Self.trim(query)
         guard !query.isEmpty else { return entries }
         return entries.filter { entry in
             entry.name.range(of: query, options: [.literal, .caseInsensitive]) != nil ||
                 entry.description.range(of: query, options: [.literal, .caseInsensitive]) != nil
         }
+    }
+
+    public func enabledSkill(named name: String) -> ResolvedSkill? {
+        entries.first { $0.name == name && $0.preference.enabled }?.resolved
+    }
+
+    public static func draftName(_ markdown: String) -> String? {
+        let source = parse(folder: "", markdown: markdown)
+        return source.valid ? source.name : nil
     }
 
     private static func parse(folder: String, markdown: String) -> Source {
@@ -244,13 +303,13 @@ public struct SkillLibrary: Sendable {
 
     private static func actions(_ runs: String?) -> [String] { runs?.components(separatedBy: ",").map(trim) ?? [] }
 
-    private static func isSkillName(_ name: String) -> Bool {
+    static func isSkillName(_ name: String) -> Bool {
         name.range(of: #"^[a-z0-9]+(?:-[a-z0-9]+)*\z"#, options: .regularExpression) != nil
     }
 
     private static func trim(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private static func read(_ root: URL) -> [String: String] {
+    static func read(_ root: URL) -> [String: String] {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys),
                                                                     options: .skipsHiddenFiles)) ?? []

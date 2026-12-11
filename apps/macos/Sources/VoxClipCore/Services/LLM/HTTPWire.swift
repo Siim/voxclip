@@ -45,7 +45,7 @@ extension HTTPConnector {
             body = ["model": model, "max_tokens": maximum, "system": canonical.system, "messages": [["role": "user", "content": content]]]
             body["output_config"] = output
             // A Voice Lab rewrite is billed for the quoted model only, so it never asks for a fallback (ai.md §12.8).
-            if canonical.feature != .voiceRewrite && betaAvailable && modelConfiguration[ai: "serverSideFallback"].aiBool == true {
+            if canonical.feature != .voiceRewrite && !canonical.exactSingleSend && betaAvailable && modelConfiguration[ai: "serverSideFallback"].aiBool == true {
                 beta = configuration[ai: "serverSideFallback"][ai: "betaHeader"].aiString
                 body["fallbacks"] = "default"
             }

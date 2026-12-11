@@ -1,7 +1,7 @@
 {
   "id": "clip-finder",
   "schemaVersion": 1,
-  "promptVersion": 7,
+  "promptVersion": 8,
   "provenance": {
     "upstream": "VoxConvo vox-api/src/services/clipService.ts (SYSTEM_PROMPT, CLIP_PRESETS, ClipsSchema, formatTranscript, finalizeClips)",
     "upstreamSystemPromptSha256": "05f54d3b820a73d5f7a718edd818fd6db24b71508f8b972dfaf67a1bd09741a0",

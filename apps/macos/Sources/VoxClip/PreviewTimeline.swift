@@ -87,8 +87,8 @@ enum ViewerTag: Equatable {
 /// box's bottom edge carries play, the timecode and Edited / Source (notes.md §1).
 @MainActor struct ViewerSection: View {
     /// The viewer's own keyboard stops: the box, which takes the transport keys, and the
-    /// hover transport's controls.
-    enum Focus: Hashable { case box, play, axis }
+    /// Ask Claude and the hover transport's controls.
+    enum Focus: Hashable { case box, askClaude, play, axis }
     @Bindable var model: EditorModel
     let columnWidth: CGFloat
     /// The box's height: 16:9 of the width unless a short column gives less (`PanelHost`).
@@ -168,6 +168,9 @@ enum ViewerTag: Equatable {
         let transport = Self.showsTransport(timelineVisible: timelineVisible, hovering: hovering, focused: focused, focusInside: focus != nil,
             voiceOver: voiceOver, captionDragging: captionDragging)
         ZStack(alignment: .bottom) {
+            if let mode = model.recordingNotesMode {
+                RecordingNotesStage(editor: model, mode: mode)
+            } else {
             stageView
                 .frame(width: stage.width, height: stage.height)
                 .columnLayoutEvidence("viewer.stage", text: label)
@@ -178,12 +181,18 @@ enum ViewerTag: Equatable {
             if transport {
                 ViewerHoverTransport(model: model, focus: $focus).transition(.opacity)
             }
+            }
         }
         .frame(width: box.width, height: box.height)
         .background(DesignValues.color("stage"))
         .clipped()
         .overlay(alignment: .topTrailing) {
-            if model.hasAgentPreviewComparison { AgentPreviewComparison(model: model) }
+            if model.recordingNotesMode == nil {
+                VStack(alignment: .trailing, spacing: 0) {
+                    askClaudeButton
+                    if model.hasAgentPreviewComparison { AgentPreviewComparison(model: model) }
+                }
+            }
         }
         .columnLayoutEvidence("viewer.box")
         .contentShape(Rectangle())
@@ -193,12 +202,39 @@ enum ViewerTag: Equatable {
         .animation(reduceMotion ? nil : .easeOut(duration: Double(VCTokens.motionDurationBase) / 1000), value: transport)
         .focusable()
         .focused($focus, equals: .box)
-        .onKeyPress(characters: CharacterSet(charactersIn: " jklpico[]")) { key in model.transport(key.characters, shift: key.modifiers.contains(.shift)); return .handled }
+        .onKeyPress(characters: CharacterSet(charactersIn: " jklpico[]")) { key in
+            if let mode = model.recordingNotesMode {
+                if key.characters == " " { mode.togglePlayback(); return .handled }
+                return .ignored
+            }
+            model.transport(key.characters, shift: key.modifiers.contains(.shift)); return .handled
+        }
         #if DEBUG
         .onAppear { if let initialFocus { focus = initialFocus } }
         #endif
     }
     private var standIn: Bool { !model.stageShowsPlayer }
+    private var askClaudeButton: some View {
+        let label = "Ask Claude about this moment"
+        let unavailable = model.isPlaying ? "Pause to ask Claude about this moment" : model.canAskClaude ? nil : "Transcribe to ask Claude"
+        return Button { model.openAskClaudeAtViewer() } label: {
+            Image(systemName: "sparkle")
+                .frame(width: 28, height: 28)
+                .background(DesignValues.color("overlay.transportOpaque"), in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(DesignValues.color("overlay.foreground"))
+        .disabled(unavailable != nil)
+        .help(unavailable ?? label)
+        .accessibilityLabel(label)
+        .accessibilityHint(unavailable ?? "")
+        .accessibilityIdentifier("voxclip.viewer.askClaude")
+        .focused($focus, equals: .askClaude)
+        .columnLayoutEvidence("viewer.askClaude")
+        .padding(8)
+    }
+
     private var stageView: some View {
         ZStack {
             Rectangle().fill(DesignValues.color("stage"))

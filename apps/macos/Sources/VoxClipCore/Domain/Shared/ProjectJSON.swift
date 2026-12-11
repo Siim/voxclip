@@ -51,7 +51,10 @@ public enum ProjectJSON {
     }
 
     public static func encode(_ project: Project) throws -> Data {
-        let project = try ProjectMigrations.forWriting(project)
+        try encodePrepared(ProjectMigrations.forWriting(project))
+    }
+
+    static func encodePrepared(_ project: Project) throws -> Data {
         for (index, source) in (project.media.spokenSources ?? []).enumerated() {
             try ProjectValidation.validateTranscript(source.transcript, at: "media/spokenSources/\(index)/transcript")
         }

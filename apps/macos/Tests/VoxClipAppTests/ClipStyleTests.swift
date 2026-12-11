@@ -26,8 +26,66 @@ private actor PickFixtureConnector: LLMConnector {
 /// status bar's "Style: …" item that reopens it, the Auto pick from a stub reply, and a fixed style no pick replaces.
 /// Stub connectors only, settings in memory, nothing shown on screen.
 @Suite("Clip style", .serialized, .offlineFixtures)
-@MainActor struct ClipStyleTests {
-    private func open(app: AppModel = AppModel(settingsStore: RegressionSettingsStore())) async throws -> (WorkspaceShell, EditorModel) {
+@MainActor final class ClipStyleTests {
+    @Test func malformedKitImportExplainsTheFieldInline() throws {
+        let fixtures = try SharedResources.locate().root.appending(path: "fixtures/agent-chat/replays/style-kit-request.json")
+        let replay = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: fixtures)) as? [String: Any])
+        let scenario = try #require(replay["importErrorReplay"] as? [String: Any])
+        let request = try #require(replay["request"] as? [String: Any])
+        var kit = try #require(request["styleKit"] as? [String: Any])
+        var style = try #require(kit["clipStyle"] as? [String: Any])
+        style["maxLengthSec"] = scenario["maxLengthSec"]
+        kit["clipStyle"] = style
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).voxclipkit")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try JSONSerialization.data(withJSONObject: kit).write(to: file)
+        let library = StyleKitLibrary(data: dataRoot)
+        do {
+            _ = try library.importing(contentsOf: file)
+            Issue.record("Expected the kit's clip length to be rejected")
+        } catch {
+            #expect(StyleKitSettings.importErrorMessage(error) == scenario["expected"] as? String)
+        }
+    }
+
+    @Test func settingsDescribeSavedEffects() throws {
+        let style = ClipStyle(preset: .auto, captions: .auto, music: .auto, maxLengthSec: 30, shapes: [.portrait], rewording: .fixOnly)
+        var kit = StyleKit(id: "weekend", name: "Weekend", clipStyle: style)
+        kit.effectTemplates = [
+            "overlay-text": .object(["text": .string("Copper lantern"), "position": .string("bottom"), "animation": .string("fade")]),
+            "look": .object(["look": .string("softSkin"), "amount": .number(65)])
+        ]
+        let effects = StyleKitSettings.savedEffects(kit)
+        #expect(effects.map(\.kind) == ["Look", "Overlay text"])
+        #expect(effects.map(\.details) == ["Look: softSkin · Amount: 65%", "Copper lantern · Position: bottom · Animation: fade"])
+    }
+
+    @Test func staleStyleKitSaveReloadsAndKeepsTheTypedName() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = StyleKitLibrary(data: directory)
+        let style = ClipStyle(preset: .auto, captions: .auto, music: .auto, maxLengthSec: 30, shapes: [.portrait], rewording: .fixOnly)
+        let loaded = StyleKit(id: "weekend", name: "Weekend", clipStyle: style)
+        try library.save(loaded)
+        var changed = loaded
+        changed.musicTaste = "Soft bells"
+        let latest = try library.update(changed)
+        let result = try StyleKitSettings.save(loaded, name: "  Evening  ", music: "", in: library)
+        #expect(result.kit == latest && result.name == "  Evening  ")
+        #expect(result.notice == "This kit changed elsewhere. Reloaded it.")
+        let saved = try StyleKitSettings.save(result.kit, name: result.name, music: result.kit.musicTaste ?? "", in: library)
+        #expect(saved.kit.name == "Evening" && saved.kit.musicTaste == "Soft bells" && saved.kit.version == latest.version + 1)
+    }
+
+    private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    deinit { try? FileManager.default.removeItem(at: dataRoot) }
+
+    private func makeApp() -> AppModel {
+        AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+    }
+
+    private func open(app suppliedApp: AppModel? = nil) async throws -> (WorkspaceShell, EditorModel) {
+        let app = suppliedApp ?? makeApp()
         _ = NSApplication.shared
         app.loadCatalogue()
         // "I'll pick" (design §6.6): the clip style card shows once, as before Claude mode; card A has been answered.
@@ -106,7 +164,7 @@ private actor PickFixtureConnector: LLMConnector {
     }
 
     @Test func aNewProjectStartsFromTheSavedDefault() async throws {
-        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let app = makeApp()
         let (_, first) = try await open(app: app)
         first.chooseClipPreset(.calm)
         first.close()
@@ -118,7 +176,7 @@ private actor PickFixtureConnector: LLMConnector {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR; only stub connectors are called."))
     func autoPicksAStylePerClipFromAStubReply() async throws {
-        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let app = makeApp()
         let reply = #"{"picks":[{"clip":"C1","style":"punch-in","reason":"Punchy hook."},{"clip":"C2","style":"minimal","reason":"Quiet story."}]}"#
         let fake = PickFixtureConnector(reply: reply)
         app.connectorOverride = { _ in fake }

@@ -288,7 +288,7 @@ public actor ClipAutopilotService {
 
         let block = try ClipAutopilotRequestBuilder.transcript(words: context.words, listed: context.scope.filter(context.isListed),
             corrections: context.corrections, pauses: context.pauses.filter { !context.cutPauseIDs.contains($0.id) }, prompt: context.prompt)
-            + prepared.discoveryTaste
+            + prepared.input.notesBlock(in: context.scope) + prepared.discoveryTaste
         let language = prepared.request.language ?? ""
         let promptHash = AIHash.sha256(String(decoding: promptData, as: UTF8.self))
         let key = AIHash.sha256("\(prompt.promptVersion)\n\(promptHash)\n\(language)\n\(block)")
@@ -439,12 +439,13 @@ public actor ClipAutopilotService {
                     candidate.cuts.contains { $0.startWord...$0.endWord ~= index }) }, text: context.text,
                 voiceSegments: source.input.voiceSegments)
         }
-        func verdict(_ parts: [String]) async throws -> ClipListenThroughVerdict? {
+        func verdict(_ parts: [String], for candidate: ClipAutopilotPlan, in source: Prepared) async throws -> ClipListenThroughVerdict? {
             try await check.check(parts, feature: .clipAutopilot, runner: lane.runner, connector: lane.connector,
-                                  model: model, timeout: prepared.request.timeout, language: prepared.request.language)
+                                  model: model, timeout: prepared.request.timeout, language: prepared.request.language,
+                                  notesBlock: source.input.notesBlock(in: candidate.startWord...candidate.endWord))
         }
         let playback = heard(plan, in: prepared)
-        plan.listenThrough = try await verdict(playback)
+        plan.listenThrough = try await verdict(playback, for: plan, in: prepared)
         guard let failure = plan.listenThrough, failure.hasProblems, await ClipListenThrough.skipped(on: lane.connector) == nil else { return plan }
         do {
             var input = prepared.input
@@ -459,7 +460,7 @@ public actor ClipAutopilotService {
             request.instruction += try check.feedback(heard: playback, verdict: failure)
             let reply = try await lane.runner.run(request, on: lane.connector, model: model)
             guard var revised = ClipAutopilotValidator.checkedPlan(reply.object, context: repair.context).plan,
-                   let result = try await verdict(heard(revised, in: repair)), result.notChecked == nil else { return plan }
+                   let result = try await verdict(heard(revised, in: repair), for: revised, in: repair), result.notChecked == nil else { return plan }
             revised.listenThrough = result
             return revised
         } catch LLMError.cancelled {
@@ -543,7 +544,7 @@ public actor ClipAutopilotService {
         let skillNotices = bindings.compactMap { $0.1.fallbackNotice }
         var seen = Set<String>()
         let taste = bindings.map { $0.1.skill }.filter { seen.insert($0.name).inserted }.map { "\n\n" + $0.tasteBlock() }.joined()
-        let block = rendered.cachedBlock + (takes ? "\n\n" + (input.recordings?.block(unit: "words", scope: rendered.scope) { $0 } ?? "") : "") + taste
+        let block = rendered.cachedBlock + (takes ? "\n\n" + (input.recordings?.block(unit: "words", scope: rendered.scope) { $0 } ?? "") : "") + input.notesBlock(in: rendered.scope) + taste
         let inventory: JSONValue = .array(offered.map { source in
             var label = URL(fileURLWithPath: source.absolutePath).deletingPathExtension().lastPathComponent
             if let hash = source.recordingHash, label.hasSuffix("--" + hash) { label = String(label.dropLast(hash.count + 2)) }

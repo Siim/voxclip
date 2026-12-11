@@ -44,3 +44,9 @@ If the existing token estimate puts a bound creator recipe over one quarter of t
 The picker lists Default and the available creator recipes. A saved override that becomes unavailable falls back with a notice even if it had the same name as a shipped recipe. Report each binding's fallback on its own inline line.
 Sending a skill while a clarification is open starts a new saved turn instead
 of answering the old question. Any edits from the earlier turn remain reviewable.
+
+Settings edits the creator library, never the shipped files. See the [skill
+library spec](../spec/skills.md) for preferences, history, and fallback rules.
+The resolved-path check stops accidental links and junctions; VoxClip runs with
+the creator's rights, so a process that can swap folders between the check and
+the write can already write there directly.

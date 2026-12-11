@@ -5,17 +5,21 @@ import VoxClipCore
     @Bindable var chat: AgentChatViewModel
     @FocusState private var focused: Bool
     @State private var menu: Options?
+    @State private var selection: TextSelection?
 
     private enum Options { case mode, agent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if focused && chat.skillPickerOpen { skillList }
-            else if let query = mention, !matches(query).isEmpty { mentionList(query) }
-            if let skill = chat.chosenSkill { skillTag(skill) }
+            else if let query = mention, !matches(query).isEmpty || !chat.styleKitMatches(query).isEmpty { mentionList(query) }
             if !chat.attachments.isEmpty { attachedContexts }
             HStack(alignment: .top, spacing: 8) {
-                field
+                VStack(alignment: .leading, spacing: 3) {
+                    messageBox
+                    Text("⇧-click the timeline to drop a time into the message")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 if chat.isRunning {
                     Button("Stop") { chat.stop() }.controlSize(.small)
                         .help("Stop at the next safe point")
@@ -40,6 +44,7 @@ import VoxClipCore
             if let menu { options(menu) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
+        .onChange(of: chat.editor.app.skillsSettings.revision) { _, _ in chat.refreshSkills() }
         .onChange(of: chat.focusRevision, initial: true) { _, revision in
             if revision != 0 { focused = true }
         }
@@ -52,22 +57,60 @@ import VoxClipCore
         .task(id: chat.provider?.id) { await chat.refreshProviders() }
     }
 
+    private var messageBox: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            let aim = chat.aimLabel(chat.currentAim)
+            if aim != nil || chat.chosenSkill != nil || chat.chosenStyleKit != nil {
+                HStack(spacing: 5) {
+                    if let aim { aimTag(aim) }
+                    if let skill = chat.chosenSkill { skillTag(skill) }
+                    if let kit = chat.chosenStyleKit {
+                        Button { chat.removeStyleKit() } label: {
+                            Label("@\(kit.mentionName)", systemImage: "xmark").font(.caption.monospaced()).padding(5)
+                        }
+                        .buttonStyle(.plain).background(.quaternary, in: Capsule())
+                        .accessibilityLabel("Remove style kit \(kit.name)")
+                    }
+                }
+                .lineLimit(1)
+                .padding([.top, .horizontal], 6)
+            }
+            field
+        }
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+    }
+
     private var field: some View {
-        TextField(chat.placeholder, text: $chat.draft, axis: .vertical)
+        TextField(chat.placeholder, text: $chat.draft, selection: $selection, axis: .vertical)
             .font(.callout)
             .lineLimit(1...6)
             .textFieldStyle(.plain)
             .padding(6)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
             .focused($focused)
             .disabled(chat.disabledReason != nil)
             .accessibilityIdentifier("voxclip.chat.composer")
+            .onChange(of: selection) { _, value in
+                let draft = chat.draft
+                if let value, case .selection(let range) = value.indices,
+                   range.lowerBound >= draft.startIndex, range.upperBound <= draft.endIndex,
+                   let lower = range.lowerBound.samePosition(in: draft.utf16), let upper = range.upperBound.samePosition(in: draft.utf16) {
+                    chat.draftSelection = NSRange(location: draft.utf16.distance(from: draft.utf16.startIndex, to: lower),
+                                                  length: draft.utf16.distance(from: lower, to: upper))
+                }
+            }
+            .onChange(of: chat.timeInsertionRevision) {
+                if let span = chat.draftSelection, let range = Range(span, in: chat.draft) {
+                    selection = TextSelection(insertionPoint: range.lowerBound)
+                }
+            }
             .onKeyPress(.upArrow) {
+                if chat.moveStyleKitHighlight(-1) { return .handled }
                 guard chat.skillPickerOpen else { return .ignored }
                 chat.moveSkillHighlight(-1)
                 return .handled
             }
             .onKeyPress(.downArrow) {
+                if chat.moveStyleKitHighlight(1) { return .handled }
                 guard chat.skillPickerOpen else { return .ignored }
                 chat.moveSkillHighlight(1)
                 return .handled
@@ -75,15 +118,44 @@ import VoxClipCore
             .onKeyPress(keys: [.return], phases: [.down]) { press in
                 if press.modifiers.contains(.shift) { return .ignored }
                 if chat.skillPickerOpen { chat.pickHighlightedSkill(); return .handled }
+                if chat.pickHighlightedStyleKit() { return .handled }
                 send(steer: press.modifiers.contains(.command))
                 return .handled
             }
             .onKeyPress(.escape) {
                 if chat.skillPickerOpen { chat.dismissSkills(); return .handled }
+                if chat.dismissMentions() { return .handled }
                 guard chat.isRunning, chat.draft.isEmpty else { return .ignored }
                 chat.stop()
                 return .handled
             }
+    }
+
+    private func aimTag(_ label: String) -> some View {
+        let icon = switch chat.currentAim.kind {
+        case .moment: "clock"
+        case .range: "arrow.left.and.right"
+        case .words: "quote.opening"
+        case .change: "scope"
+        case .clip: "film"
+        }
+        return Button {
+            chat.aim = nil
+            focused = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                Text(label).lineLimit(1)
+                Image(systemName: "xmark").font(.caption2.weight(.semibold))
+            }
+            .font(.caption)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .foregroundStyle(DesignValues.color("tint.text"))
+            .background(DesignValues.color("tint.wash"), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Clear aim: \(label)")
+        .accessibilityIdentifier("voxclip.chat.aim")
     }
 
     private var skillList: some View {
@@ -91,8 +163,13 @@ import VoxClipCore
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
                     if chat.skillMatches.isEmpty { Text("No matching skills").font(.caption).foregroundStyle(.secondary) }
+                    let favorites = chat.skillMatches.filter(\.preference.starred)
+                    if !favorites.isEmpty {
+                        Text("Starred").font(.caption).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+                        ForEach(favorites) { entry in skillRow(entry).id(entry.name) }
+                    }
                     ForEach(SkillLibrary.Category.allCases, id: \.self) { category in
-                        let entries = chat.skillMatches.filter { $0.category == category }
+                        let entries = chat.skillMatches.filter { $0.category == category && !$0.preference.starred }
                         if !entries.isEmpty {
                             Text(category.rawValue).font(.caption).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
                             ForEach(entries) { entry in skillRow(entry).id(entry.name) }
@@ -255,9 +332,7 @@ import VoxClipCore
     }
 
     private var mention: String? {
-        guard focused, let at = chat.draft.lastIndex(of: "@"), at == chat.draft.startIndex || chat.draft[chat.draft.index(before: at)].isWhitespace else { return nil }
-        let query = chat.draft[chat.draft.index(after: at)...]
-        return query.contains("\n") ? nil : String(query)
+        focused ? chat.mentionQuery : nil
     }
 
     private func matches(_ query: String) -> [AgentChatViewModel.Mention] {
@@ -265,16 +340,43 @@ import VoxClipCore
     }
 
     private func mentionList(_ query: String) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(matches(query).enumerated()), id: \.offset) { _, item in
-                    Button(item.label) {
-                        chat.attach(item.context)
-                        if let at = chat.draft.lastIndex(of: "@") { chat.draft.removeSubrange(at...) }
-                        focused = true
-                    }.buttonStyle(.link)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }.frame(maxHeight: 100).scrollBounceBehavior(.basedOnSize)
+        let kits = chat.styleKitMatches(query)
+        let highlighted = chat.highlightedStyleKit
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !kits.isEmpty { Text("STYLE KITS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
+                    ForEach(kits) { kit in
+                        Button { chat.pickStyleKit(kit); focused = true } label: {
+                            HStack(spacing: 6) {
+                                Circle().fill(kit.id == chat.currentStyleKitID ? Color.accentColor : Color.clear).frame(width: 5, height: 5)
+                                Text("@\(kit.mentionName)").font(.caption.monospaced())
+                                Text(kit.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .padding(.horizontal, 4)
+                            .background(highlighted?.id == kit.id ? Color.accentColor.opacity(0.16) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 4))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(chat.styleKitAccessibilityName(kit))
+                        .accessibilityIdentifier("voxclip.chat.styleKit.\(kit.id)")
+                        .id(kit.id)
+                    }
+                    ForEach(Array(matches(query).enumerated()), id: \.offset) { _, item in
+                        Button(item.label) {
+                            chat.attach(item.context)
+                            if let at = chat.draft.lastIndex(of: "@") { chat.draft.removeSubrange(at...) }
+                            focused = true
+                        }.buttonStyle(.link)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 160).scrollBounceBehavior(.basedOnSize)
+            .onAppear { chat.styleKitListAppeared() }
+            .onDisappear { chat.styleKitListDisappeared() }
+            .onChange(of: highlighted?.id) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
+        }
     }
 }

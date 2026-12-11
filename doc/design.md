@@ -2071,6 +2071,8 @@ override. If a preference can’t run, one inline line names the shipped recipe
 being used. Chat shape chips show the recipe alongside the shape, such as
 **Story · story-clip**; tapping one sends its recipe with the request.
 
+**Style kits.** Settings › Style kits lists named kits with Search and **+ New kit**. Open a row to see its parts, rename or duplicate it, set it as the default, export it or delete it. **Import…** opens one `.voxclipkit`; a bad field is named inline. In chat, `@` shows **STYLE KITS** above the composer. A dot marks the current kit, and the selected kit appears as a removable `@name` tag next to any skill. Eligible effect cards offer **Save this to my style** and confirm “Saved to {name}” inline. The clip style card shows **Update to latest kit** when a project has a snapshot, disabled with an explanation until a newer version is available.
+
 One small card decides how clips are made: who makes them (the mode), caption type, music, length, shapes and rewording. Claude fills in what is left on Auto. The choices are data in `shared/data/clip-styles.json`, a project stores them as `clipStyle` (project schema), and Settings keeps the last choice as `clipStyle.default`. Both Cores expose `ClipStyle` and `ClipStyleCatalog`, so the clip autopilot planner reads the same values the card writes.
 
 **Who makes the clips (the mode).** User, 2026-11-05: "it should always be clear / understandable to select if we want that opus does the full loop of clipping and rewriting since i don't wanna click the options all the time". One remembered choice, Settings `clips.mode`:
@@ -2290,11 +2292,24 @@ wires; part 2 (track/v2-eyes-2) shows them in Make it postable and Claude mode a
 
 The user points at part of the video and says what they want in plain words ("blur the invoice on screen and add a pop"). Every **✦ Ask Claude** entry opens Agent Chat (§6.11) with the pointed-at context attached; the standalone Ask Claude panel is retired on both macOS and Windows. Proposed effects are stored as the project's `clipEffects` (project schema v4) and `motionCues`, render identically in preview and export, and are reviewed and adjusted inline as effect cards in the chat thread (`spec/agent-chat-proposals.md`). The Core toolbox, wire schema and vision building blocks remain AI spec §18.
 
-**Where it opens.** On both macOS and Windows, every **✦ Ask Claude** entry opens Chat and focuses its composer with the selected words, exact time range, or clip attached. Shift-click adds to the selection attachments; an ordinary click replaces selection attachments and preserves manually attached context. Chat displays any AI setup, unsupported-connector, or read-only gate inline—no entry opens a sheet, dialog, pop-over, or separate panel.
+**Where it opens.** On both macOS and Windows, every **✦ Ask Claude** entry opens Chat, sets the aim to the selected words, exact time range, or clip, and focuses the composer. It leaves manually attached context alone. Chat displays any AI setup, unsupported-connector, or read-only gate inline—no entry opens a sheet, dialog, pop-over, or separate panel.
 
-- **Selection bar.** "✦ Ask Claude" is in the word selection bar (on macOS, after ✦ Rewrite as and before Make Clip; on Windows, the selection flyout's first item with a divider after it).
-- **Timeline range.** Dragging across empty timeline time marks a range of at least 0.1 s; the timeline toolbar/edit bar then enables **✦ Ask Claude** for "0:12–0:15". A click anywhere clears the range. macOS: the exact range (§5.2, Snapping off or ⌥) is the range, and so is a drag with Snapping on that selects only a pause; a drag over words asks about the words. **✦ Ask Claude** sits in the timeline's edit bar (the toolbar in a shallow timeline). Windows: Ctrl+Shift+drag in FX time still marks this range; an exact range (§5.2) is the range too, and its **✦ Ask Claude** is in the edit bar, so the toolbar button hides while it is set.
-- **Clip row.** A kept clip row's ⋯ menu has "Ask Claude…", which attaches the whole clip ("Clip 2").
+**Aim tag.** An orange-wash tag inside the message box shows what the next message is about: for example, `0:42–0:51 · Clip 2`, `0:47 · paused`, or `“said we could bring…” · 8 words`. The placeholder follows the aim. Pausing sets a moment only if Chat is still aimed at the clip. Dragging a range or selecting words changes the aim; the timeline shows the aimed range and the transcript washes selected words orange. A send keeps the aim; × returns to the clip. Shift-click the timeline ruler to insert its time at the message caret. A range uses the edited time of the open clip, or the edited project time in Full Take.
+
+At the start of a turn, a range is resolved to the source it covers. An earlier cut in the turn never brings more words into scope. Steering with a new aim switches the rest of the turn to that aim and updates the turn's tag.
+To tighten an untouched pause, aim at the silence itself; the words on either side need not be in the range. If the pause has already been shortened, aiming at the remaining silence alone is refused: “This pause is already tightened. Point at the words around it, or ask.”
+If the aimed words disappear, Chat returns to the clip and shows “The words you pointed at are gone. Aiming at the clip.” On Windows, session notices such as **Try Again** and **Continue** take priority, and the aim-reset note clears on the next send.
+In Full Take, a selection across recordings leaves **✦ Ask Claude** visible but disabled: “Select words from one recording”.
+**Ask again** restores the turn's saved aim before focusing the message box. It does not bring back attachments from that turn.
+
+- Effects are judged by their anchors; a sound's natural tail may play beyond the range.
+- A word cut includes its de-click handles, up to 100 ms on either edge.
+- A correction changes one source word; every clip that uses that word displays the correction.
+
+- **Selection bar.** "✦ Ask Claude" is in the word selection bar (on macOS, after ✦ Rewrite as and before Make Clip; on Windows, the selection flyout's first item with a divider after it). In a story transcript, the aim contains only the visible words selected, not the hidden words between parts.
+- **Viewer.** The viewer's ✦ button aims at the paused moment; while playback runs it shows why it is unavailable.
+- **Timeline range.** Dragging across empty timeline time marks a range of at least one frame; the timeline toolbar/edit bar then enables **✦ Ask Claude** for "0:12–0:15". Clicking elsewhere clears the timeline selection, but not the chat aim. macOS: the exact range (§5.2, Snapping off or ⌥) is the range, and so is a drag with Snapping on that selects only a pause; a drag over words asks about the words. **✦ Ask Claude** sits in the timeline's edit bar (the toolbar in a shallow timeline). Windows: Ctrl+Shift+drag in FX time still marks this range; an exact range (§5.2) is the range too, and its **✦ Ask Claude** is in the edit bar, so the toolbar button hides while it is set.
+- **Clip row.** A kept clip row's ⋯ menu has "Ask Claude…", which aims Chat at the whole clip.
 
 **Windows Chat composer.** The field grows up to six lines. It reads “Tell VoxClip what to make…” before the first turn and “Tell VoxClip what to change…” afterwards. While a turn runs, it reads “Queue a follow-up…”. Use `@` to attach a recording, clip, part or panel. Remove an attachment without clearing the draft. The mode, agent and cap stay visible under the field, and a disabled control shows its reason inline and to Narrator. The first billed send asks “Use your API key for this thread?” with **Allow for This Thread** and **Not Now**. The chat never buys an offer on its own, in either mode. Switching tabs leaves the draft and the active job alone. Narrator announces mode changes, attached context, turn progress, pending proposals and priced offers.
 
@@ -2704,6 +2719,8 @@ Step 3 of 3   Five keys to know
 ## 10. Settings
 
 macOS: one retained native Settings window hosting a toolbar-style SwiftUI `TabView` with `.formStyle(.grouped)`, minimum 600×480, resizable. The Settings command reopens that window after close; appearance updates while it is open and follows System when selected. Closing it preserves app-owned model downloads and text-field drafts. Windows: a separate Settings window on Mica with a left `NavigationView` (inside the Settings window only) and `SettingsCard` / `SettingsExpander` rows (Windows Community Toolkit); default 760×600, min 560×480.
+
+**Skills** has **Search skills** and **New skill**, then the library grouped by recipe category. Each row shows the on/off switch, then name, version and description, then the star and the time last changed. Opening a row expands its Markdown, inheritance, version history, **Reset to shipped**, and **Save** inline. **Save as skill** under a finished chat turn opens a draft here. API-key sends ask for one priced confirmation under the turn; opening a draft does not save it.
 
 ```text
 macOS                                                    Windows
@@ -3150,6 +3167,7 @@ Rules:
 | Gallery | `LazyVGrid` with a `Picker` accessibility representation | `GridView` over a grouped `CollectionViewSource` |
 | Timeline | `Canvas` + `Slider` accessibility representation | `Canvas` shapes or Composition visuals with a `RangeValue` peer |
 | Find Clips | Inline Stage form | Inline right-column job |
+| Notes mode | Raw Stage, a single read-only timeline with note dots, and timestamped notes in the Chat column | Same; clip edits and editing shortcuts stay off until Back or Esc. View → Show timeline stays visible and disabled: “Notes mode shows the recording's own timeline”. |
 | Rewrite scope bar field | `TextField` with `textInputSuggestions` | `AutoSuggestBox` |
 | AI picker | `Menu` | `DropDownButton` with a `MenuFlyout` of `RadioMenuFlyoutItem`s |
 | Rewrite change list | rows with `Toggle(.checkbox)` | `ListView` with `CheckBox` templates |
@@ -3161,6 +3179,10 @@ Rules:
 | Key field / storage | `SecureField` / Keychain | `PasswordBox` / DPAPI |
 | Shortcuts | `.keyboardShortcut`, menus, `onKeyPress` | `KeyboardAccelerator` |
 | Progress | `ProgressView` (fixed width) | fixed-width `ProgressBar` / `ProgressRing` |
+
+Back and Esc restore the layout from before Notes, including the selected Transcript or Viewer tab in Two-Pane Focus. On Mac, opening Notes pauses the edit without changing its playback speed or range stop.
+
+On Windows, pressing the Notes microphone requests access if needed. If access is still off, the composer shows **Open Microphone Settings** inline. The microphone announces **Record a spoken note** or **Stop recording the note**, matching its current action. Each timeline note dot has a named seek action in the keyboard tab order. A long recording name ends in an ellipsis so **Back to your edit** and its Esc hint stay visible at the minimum Notes pane width.
 
 Custom drawing is budgeted and pixel-tested on both platforms: the transcript decorations, the timeline, the trim handles and the selection bar.
 

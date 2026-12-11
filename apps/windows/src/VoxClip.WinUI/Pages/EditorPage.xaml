@@ -60,6 +60,7 @@
                 <controls:ClipBar.SecondaryCommands>
                     <AppBarButton x:Name="FixCutEdgesCommand" Label="Fix cut edges" IsEnabled="False" Click="FixCutEdgesClicked"/>
                     <AppBarButton Label="Show or hide timeline" Click="TimelineClicked" KeyboardAcceleratorTextOverride="Ctrl+J"/>
+                    <AppBarButton Label="Take notes on this recording" Click="NotesClicked"/>
                     <AppBarButton x:Name="MakeClipCommand" Label="Make clip" KeyboardAcceleratorTextOverride="Ctrl+Alt+K" IsEnabled="False" Click="MakeClipClicked"/>
                     <AppBarButton x:Name="RewriteCommand" Label="Rewrite…" KeyboardAcceleratorTextOverride="Ctrl+R" IsEnabled="False" Visibility="Collapsed" Click="RewriteClicked"/>
                     <AppBarButton Label="Cut selection" KeyboardAcceleratorTextOverride="Delete" Click="CutSelectionClicked"/>
@@ -196,6 +197,9 @@
                             <Button x:Name="PreviewForward" Grid.Column="2" Width="32" MinWidth="0" Height="32" Padding="0" VerticalAlignment="Center" Style="{ThemeResource SubtleButtonStyle}" Click="ForwardClicked" AutomationProperties.AutomationId="TransportForward" AutomationProperties.Name="Forward 3 seconds" ToolTipService.ToolTip="Forward 3 seconds"><SymbolIcon Symbol="Next"/></Button>
                         </Grid>
                         <StackPanel x:Name="TransportMeta" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button x:Name="PreviewAskClaude" Content="✦" Width="28" MinWidth="0" Padding="0" Click="PreviewAskClaudeClicked"
+                                    Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="Ask Claude about this moment"
+                                    AutomationProperties.AutomationId="Viewer.AskClaude" />
                             <Border x:Name="AiModified" CornerRadius="4" BorderBrush="{ThemeResource VcAccentTextBrush}" BorderThickness="1" Padding="4,1" VerticalAlignment="Center" Visibility="Collapsed"><TextBlock Text="AI modified" FontSize="12" Foreground="{ThemeResource VcAccentTextBrush}"/></Border>
                             <TextBlock x:Name="TransportTime" AutomationProperties.AutomationId="TransportTime" VerticalAlignment="Center" FontFamily="{StaticResource VcMonoFontFamily}" FontSize="13" Foreground="{ThemeResource VcTextPrimaryBrush}"><Run x:Name="TransportElapsed" Text="0:00.0"/><Run x:Name="TransportTotal" Foreground="{ThemeResource VcTextSecondaryBrush}"/></TextBlock>
                         </StackPanel>
