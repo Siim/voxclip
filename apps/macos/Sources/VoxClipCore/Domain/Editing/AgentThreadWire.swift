@@ -54,7 +54,7 @@ enum AgentThreadWire {
                 try patch(change["patch"])
                 if let alternates = change["alternates"] {
                     for alt in try ProjectValidation.array(alternates, at: "agentThread/alternates") {
-                        let entry = try fields(alt, "id label patch", "check offerId")
+                        let entry = try fields(alt, "id label patch", "check")
                         try patch(entry["patch"])
                     }
                 }
@@ -92,7 +92,7 @@ enum AgentThreadWire {
                 try require((2...3).contains(alternates.count) &&
                             alternates.map(\.id) == expectedIDs &&
                             change.chosenAlternate.map(expectedIDs.contains) == true &&
-                            alternates.allSatisfy { !$0.label.isEmpty && $0.check.map(AgentChange.isValidCheck) != false && $0.offerId.map { !$0.isEmpty } != false },
+                            alternates.allSatisfy { !$0.label.isEmpty && $0.check.map(AgentChange.isValidCheck) != false },
                             "Invalid change alternates")
                 for alt in alternates {
                     try require(Set(alt.patch.map(\.path)).count == alt.patch.count && alt.patch.allSatisfy(AgentPatchPath.isValid),

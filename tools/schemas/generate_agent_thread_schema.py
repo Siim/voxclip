@@ -87,7 +87,7 @@ def populate(schema):
     })
     defs['agentChangeAlternate'] = obj(
         {'id': choice('A', 'B', 'C'), 'label': text, 'patch': patch},
-        {'check': {'type': 'string', 'minLength': 1, 'maxLength': 140}, 'offerId': identifier},
+        {'check': {'type': 'string', 'minLength': 1, 'maxLength': 140}},
     )
     # A version set is modelled whole: A, B, then C in that order, and a chosen version from the set. JSON Schema can't
     # compare chosenAlternate with the IDs present, but the IDs are fixed by position, so the set's length decides which

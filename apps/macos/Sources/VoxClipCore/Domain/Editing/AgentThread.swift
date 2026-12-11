@@ -156,10 +156,9 @@ public struct AgentChange: Codable, Sendable, Equatable {
         public var label: String
         public var patch: [AgentPatch]
         public var check: String?
-        public var offerId: String?
 
-        public init(id: String, label: String, patch: [AgentPatch], check: String? = nil, offerId: String? = nil) {
-            self.id = id; self.label = label; self.patch = patch; self.check = check; self.offerId = offerId
+        public init(id: String, label: String, patch: [AgentPatch], check: String? = nil) {
+            self.id = id; self.label = label; self.patch = patch; self.check = check
         }
     }
     public var id: String

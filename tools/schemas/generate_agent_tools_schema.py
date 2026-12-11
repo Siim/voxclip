@@ -46,7 +46,7 @@ def generate():
     timeline["properties"]["label"] = text(120, "Short label for this timeline's changes on the turn card.")
     alternate = copy.deepcopy(timeline)
     alternates = array(alternate, 2, 1)
-    alternates["description"] = "One or two complete replacement versions for the same taste-call slot (up to three versions in all including the main timeline)."
+    alternates["description"] = "One or two complete replacement versions for the same taste-call slot (up to three versions in all including the main timeline). Only for changes that need no purchase: never a voice rewrite or a music bed that must be made."
     timeline["properties"]["alternates"] = alternates
     revises = text(200, "ID of a pending turn to replace in the live project.")
     single = copy.deepcopy(timeline)

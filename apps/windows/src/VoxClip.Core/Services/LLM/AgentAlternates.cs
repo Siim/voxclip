@@ -15,21 +15,21 @@ namespace VoxClip.Core.Services.LLM;
 
 internal static class AgentAlternates
 {
-    internal enum Kind { Hook, Ending, Pause, Music, Part, Rewrite }
+    internal enum Kind { Hook, Ending, Pause, Music, Part }
 
     internal sealed record AlternateInput(JsonElement Timeline, string? Label, IReadOnlyDictionary<string, string> Checks);
     internal sealed record ValidatedAlternate(HarnessTimeline Timeline, string? Label, IReadOnlyDictionary<string, string> Checks);
     internal sealed record VersionInput(HarnessTimeline Timeline, ClipProject Project, IReadOnlyList<ClipAutopilotOperation> Pending,
         string? Label, IReadOnlyDictionary<string, string> Checks);
     internal sealed record Slot(Kind Kind, string Key, int? PartIndex = null, bool IsJoin = false);
-    internal sealed record ClaudeCandidate(ClipProject Project, IReadOnlyList<AgentPatch> Patch, string? Check, string? OfferId);
+    internal sealed record ClaudeCandidate(ClipProject Project, string? Check);
 
     internal static readonly string[] Letters = ["A", "B", "C"];
     private static readonly HashSet<string> MusicOps = new(["setDuck", "setTrackGain", "fade", "setGain", "setLoop"], StringComparer.Ordinal);
     private static readonly HashSet<string> TrackOps = new(["setDuck", "setTrackGain"], StringComparer.Ordinal);
 
     /// <summary>What a version changes, so versions of one change can be matched field by field.</summary>
-    private enum Field { Parts, Cuts, PauseCuts, HookTitle, Music, Rewrites, Edits }
+    private enum Field { Parts, Cuts, PauseCuts, HookTitle, Music, Edits }
 
     internal static string DefaultCardLabel(Slot slot) => slot.Kind switch
     {
@@ -38,14 +38,19 @@ internal static class AgentAlternates
         Kind.Pause => "Pause",
         Kind.Music => "Music",
         Kind.Part => slot.IsJoin ? "Join" : "Part choice",
-        Kind.Rewrite => "Voice",
         _ => "Change",
     };
+
+    /// <summary>Why a version set is refused when a version needs a purchase (a voice rewrite or a bed that must be
+    /// made). Paid versions are #129.</summary>
+    internal const string FreeOnly = "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.";
 
     internal static Slot Validate(IReadOnlyList<VersionInput> versions, ClipProject basis, string clipId)
     {
         if (versions.Count is < 2 or > 3)
             throw new HarnessException("Offer 2 or 3 versions (1 or 2 alternates) for one change.");
+        if (versions.Any(version => version.Pending.Count > 0 || version.Timeline.Proposal.Rewrites is not null))
+            throw new HarnessException(FreeOnly);
 
         var firstTarget = versions[0].Timeline.Proposal.Target;
         foreach (var version in versions.Skip(1))
@@ -58,7 +63,7 @@ internal static class AgentAlternates
         }
 
         foreach (var version in versions)
-            if (ProposalInputsMatch(basis, version.Project) && version.Pending.Count == 0)
+            if (ProposalInputsMatch(basis, version.Project))
                 throw new HarnessException("Every alternate version must change the project.");
 
         var fieldSets = versions.Select(ActiveTasteFields).ToArray();
@@ -77,7 +82,7 @@ internal static class AgentAlternates
 
         for (var i = 0; i < versions.Count; i++)
             for (var j = i + 1; j < versions.Count; j++)
-                if (ProposalInputsMatch(versions[i].Project, versions[j].Project) && SamePending(versions[i].Pending, versions[j].Pending))
+                if (ProposalInputsMatch(versions[i].Project, versions[j].Project))
                     throw new HarnessException("Alternate versions must be different.");
 
         return slot;
@@ -87,7 +92,6 @@ internal static class AgentAlternates
     {
         var proposal = version.Timeline.Proposal;
         if (slot.Kind == Kind.Hook && proposal.Hook is { Length: > 0 } hookText) return hookText;
-        if (slot.Kind == Kind.Rewrite && proposal.Rewrites is [{ Text.Length: > 0 } rewrite]) return rewrite.Text;
         if (slot.PartIndex is { } partIndex && proposal.Parts is { } parts && partIndex < parts.Count)
         {
             if (slot.IsJoin)
@@ -123,21 +127,15 @@ internal static class AgentAlternates
             ? TimelineCheck.Run(basis, clipId, targets).Select(line => (line.Rule, line.Severity, line.Text)).ToHashSet()
             : [];
         var bestIndex = 0;
-        var bestScore = (int.MaxValue, int.MaxValue, int.MaxValue, int.MaxValue);
+        var bestScore = (int.MaxValue, int.MaxValue, int.MaxValue);
         for (var i = 0; i < candidates.Count; i++)
         {
             var candidate = candidates[i];
-            var requiresPaid = candidate.OfferId is not null && candidate.Patch.Count == 0;
-            var hasBlocker = false;
-            var hasNote = false;
-            if (!requiresPaid)
-            {
-                var lines = TimelineCheck.Run(candidate.Project, clipId, CheckTargets(candidate.Project, clipId, sharedRoot, projectPath))
-                    .Where(line => !baseline.Contains((line.Rule, line.Severity, line.Text))).ToArray();
-                hasBlocker = lines.Any(line => line.Severity == "blocker");
-                hasNote = lines.Any(line => line.Severity == "note");
-            }
-            var score = (requiresPaid ? 1 : 0, hasBlocker ? 1 : 0, hasNote ? 1 : 0, candidate.Check is not null ? 1 : 0);
+            var lines = TimelineCheck.Run(candidate.Project, clipId, CheckTargets(candidate.Project, clipId, sharedRoot, projectPath))
+                .Where(line => !baseline.Contains((line.Rule, line.Severity, line.Text))).ToArray();
+            var hasBlocker = lines.Any(line => line.Severity == "blocker");
+            var hasNote = lines.Any(line => line.Severity == "note");
+            var score = (hasBlocker ? 1 : 0, hasNote ? 1 : 0, candidate.Check is not null ? 1 : 0);
             if (score.CompareTo(bestScore) < 0) { bestScore = score; bestIndex = i; }
         }
         return bestIndex;
@@ -159,7 +157,7 @@ internal static class AgentAlternates
             proposal.TextCase is not null || proposal.WordsPerCaption is not null || proposal.Look is not null ||
             proposal.Speed is not null || proposal.Title is not null || proposal.PostText is not null ||
             proposal.CoverTitle is not null || proposal.Effects is not null || version.Timeline.RecordingKey is not null)
-            throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+            throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice.");
 
         var fields = new HashSet<Field>();
         if (proposal.Parts is not null) fields.Add(Field.Parts);
@@ -167,7 +165,6 @@ internal static class AgentAlternates
         if (proposal.PauseCuts is not null) fields.Add(Field.PauseCuts);
         if (proposal.Hook is not null) fields.Add(Field.HookTitle);
         if (proposal.Music is not null) fields.Add(Field.Music);
-        if (proposal.Rewrites is not null) fields.Add(Field.Rewrites);
         if (version.Timeline.Edits.Count > 0) fields.Add(Field.Edits);
         if (fields.Count == 0)
             throw new HarnessException("Every alternate version must change the project.");
@@ -190,10 +187,8 @@ internal static class AgentAlternates
                 var edge = edit.Wire.TryGetProperty("edge", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : "";
                 return new(Kind.Pause, $"{edit.Op}:{item}:{edge}");
             }
-            throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+            throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice.");
         }
-        if (fields.Count == 1 && fields.Contains(Field.Rewrites) && proposal.Rewrites is [var rewrite])
-            return new(Kind.Rewrite, $"rewrite:{rewrite.StartWord}-{rewrite.EndWord}");
         if (fields.Contains(Field.PauseCuts) && fields.All(field => field is Field.PauseCuts or Field.Cuts) && proposal.PauseCuts is [var pause])
         {
             if (proposal.Cuts is { } cuts && cuts.Any(cut => cut.StartWord < pause.AfterWord || cut.EndWord > pause.AfterWord + 1))
@@ -214,7 +209,7 @@ internal static class AgentAlternates
                 if (first == clipFirst && last < clipLast) return new(Kind.Hook, "cut-start");
                 if (last == clipLast && first > clipFirst) return new(Kind.Ending, "cut-end");
             }
-            throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+            throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice.");
         }
         throw new HarnessException("Each alternate must change only one slot of the same kind.");
     }
@@ -255,7 +250,7 @@ internal static class AgentAlternates
                     track = clipTracks.FirstOrDefault(entry => entry.Id == name || entry.Segments?.Any(segment => segment.Id == name) == true);
                 }
                 if (track is null)
-                    throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.");
+                    throw new HarnessException("Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice.");
                 tracks.Add(track.Id);
             }
         }
@@ -403,19 +398,6 @@ internal static class AgentAlternates
             pieces.Add($"{kind} {sign}{Math.Abs(offset).ToString("0.#", CultureInfo.InvariantCulture)} s");
         }
         return pieces.Count > 0 ? string.Join(" · ", pieces) : "Plain cut";
-    }
-
-    private static bool SamePending(IReadOnlyList<ClipAutopilotOperation> left, IReadOnlyList<ClipAutopilotOperation> right)
-    {
-        if (left.Count != right.Count) return false;
-        static string Key(ClipAutopilotOperation op) => op.Action switch
-        {
-            ClipAutopilotAction.Rewrite rewrite => $"rewrite:{rewrite.Words.Start}:{rewrite.Words.Count}:{rewrite.Text}",
-            ClipAutopilotAction.Music music => $"music:{music.Cue.Picked.Prompt}",
-            ClipAutopilotAction.Asset asset => $"asset:{asset.Kind}:{asset.Text}",
-            _ => op.Id,
-        };
-        return left.Select(Key).SequenceEqual(right.Select(Key), StringComparer.Ordinal);
     }
 
     private static bool ProposalInputsMatch(ClipProject snapshot, ClipProject current) =>

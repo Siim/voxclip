@@ -1,6 +1,6 @@
 # Shared prompts
 
-`agent-chat.json` v10 extends `reviewRule`: offers up to two alternates on one taste-call change (at most three versions in all, once per turn; #114); v9 extends `reviewRule`: revising one change proposes only its replacement (v8 in #110); v8 adds the `mark` guidance for a picture-mark aim and its marked frame (#111); v7 carries recording notes after the aim (v6 in #102) and style kits as request data (v6 in #103); v4 defines the `agent_step` reply, Check with me guidance, join guidance, and the rules and request
+`agent-chat.json` v10 extends `reviewRule`: offers up to two alternates on one taste-call change (at most three versions in all, once per turn, only for changes that need no purchase; #114); v9 extends `reviewRule`: revising one change proposes only its replacement (v8 in #110); v8 adds the `mark` guidance for a picture-mark aim and its marked frame (#111); v7 carries recording notes after the aim (v6 in #102) and style kits as request data (v6 in #103); v4 defines the `agent_step` reply, Check with me guidance, join guidance, and the rules and request
 sections for an in-process turn. The reply carries up to six calls; each call's
 arguments are validated against the named harness tool before it runs. A paid
 action is only an offer, never an instruction to a provider.

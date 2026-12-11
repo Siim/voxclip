@@ -164,10 +164,6 @@ public enum AgentTurns {
         guard let change = turn.changes.first(where: { $0.id == changeId && $0.state == .applied }),
               let alternate = change.alternates?.first(where: { $0.id == alternateId }) else { throw Refusal.unknownChange }
         if alternate.id == change.chosenAlternate { return project }
-        if let offerId = alternate.offerId, alternate.patch.isEmpty,
-           turn.offers.first(where: { $0.id == offerId })?.state != .bought {
-            throw Refusal.unavailable("Generate to hear this version first.")
-        }
         let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
         guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
         var wire = prepared.document
@@ -177,50 +173,6 @@ public enum AgentTurns {
 
     /// Why a version can't be chosen while its turn can still publish (`AgentChatSession.publishingTurnID`).
     public static let waitForTurn = "Wait for this turn to finish."
-    public static let withdrawnTake = "This version was withdrawn, so its take wasn't placed. The take and its receipt are kept."
-
-    public static let generateBeforeBinding = "Generate this version's take before using it here."
-
-    /// Use Takes on a version's tagged Rewrite session (#114 S3). `placed` is `project` after Rewrite placed the bought take.
-    /// Its diff against the version's basis (this change undone) becomes that version's patch, which preview, Keep and
-    /// per-change Undo then use. A version that isn't playing leaves the timeline as it is and keeps the take's assets for
-    /// later; the playing version plays the take in this same step. A withdrawn version binds nothing: its receipt and asset
-    /// stay on the offer (S8).
-    public static func bindAlternateTake(_ project: Project, placed: Project, turnId: String, changeId: String, alternateId: String,
-                                         publishingTurnID: String? = nil) throws -> Project {
-        if let publishingTurnID, publishingTurnID == turnId { throw Refusal.unavailable(waitForTurn) }
-        var thread = try thread(in: project)
-        let turnIndex = try index(of: turnId, in: thread)
-        var turn = thread.turns[turnIndex]
-        guard let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId && $0.state == .applied }),
-              let alternateIndex = turn.changes[changeIndex].alternates?.firstIndex(where: { $0.id == alternateId }) else {
-            throw Refusal.unavailable(withdrawnTake)
-        }
-        var change = turn.changes[changeIndex]
-        if let offerId = change.alternates?[alternateIndex].offerId, turn.offers.first(where: { $0.id == offerId })?.state != .bought {
-            throw Refusal.unavailable(generateBeforeBinding)
-        }
-        let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
-        guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
-        let patch = try diff(Self.project(from: prepared.document, basedOn: project), placed)
-        let next: Project
-        if alternateId == change.chosenAlternate {
-            let delta = try diff(project, placed)
-            let later = thread.turns.dropFirst(turnIndex + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
-            if let conflict = delta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
-                throw Refusal.conflict(conflict.path)
-            }
-            next = placed
-            change.patch = patch
-        } else {
-            // The timeline stays as it plays; what patches don't track (the take's assets and voice) comes from `placed`.
-            next = try Self.project(from: document(project), basedOn: placed)
-        }
-        change.alternates?[alternateIndex].patch = patch
-        turn.changes[changeIndex] = change
-        thread.turns[turnIndex] = turn
-        return try finish(next, thread)
-    }
 
     public static func chooseAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String,
                                        publishingTurnID: String? = nil) throws -> Project {
@@ -235,9 +187,6 @@ public enum AgentTurns {
         guard let alternates = change.alternates, let chosen = alternates.first(where: { $0.id == alternateId }) else {
             throw Refusal.unknownChange
         }
-        if let offerId = chosen.offerId, turn.offers.first(where: { $0.id == offerId })?.state != .bought {
-            throw Refusal.unavailable("Generate this version before keeping it.")
-        }
         var next = project
         if chosen.id != change.chosenAlternate {
             let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
@@ -249,12 +198,6 @@ public enum AgentTurns {
             let later = thread.turns.dropFirst(turnIndex + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
             if let conflict = swapDelta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
                 throw Refusal.conflict(conflict.path)
-            }
-        }
-        let withdrawnOffers = Set(alternates.filter { $0.id != chosen.id }.compactMap(\.offerId))
-        if !withdrawnOffers.isEmpty {
-            for idx in turn.offers.indices where withdrawnOffers.contains(turn.offers[idx].id) && turn.offers[idx].state == .offered {
-                turn.offers[idx].state = .declined
             }
         }
         var updated = change
@@ -435,8 +378,7 @@ public enum AgentTurns {
                               reviewIfChecked: AgentChange.Review = .applied,
                               replacingChangeID: String? = nil,
                               alternates: [AgentChange.Alternate]? = nil,
-                              chosenAlternate: String? = nil,
-                              offers: [AgentTurn.Offer] = []) throws -> Project {
+                              chosenAlternate: String? = nil) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard replacingChangeID != nil || thread.turns[index].isPending else { throw Refusal.notPending }
@@ -464,11 +406,6 @@ public enum AgentTurns {
                 }
             }
         }
-        // A revision made only of offers (quotes) replaces the set: the row holds the new versions and no patch until one
-        // of them is bought.
-        if revised == nil, let oldChange, alternates?.contains(where: { $0.offerId != nil }) == true {
-            revised = AgentChange(id: oldChange.id, label: label, undoName: undoName, state: .applied, patch: [])
-        }
         let version = oldChange?.reviewVersion ?? thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
         revised?.version = min(version, Int(Int32.max) - 1) + 1
         revised?.previousLabel = oldChange?.label
@@ -488,12 +425,6 @@ public enum AgentTurns {
         if let selected {
             guard let revised else { return project }
             let original = thread.turns[index]
-            let oldOfferIDs = Set((oldChange?.alternates ?? []).compactMap(\.offerId))
-            if !oldOfferIDs.isEmpty {
-                for idx in thread.turns[index].offers.indices where oldOfferIDs.contains(thread.turns[index].offers[idx].id) && thread.turns[index].offers[idx].state == .offered {
-                    thread.turns[index].offers[idx].state = .declined
-                }
-            }
             for other in original.changes.indices where other != selected && original.reviewState(for: original.changes[other]) == .kept {
                 thread.turns[index].changes[other].review = .kept
             }
@@ -502,8 +433,6 @@ public enum AgentTurns {
         } else {
             thread.turns[index].changes = revised.map { [$0] } ?? []
         }
-        // The new versions' offers live on the row's own turn, where preview, choose and withdraw look for them.
-        thread.turns[index].offers += offers
         thread.turns[index].revisionOf = revisionId
         thread.turns[index].state = .pending
         return try finish(proposed, thread)
@@ -547,7 +476,7 @@ public enum AgentTurns {
                 && (!pendingOnly || !target.isIndividuallyKept(change))
         }
         guard !selected.isEmpty else { throw Refusal.unknownChange }
-        guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty || isUnboughtPaidAlternate(target.changes[$0]) }) else {
+        guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty }) else {
             throw Refusal.unavailable(prunedReason)
         }
         func targetPatch(_ change: AgentChange) -> [AgentPatch] {
@@ -684,11 +613,6 @@ public enum AgentTurns {
         result = try ProjectMigrations.forWriting(result)
         _ = try ProjectJSON.encode(result)
         return result
-    }
-
-    private static func isUnboughtPaidAlternate(_ change: AgentChange) -> Bool {
-        guard let list = change.alternates, list.count > 1 else { return false }
-        return list.allSatisfy { $0.offerId != nil }
     }
 
     private static func prune(_ turn: inout AgentTurn) {

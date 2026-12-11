@@ -267,9 +267,6 @@ public static class AgentTurns
         var alternate = change.Alternates?.FirstOrDefault(item => item.Id == alternateId)
             ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
         if (alternate.Id == change.ChosenAlternate) return project;
-        if (alternate.OfferId is { } offerId && alternate.Patch.Count == 0 &&
-            turn.Offers.FirstOrDefault(offer => offer.Id == offerId)?.State != AgentOfferState.Bought)
-            throw new AgentTurnException(AgentTurnError.Unavailable, "Generate to hear this version first.");
         var prepared = PrepareUndo(project, turnId, changeId);
         if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
         var wire = prepared.Document;
@@ -279,68 +276,6 @@ public static class AgentTurns
 
     /// <summary>Why a version can't be chosen while its turn can still publish (<c>AgentChatSession.PublishingTurnId</c>).</summary>
     public const string WaitForTurn = "Wait for this turn to finish.";
-    public const string WithdrawnTake = "This version was withdrawn, so its take wasn't placed. The take and its receipt are kept.";
-
-    public const string GenerateBeforeBinding = "Generate this version's take before using it here.";
-
-    /// <summary>Use Takes on a version's tagged Rewrite session (#114 S3). <paramref name="placed"/> is <paramref name="project"/>
-    /// after Rewrite placed the bought take. Its diff against the version's basis (this change undone) becomes that version's
-    /// patch, which preview, Keep and per-change Undo then use. A version that isn't playing leaves the timeline as it is and
-    /// keeps the take's assets for later; the playing version plays the take in this same step. A withdrawn version binds
-    /// nothing: its receipt and asset stay on the offer (S8).</summary>
-    public static Project BindAlternateTake(Project project, Project placed, string turnId, string changeId, string alternateId,
-        string? publishingTurnId = null)
-    {
-        if (publishingTurnId is not null && publishingTurnId == turnId)
-            throw new AgentTurnException(AgentTurnError.Unavailable, WaitForTurn);
-        var thread = Thread(project);
-        var turns = thread.Turns.ToArray();
-        var turnIndex = Index(thread, turnId);
-        var turn = turns[turnIndex];
-        var changes = turn.Changes.ToArray();
-        var changeIndex = Array.FindIndex(changes, item => item.Id == changeId && item.State == AgentChangeState.Applied);
-        var alternates = changeIndex < 0 ? null : changes[changeIndex].Alternates?.ToArray();
-        var alternateIndex = alternates is null ? -1 : Array.FindIndex(alternates, item => item.Id == alternateId);
-        if (alternateIndex < 0) throw new AgentTurnException(AgentTurnError.Unavailable, WithdrawnTake);
-        var change = changes[changeIndex];
-        if (alternates![alternateIndex].OfferId is { } offerId &&
-            turn.Offers.FirstOrDefault(offer => offer.Id == offerId)?.State != AgentOfferState.Bought)
-            throw new AgentTurnException(AgentTurnError.Unavailable, GenerateBeforeBinding);
-        var prepared = PrepareUndo(project, turnId, changeId);
-        if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
-        var patch = Diff(ProjectFrom(prepared.Document), placed);
-        Project next;
-        if (alternateId == change.ChosenAlternate)
-        {
-            var later = turns.Skip(turnIndex + 1).SelectMany(item => item.Changes)
-                .Where(item => item.State == AgentChangeState.Applied).SelectMany(item => item.Patch).ToArray();
-            var conflict = Diff(project, placed).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
-            if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
-            next = placed;
-            change = change with { Patch = patch };
-        }
-        else
-        {
-            // The timeline stays as it plays; what patches don't track (the take's assets and voice) comes from the placed project.
-            var wire = Document(placed);
-            var live = Document(project);
-            foreach (var root in AgentPatchPath.Roots.Where(root => root != "voiceLab")) Copy(live, wire, root);
-            var voice = wire["voiceLab"]!.AsObject();
-            var liveVoice = live["voiceLab"]!.AsObject();
-            foreach (var key in AgentPatchPath.VoiceUses) Copy(liveVoice, voice, key);
-            next = ProjectFrom(wire);
-        }
-        alternates[alternateIndex] = alternates[alternateIndex] with { Patch = patch };
-        changes[changeIndex] = change with { Alternates = alternates };
-        turns[turnIndex] = turn with { Changes = changes };
-        return Finish(next, thread with { Turns = turns });
-
-        static void Copy(JsonObject from, JsonObject to, string key)
-        {
-            if (from.TryGetPropertyValue(key, out var value)) to[key] = value?.DeepClone();
-            else to.Remove(key);
-        }
-    }
 
     public static Project ChooseAlternate(Project project, string turnId, string changeId, string alternateId, string? publishingTurnId = null)
     {
@@ -357,9 +292,6 @@ public static class AgentTurns
         var alternates = change.Alternates;
         var chosen = alternates?.FirstOrDefault(item => item.Id == alternateId)
             ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
-        if (chosen.OfferId is { } chosenOfferId &&
-            turn.Offers.FirstOrDefault(offer => offer.Id == chosenOfferId)?.State != AgentOfferState.Bought)
-            throw new AgentTurnException(AgentTurnError.Unavailable, "Generate this version before keeping it.");
 
         var next = project;
         if (chosen.Id != change.ChosenAlternate)
@@ -375,14 +307,6 @@ public static class AgentTurns
             if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
         }
 
-        var withdrawnOfferIds = alternates!
-            .Where(item => item.Id != chosen.Id && item.OfferId is not null)
-            .Select(item => item.OfferId!)
-            .ToHashSet(StringComparer.Ordinal);
-        var updatedOffers = withdrawnOfferIds.Count == 0 ? turn.Offers
-            : turn.Offers.Select(offer => withdrawnOfferIds.Contains(offer.Id) && offer.State == AgentOfferState.Offered
-                ? offer with { State = AgentOfferState.Declined } : offer).ToArray();
-
         var updated = change with
         {
             Patch = chosen.Patch,
@@ -392,7 +316,7 @@ public static class AgentTurns
             Alternates = null,
             ChosenAlternate = null,
         };
-        turn = AgentClipReference.KeepAddedClips(ref next, turn with { Offers = updatedOffers }, updated);
+        turn = AgentClipReference.KeepAddedClips(ref next, turn, updated);
         changes[changeIndex] = updated;
         turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
         return Finish(next, thread with { Turns = turns });
@@ -476,8 +400,7 @@ public static class AgentTurns
 
     public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label,
         string undoName, Func<Project, string?>? checkFromBasis = null, AgentReviewState reviewIfChecked = AgentReviewState.Applied,
-        string? replacingChangeId = null, IReadOnlyList<AgentChangeAlternate>? alternates = null, string? chosenAlternate = null,
-        IReadOnlyList<AgentOffer>? offers = null)
+        string? replacingChangeId = null, IReadOnlyList<AgentChangeAlternate>? alternates = null, string? chosenAlternate = null)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
@@ -505,10 +428,6 @@ public static class AgentTurns
                     throw new AgentTurnException(AgentTurnError.OutsideAim);
             }
         }
-        // A revision made only of offers (quotes) replaces the set: the row holds the new versions and no patch until one of
-        // them is bought.
-        if (revised is null && oldChange is not null && alternates?.Any(item => item.OfferId is not null) == true)
-            revised = new AgentChange(oldChange.Id, label, undoName, AgentChangeState.Applied, []);
         var version = oldChange?.ReviewVersion ?? turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
         if (revised is not null)
         {
@@ -528,13 +447,7 @@ public static class AgentTurns
         if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
         if (oldChange is not null && revised is null) return project;
         var original = turns[index];
-        var oldOfferIds = (oldChange?.Alternates ?? []).Select(item => item.OfferId).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        var updatedOffers = oldOfferIds.Count == 0 ? original.Offers
-            : original.Offers.Select(offer => oldOfferIds.Contains(offer.Id) && offer.State == AgentOfferState.Offered
-                ? offer with { State = AgentOfferState.Declined } : offer).ToArray();
-        // The new versions' offers live on the row's own turn, where preview, choose and withdraw look for them.
-        if (offers is { Count: > 0 }) updatedOffers = [.. updatedOffers, .. offers];
-        turns[index] = original with { Offers = updatedOffers, Changes = oldChange is null ? (revised is null ? [] : [revised]) :
+        turns[index] = original with { Changes = oldChange is null ? (revised is null ? [] : [revised]) :
             original.Changes.Select(change => change.Id == replacingChangeId ? revised! :
                 original.ReviewState(change) == AgentReviewState.Kept && change.Review != AgentReviewState.Kept
                     ? change with { Review = AgentReviewState.Kept } : change).ToArray(),
@@ -570,7 +483,7 @@ public static class AgentTurns
         var selected = target.Changes.Index().Where(item => item.Item.State == AgentChangeState.Applied && (changeId is null || item.Item.Id == changeId)
             && (!pendingOnly || !target.IsIndividuallyKept(item.Item))).ToArray();
         if (selected.Length == 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
-        if (selected.Any(item => item.Item.Patch.Count == 0 && !IsUnboughtPaidAlternate(item.Item)))
+        if (selected.Any(item => item.Item.Patch.Count == 0))
             throw new AgentTurnException(AgentTurnError.Unavailable, PrunedReason);
         IReadOnlyList<AgentPatch> TargetPatch(AgentChange change) => pendingOnly
             ? change.Patch.Where(patch => !target.IsIndividuallyKept(patch)).ToArray() : change.Patch;
@@ -692,9 +605,6 @@ public static class AgentTurns
         if (AgentThreadWire.Size(thread) > AgentThreadWire.MaxBytes) throw new AgentTurnException(AgentTurnError.ThreadFull);
         return thread with { Turns = turns.AsReadOnly() };
     }
-
-    private static bool IsUnboughtPaidAlternate(AgentChange change) =>
-        change.Alternates is { Count: > 1 } list && list.All(item => item.OfferId is not null);
 
     private static AgentTurn Prune(AgentTurn turn) => turn with { Changes = turn.Changes.Select(change => change with { Patch = [], Alternates = null, ChosenAlternate = null }).ToArray(),
         Events = turn.Events.Select(item => item with { Patch = null }).ToArray() };

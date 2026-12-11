@@ -50,5 +50,9 @@ public sealed class AgentChatProtocolTests
         var output = prompt.GetProperty("output");
         Assert.Equal("agent_step", output.GetProperty("name").GetString());
         Assert.Equal(6, output.GetProperty("schema").GetProperty("properties").GetProperty("calls").GetProperty("maxItems").GetInt32());
+        // Versions are for free changes only (#114); paid versions are #129. The prompt and the live tool schema both say so.
+        Assert.Contains("only for changes that need no purchase", prompt.GetProperty("request").GetProperty("reviewRule").GetString());
+        Assert.Contains("Only for changes that need no purchase",
+            File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "schemas", "agent-tools.schema.json")));
     }
 }

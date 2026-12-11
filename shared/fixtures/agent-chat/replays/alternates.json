@@ -651,39 +651,28 @@
     "chosen": "B",
     "expectedTrackId": "track-warm"
   },
-  "paidBedMusicVersions": {
-    "request": "Try a library bed and a new one.",
+  "musicBedQuote": {
+    "request": "Make a new soft piano bed for this clip.",
     "replies": [
       {
-        "say": "Two music versions are on the card.",
+        "say": "A new bed is quoted on the card.",
         "calls": [
           {
             "tool": "propose_timeline",
             "args": {
               "clipId": "clip-main",
-              "label": "Music",
-              "reason": "Loud synth bed.",
+              "reason": "New soft piano bed.",
               "music": {
-                "trackId": "track-loud",
+                "brief": "Soft piano bed",
                 "duckDb": -12
               },
-              "alternates": [
-                {
-                  "clipId": "clip-main",
-                  "reason": "New soft piano bed.",
-                  "music": {
-                    "brief": "Soft piano bed",
-                    "duckDb": -12
-                  }
-                }
-              ]
+              "label": "Music"
             }
           }
         ],
         "done": true
       }
     ],
-    "expectedOfferVersion": "B",
     "expectedQuoteUSD": "0.02"
   },
   "claudeSkipsCheckedHook": {
@@ -809,38 +798,24 @@
     "expectedVersion": 2,
     "expectedPreviousLabel": "Hook"
   },
-  "reviseQuotesOnly": {
-    "initialRequest": "Try two spoken rewrites for the opening line.",
+  "reviseIntoPaidVersions": {
+    "initialRequest": "Drop the filler.",
     "initialReplies": [
       {
-        "say": "Two voice options are quoted on the card.",
+        "say": "Cut the um.",
         "calls": [
           {
             "tool": "propose_timeline",
             "args": {
               "clipId": "clip-main",
-              "label": "Hook voice",
-              "reason": "Punchier spoken hook.",
-              "rewrites": [
+              "label": "Filler",
+              "reason": "Drop um.",
+              "cuts": [
                 {
-                  "startWord": 0,
-                  "endWord": 2,
-                  "text": "Two clients weekly",
-                  "reason": "Shorter phrasing."
-                }
-              ],
-              "alternates": [
-                {
-                  "clipId": "clip-main",
-                  "reason": "Direct spoken hook.",
-                  "rewrites": [
-                    {
-                      "startWord": 0,
-                      "endWord": 2,
-                      "text": "One call changed everything",
-                      "reason": "Direct hook."
-                    }
-                  ]
+                  "startWord": 7,
+                  "endWord": 7,
+                  "kind": "filler",
+                  "reason": "Drop um."
                 }
               ]
             }
@@ -849,56 +824,10 @@
         "done": true
       }
     ],
-    "reviseRequest": "Try two other lines.",
+    "reviseRequest": "Try two spoken rewrites instead.",
     "reviseReplies": [
       {
-        "say": "Two new voice options are quoted on the card.",
-        "calls": [
-          {
-            "tool": "propose_timeline",
-            "args": {
-              "clipId": "clip-main",
-              "label": "Hook voice",
-              "reason": "Calmer spoken hook.",
-              "rewrites": [
-                {
-                  "startWord": 0,
-                  "endWord": 2,
-                  "text": "Clients came every week",
-                  "reason": "Calmer."
-                }
-              ],
-              "alternates": [
-                {
-                  "clipId": "clip-main",
-                  "reason": "Question hook.",
-                  "rewrites": [
-                    {
-                      "startWord": 0,
-                      "endWord": 2,
-                      "text": "Want two clients a week",
-                      "reason": "Question."
-                    }
-                  ]
-                }
-              ]
-            }
-          }
-        ],
-        "done": true
-      }
-    ],
-    "expectedLabels": [
-      "Clients came every week",
-      "Want two clients a week"
-    ],
-    "expectedVersion": 2
-  },
-  "delayedPurchaseAfterWithdraw": {
-    "request": "Try two spoken rewrites for the opening line.",
-    "replies": [
-      {
-        "say": "Two voice options are quoted on the card.",
+        "say": "Two voice options for the opening line.",
         "calls": [
           {
             "tool": "propose_timeline",
@@ -934,15 +863,41 @@
         "done": true
       }
     ],
-    "receiptA": {
-      "assetId": "take-a",
-      "usd": "0.03"
-    },
-    "receiptB": {
+    "expectedCutWordIds": [
+      "w8"
+    ],
+    "expectedRefusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version."
+  },
+  "lateReceiptOnDeclinedOffer": {
+    "request": "Rewrite the opening line.",
+    "replies": [
+      {
+        "say": "A voice option is quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "reason": "Direct spoken hook.",
+              "rewrites": [
+                {
+                  "startWord": 0,
+                  "endWord": 2,
+                  "text": "One call changed everything",
+                  "reason": "Direct hook."
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "receipt": {
       "assetId": "take-b",
       "usd": "0.04"
     },
-    "expectedSpentUSD": "0.07"
+    "expectedSpentUSD": "0.04"
   },
   "chooseWhileParked": {
     "request": "Give me two ways to open this clip.",
@@ -1155,250 +1110,5 @@
       "w14"
     ],
     "expectedRefusal": "Outside what the creator pointed at (this change). Change only inside it, or ask."
-  },
-  "paidVoiceAlternates": {
-    "request": "Try two spoken rewrites for the opening line.",
-    "replies": [
-      {
-        "say": "Two voice options are quoted on the card.",
-        "calls": [
-          {
-            "tool": "propose_timeline",
-            "args": {
-              "clipId": "clip-main",
-              "label": "Hook voice",
-              "reason": "Punchier spoken hook.",
-              "rewrites": [
-                {
-                  "startWord": 0,
-                  "endWord": 2,
-                  "text": "Two clients weekly",
-                  "reason": "Shorter phrasing."
-                }
-              ],
-              "alternates": [
-                {
-                  "clipId": "clip-main",
-                  "reason": "Direct spoken hook.",
-                  "rewrites": [
-                    {
-                      "startWord": 0,
-                      "endWord": 2,
-                      "text": "One call changed everything",
-                      "reason": "Direct hook."
-                    }
-                  ]
-                }
-              ]
-            }
-          }
-        ],
-        "done": true
-      }
-    ],
-    "expectedLabels": [
-      "Two clients weekly",
-      "One call changed everything"
-    ],
-    "placedTakeB": {
-      "asset": {
-        "id": "asset-alt-b",
-        "kind": "audio",
-        "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/asset-alt-b.wav",
-        "sha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
-        "durationSeconds": 1.4,
-        "sampleRate": 24000,
-        "createdAt": "2026-10-25T12:10:00.000Z"
-      },
-      "segment": {
-        "id": "vl-alt-b",
-        "kind": "recorded",
-        "enabled": true,
-        "replace": {
-          "start": 0.0,
-          "end": 1.2,
-          "firstWordId": "w1",
-          "lastWordId": "w3"
-        },
-        "outDuration": 1.2,
-        "audio": {
-          "assetId": "asset-alt-b",
-          "trimStart": 0.1,
-          "trimEnd": 1.3,
-          "stretch": 1,
-          "gainDb": 0
-        },
-        "text": {
-          "original": "We got two",
-          "new": "One call changed everything"
-        },
-        "words": [
-          {
-            "text": "One",
-            "start": 0.05,
-            "end": 0.3,
-            "synthetic": false
-          },
-          {
-            "text": "call",
-            "start": 0.3,
-            "end": 0.6,
-            "synthetic": false
-          },
-          {
-            "text": "changed",
-            "start": 0.6,
-            "end": 0.85,
-            "synthetic": false
-          },
-          {
-            "text": "everything",
-            "start": 0.85,
-            "end": 1.15,
-            "synthetic": false
-          }
-        ],
-        "provenance": {
-          "provider": "microphone",
-          "endpoint": "local",
-          "model": "apple-speech",
-          "voiceId": "own-microphone",
-          "consentRecordId": null,
-          "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
-          "seed": 7,
-          "createdAt": "2026-10-25T12:10:00.000Z",
-          "region": "local"
-        },
-        "qa": {
-          "transcriptMatch": 1,
-          "lufsJumpLu": 0.2,
-          "peakDbfs": -1,
-          "speakerScore": null
-        },
-        "candidates": [
-          {
-            "assetId": "asset-alt-b",
-            "score": 0.9,
-            "rejected": null,
-            "recipe": {
-              "audio": {
-                "assetId": "asset-alt-b",
-                "trimStart": 0.1,
-                "trimEnd": 1.3,
-                "stretch": 1,
-                "gainDb": 0
-              },
-              "words": [
-                {
-                  "text": "One",
-                  "start": 0.05,
-                  "end": 0.3,
-                  "synthetic": false
-                },
-                {
-                  "text": "call",
-                  "start": 0.3,
-                  "end": 0.6,
-                  "synthetic": false
-                },
-                {
-                  "text": "changed",
-                  "start": 0.6,
-                  "end": 0.85,
-                  "synthetic": false
-                },
-                {
-                  "text": "everything",
-                  "start": 0.85,
-                  "end": 1.15,
-                  "synthetic": false
-                }
-              ],
-              "outDuration": 1.2,
-              "seed": 7,
-              "chunks": [
-                {
-                  "sourceStartSample": 0,
-                  "sourceEndSample": 57600,
-                  "requestId": "request-7",
-                  "seed": 7,
-                  "assetId": "asset-alt-b",
-                  "assetSha256": "f89d9092f56d06276191795adbfafa0cc73df5b216c9170b20202cd6b1201771",
-                  "assembledStartFrame": 2400,
-                  "assembledEndFrame": 31200
-                }
-              ],
-              "roomTone": {
-                "sourceStartSample": 840000,
-                "sourceEndSample": 864000,
-                "gainDb": 0
-              },
-              "seams": {
-                "in": {
-                  "kind": "none",
-                  "fadeSamples": 0,
-                  "sourceHandleSamples": 0,
-                  "assetHandleFrames": 0
-                },
-                "out": {
-                  "kind": "gap",
-                  "fadeSamples": 960,
-                  "sourceHandleSamples": 480,
-                  "assetHandleFrames": 240
-                }
-              },
-              "video": {
-                "mode": "source",
-                "sourceStartSample": 0,
-                "sourceEndSample": 57600,
-                "outputSamples": 57600,
-                "retimeFactor": null,
-                "zoom": null,
-                "faceX": null,
-                "faceY": null,
-                "assetId": null,
-                "provider": null,
-                "model": null,
-                "requestId": null,
-                "windowStartSample": null,
-                "windowEndSample": null,
-                "syncMode": null
-              },
-              "qa": {
-                "transcriptTokens": 2,
-                "transcriptExact": true,
-                "transcriptMatch": 1,
-                "lufsJumpLu": 0.2,
-                "peakDbfs": -1,
-                "speakerScore": null,
-                "speakerThreshold": null,
-                "speakerModel": null,
-                "speakerPassed": null
-              },
-              "provenance": {
-                "provider": "microphone",
-                "endpoint": "local",
-                "model": "apple-speech",
-                "voiceId": "own-microphone",
-                "consentRecordId": null,
-                "requestId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
-                "seed": 7,
-                "createdAt": "2026-10-25T12:10:00.000Z",
-                "region": "local"
-              },
-              "cost": {
-                "quoteId": "3f1c2a4e-7b5d-4c6e-9a8f-0d1e2f3a4b5c",
-                "usd": 0
-              },
-              "voiceSource": "own",
-              "voiceRefId": null,
-              "consentVerifiedAt": null
-            }
-          }
-        ],
-        "selectedCandidateIndex": 0,
-        "scope": "passage"
-      }
-    }
   }
 }

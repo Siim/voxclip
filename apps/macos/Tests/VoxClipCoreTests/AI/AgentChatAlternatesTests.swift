@@ -10,6 +10,7 @@ import VoxClipTestSupport
             let valid: Bool
             let count: Int?
             let labels: [String]?
+            let refusal: String?
             let args: JSONValue
         }
         let project: JSONValue
@@ -55,31 +56,18 @@ import VoxClipTestSupport
             let expectedVersion: Int
             let expectedPreviousLabel: String
         }
-        struct PaidVoice: Decodable {
-            let request: String
-            let replies: [JSONValue]
-            let expectedLabels: [String]
-            let placedTakeB: JSONValue
-        }
-        struct PaidBed: Decodable {
-            let request: String
-            let replies: [JSONValue]
-            let expectedOfferVersion: String
-            let expectedQuoteUSD: String
-        }
         let project: JSONValue
         let reviseVersionsStayOnChange: JSONValue
         let claudeReviseKeepsOneRow: JSONValue
         let chooseWhileParked: JSONValue
-        let delayedPurchaseAfterWithdraw: JSONValue
-        let reviseQuotesOnly: JSONValue
+        let lateReceiptOnDeclinedOffer: JSONValue
+        let musicBedQuote: JSONValue
+        let reviseIntoPaidVersions: JSONValue
         let proposeHooks: ProposeHooks
         let claudePicksFirst: ClaudeFirst
         let claudeSkipsFlaggedMusic: ClaudeMusic
         let claudeSkipsCheckedHook: ClaudeHook
         let reviseReplacesSet: ReviseSet
-        let paidVoiceAlternates: PaidVoice
-        let paidBedMusicVersions: PaidBed
     }
 
     @Test func alternatesValidationVectors() async throws {
@@ -106,13 +94,14 @@ import VoxClipTestSupport
                 #expect(alternates.map(\.label) == entry.labels)
                 #expect(change.chosenAlternate == "A")
             } else {
-                var threw = false
+                var refusal: String?
                 do {
                     _ = try await HarnessTools.call(.proposeTimeline, arguments: entry.args, project: project, shared: shared)
-                } catch is HarnessError {
-                    threw = true
+                } catch HarnessError.invalid(let message) {
+                    refusal = message
                 }
-                #expect(threw, "Expected invalid case '\(entry.name)' to be refused")
+                #expect(refusal != nil, "Expected invalid case '\(entry.name)' to be refused")
+                if let expected = entry.refusal { #expect(refusal == expected, "Refusal for '\(entry.name)'") }
             }
         }
     }
@@ -230,74 +219,69 @@ import VoxClipTestSupport
         #expect(revised.chosenAlternate == nil)
     }
 
-    @Test func aRevisionMadeOnlyOfOffersReplacesTheSet() async throws {
+    /// Paid versions are #129: a revision made only of offers is refused, and the applied cut row stays as it was.
+    @Test func aRevisionMadeOnlyOfOffersIsRefused() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
-        let section = replay.reviseQuotesOnly
+        let section = replay.reviseIntoPaidVersions
         let replies = section[ai: "initialReplies"].aiArray + section[ai: "reviseReplies"].aiArray
         let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
                                            connector: ScriptedConnector(replies: replies), model: "fixture")
         await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
         let turn = try #require(session.project.agentThread?.turns.first)
         let original = try #require(turn.changes.first)
-        let oldOffers = Set(turn.offers.map(\.id))
-        #expect(oldOffers.count == 2)
+        let expectedCuts = section[ai: "expectedCutWordIds"].aiArray.compactMap(\.aiString)
+        #expect(session.project.edits.cutWordIds == expectedCuts)
 
         await session.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: original.id)))
-        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
-        let after = try #require(saved.agentThread?.turns.first)
-        let revised = try #require(after.changes.first { $0.id == original.id })
-        #expect(revised.reviewVersion == section[ai: "expectedVersion"].aiInt)
-        #expect(revised.alternates?.map(\.label) == section[ai: "expectedLabels"].aiArray.compactMap(\.aiString))
-        // The new versions' offers live on the row's own turn, where preview, choose and withdraw look for them.
-        let newOffers = revised.alternates?.compactMap(\.offerId) ?? []
-        #expect(newOffers.count == 2)
-        #expect(newOffers.allSatisfy { id in after.offers.contains { $0.id == id && $0.state == .offered } })
-        #expect(after.offers.filter { oldOffers.contains($0.id) }.allSatisfy { $0.state == .declined })
-        #expect(throws: AgentTurns.Refusal.unavailable("Generate this version before keeping it.")) {
-            try AgentTurns.chooseAlternate(saved, turnId: turn.id, changeId: revised.id, alternateId: "B")
-        }
+        let after = try #require(session.project.agentThread?.turns.first)
+        #expect(after.changes.first == original)
+        #expect(after.offers.isEmpty)
+        #expect(session.project.edits.cutWordIds == expectedCuts)
+        #expect(session.project.voiceLab.segments.isEmpty)
+        let refusal = try #require(section[ai: "expectedRefusal"].aiString)
+        let steps = session.project.agentThread?.turns.last?.steps ?? []
+        #expect(steps.contains { !$0.ok && $0.digest.contains(refusal) })
     }
 
-    @Test func aPurchaseStillRunningWhenItsVersionIsWithdrawnKeepsItsReceipt() async throws {
+    /// Parity (#114): a bed that must be made is one priced change, quoted on the story clip's rendered parts on both Cores.
+    @Test func aMusicBedQuoteUsesTheClipsRenderedParts() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
-        let section = replay.delayedPurchaseAfterWithdraw
+        let section = replay.musicBedQuote
         let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
                                            connector: ScriptedConnector(replies: section[ai: "replies"].aiArray), model: "fixture")
         await session.send(.init(text: try #require(section[ai: "request"].aiString)))
         let turn = try #require(session.project.agentThread?.turns.first)
-        let change = try #require(turn.changes.first)
-        let offerA = try #require(change.alternates?.first { $0.id == "A" }?.offerId)
-        let offerB = try #require(change.alternates?.first { $0.id == "B" }?.offerId)
-        func usd(_ key: String) throws -> Decimal {
-            let text = try #require(section[ai: key][ai: "usd"].aiString)
-            return try #require(Decimal(string: text))
-        }
-        let usdA = try usd("receiptA"), usdB = try usd("receiptB")
-        let boughtA = try #require(AgentOffers.recordPurchase(session.project, offerID: offerA, assetID: section[ai: "receiptA"][ai: "assetId"].aiString,
-                                                              title: "Version A", usd: usdA, at: Date()))
-        // B's purchase is still running when the creator keeps A, which declines B's offer.
-        let keptA = try AgentTurns.chooseAlternate(boughtA, turnId: turn.id, changeId: change.id, alternateId: "A")
-        #expect(keptA.agentThread?.turns.first?.offers.first { $0.id == offerB }?.state == .declined)
+        #expect(turn.offers.count == 1)
+        #expect(turn.offers.first?.kind == .generateMusic)
+        #expect(turn.offers.first?.quoteUSD == section[ai: "expectedQuoteUSD"].aiString)
+    }
 
-        let assetB = try #require(section[ai: "receiptB"][ai: "assetId"].aiString)
-        let settled = try #require(AgentOffers.recordPurchase(keptA, offerID: offerB, assetID: assetB, title: "Version B",
-                                                               usd: usdB, at: Date()))
+    /// S8: a purchase that settles after its offer was declined keeps its receipt and spend, matched by the offer's ID.
+    @Test func aReceiptForADeclinedOfferIsKept() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.lateReceiptOnDeclinedOffer
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: section[ai: "replies"].aiArray), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+        var declined = session.project
+        let offerID = try #require(declined.agentThread?.turns.first?.offers.first?.id)
+        declined.agentThread?.turns[0].offers[0].state = .declined
+        let usd = try #require(section[ai: "receipt"][ai: "usd"].aiString.flatMap { Decimal(string: $0) })
+        let assetID = try #require(section[ai: "receipt"][ai: "assetId"].aiString)
+        let settled = try #require(AgentOffers.recordPurchase(declined, offerID: offerID, assetID: assetID, title: "Rewrite",
+                                                               usd: usd, at: Date()))
         let saved = try ProjectJSON.decode(ProjectJSON.encode(settled))
         let after = try #require(saved.agentThread?.turns.first)
-        let offer = try #require(after.offers.first { $0.id == offerB })
+        let offer = try #require(after.offers.first { $0.id == offerID })
         #expect(offer.state == .bought)
-        #expect(offer.assetId == assetB)
+        #expect(offer.assetId == assetID)
         let spent = after.events.filter { $0.kind == .bought }.compactMap { event in
             event.undoName.lastIndex(of: "$").flatMap { Decimal(string: String(event.undoName[event.undoName.index(after: $0)...])) }
         }.reduce(0, +)
-        let expectedSpent = section[ai: "expectedSpentUSD"].aiString.flatMap { Decimal(string: $0) }
-        #expect(spent == expectedSpent)
-        // The withdrawn version does not come back.
-        #expect(after.changes.first?.alternates == nil)
-        let row = try #require(after.changes.first)
-        #expect(after.reviewState(for: row) == .kept)
+        #expect(spent == section[ai: "expectedSpentUSD"].aiString.flatMap { Decimal(string: $0) })
     }
 
     @Test func choosingWaitsWhileTheTurnCanStillPublish() async throws {
@@ -379,156 +363,5 @@ import VoxClipTestSupport
         let refusal = try #require(section[ai: "expectedRefusal"].aiString)
         let steps = session.project.agentThread?.turns.last?.steps ?? []
         #expect(steps.contains { !$0.ok && $0.digest.contains(refusal) })
-    }
-
-    @Test func paidVoiceAlternatesQuoteLocallyWithoutSpendingAtDispatch() async throws {
-        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
-        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
-        let section = replay.paidVoiceAlternates
-        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
-                                           connector: ScriptedConnector(replies: section.replies), model: "fixture")
-        await session.send(.init(text: section.request))
-
-        let turn = try #require(session.project.agentThread?.turns.first)
-        let change = try #require(turn.changes.first)
-        let alternates = try #require(change.alternates)
-        #expect(alternates.count == 2)
-        #expect(alternates.map(\.label) == section.expectedLabels)
-        #expect(alternates.allSatisfy { $0.offerId != nil })
-        #expect(turn.offers.count == 2)
-        #expect(turn.offers.allSatisfy { $0.state == .offered })
-        var unavailable = false
-        do {
-            _ = try AgentTurns.chooseAlternate(session.project, turnId: turn.id, changeId: change.id, alternateId: "B")
-        } catch AgentTurns.Refusal.unavailable {
-            unavailable = true
-        }
-        #expect(unavailable)
-    }
-
-    /// Parity (#114): a music version whose bed must be made is a priced offer on both Cores, quoted on the story clip's
-    /// rendered parts.
-    @Test func aPaidBedMusicVersionIsQuotedOnTheClipsRenderedParts() async throws {
-        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
-        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
-        let section = replay.paidBedMusicVersions
-        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
-                                           connector: ScriptedConnector(replies: section.replies), model: "fixture")
-        await session.send(.init(text: section.request))
-        let turn = try #require(session.project.agentThread?.turns.first)
-        let offer = try #require(turn.offers.first)
-        #expect(turn.offers.count == 1)
-        #expect(offer.kind == .generateMusic)
-        #expect(offer.quoteUSD == section.expectedQuoteUSD)
-        let versions = try #require(turn.changes.first?.alternates)
-        #expect(versions.filter { $0.offerId != nil }.map(\.id) == [section.expectedOfferVersion])
-        #expect(versions.first { $0.id == section.expectedOfferVersion }?.offerId == offer.id)
-    }
-
-    @MainActor private struct PaidVoiceSetup {
-        let project: Project
-        let turnID: String
-        let changeID: String
-        let offers: [String: String]
-        let quotes: [String: Decimal]
-        let asset: VoiceLabAsset
-        let segment: VoiceLabSegment
-
-        /// The project after Rewrite placed the synthetic take on top of `project`.
-        func placed(on project: Project) -> Project {
-            var placed = project
-            placed.voiceLab.assets = (placed.voiceLab.assets ?? []) + [asset]
-            placed.voiceLab.segments.append(segment)
-            return placed
-        }
-
-        func buy(_ letter: String, in project: Project) throws -> Project {
-            try #require(AgentOffers.recordPurchase(project, offerID: offers[letter] ?? "", assetID: asset.id, title: "Version \(letter)",
-                                                    usd: quotes[letter] ?? 0, at: Date(), continuing: true))
-        }
-    }
-
-    private func paidVoiceSetup() async throws -> PaidVoiceSetup {
-        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
-        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
-        let section = replay.paidVoiceAlternates
-        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
-                                           connector: ScriptedConnector(replies: section.replies), model: "fixture")
-        await session.send(.init(text: section.request))
-        let turn = try #require(session.project.agentThread?.turns.first)
-        let change = try #require(turn.changes.first)
-        var offers: [String: String] = [:], quotes: [String: Decimal] = [:]
-        for alternate in change.alternates ?? [] {
-            let offer = try #require(turn.offers.first { $0.id == alternate.offerId })
-            offers[alternate.id] = offer.id
-            quotes[alternate.id] = try #require(Decimal(string: offer.quoteUSD))
-        }
-        func decode<T: Decodable>(_ type: T.Type, _ value: JSONValue) throws -> T {
-            try ProjectJSON.decoder().decode(type, from: JSONEncoder().encode(value))
-        }
-        return PaidVoiceSetup(project: session.project, turnID: turn.id, changeID: change.id, offers: offers, quotes: quotes,
-                              asset: try decode(VoiceLabAsset.self, section.placedTakeB[ai: "asset"]),
-                              segment: try decode(VoiceLabSegment.self, section.placedTakeB[ai: "segment"]))
-    }
-
-    /// #114 S3: Use Takes on version B's tagged Rewrite session binds the placed take as B's patch, without a separate
-    /// edit, so preview, Keep B and per-change Undo play the bought take.
-    @Test func aBoughtVoiceTakeBecomesItsVersionForPreviewKeepAndUndo() async throws {
-        let setup = try await paidVoiceSetup()
-        let bought = try setup.buy("B", in: setup.project)
-        let bound = try AgentTurns.bindAlternateTake(bought, placed: setup.placed(on: bought), turnId: setup.turnID,
-                                                     changeId: setup.changeID, alternateId: "B")
-        // A still plays; B holds the take; the asset stays in the project and on the offer.
-        #expect(bound.voiceLab.segments.isEmpty)
-        #expect(bound.voiceLab.assets?.contains { $0.id == setup.asset.id } == true)
-        let row = try #require(bound.agentThread?.turns.first?.changes.first)
-        #expect(row.chosenAlternate == "A")
-        #expect(row.patch.isEmpty)
-        #expect(row.alternates?.first { $0.id == "B" }?.patch.contains { $0.path == "/voiceLab/segments[id=vl-alt-b]" } == true)
-        let offer = bound.agentThread?.turns.first?.offers.first { $0.id == setup.offers["B"] }
-        #expect(offer?.state == .bought)
-        #expect(offer?.assetId == setup.asset.id)
-
-        let preview = try AgentTurns.previewAlternate(bound, turnId: setup.turnID, changeId: setup.changeID, alternateId: "B")
-        #expect(preview.voiceLab.segments.map(\.id) == [setup.segment.id])
-        let kept = try ProjectJSON.decode(ProjectJSON.encode(
-            AgentTurns.chooseAlternate(bound, turnId: setup.turnID, changeId: setup.changeID, alternateId: "B")))
-        #expect(kept.voiceLab.segments.map(\.id) == [setup.segment.id])
-        #expect(kept.agentThread?.turns.first?.changes.first?.alternates == nil)
-        let undone = try AgentTurns.undo(kept, plan: AgentTurns.planUndo(kept, turnId: setup.turnID, changeId: setup.changeID))
-        #expect(undone.voiceLab.segments.isEmpty)
-        #expect(undone.voiceLab.assets?.contains { $0.id == setup.asset.id } == true)
-        #expect(undone.agentThread?.turns.first?.offers.first { $0.id == setup.offers["B"] }?.state == .bought)
-    }
-
-    /// Binding the version that plays puts its take in the project at once, in the same step.
-    @Test func bindingThePlayingVersionPlaysItsTake() async throws {
-        let setup = try await paidVoiceSetup()
-        let bought = try setup.buy("A", in: setup.project)
-        let placed = setup.placed(on: bought)
-        let bound = try AgentTurns.bindAlternateTake(bought, placed: placed, turnId: setup.turnID, changeId: setup.changeID, alternateId: "A")
-        #expect(bound.voiceLab.segments.map(\.id) == [setup.segment.id])
-        let row = try #require(bound.agentThread?.turns.first?.changes.first)
-        #expect(row.patch == row.alternates?.first { $0.id == "A" }?.patch)
-        #expect(row.patch.contains { $0.path == "/voiceLab/segments[id=vl-alt-b]" })
-        let undone = try AgentTurns.undo(bound, plan: AgentTurns.planUndo(bound, turnId: setup.turnID, changeId: setup.changeID))
-        #expect(undone.voiceLab.segments.isEmpty)
-    }
-
-    /// S8 with a take: a version withdrawn while its take was made keeps the receipt and asset, and nothing is bound.
-    @Test func aTakeForAWithdrawnVersionIsNotBoundAndKeepsItsReceipt() async throws {
-        let setup = try await paidVoiceSetup()
-        let boughtB = try setup.buy("B", in: setup.project)
-        let placed = setup.placed(on: boughtB)
-        let bound = try AgentTurns.bindAlternateTake(boughtB, placed: placed, turnId: setup.turnID, changeId: setup.changeID, alternateId: "B")
-        let keptB = try AgentTurns.chooseAlternate(bound, turnId: setup.turnID, changeId: setup.changeID, alternateId: "B")
-        let lateA = try setup.buy("A", in: keptB)
-        var refusal: AgentTurns.Refusal?
-        do {
-            _ = try AgentTurns.bindAlternateTake(lateA, placed: placed, turnId: setup.turnID,
-                                                 changeId: setup.changeID, alternateId: "A")
-        } catch let error as AgentTurns.Refusal { refusal = error }
-        #expect(refusal == .unavailable(AgentTurns.withdrawnTake))
-        #expect(lateA.agentThread?.turns.first?.offers.first { $0.id == setup.offers["A"] }?.state == .bought)
     }
 }

@@ -45,8 +45,7 @@ internal static class AgentThreadWire
                 Require(change.Alternates.Count is >= 2 and <= 3, "Invalid change alternates.");
                 string[] expectedIds = change.Alternates.Count == 2 ? ["A", "B"] : ["A", "B", "C"];
                 Require(change.Alternates.All(alt => alt is not null && !string.IsNullOrEmpty(alt.Label) &&
-                    (alt.Check is null || AgentChange.IsValidCheck(alt.Check)) &&
-                    (alt.OfferId is null || alt.OfferId.Length > 0)) &&
+                    (alt.Check is null || AgentChange.IsValidCheck(alt.Check))) &&
                     change.Alternates.Select(alt => alt.Id).SequenceEqual(expectedIds, StringComparer.Ordinal) &&
                     change.ChosenAlternate is not null && expectedIds.Contains(change.ChosenAlternate, StringComparer.Ordinal),
                     "Invalid change alternates.");

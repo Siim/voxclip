@@ -3728,7 +3728,7 @@
               },
               "minItems": 1,
               "maxItems": 2,
-              "description": "One or two complete replacement versions for the same taste-call slot (up to three versions in all including the main timeline)."
+              "description": "One or two complete replacement versions for the same taste-call slot (up to three versions in all including the main timeline). Only for changes that need no purchase: never a voice rewrite or a music bed that must be made."
             },
             "revises": {
               "type": "string",
@@ -7667,7 +7667,7 @@
                     },
                     "minItems": 1,
                     "maxItems": 2,
-                    "description": "One or two complete replacement versions for the same taste-call slot (up to three versions in all including the main timeline)."
+                    "description": "One or two complete replacement versions for the same taste-call slot (up to three versions in all including the main timeline). Only for changes that need no purchase: never a voice rewrite or a music bed that must be made."
                   }
                 },
                 "required": [

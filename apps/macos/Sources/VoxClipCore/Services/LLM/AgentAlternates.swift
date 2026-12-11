@@ -1,7 +1,7 @@
 import Foundation
 
 enum AgentAlternates {
-    enum Kind: Equatable, Sendable { case hook, ending, pause, music, part, rewrite }
+    enum Kind: Equatable, Sendable { case hook, ending, pause, music, part }
 
     struct AlternateInput: Sendable {
         let timeline: JSONValue
@@ -36,13 +36,11 @@ enum AgentAlternates {
 
     struct ClaudeCandidate {
         let project: Project
-        let patch: [AgentPatch]
         let check: String?
-        let offerId: String?
     }
 
     /// What a version changes, so versions of one change can be matched field by field.
-    private enum Field: Hashable { case parts, cuts, pauseCuts, hookTitle, music, rewrites, edits }
+    private enum Field: Hashable { case parts, cuts, pauseCuts, hookTitle, music, edits }
 
     static let letters = ["A", "B", "C"]
     private static let musicOps: Set<String> = ["setDuck", "setTrackGain", "fade", "setGain", "setLoop"]
@@ -55,13 +53,19 @@ enum AgentAlternates {
         case .pause: "Pause"
         case .music: "Music"
         case .part: slot.isJoin ? "Join" : "Part choice"
-        case .rewrite: "Voice"
         }
     }
+
+    /// Why a version set is refused when a version needs a purchase (a voice rewrite or a bed that must be made).
+    /// Paid versions are #129.
+    static let freeOnly = "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version."
 
     static func validate(_ versions: [VersionInput], basis: Project, clipID: String) throws -> Slot {
         guard (2...3).contains(versions.count) else {
             throw HarnessError.invalid("Offer 2 or 3 versions (1 or 2 alternates) for one change.")
+        }
+        for version in versions where !version.pending.isEmpty || version.timeline.proposal.rewrites != nil {
+            throw HarnessError.invalid(freeOnly)
         }
         let firstTarget = versions[0].timeline.proposal.target
         for version in versions.dropFirst() {
@@ -73,7 +77,7 @@ enum AgentAlternates {
             }
         }
         for version in versions {
-            guard !AgentChatSession.proposalInputsMatch(basis, version.project) || !version.pending.isEmpty else {
+            guard !AgentChatSession.proposalInputsMatch(basis, version.project) else {
                 throw HarnessError.invalid("Every alternate version must change the project.")
             }
         }
@@ -93,8 +97,7 @@ enum AgentAlternates {
         }
         for i in versions.indices {
             for j in (i + 1)..<versions.count {
-                if AgentChatSession.proposalInputsMatch(versions[i].project, versions[j].project) &&
-                    samePending(versions[i].pending, versions[j].pending) {
+                if AgentChatSession.proposalInputsMatch(versions[i].project, versions[j].project) {
                     throw HarnessError.invalid("Alternate versions must be different.")
                 }
             }
@@ -106,7 +109,6 @@ enum AgentAlternates {
                              clipID: String, isMain: Bool) -> String {
         let proposal = version.timeline.proposal
         if slot.kind == .hook, let hookText = proposal.hook, !hookText.isEmpty { return hookText }
-        if slot.kind == .rewrite, let rewrite = proposal.rewrites?.first, !rewrite.text.isEmpty { return rewrite.text }
         if let partIndex = slot.partIndex, let parts = proposal.parts, parts.indices.contains(partIndex) {
             if slot.isJoin {
                 if !isMain, let explicit = version.label, !explicit.isEmpty { return explicit }
@@ -142,19 +144,14 @@ enum AgentAlternates {
             baseLines = []
         }
         var bestIndex = 0
-        var bestScore = (Int.max, Int.max, Int.max, Int.max)
+        var bestScore = (Int.max, Int.max, Int.max)
         for (index, candidate) in candidates.enumerated() {
-            let requiresPaid = candidate.offerId != nil && candidate.patch.isEmpty
-            var hasBlocker = false
-            var hasNote = false
-            if !requiresPaid {
-                let targets = checkTargets(for: candidate.project, clipID: clipID, shared: shared)
-                let lines = TimelineCheck.run(project: candidate.project, clipId: clipID, targets: targets)
-                    .filter { !baseLines.contains("\($0.rule)|\($0.severity.rawValue)|\($0.text)") }
-                hasBlocker = lines.contains { $0.severity == .blocker }
-                hasNote = lines.contains { $0.severity == .note }
-            }
-            let score = (requiresPaid ? 1 : 0, hasBlocker ? 1 : 0, hasNote ? 1 : 0, candidate.check != nil ? 1 : 0)
+            let targets = checkTargets(for: candidate.project, clipID: clipID, shared: shared)
+            let lines = TimelineCheck.run(project: candidate.project, clipId: clipID, targets: targets)
+                .filter { !baseLines.contains("\($0.rule)|\($0.severity.rawValue)|\($0.text)") }
+            let hasBlocker = lines.contains { $0.severity == .blocker }
+            let hasNote = lines.contains { $0.severity == .note }
+            let score = (hasBlocker ? 1 : 0, hasNote ? 1 : 0, candidate.check != nil ? 1 : 0)
             if score < bestScore { bestScore = score; bestIndex = index }
         }
         return bestIndex
@@ -173,7 +170,7 @@ enum AgentAlternates {
             proposal.speed != nil || proposal.title != nil || proposal.postText != nil ||
             proposal.coverTitle != nil || proposal.effects != nil || version.timeline.recordingKey != nil
         if hasMechanical {
-            throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.")
+            throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice.")
         }
         var fields: Set<Field> = []
         if proposal.parts != nil { fields.insert(.parts) }
@@ -181,7 +178,6 @@ enum AgentAlternates {
         if proposal.pauseCuts != nil { fields.insert(.pauseCuts) }
         if proposal.hook != nil { fields.insert(.hookTitle) }
         if proposal.music != nil { fields.insert(.music) }
-        if proposal.rewrites != nil { fields.insert(.rewrites) }
         if !version.timeline.edits.isEmpty { fields.insert(.edits) }
         guard !fields.isEmpty else {
             throw HarnessError.invalid("Every alternate version must change the project.")
@@ -204,11 +200,7 @@ enum AgentAlternates {
                 let edge = edit.wire[ai: "edge"].aiString ?? ""
                 return Slot(kind: .pause, key: "\(edit.operation):\(item):\(edge)")
             }
-            throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.")
-        }
-        if fields == [.rewrites], let rewrites = proposal.rewrites, rewrites.count == 1 {
-            let rewrite = rewrites[0]
-            return Slot(kind: .rewrite, key: "rewrite:\(rewrite.startWord)-\(rewrite.endWord)")
+            throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice.")
         }
         if fields.contains(.pauseCuts), fields.isSubset(of: [.pauseCuts, .cuts]),
            let pauses = proposal.pauseCuts, pauses.count == 1 {
@@ -226,7 +218,7 @@ enum AgentAlternates {
                 if first == firstRange.lowerBound && last < lastRange.upperBound { return Slot(kind: .hook, key: "cut-start") }
                 if last == lastRange.upperBound && first > firstRange.lowerBound { return Slot(kind: .ending, key: "cut-end") }
             }
-            throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.")
+            throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice.")
         }
         throw HarnessError.invalid("Each alternate must change only one slot of the same kind.")
     }
@@ -335,7 +327,7 @@ enum AgentAlternates {
                     track = clipTracks.first { $0.id == name || $0.segments?.contains(where: { $0.id == name }) == true }
                 }
                 guard let track else {
-                    throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, part choice, or voice rewrite.")
+                    throw HarnessError.invalid("Alternates are only for taste calls: hook, ending, pause length, music bed, or part choice.")
                 }
                 tracks.append(track.id)
             }
@@ -410,18 +402,5 @@ enum AgentAlternates {
         let rounded = (value * 10).rounded() / 10
         if rounded == rounded.rounded() { return String(Int(rounded)) }
         return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), rounded)
-    }
-
-    private static func samePending(_ left: [ClipAutopilotOperation], _ right: [ClipAutopilotOperation]) -> Bool {
-        guard left.count == right.count else { return false }
-        func key(_ op: ClipAutopilotOperation) -> String {
-            switch op.action {
-            case .rewrite(.selection(let range), let text): "rewrite:\(range.lowerBound):\(range.count):\(text)"
-            case .music(let cue): "music:\(cue.picked.prompt)"
-            case .asset(let asset): "asset:\(String(describing: asset.kind)):\(asset.text)"
-            default: op.id
-            }
-        }
-        return left.map(key) == right.map(key)
     }
 }

@@ -749,13 +749,9 @@
       }
     },
     {
-      "name": "two voice rewrites",
-      "valid": true,
-      "count": 2,
-      "labels": [
-        "Two clients weekly",
-        "One call changed everything"
-      ],
+      "name": "paid voice versions",
+      "valid": false,
+      "refusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
       "args": {
         "clipId": "clip-main",
         "label": "Hook voice",
@@ -780,6 +776,30 @@
                 "reason": "Direct hook."
               }
             ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a generated bed version",
+      "valid": false,
+      "refusal": "Versions are for free changes only. Offer a paid rewrite or a new music bed as one change, not as a version.",
+      "args": {
+        "clipId": "clip-main",
+        "label": "Music",
+        "reason": "Loud synth bed.",
+        "music": {
+          "trackId": "track-loud",
+          "duckDb": -12
+        },
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "New soft piano bed.",
+            "music": {
+              "brief": "Soft piano bed",
+              "duckDb": -12
+            }
           }
         ]
       }

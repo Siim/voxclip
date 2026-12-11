@@ -7198,10 +7198,6 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 140
-        },
-        "offerId": {
-          "type": "string",
-          "minLength": 1
         }
       }
     }
