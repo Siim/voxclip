@@ -1305,6 +1305,110 @@ public sealed class AgentChatParallelReplayTests
         Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Also lift the music");
     }
 
+    // Parks the next connector check after Arm() until Release completes.
+    private sealed class StatusGate
+    {
+        private int armed;
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal void Arm() => Interlocked.Exchange(ref armed, 1);
+        internal async Task<ConnectorStatus> CheckAsync(CancellationToken ct)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                Entered.TrySetResult();
+                await Release.Task.WaitAsync(ct);
+            }
+            return new ConnectorStatus.Ready();
+        }
+    }
+
+    private sealed record FullChatRig(AgentChatSession Session, ScriptedConnector Connector, List<string> Calls, string StoppedId,
+        string KeptId, string Clip3, TaskCompletionSource Clip3Entered);
+
+    // 198 pending rows, then Clip 1 stops at its one-step limit (resumable) and Clip 2 finishes: the chat is full and
+    // Clip 1's stopped row is the oldest row it can evict.
+    private static async Task<FullChatRig> FullChatWithAResumableStopAsync(StatusGate gate, CancellationToken cancellation)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
+        var earlier = Enumerable.Range(1, 198).Select(index => new AgentTurn($"t{index}", AgentTurnKind.Agent, at, new($"Earlier request {index}", []),
+            "claude-code", "fixture", "", [], AgentTurnState.Pending, [], [], [])).ToArray();
+        project = project with { AgentThread = new AgentThread($"agent-{project.Id}", AgentMode.Propose, earlier) };
+        var calls = new List<string>();
+        var clip3Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            lock (calls) calls.Add(current);
+            if (current.Contains("Plan clip one", StringComparison.Ordinal))
+                return Task.FromResult(new RawCompletion(null, Reply("Planning.", false), model, new StopKind.Complete(), null, null));
+            if (current.Contains("Trim clip three", StringComparison.Ordinal)) clip3Entered.TrySetResult();
+            return Task.FromResult(new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null));
+        })
+        {
+            StatusProbe = (_, ct) => gate.CheckAsync(ct)
+        };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", stepBudget: 1);
+        await session.SendAsync(new("Plan clip one", [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), cancellation);
+        await session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), cancellation);
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal(200, turns.Count);
+        var stopped = turns.Single(turn => turn.Request.Text == "Plan clip one");
+        Assert.Equal(AgentTurnState.Stopped, stopped.State);
+        var kept = turns.Single(turn => turn.Request.Text == "Tighten clip two");
+        return new(session, connector, calls, stopped.Id, kept.Id, fixture["clip3"]!.GetValue<string>(), clip3Entered);
+    }
+
+    [Fact]
+    public async Task ResumePinsItsRowWhileAnotherClipFillsTheChat()
+    {
+        var gate = new StatusGate();
+        var rig = await FullChatWithAResumableStopAsync(gate, Cancellation);
+
+        gate.Arm();
+        var resuming = rig.Session.ResumeAsync(ct: Cancellation);
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        // Another clip's new row fills the chat while Resume still checks its connector.
+        await rig.Session.SendAsync(new("Trim clip three", [], AgentAim.Clip(rig.Clip3)), Cancellation);
+        await rig.Clip3Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var ids = rig.Session.Project.AgentThread!.Turns.Select(turn => turn.Id).ToArray();
+        Assert.Contains(rig.StoppedId, ids);
+        Assert.DoesNotContain(rig.KeptId, ids);
+
+        gate.Release.SetResult();
+        await resuming.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var turns = rig.Session.Project.AgentThread!.Turns;
+        Assert.Single(turns, turn => turn.Id == rig.StoppedId);
+        Assert.Single(turns, turn => turn.Request.Text == "Plan clip one");
+        lock (rig.Calls) Assert.Equal(2, rig.Calls.Count(call => call.Contains("Plan clip one", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AResumeWhoseRowWasEvictedBeforeItStartsIsRefused()
+    {
+        var rig = await FullChatWithAResumableStopAsync(new StatusGate(), Cancellation);
+        // The CLI now bills a key, so Resume stops at the spending approval card.
+        rig.Connector.AuthMethod = "api_key";
+        await rig.Session.ResumeAsync(ct: Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(rig.Session.Status).Approval;
+        // A request sent while the card is up is saved as queued, and its row evicts the stopped one.
+        await rig.Session.SendAsync(new("Trim clip three", [], AgentAim.Clip(rig.Clip3)), Cancellation);
+        Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Id == rig.StoppedId);
+
+        await rig.Session.RespondAsync(approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var turns = rig.Session.Project.AgentThread!.Turns;
+        Assert.DoesNotContain(turns, turn => turn.Id == rig.StoppedId || turn.Request.Text == "Plan clip one");
+        lock (rig.Calls) Assert.Equal(1, rig.Calls.Count(call => call.Contains("Plan clip one", StringComparison.Ordinal)));
+        Assert.Contains(turns, turn => turn.Request.Text == "Trim clip three" && turn.State == AgentTurnState.Kept);
+        var refused = Assert.Single(rig.Session.TakeRefusedRequests());
+        Assert.Equal("Plan clip one", refused.Request.Text);
+        Assert.Equal(AgentChatSession.StaleResumeReason, refused.Reason);
+    }
+
     private sealed record ApprovalRig(AgentChatSession Session, List<string> Calls);
 
     // Clip 1 runs on a CLI seat with a follow-up queued behind it. The CLI then switches to an API key and

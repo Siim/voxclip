@@ -642,6 +642,7 @@ public sealed partial class AgentChatSession : IDisposable
     {
         string? pausedTurnId = null;
         LiveRun? resumable = null;
+        var stale = false;
         lock (gate)
         {
             if (SnapshotOpenQuestionsLocked().FirstOrDefault() is { } firstQuestion)
@@ -651,17 +652,26 @@ public sealed partial class AgentChatSession : IDisposable
             }
             else
             {
-                if (IsRunningLocked || resumableRun is not { } live ||
-                    project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current ||
-                    (status is SessionStatus.Waiting && answer is null))
-                    return;
-                resumableRun = null;
-                live.Run.Turn = current;
-                if (answer is not null) live.Run.PendingSteering.Add(answer);
-                resumable = live;
+                if (IsRunningLocked || resumableRun is not { } live) return;
+                if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current)
+                {
+                    // Its row left the history: the Resume is stale, and nothing is saved or put back.
+                    resumableRun = null;
+                    refusedRequests.Add(new(live.Run.Turn.Request, StaleResumeReason));
+                    stale = true;
+                }
+                else
+                {
+                    if (status is SessionStatus.Waiting && answer is null) return;
+                    resumableRun = null;
+                    live.Run.Turn = current;
+                    if (answer is not null) live.Run.PendingSteering.Add(answer);
+                    resumable = live;
+                }
             }
         }
-        if (pausedTurnId is not null && answer is not null) await AnswerAsync(pausedTurnId, answer, ct);
+        if (stale) RefreshStatusAndNotify();
+        else if (pausedTurnId is not null && answer is not null) await AnswerAsync(pausedTurnId, answer, ct);
         else if (resumable is not null) await ResumeLiveAsync(resumable, ct);
     }
 
@@ -1027,6 +1037,7 @@ public sealed partial class AgentChatSession : IDisposable
             AgentTurn? transitionTurn = null;
             IReadOnlyList<AgentChatScheduler.Entry> fallbackNext = [];
             var refusedAtStart = false;
+            var staleResume = false;
             string? refusedTurnId = null;
             lock (gate)
             {
@@ -1044,21 +1055,31 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 else if (resumingRuns.Remove(entry.Id, out var resuming))
                 {
-                    resuming.Stopping = false;
-                    resuming.RunCancellation = cts;
-                    if (project.AgentThread is { } thread)
+                    var turns = project.AgentThread?.Turns.ToArray() ?? [];
+                    var idx = Array.FindIndex(turns, item => item.Id == resuming.Run.Turn.Id);
+                    if (idx < 0)
                     {
-                        var turns = thread.Turns.ToArray();
-                        var idx = Array.FindIndex(turns, item => item.Id == resuming.Run.Turn.Id);
-                        if (idx >= 0)
-                        {
-                            resuming.Run.Turn = turns[idx] with { State = AgentTurnState.Running };
-                            turns[idx] = resuming.Run.Turn;
-                            project = project with { AgentThread = thread with { Turns = turns } };
-                            projectRevision++;
-                        }
+                        // Its row left the history before the Resume could start (it was evicted while the Resume waited
+                        // for spending approval): refuse the stale Resume. Nothing is saved, so no old row or bought
+                        // event comes back.
+                        staleResume = true;
+                        if (pendingApproval is null && !awaitingResume)
+                            fallbackNext = scheduler.Stop(entry.Id);
+                        else
+                            scheduler.StopWithoutScheduling(entry.Id);
+                        entryCancellations.Remove(entry.Id);
+                        refusedRequests.Add(new(resuming.Run.Turn.Request, StaleResumeReason));
                     }
-                    live = resuming;
+                    else
+                    {
+                        resuming.Stopping = false;
+                        resuming.RunCancellation = cts;
+                        resuming.Run.Turn = turns[idx] with { State = AgentTurnState.Running };
+                        turns[idx] = resuming.Run.Turn;
+                        project = project with { AgentThread = project.AgentThread! with { Turns = turns } };
+                        projectRevision++;
+                        live = resuming;
+                    }
                 }
                 else if (pendingRequests.Remove(entry.Id, out var pending))
                 {
@@ -1093,6 +1114,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (refusedTurnId is not null) RemovePersistedQueuedTurn(refusedTurnId);
                 SetPreflightStatus(new SessionStatus.Stopped());
             }
+            if (staleResume) RefreshStatusAndNotify();
 
             if (live is null)
             {
@@ -1604,6 +1626,7 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     public const string ChatFullReason = "This chat is full. Start a new chat or remove queued requests.";
+    public const string StaleResumeReason = "This request is no longer in the chat history, so it can't resume. Send it again to start over.";
 
     /// <summary>A request refused after <see cref="SendAsync"/> returned, as when its preflight can't save it while it
     /// waits. The app shows the reason on that request's own composer line and restores its text; it never shares a status
@@ -1637,10 +1660,14 @@ public sealed partial class AgentChatSession : IDisposable
         return true;
     }
 
+    /// Rows history retention must keep: a resume's row from the moment Resume is accepted until its run ends.
+    private HashSet<string> PinnedTurnIdsLocked =>
+        resumingRuns.Values.Select(live => live.Run.Turn.Id).Concat(activeRuns.Values.Select(live => live.Run.Turn.Id)).ToHashSet(StringComparer.Ordinal);
+
     private void RecordLocked(AgentTurn turn)
     {
         var thread = project.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
-        project = AgentTurns.Record(turn, project with { AgentThread = thread }, thread.Id);
+        project = AgentTurns.Record(turn, project with { AgentThread = thread }, thread.Id, PinnedTurnIdsLocked);
         projectRevision++;
     }
 
@@ -1662,7 +1689,7 @@ public sealed partial class AgentChatSession : IDisposable
                     turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
                 }
                 previous = project;
-                checkpoint = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
+                checkpoint = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id, PinnedTurnIdsLocked);
                 if (saveProposal is null)
                 {
                     project = checkpoint;

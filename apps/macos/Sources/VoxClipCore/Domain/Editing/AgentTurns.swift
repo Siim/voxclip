@@ -35,7 +35,8 @@ public enum AgentTurns {
         return AgentChange(id: orderedID, label: label, undoName: undoName, patch: patch)
     }
 
-    public static func record(_ turn: AgentTurn, in project: Project, threadId: String) throws -> Project {
+    /// Records a turn checkpoint. Retention never evicts or prunes a `pinned` row, as a turn that is resuming.
+    public static func record(_ turn: AgentTurn, in project: Project, threadId: String, pinned: Set<String> = []) throws -> Project {
         var thread = project.agentThread ?? AgentThread(id: threadId)
         guard thread.id == threadId else { throw Refusal.wrongProject }
         var turn = turn
@@ -59,7 +60,7 @@ public enum AgentTurns {
             let insertAt = thread.turns.firstIndex(where: { $0.state == .queued }) ?? thread.turns.endIndex
             thread.turns.insert(turn, at: insertAt)
         }
-        return try finish(project, thread)
+        return try finish(project, thread, pinned: pinned)
     }
 
     public static func removeQueued(_ project: Project, turnId: String) throws -> Project {
@@ -469,17 +470,20 @@ public enum AgentTurns {
         return index
     }
 
-    private static func finish(_ project: Project, _ source: AgentThread) throws -> Project {
+    private static func finish(_ project: Project, _ source: AgentThread, pinned: Set<String> = []) throws -> Project {
         var thread = source
+        func retained(_ turn: AgentTurn) -> Bool {
+            turn.isPending || turn.state == .running || turn.state == .queued || pinned.contains(turn.id)
+        }
         while thread.turns.count > AgentThreadWire.maxTurns {
-            guard let index = thread.turns.firstIndex(where: { !$0.isPending && $0.state != .running && $0.state != .queued }) else { throw Refusal.threadFull }
+            guard let index = thread.turns.firstIndex(where: { !retained($0) }) else { throw Refusal.threadFull }
             thread.turns.remove(at: index)
         }
         let kept = thread.turns.indices.filter { thread.turns[$0].state == .kept || thread.turns[$0].wasKept == true }
         for index in kept.dropLast(min(kept.count, AgentThreadWire.maxKeptCheckpoints)) { prune(&thread.turns[index]) }
         for index in thread.turns.indices where try AgentThreadWire.size(thread) > AgentThreadWire.maxBytes {
             thread.turns[index].steps = []
-            if !thread.turns[index].isPending && thread.turns[index].state != .running && thread.turns[index].state != .queued { prune(&thread.turns[index]) }
+            if !retained(thread.turns[index]) { prune(&thread.turns[index]) }
         }
         guard try AgentThreadWire.size(thread) <= AgentThreadWire.maxBytes else { throw Refusal.threadFull }
         var result = project

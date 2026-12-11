@@ -467,7 +467,7 @@ public sealed partial class AgentChatSession
                             turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
                         }
                         previous = project;
-                        committed = AgentTurns.Record(turn, candidate with { AgentThread = thread }, thread.Id);
+                        committed = AgentTurns.Record(turn, candidate with { AgentThread = thread }, thread.Id, PinnedTurnIdsLocked);
                         if (SaveProposal is null)
                         {
                             project = committed;

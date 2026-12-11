@@ -277,6 +277,12 @@ import Foundation
     }
 
     public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
+    public static let staleResumeReason = "This request is no longer in the chat history, so it can't resume. Send it again to start over."
+
+    /// Rows history retention must keep: a resume's row from the moment Resume is accepted until its run ends.
+    private var pinnedTurnIDs: Set<String> {
+        Set(resumingRuns.values.map(\.run.turn.id)).union(activeRuns.values.map(\.run.turn.id))
+    }
 
     /// A request refused after `send` returned, as when its preflight can't save it while it waits. The app shows the
     /// reason on that request's own composer line and restores its text; it never shares a status with other turns.
@@ -553,8 +559,14 @@ import Foundation
             await self.answer(turnID: paused.turnID, answer: answer)
             return
         }
-        guard !isRunning, let live = resumableRun,
-              let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else { return }
+        guard !isRunning, let live = resumableRun else { return }
+        guard let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else {
+            // Its row left the history: the Resume is stale, and nothing is saved or put back.
+            resumableRun = nil
+            refuse(live.run.turn.request, reason: Self.staleResumeReason)
+            refreshStatusAndNotify()
+            return
+        }
         if case .question = status, answer == nil { return }
         resumableRun = nil
         live.run.turn = current
@@ -756,15 +768,32 @@ import Foundation
 
         let live: LiveRun
         if let resuming = resumingRuns.removeValue(forKey: entry.id) {
-            resuming.stopping = false
-            if var thread = project.agentThread,
-               let index = thread.turns.firstIndex(where: { $0.id == resuming.run.turn.id }) {
-                resuming.run.turn = thread.turns[index]
-                resuming.run.turn.state = .running
-                thread.turns[index].state = .running
-                project.agentThread = thread
-                projectRevision &+= 1
+            guard var thread = project.agentThread,
+                  let index = thread.turns.firstIndex(where: { $0.id == resuming.run.turn.id }) else {
+                // Its row left the history before the Resume could start (it was evicted while the Resume waited for
+                // spending approval): refuse the stale Resume. Nothing is saved, so no old row or bought event comes back.
+                let nextEntries: [AgentChatScheduler.Entry]
+                if pendingApproval == nil && !awaitingResume {
+                    nextEntries = scheduler.stop(id: entry.id)
+                } else {
+                    scheduler.stopWithoutScheduling(id: entry.id)
+                    nextEntries = []
+                }
+                refuse(resuming.run.turn.request, reason: Self.staleResumeReason)
+                refreshStatusAndNotify()
+                if !nextEntries.isEmpty {
+                    launch(nextEntries)
+                    refreshStatusAndNotify()
+                }
+                finishIdleIfNeeded()
+                return
             }
+            resuming.stopping = false
+            resuming.run.turn = thread.turns[index]
+            resuming.run.turn.state = .running
+            thread.turns[index].state = .running
+            project.agentThread = thread
+            projectRevision &+= 1
             live = resuming
         } else if let pending = pendingRequests.removeValue(forKey: entry.id) {
             let turnID = pending.turnID ?? allocateTurnID()
@@ -1203,7 +1232,7 @@ import Foundation
         }
         basis.agentThread = thread
         let previous = project
-        let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id)
+        let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id, pinned: pinnedTurnIDs)
         project = next
         projectRevision &+= 1
         let saved: Project?

@@ -131,7 +131,9 @@ public static class AgentTurns
         return patch.Count == 0 ? null : new(id, label, undoName, AgentChangeState.Applied, patch);
     }
 
-    public static Project Record(AgentTurn turn, Project project, string threadId)
+    /// <summary>Records a turn checkpoint. Retention never evicts or prunes a <paramref name="pinned"/> row, as a turn that is
+    /// resuming.</summary>
+    public static Project Record(AgentTurn turn, Project project, string threadId, IReadOnlySet<string>? pinned = null)
     {
         var thread = project.AgentThread ?? new(threadId, AgentMode.Propose, []);
         if (thread.Id != threadId) throw new AgentTurnException(AgentTurnError.WrongProject);
@@ -166,7 +168,7 @@ public static class AgentTurns
                 turns[index] = turn;
             }
         }
-        return Finish(project, thread with { Turns = turns });
+        return Finish(project, thread with { Turns = turns }, pinned);
     }
 
     /// Removes a turn that started but did nothing yet (no changes, offers or events), as when a CLI
@@ -462,19 +464,21 @@ public static class AgentTurns
         throw new AgentTurnException(AgentTurnError.UnknownTurn);
     }
 
-    private static Project Finish(Project project, AgentThread source)
+    private static Project Finish(Project project, AgentThread source, IReadOnlySet<string>? pinned = null)
     {
-        var result = ProjectSerialization.ForWriting(project with { AgentThread = RetainCheckpoints(source) });
+        var result = ProjectSerialization.ForWriting(project with { AgentThread = RetainCheckpoints(source, pinned) });
         _ = ProjectSerialization.Serialize(result);
         return result;
     }
 
-    public static AgentThread RetainCheckpoints(AgentThread source)
+    public static AgentThread RetainCheckpoints(AgentThread source, IReadOnlySet<string>? pinned = null)
     {
+        bool Retained(AgentTurn turn) => turn.IsPending || turn.State is AgentTurnState.Running or AgentTurnState.Queued ||
+            pinned?.Contains(turn.Id) == true;
         var turns = source.Turns.ToList();
         while (turns.Count > AgentThreadWire.MaxTurns)
         {
-            var index = turns.FindIndex(turn => !turn.IsPending && turn.State is not (AgentTurnState.Running or AgentTurnState.Queued));
+            var index = turns.FindIndex(turn => !Retained(turn));
             if (index < 0) throw new AgentTurnException(AgentTurnError.ThreadFull);
             turns.RemoveAt(index);
         }
@@ -484,7 +488,7 @@ public static class AgentTurns
         for (var index = 0; index < turns.Count && AgentThreadWire.Size(thread) > AgentThreadWire.MaxBytes; index++)
         {
             var turn = turns[index] with { Steps = [] };
-            turns[index] = !turn.IsPending && turn.State is not (AgentTurnState.Running or AgentTurnState.Queued) ? Prune(turn) : turn;
+            turns[index] = !Retained(turn) ? Prune(turn) : turn;
         }
         if (AgentThreadWire.Size(thread) > AgentThreadWire.MaxBytes) throw new AgentTurnException(AgentTurnError.ThreadFull);
         return thread with { Turns = turns.AsReadOnly() };

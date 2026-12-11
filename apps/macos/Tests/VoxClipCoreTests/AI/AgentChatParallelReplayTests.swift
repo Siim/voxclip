@@ -1066,6 +1066,111 @@ import VoxClipTestSupport
         #expect(!(session.project.agentThread?.turns ?? []).contains { $0.request.text == "Also lift the music" })
     }
 
+    /// Parks the next connector check after `arm()` until `release` opens.
+    private final class StatusGate: Sendable {
+        private let armed = Mutex(false)
+        let entered = AsyncGate()
+        let release = AsyncGate()
+        func arm() { armed.withLock { $0 = true } }
+        func check() async {
+            let parked = armed.withLock { value -> Bool in
+                defer { value = false }
+                return value
+            }
+            if parked {
+                entered.open()
+                await release.wait()
+            }
+        }
+    }
+
+    /// 198 pending rows, then Clip 1 stops at its one-step limit (resumable) and Clip 2 finishes: the chat is full and
+    /// Clip 1's stopped row is the oldest row it can evict.
+    private func fullChatWithAResumableStop(gate: StatusGate, log: CallLog, clip3Entered: AsyncGate) async throws
+        -> (session: AgentChatSession, connector: ScriptedConnector, stoppedID: String, keptID: String, clip3: String) {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...198).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "fixture", state: .pending)
+        })
+        let planning = reply("Planning.", done: false)
+        let done = reply("Done.")
+        let connector = ScriptedConnector(script: (0..<6).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                log.add(current)
+                if current.contains("Plan clip one") { return RawCompletion(object: planning, model: model, stop: .complete) }
+                if current.contains("Trim clip three") { clip3Entered.open() }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        }, availability: {
+            await gate.check()
+            return .ready
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture",
+                                           stepBudget: 1)
+        await session.send(.init(text: "Plan clip one", aim: .clip(fixture.clip1)))
+        await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
+        let turns = try #require(session.project.agentThread?.turns)
+        #expect(turns.count == 200)
+        let stopped = try #require(turns.first { $0.request.text == "Plan clip one" })
+        #expect(stopped.state == .stopped)
+        let kept = try #require(turns.first { $0.request.text == "Tighten clip two" })
+        return (session, connector, stopped.id, kept.id, fixture.clip3)
+    }
+
+    @Test func resumePinsItsRowWhileAnotherClipFillsTheChat() async throws {
+        let gate = StatusGate()
+        let log = CallLog()
+        let clip3Entered = AsyncGate()
+        let (session, _, stoppedID, keptID, clip3) = try await fullChatWithAResumableStop(gate: gate, log: log, clip3Entered: clip3Entered)
+
+        gate.arm()
+        let resuming = Task { await session.resume() }
+        await gate.entered.wait()
+        // Another clip's new row fills the chat while Resume still checks its connector.
+        await session.send(.init(text: "Trim clip three", aim: .clip(clip3)))
+        await clip3Entered.wait()
+        let ids = (session.project.agentThread?.turns ?? []).map(\.id)
+        #expect(ids.contains(stoppedID))
+        #expect(!ids.contains(keptID))
+
+        gate.release.open()
+        await resuming.value
+        await session.waitUntilIdle()
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(turns.filter { $0.id == stoppedID }.count == 1)
+        #expect(turns.filter { $0.request.text == "Plan clip one" }.count == 1)
+        #expect(log.all.filter { $0.contains("Plan clip one") }.count == 2)
+    }
+
+    @Test func aResumeWhoseRowWasEvictedBeforeItStartsIsRefused() async throws {
+        let log = CallLog()
+        let (session, connector, stoppedID, _, clip3) = try await fullChatWithAResumableStop(gate: StatusGate(), log: log,
+                                                                                            clip3Entered: AsyncGate())
+        // The CLI now bills a key, so Resume stops at the spending approval card.
+        await connector.setAuthMethod("api_key")
+        await session.resume()
+        guard case .approvalRequired(let approval) = session.status else {
+            Issue.record("Expected spending approval on Resume, got \(session.status)")
+            return
+        }
+        // A request sent while the card is up is saved as queued, and its row evicts the stopped one.
+        await session.send(.init(text: "Trim clip three", aim: .clip(clip3)))
+        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.id == stoppedID })
+
+        await session.respond(to: approval, allow: true)
+        await session.waitUntilIdle()
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(!turns.contains { $0.id == stoppedID || $0.request.text == "Plan clip one" })
+        #expect(log.all.filter { $0.contains("Plan clip one") }.count == 1)
+        #expect(turns.contains { $0.request.text == "Trim clip three" && $0.state == .kept })
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == ["Plan clip one"])
+        #expect(refused.map(\.reason) == [AgentChatSession.staleResumeReason])
+    }
+
     @Test func sendWithCancellationAlreadyRequestedNeverStartsAParallelTurn() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
