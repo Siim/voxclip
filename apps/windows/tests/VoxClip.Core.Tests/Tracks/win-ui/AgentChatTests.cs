@@ -2785,6 +2785,45 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task AnsweringAPaidQuestionPastTheCapShowsTheCapReasonAndSendsNothing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.Anthropic, (_, _, _) =>
+        {
+            var reply = new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
+            if (Interlocked.Increment(ref calls) == 1)
+                reply["question"] = new JsonObject { ["text"] = "Should I trim?", ["answers"] = new JsonArray("Yes", "No") };
+            return Task.FromResult(new RawCompletion(null, reply, "claude-sonnet-5-5", new StopKind.Complete(), null, null));
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var budget = new MakeItBudget(1.00m);
+        budget.Charge(0.94m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            cap: () => budget, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var announcements = new List<string>();
+        chat.Announced += (_, line) => announcements.Add(line.Text);
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "claude-sonnet-5-5",
+            estimatedUSD: (0.02m, 0.06m), spendBudget: budget));
+
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        chat.Draft = "First pass";
+        await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        await chat.RespondAsync(approval, allow: true, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        // The question spent the $0.06 the cap had left.
+        var question = Assert.Single(chat.Session!.OpenQuestions);
+
+        await chat.AnswerQuestionAsync(question.TurnId, "Yes", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal("Needs $0.06 more — $0.00 left of $1.00 cap. Nothing was sent.", chat.Notice?.Text);
+        Assert.Equal("Needs $0.06 more — $0.00 left of $1.00 cap. Nothing was sent.", announcements[^1]);
+        Assert.Equal(question.TurnId, Assert.Single(chat.Session!.OpenQuestions).TurnId);
+        Assert.Equal(1, Volatile.Read(ref calls));
+    }
+
+    [Fact]
     public async Task SteeringAPaidTurnPastTheCapShowsTheCapReasonAndSendsNothing()
     {
         var ct = TestContext.Current.CancellationToken;

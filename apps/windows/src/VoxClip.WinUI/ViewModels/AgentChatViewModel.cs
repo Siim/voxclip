@@ -651,8 +651,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             current.ReviewLevel = ReadReviewLevel();
             localNotice = null;
             showAimResetNotice = false;
-            if (dispatching || current.IsRunning) await current.AnswerAsync(turnId, request, ct);
-            else await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+            // An answer past the cap is refused inline: the question stays open and nothing is sent.
+            if (dispatching || current.IsRunning) await ShowRefusalAsync(current.AnswerAsync(turnId, request, ct));
+            else await DispatchAsync(() => ShowRefusalAsync(current.AnswerAsync(turnId, request, ct)));
             return;
         }
         if (WorkspaceEditor?.LlmRuns is not { } runs)
@@ -660,7 +661,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             current.ReviewLevel = ReadReviewLevel();
             localNotice = null;
             showAimResetNotice = false;
-            await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+            await DispatchAsync(() => ShowRefusalAsync(current.AnswerAsync(turnId, request, ct)));
             return;
         }
         if (!waitingLeaseAnswers.Add(turnId)) return;
@@ -687,7 +688,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             onLeaseAcquired?.Invoke();
             try
             {
-                await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+                await DispatchAsync(() => ShowRefusalAsync(current.AnswerAsync(turnId, request, ct)));
             }
             finally
             {
