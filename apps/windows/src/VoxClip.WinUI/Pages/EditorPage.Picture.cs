@@ -110,7 +110,7 @@ public sealed partial class EditorPage
     /// <summary>The viewer shows the preview's still over the player (the same rect), with its badge; nothing reloads.</summary>
     private async Task ShowPicturePreviewAsync()
     {
-        if (disposed || agentChat?.ComparingBefore == true || ViewModel.Picture.Preview is not { } shown || preview is not { } engine || engine.Position.IsPlaying)
+        if (disposed || agentChat?.UsesTemporaryPreview == true || ViewModel.Picture.Preview is not { } shown || preview is not { } engine || engine.Position.IsPlaying)
         {
             HidePicturePreview();
             return;
@@ -120,7 +120,7 @@ public sealed partial class EditorPage
         try
         {
             var still = await engine.StillAsync(shown.Colour, work.Token);
-            if (work.IsCancellationRequested || agentChat?.ComparingBefore == true || !ReferenceEquals(ViewModel.Picture.Preview, shown)) return;
+            if (work.IsCancellationRequested || agentChat?.UsesTemporaryPreview == true || !ReferenceEquals(ViewModel.Picture.Preview, shown)) return;
             PicturePreviewImage.Source = PicturePanel.Bitmap(still);
             PicturePreviewImage.Visibility = Visibility.Visible;
             PicturePreviewBadgeText.Text = shown.Badge ?? "";

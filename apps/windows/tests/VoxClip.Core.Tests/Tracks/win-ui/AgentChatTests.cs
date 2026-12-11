@@ -2785,6 +2785,172 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void AlternateVersionsCardTabCompareKeepAndDoneRow()
+    {
+        var basis = Basis();
+        var clipId = basis.Edits.Clips[0].Id;
+        var words = basis.Transcript!.Words.Where(word => word.Kind == WordKind.Word).ToArray();
+        Assert.True(words.Length >= 4);
+
+        var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
+        var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var projectC = basis with { Edits = basis.Edits with { CutWordIds = [words[2].Id] } };
+        var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
+        var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
+        var patchC = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectC, "c", "C", "Cut")).Patch;
+
+        var change = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
+            Review: AgentReviewState.NeedsYou, Version: 1, ClipId: clipId,
+            Alternates: [
+                new("A", "First opening line", patchA),
+                new("B", "Second opening line", patchB),
+                new("C", "Third opening line", patchC),
+            ],
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Three hooks", []),
+            "fixture", "fixture", "Three hooks", [], AgentTurnState.Pending, [change], [], []);
+        var proposed = AgentTurns.Record(turn, projectA, "fixture");
+
+        var editor = new EditorViewModel(proposed);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var announcements = new List<string>();
+        chat.Announced += (_, announcement) => announcements.Add(announcement.Text);
+
+        var row = Assert.Single(chat.ReviewRows);
+        Assert.Equal("3 versions", chat.ReviewRowDetails(row).Marker);
+        Assert.Equal("Version A of 3, First opening line", AgentChatViewModel.VersionSpoken(change.Alternates![0], 3));
+        chat.OpenReviewRow(row);
+        Assert.Equal("A", chat.ActiveAlternateId(row));
+        Assert.Equal("Keep A  K", chat.KeepCardTitle(row));
+        Assert.Equal("Keep A, K", chat.KeepCardSpoken(row));
+
+        // Tab cycles A -> B without mutating the saved project, exposing B's temporary preview.
+        Assert.True(chat.HandleChangeKey("tab"));
+        Assert.Equal("B", chat.ActiveAlternateId(row));
+        Assert.Equal("Keep B  K", chat.KeepCardTitle(row));
+        Assert.Equal("Keep B, K", chat.KeepCardSpoken(row));
+        Assert.Contains("Version B of 3, Second opening line", announcements);
+        Assert.Equal(projectA.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.True(chat.UsesTemporaryPreview);
+        var previewB = chat.PreviewProject();
+        Assert.Equal(projectB.Edits.CutWordIds, previewB.Edits.CutWordIds);
+        Assert.True(chat.IsSelectedPreview(previewB));
+        Assert.False(chat.ShowsAfter(previewB));
+        var spanB = chat.ChangePreviewSpan(row.Entry, RenderCallerInputs.Timeline(previewB, clipId), clipId);
+        Assert.True(spanB.End > spanB.Start);
+
+        // Before/After on B toggles between Before (basis) and B's temporary preview.
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.True(chat.ComparingBefore);
+        Assert.Equal(basis.Edits.CutWordIds, chat.PreviewProject().Edits.CutWordIds);
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.False(chat.ComparingBefore);
+        Assert.Equal("B", chat.PreviewAlternateId);
+        Assert.Equal(projectB.Edits.CutWordIds, chat.PreviewProject().Edits.CutWordIds);
+
+        // Pill click jumps directly to C, then back to B.
+        chat.SelectChangeAlternate(row, "C");
+        Assert.Equal("C", chat.ActiveAlternateId(row));
+        Assert.Equal("Keep C  K", chat.KeepCardTitle(row));
+        chat.SelectChangeAlternate(row, "B");
+        Assert.Equal("B", chat.ActiveAlternateId(row));
+
+        // Keep B applies B, keeps it, and withdraws the others in one undo step.
+        Assert.True(chat.HandleChangeKey("k"));
+        Assert.Equal(projectB.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.Null(editor.Project.AgentThread!.Turns[0].Changes[0].Alternates);
+        Assert.Contains("You kept version B of Hook.", announcements);
+
+        // Editor Undo restores A and all 3 alternates in one undo step.
+        editor.Undo();
+        Assert.Equal(projectA.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.Equal(3, editor.Project.AgentThread!.Turns[0].Changes[0].Alternates?.Count);
+
+        // Keep B again, then non-alternate card does not steal Tab, and Undo X removes B cleanly.
+        var reopened = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(reopened);
+        chat.SelectChangeAlternate(reopened, "B");
+        Assert.True(chat.HandleChangeKey("k"));
+        var doneRow = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(doneRow);
+        Assert.False(chat.HandleChangeKey("tab"));
+        Assert.True(chat.HandleChangeKey("x"));
+        Assert.Equal(basis.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+
+        // Verify WinUI page wiring for pills, Tab, Generate to hear, and temporary preview override.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("VirtualKey.Tab => \"tab\"", editCard);
+        Assert.Contains("CardButton($\"Version.{alt.Id}\"", editCard);
+        Assert.Contains("Chat.ChangeCard.VersionRow.", editCard);
+        Assert.Contains("Next version, Tab", editCard);
+        Assert.Contains("chat.KeepCardTitle(row)", editCard);
+        Assert.Contains("chat.ShowingAlternateOfferRow(row)", editCard);
+        var editorPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.xaml.cs"));
+        Assert.Contains("UsesTemporaryPreview", editorPage);
+    }
+
+    [Fact]
+    public void ClaudeModeDoneRowShowsOtherVersionsAndPaidAlternateShowsGenerateToHear()
+    {
+        var basis = Basis();
+        var clipId = basis.Edits.Clips[0].Id;
+        var words = basis.Transcript!.Words.Where(word => word.Kind == WordKind.Word).ToArray();
+        Assert.True(words.Length >= 4);
+
+        var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
+        var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
+        var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
+
+        var offer = new AgentOffer("t1-o1", AgentOfferKind.Revoice, "Revoice in Rewrite", "0.05",
+            AgentOfferState.Offered, Target: clipId, Brief: "Spoken C", Words: [words[0].Id]);
+        var claudeChange = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
+            Review: AgentReviewState.Kept, Version: 1, ClipId: clipId,
+            Alternates: [
+                new("A", "First hook", patchA),
+                new("B", "Second hook", patchB),
+                new("C", "Spoken C", [], OfferId: offer.Id),
+            ],
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Pick a hook", []),
+            "fixture", "fixture", "Picked A", [], AgentTurnState.Kept, [claudeChange], [offer], [], WasKept: true);
+        var saved = AgentTurns.Record(turn, projectA, "fixture");
+
+        var editor = new EditorViewModel(saved);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, openOffer: (_, _) => Task.CompletedTask);
+        editor.Changed += (_, _) => chat.UpdateProject();
+
+        var doneRow = Assert.Single(chat.ReviewRows);
+        Assert.Equal(AgentReviewState.Kept, doneRow.State);
+        var (time, marker) = chat.ReviewRowDetails(doneRow);
+        Assert.Equal("2 other versions", marker);
+        Assert.Equal($"{time}, Hook, Kept, 2 other versions", doneRow.AccessibilityName(time, marker));
+
+        // Previewing free B then switching to ungenerated paid C ends B's temporary preview and shows Generate to hear.
+        chat.OpenReviewRow(doneRow);
+        chat.SelectChangeAlternate(doneRow, "B");
+        Assert.True(chat.UsesTemporaryPreview);
+        chat.SelectChangeAlternate(doneRow, "C");
+        Assert.False(chat.UsesTemporaryPreview);
+        var offerRow = Assert.IsType<AgentChatOfferRow>(chat.ShowingAlternateOfferRow(doneRow));
+        Assert.Equal("Generate to hear · about $0.05", offerRow.Label);
+        Assert.Equal("Generate this version before keeping it.", chat.KeepCardReason(doneRow));
+        Assert.Equal("Generate to hear this version first.", chat.ChangeCompareReason(doneRow));
+
+        // Switching to free B from Done enables Keep B in one undo step.
+        chat.SelectChangeAlternate(doneRow, "B");
+        Assert.Null(chat.KeepCardReason(doneRow));
+        Assert.True(chat.HandleChangeKey("k"));
+        Assert.Equal(projectB.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.Equal("Kept", chat.ReviewRowDetails(Assert.Single(chat.ReviewRows)).Marker);
+        editor.Undo();
+        Assert.Equal(projectA.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.Equal("2 other versions", chat.ReviewRowDetails(Assert.Single(chat.ReviewRows)).Marker);
+    }
+
+    [Fact]
     public void AgentToolDefinitionsInlineEffectSchemasAndIncludeBlurGuidance()
     {
         var definitions = VoxClip.Core.Services.Project.HarnessToolDefinition.AgentDefinitions(FixtureLoader.SharedRoot);
