@@ -594,9 +594,15 @@ private final class ClaudeCalls: Sendable {
         await editor.makeIt.waitForQueue()
         let names = rateLimited ? await runner.schemas : await stub.requests.map(\.schemaName)
         if brokenShowreel {
+            await editor.claudeMode.task?.value
             #expect(names == ["clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through"])
             let notice = "Using the shipped skill showreel because your skill is unavailable."
-            #expect(editor.findSkillNotices == [notice])
+            #expect(editor.findSkillNotices.isEmpty)
+            #expect(editor.claudeModeSteps.filter { $0.id == "skill-showreel" }.map(\.text) == [notice])
+            let host = NSHostingView(rootView: AnyView(ClaudeModeCard(editor: editor).frame(width: 280).environment(editor.app)))
+            host.frame = CGRect(x: 0, y: 0, width: 280, height: 420)
+            host.layoutSubtreeIfNeeded()
+            #expect(DebugRightColumn.markers(in: host)["claudeMode.step.skill-showreel"] != nil)
             let clipID = try #require(editor.makeIt.series.first)
             #expect(editor.makeIt.run(for: clipID)?.skillNotices == [notice])
             return

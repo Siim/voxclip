@@ -2469,8 +2469,9 @@ extension EditorModel {
             }
             claudeMode.findNeedsAction = false
             self.findTask?.cancel(); self.showAISetup = false
-            let notices = storyCount != nil && !postAfterFind ? claudeMode.notices : (retrying ? findNotices : SkillRunNotices())
-            findNotices = notices
+            let inClaudeMode = storyCount != nil && !postAfterFind
+            let notices = inClaudeMode ? claudeMode.notices : (retrying ? findNotices : SkillRunNotices())
+            if !inClaudeMode { findNotices = notices }
             if draft != nil { claudeMode.clock?.begin(.find) }
             self.findTask = Task { [self] in
                 var outcome = ClaudeModeFindOutcome.cancelled
@@ -2560,7 +2561,6 @@ extension EditorModel {
                             announce(findProgressLine)
                         }
                     }
-                    let inClaudeMode = storyCount != nil && !postAfterFind
                     let discovery = inClaudeMode ? app.string(ClipsMode.claudeSkillKey) : ""
                     let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared,
                                             skillRun: inClaudeMode ? .claudeMode : .findClips, preferredSkill: discovery.isEmpty ? nil : discovery)
