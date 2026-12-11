@@ -90,24 +90,36 @@ public sealed class LearningsStore(string data)
     }
 
     /// <summary>Decline also ends an approval in flight: its reply is discarded.</summary>
-    public Learning Decline(string id) => Update(id, learning => Open(learning) with { State = LearningState.Declined, Reason = null, Request = null });
+    public Learning Decline(string id) => Update(id, learning => Open(learning) with { State = LearningState.Declined, Reason = null, Request = null, Reply = null });
 
     /// <summary>Undo for Decline: the rule is offered again.</summary>
     public Learning Restore(string id) => Update(id, learning =>
         learning.State == LearningState.Declined ? learning with { State = LearningState.Offered } : learning);
 
-    /// <summary>Approve, before anything is dispatched: binds a new request to the wording the creator approved. If this write fails, nothing may be sent.</summary>
+    /// <summary>
+    /// Approve, before anything is dispatched: binds a request to the wording the creator approved. A request that already
+    /// has a reply, or may still get one, is kept, so a retry reuses what was paid for. If this write fails, nothing may be sent.
+    /// </summary>
     public Learning Begin(string id, string rule, string skill) => Update(id, learning =>
     {
         Open(learning);
         if (learning.State == LearningState.Declined) throw new SkillEditorStore.EditException(DeclinedReason);
         if (learning.Rule != rule || learning.Skill != skill) throw new SkillEditorStore.EditException(Changed);
-        return learning with { State = LearningState.Approving, Reason = null, Request = Guid.NewGuid().ToString() };
+        var keep = learning.Request is not null && learning.State is LearningState.Approving or LearningState.NotSaved;
+        return learning with
+        {
+            State = LearningState.Approving, Reason = null,
+            Request = keep ? learning.Request : Guid.NewGuid().ToString(), Reply = keep ? learning.Reply : null
+        };
     });
+
+    /// <summary>Stores Claude's reply on the offer before the skill is saved. A reply to any other request is discarded.</summary>
+    public Learning Record(string id, string request, JsonObject reply) => Update(id, learning =>
+        Current(learning, request) with { Reply = (JsonObject)reply.DeepClone() });
 
     /// <summary>A failed request: only the request the offer is waiting on can mark it Not saved.</summary>
     public Learning NotSaved(string id, string request, string reason) => Update(id, learning =>
-        Current(learning, request) with { State = LearningState.NotSaved, Reason = reason, Request = null });
+        Current(learning, request) with { State = LearningState.NotSaved, Reason = reason, Request = null, Reply = null });
 
     private static Learning Current(Learning learning, string request) =>
         learning.State == LearningState.Approving && learning.Request == request ? learning : throw new SupersededException();
@@ -116,32 +128,50 @@ public sealed class LearningsStore(string data)
     private static Learning Drop(Learning learning) => learning with
     {
         Request = null,
+        Reply = null,
         State = learning.State == LearningState.Approving ? LearningState.Offered : learning.State
     };
 
     /// <summary>
-    /// Works the rule into its skill through the skill editor, so history, rotation and Reset to shipped still apply.
-    /// Only the request the offer is waiting on is saved; any other reply is discarded. Any failure leaves the skill unchanged
-    /// and marks the rule Not saved with the reason.
+    /// Works the stored reply into the skill through the skill editor, so history, rotation and Reset to shipped still apply.
+    /// Only the request the offer is waiting on is saved; any other is discarded. If the skill already holds this reply (saved
+    /// before the offer could be marked), it isn't saved twice. A reply that can't be applied leaves the skill unchanged and
+    /// marks the rule Not saved with the reason; a failed save also keeps the reply for a retry.
     /// </summary>
-    public Learning Approve(string id, string request, JsonNode? edit, SkillEditorStore skills)
+    public Learning Approve(string id, string request, SkillEditorStore skills)
     {
         var learning = Current(Load().FirstOrDefault(item => item.Id == id) ??
             throw new SkillEditorStore.EditException("This rule is no longer in your learnings."), request);
         string? reason = null;
+        var keep = false;
         try
         {
+            var reply = learning.Reply ?? throw new SkillPassages.FailureException(SkillPassages.Failure.Invalid);
             var entry = skills.Library().Entries.FirstOrDefault(item => item.Name == learning.Skill)
                 ?? throw new SkillEditorStore.EditException("This skill is no longer in your library.");
-            skills.Save(SkillPassages.Apply(edit, entry.Markdown), editing: learning.Skill);
+            if (!AlreadySaved(reply, entry, skills))
+            {
+                var text = SkillPassages.Apply(reply, entry.Markdown);
+                keep = true;
+                skills.Save(text, editing: learning.Skill);
+            }
         }
         catch (SkillPassages.FailureException failure) { reason = failure.Message; }
         catch (SkillEditorStore.EditException error) { reason = error.Message; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { reason = "VoxClip couldn’t save the skill."; }
-        return Update(id, item => Current(item, request) with
+        return Update(id, item =>
         {
-            State = reason is null ? LearningState.Approved : LearningState.NotSaved, Reason = reason, Request = null
+            var current = Current(item, request) with { State = reason is null ? LearningState.Approved : LearningState.NotSaved, Reason = reason };
+            return reason is null || !keep ? current with { Request = null, Reply = null } : current;
         });
+    }
+
+    /// <summary>The newest version is the recipe this reply was applied to, and the current recipe is the result.</summary>
+    private static bool AlreadySaved(JsonObject reply, SkillLibrary.Entry entry, SkillEditorStore skills)
+    {
+        if (!entry.IsOverride || skills.History(entry.Name).FirstOrDefault() is not { } previous) return false;
+        try { return SkillPassages.Apply(reply, previous.Markdown) == entry.Markdown; }
+        catch (SkillPassages.FailureException) { return false; }
     }
 
     private static Learning Open(Learning learning) =>
@@ -156,7 +186,8 @@ public sealed class LearningsStore(string data)
         return new(Required(item["id"]), Required(item["rule"]), Required(item["skill"]), evidence, Required(item["projectId"]),
             Required(item["turnId"]), Required(item["connector"]), Required(item["model"]),
             DateTimeOffset.Parse(Required(item["createdAt"]), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal),
-            AgentLearning.ReadState(Text(item["state"])) ?? throw new FormatException(), Text(item["reason"]), Text(item["request"]));
+            AgentLearning.ReadState(Text(item["state"])) ?? throw new FormatException(), Text(item["reason"]), Text(item["request"]),
+            item["reply"] is JsonObject reply ? (JsonObject)reply.DeepClone() : null);
     }
 
     private static JsonObject Write(Learning learning)
@@ -171,6 +202,7 @@ public sealed class LearningsStore(string data)
         };
         if (learning.Reason is { } reason) json["reason"] = reason;
         if (learning.Request is { } request) json["request"] = request;
+        if (learning.Reply is { } reply) json["reply"] = reply.DeepClone();
         return json;
     }
 

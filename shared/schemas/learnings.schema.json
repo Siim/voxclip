@@ -27,7 +27,13 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "state": { "enum": ["offered", "approving", "approved", "declined", "notSaved"] },
         "reason": { "type": "string", "minLength": 1, "description": "Why the last Approve was not saved." },
-        "request": { "type": "string", "minLength": 1, "description": "The Approve request the offer is waiting on, written before anything is dispatched. A reply to any other request is discarded." }
+        "request": { "type": "string", "minLength": 1, "description": "The Approve request the offer is waiting on, written before anything is dispatched. A reply to any other request is discarded." },
+        "reply": {
+          "type": "object",
+          "required": ["replace", "append"],
+          "properties": { "replace": { "type": "array" }, "append": { "type": ["string", "null"] } },
+          "description": "Claude's reply to `request`, stored before the skill is saved so a retry never pays twice."
+        }
       }
     },
     "evidence": {

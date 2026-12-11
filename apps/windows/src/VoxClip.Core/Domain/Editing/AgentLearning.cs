@@ -20,7 +20,7 @@ public sealed record LearningEvidence(LearningEvidenceKind Kind, string TurnId, 
 /// </summary>
 public sealed record Learning(string Id, string Rule, string Skill, IReadOnlyList<LearningEvidence> Evidence, string ProjectId,
     string TurnId, string Connector, string Model, DateTimeOffset CreatedAt, LearningState State = LearningState.Offered, string? Reason = null,
-    string? Request = null);
+    string? Request = null, JsonObject? Reply = null);
 
 /// <summary>The <c>learn</c> field of the agent's final step, and the decisions the model bases it on.</summary>
 public static partial class AgentLearning

@@ -31,6 +31,8 @@ public struct Learning: Codable, Sendable, Equatable, Identifiable {
     public var reason: String?
     /// The Approve request this offer is waiting on. A reply to any other request is discarded.
     public var request: String?
+    /// Claude's reply to `request`, stored before the skill is saved so a retry never pays twice.
+    public var reply: JSONValue?
 
     public init(id: String, rule: String, skill: String, evidence: [Evidence], projectId: String, turnId: String,
                 connector: String, model: String, createdAt: Date, state: State = .offered, reason: String? = nil) {
