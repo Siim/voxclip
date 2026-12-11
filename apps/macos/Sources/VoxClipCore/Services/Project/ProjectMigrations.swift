@@ -22,11 +22,14 @@ enum ProjectMigrations {
         return project.media.spokenSources != nil ? spokenSourcesVersion : 1
     }
 
-    /// Whether the project holds a v10 field: a turn aimed at a picture mark, or a marked region on footage or a motion cue.
+    /// Whether the project holds a v10 field: a turn aimed at a picture mark or any aim with a mark's shape or source time
+    /// (a file another producer wrote may leave them on a clip aim), or a marked region on footage or a motion cue.
     static func usesAgentFields(_ project: Project) -> Bool {
-        project.agentThread?.turns.contains(where: { $0.request.aim?.kind == .mark }) == true ||
+        project.agentThread?.turns.contains(where: { $0.request.aim.map(hasMarkFields) == true }) == true ||
             project.media.footage.contains(where: { $0.region != nil }) || project.motionCues.contains(where: { $0.region != nil })
     }
+
+    private static func hasMarkFields(_ aim: AgentAim) -> Bool { aim.kind == .mark || aim.shape != nil || aim.sourceSeconds != nil }
 
     /// The version written: raised to `requiredVersion`; lowered from 10 to the v8 frame once its fields are gone, and from
     /// 7 or 8 to 7 with spoken recordings and otherwise to 6, the timeline edit version every v7 or v8 project already meets.

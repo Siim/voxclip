@@ -18,10 +18,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 CASES = json.loads((ROOT / "shared/fixtures/agent-chat/v10-cases.json").read_text())
 
 
-def variant(case, version):
-    project = json.loads((ROOT / "shared/fixtures" / CASES["project"]).read_text())
+def variant(case, version, cases=CASES):
+    project = json.loads((ROOT / "shared/fixtures" / cases["project"]).read_text())
     project["schemaVersion"] = version
-    for name, pointer in CASES["fields"].items():
+    for name, pointer in cases["fields"].items():
         if name in case["keep"]:
             continue
         keys = pointer.split("/")[1:]
@@ -44,6 +44,15 @@ class V10FieldsSchemaTests(unittest.TestCase):
                 with self.subTest(case=case["name"], version=version):
                     valid = not list(self.validator.iter_errors(variant(case, version)))
                     self.assertEqual(valid, version == CASES["version"] or not case["keep"])
+
+    def test_noncanonical_aims_are_outside_the_schema(self):
+        # Mark fields belong on mark aims only. The apps still read a clip aim another producer left with them and keep the
+        # file at v10, but the schema never describes it.
+        noncanonical = CASES["noncanonical"]
+        for case in noncanonical["cases"]:
+            for version in (CASES["previous"], CASES["version"]):
+                with self.subTest(case=case["name"], version=version):
+                    self.assertTrue(list(self.validator.iter_errors(variant(case, version, noncanonical))))
 
 
 if __name__ == "__main__":

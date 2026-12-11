@@ -43,5 +43,28 @@
       "keep": [],
       "writes": 8
     }
-  ]
+  ],
+  "noncanonical": {
+    "project": "agent-chat/v10-noncanonical.voxclip",
+    "fields": {
+      "sourceSeconds": "/agentThread/turns/0/request/aim/sourceSeconds",
+      "shape": "/agentThread/turns/0/request/aim/shape"
+    },
+    "cases": [
+      {
+        "name": "a clip aim with a leftover source time",
+        "keep": [
+          "sourceSeconds"
+        ],
+        "writes": 10
+      },
+      {
+        "name": "a clip aim with a leftover shape",
+        "keep": [
+          "shape"
+        ],
+        "writes": 10
+      }
+    ]
+  }
 }

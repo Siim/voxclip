@@ -81,6 +81,12 @@ v10["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="mark", clipId="clip-main", seconds=0.3, shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25),
     recordingKey=v10_key, sourceSeconds=0.3)
 write(ROOT / "agent-chat/v10-project.voxclip", v10)
+noncanonical = deepcopy(v10)
+del noncanonical["media"]["footage"][0]["region"]
+del noncanonical["motionCues"][0]["region"]
+noncanonical["agentThread"]["turns"][0]["request"]["aim"] = dict(
+    kind="clip", clipId="clip-main", shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25), sourceSeconds=0.3)
+write(ROOT / "agent-chat/v10-noncanonical.voxclip", noncanonical)
 v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/media/footage/0/region",
                   motionCueRegion="/motionCues/0/region")
 write(ROOT / "agent-chat/v10-cases.json", dict(
@@ -92,6 +98,13 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         ("a marked zoom region", ["motionCueRegion"]),
         ("no v10 field", []),
     ]],
+    # A file another producer wrote: a clip aim left with a mark's source time or shape, and no other v10 field. Either one
+    # alone keeps the file at v10, so it opens, saves and reopens as v10 (V9).
+    noncanonical=dict(project="agent-chat/v10-noncanonical.voxclip",
+                      fields=dict(sourceSeconds="/agentThread/turns/0/request/aim/sourceSeconds",
+                                  shape="/agentThread/turns/0/request/aim/shape"),
+                      cases=[dict(name="a clip aim with a leftover source time", keep=["sourceSeconds"], writes=10),
+                             dict(name="a clip aim with a leftover shape", keep=["shape"], writes=10)]),
 ))
 
 write(ROOT / "agent-chat/review-wire-cases.json", [

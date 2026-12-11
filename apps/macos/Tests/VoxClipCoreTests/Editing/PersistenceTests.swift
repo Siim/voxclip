@@ -151,6 +151,9 @@ private actor SettingsDebounceClock {
         let previous: Int
         let fields: [String: String]
         let cases: [Case]
+        /// A file another producer wrote: a clip aim left with a mark's source time or shape (V9).
+        struct Set: Decodable, Sendable { let project: String; let fields: [String: String]; let cases: [Case] }
+        let noncanonical: Set
     }
 
     /// The v10 step (ADR-R61): picture marks read only at v10, the writer picks 10 only while one is present, and an older
@@ -167,27 +170,30 @@ private actor SettingsDebounceClock {
             return object
         }
         let vectors = try JSONDecoder().decode(V10Cases.self, from: FixtureLoader.data("fixtures/agent-chat/v10-cases.json"))
-        let golden = try FixtureLoader.data("fixtures/\(vectors.project)")
-        for vector in vectors.cases {
-            for version in [vectors.previous, vectors.version] {
-                var document: Any = try #require(JSONSerialization.jsonObject(with: golden) as? [String: Any])
-                for (name, pointer) in vectors.fields where !vector.keep.contains(name) {
-                    document = removing(pointer.split(separator: "/").map(String.init)[...], from: document)
+        let sets = [V10Cases.Set(project: vectors.project, fields: vectors.fields, cases: vectors.cases), vectors.noncanonical]
+        for set in sets {
+            let golden = try FixtureLoader.data("fixtures/\(set.project)")
+            for vector in set.cases {
+                for version in [vectors.previous, vectors.version] {
+                    var document: Any = try #require(JSONSerialization.jsonObject(with: golden) as? [String: Any])
+                    for (name, pointer) in set.fields where !vector.keep.contains(name) {
+                        document = removing(pointer.split(separator: "/").map(String.init)[...], from: document)
+                    }
+                    var root = try #require(document as? [String: Any])
+                    root["schemaVersion"] = version
+                    let data = try JSONSerialization.data(withJSONObject: root)
+                    guard version == vectors.version || vector.keep.isEmpty else {
+                        #expect(throws: (any Error).self, "\(vector.name) read at v\(version)") { try ProjectJSON.decode(data) }
+                        continue
+                    }
+                    let project = try ProjectJSON.decode(data)
+                    let written = try ProjectJSON.encode(project)
+                    #expect(try ProjectJSON.decode(written).schemaVersion == vector.writes, "\(vector.name) written from v\(version)")
+                    #expect(try ProjectJSON.encode(ProjectJSON.decode(written)) == written, "\(vector.name) round-trips")
                 }
-                var root = try #require(document as? [String: Any])
-                root["schemaVersion"] = version
-                let data = try JSONSerialization.data(withJSONObject: root)
-                guard version == vectors.version || vector.keep.isEmpty else {
-                    #expect(throws: (any Error).self, "\(vector.name) read at v\(version)") { try ProjectJSON.decode(data) }
-                    continue
-                }
-                let project = try ProjectJSON.decode(data)
-                let written = try ProjectJSON.encode(project)
-                #expect(try ProjectJSON.decode(written).schemaVersion == vector.writes, "\(vector.name) written from v\(version)")
-                #expect(try ProjectJSON.encode(ProjectJSON.decode(written)) == written, "\(vector.name) round-trips")
             }
         }
-        let raw = try ProjectJSON.decoder().decode(JSONValue.self, from: golden)
+        let raw = try ProjectJSON.decoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/\(vectors.project)"))
         #expect(throws: VoxClipError.projectTooNew) { try ProjectMigrations.checkVersion(raw, maximumSupportedVersion: vectors.previous) }
     }
 

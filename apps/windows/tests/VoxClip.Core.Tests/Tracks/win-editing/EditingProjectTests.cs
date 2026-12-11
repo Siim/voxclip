@@ -143,15 +143,18 @@ public sealed class EditingProjectTests
         var vectors = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "agent-chat", "v10-cases.json")))!;
         var golden = File.ReadAllText(Path.Combine(folder, vectors["project"]!.GetValue<string>()));
         int version = vectors["version"]!.GetValue<int>(), previous = vectors["previous"]!.GetValue<int>();
-        foreach (var vector in vectors["cases"]!.AsArray())
+        // The canonical cases, then a file another producer wrote: a clip aim left with a mark's source time or shape (V9).
+        var sets = new[] { vectors, vectors["noncanonical"]! };
+        foreach (var (set, vector) in sets.SelectMany(set => set["cases"]!.AsArray().Select(vector => (set, vector))))
         {
+            var source = File.ReadAllText(Path.Combine(folder, set["project"]!.GetValue<string>()));
             var name = vector!["name"]!.GetValue<string>();
             var keep = vector["keep"]!.AsArray().Select(item => item!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
             foreach (var schemaVersion in new[] { previous, version })
             {
-                var document = JsonNode.Parse(golden)!;
+                var document = JsonNode.Parse(source)!;
                 document["schemaVersion"] = schemaVersion;
-                foreach (var (field, pointer) in vectors["fields"]!.AsObject())
+                foreach (var (field, pointer) in set["fields"]!.AsObject())
                 {
                     if (keep.Contains(field)) continue;
                     var keys = pointer!.GetValue<string>().Split('/')[1..];
