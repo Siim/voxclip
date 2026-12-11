@@ -310,6 +310,25 @@ import Foundation
 
     public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
 
+    /// A request refused after `send` returned, as when its preflight can't save it while it waits. The app shows the
+    /// reason on that request's own composer line and restores its text; it never shares a status with other turns.
+    public struct RefusedRequest: Equatable, Sendable {
+        public let request: AgentTurn.Request
+        public let reason: String
+    }
+
+    private var refusedRequests: [RefusedRequest] = []
+
+    /// The requests refused since the last call, oldest first.
+    public func takeRefusedRequests() -> [RefusedRequest] {
+        defer { refusedRequests.removeAll() }
+        return refusedRequests
+    }
+
+    private func refuse(_ request: AgentTurn.Request, reason: String) {
+        refusedRequests.append(.init(request: request, reason: reason))
+    }
+
     /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
     private func persistQueuedRequest(_ requestID: String) -> Bool {
         guard let pending = pendingRequests[requestID] else { return false }
@@ -766,7 +785,7 @@ import Foundation
 
         if let blocker {
             var nextEntries: [AgentChatScheduler.Entry] = []
-            var shown = blocker
+            var shown: Status? = blocker
             if case .approvalRequired(let approval) = blocker {
                 if let resuming = resumingRuns.removeValue(forKey: entry.id) {
                     resumableRun = resuming
@@ -779,10 +798,11 @@ import Foundation
                         // Keep the card already on screen so an Allow aimed at it still matches.
                         pendingApproval = pendingApproval ?? approval
                     } else {
-                        // The chat can't hold it while it waits; drop it rather than keep it only in memory.
+                        // The chat can't hold it while it waits; drop it rather than keep it only in memory, and refuse it
+                        // on its own line so another turn's status can't hide the reason.
                         _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
-                        pendingRequests.removeValue(forKey: entry.id)
-                        shown = .failed(Self.chatFullReason)
+                        if let dropped = pendingRequests.removeValue(forKey: entry.id) { refuse(dropped.request, reason: Self.chatFullReason) }
+                        shown = nil
                         nextEntries = scheduler.schedule()
                     }
                 }
@@ -797,7 +817,7 @@ import Foundation
                 }
                 resumingRuns.removeValue(forKey: entry.id)
             }
-            setPreflightStatus(shown)
+            if let shown { setPreflightStatus(shown) } else { refreshStatusAndNotify() }
             if !nextEntries.isEmpty {
                 launch(nextEntries)
                 refreshStatusAndNotify()
@@ -815,8 +835,7 @@ import Foundation
                 if !scheduler.raiseHold(id: entry.id, to: quote) {
                     if !persistQueuedRequest(entry.id) {
                         _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
-                        pendingRequests.removeValue(forKey: entry.id)
-                        setPreflightStatus(.failed(Self.chatFullReason))
+                        if let dropped = pendingRequests.removeValue(forKey: entry.id) { refuse(dropped.request, reason: Self.chatFullReason) }
                     }
                     refreshStatusAndNotify()
                     finishIdleIfNeeded()
@@ -927,7 +946,7 @@ import Foundation
                 if resumable && !saveFailed { resumableRun = live }
                 let undelivered = live.pendingSteering
                 live.pendingSteering.removeAll()
-                var steeringDropped = false
+                var droppedSteering: [AgentTurn.Request] = []
                 if !undelivered.isEmpty && outcome != .stopped {
                     for req in undelivered.reversed() {
                         var stamped = req
@@ -940,11 +959,13 @@ import Foundation
                         if !persistQueuedRequest(reqID) {
                             _ = scheduler.removeQueuedWithoutScheduling(id: reqID)
                             pendingRequests.removeValue(forKey: reqID)
-                            steeringDropped = true
+                            droppedSteering.insert(req, at: 0)
                         }
                     }
                 }
-                lastTerminalStatus = steeringDropped ? .failed(Self.chatFullReason) : outcome
+                // Steering the chat can't hold is refused on its own line, not in this turn's status.
+                for req in droppedSteering { refuse(req, reason: Self.chatFullReason) }
+                lastTerminalStatus = outcome
                 // A stopped turn still pays for the replies it already got.
                 let nextEntries = scheduler.finish(id: live.run.requestID, chargedUSD: live.chargedUSD)
                 live.chargedUSD = 0

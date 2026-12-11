@@ -1509,6 +1509,55 @@ import VoxClipTestSupport
         #expect(session.queuedRequests.isEmpty)
     }
 
+    @Test func aFullChatRefusalDuringPreflightStaysWithItsOwnRequest() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        // 199 protected rows: Clip 1's running row still fits, but no request can be saved while it waits.
+        var thread = project.agentThread ?? AgentThread(id: "agent-\(project.id)")
+        for index in 0..<199 {
+            thread.turns.append(AgentTurn(id: "earlier-\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000),
+                                          request: .init(text: "Earlier \(index)"), connector: "claude-code", model: "fixture", state: .pending))
+        }
+        project.agentThread = thread
+        let enteredFirst = AsyncGate()
+        let releaseFirst = AsyncGate()
+        let calls = Mutex<[String]>([])
+        let done = reply("Done.")
+        let connector = ScriptedConnector(authMethod: "plan", script: (0..<3).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                calls.withLock { $0.append(current) }
+                if current.contains("Tighten clip one") {
+                    enteredFirst.open()
+                    await releaseFirst.wait()
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
+        await enteredFirst.wait()
+        // The CLI switches to a key: Clip 2 is admitted, then its preflight needs approval and can't be saved to wait.
+        await connector.setAuthMethod("api_key")
+        let clip2 = AgentTurn.Request(text: "Tighten clip two", aim: .clip(fixture.clip2))
+        #expect(await session.send(clip2) == nil)
+        var refused: [AgentChatSession.RefusedRequest] = []
+        for _ in 0..<500 where refused.isEmpty {
+            refused = session.takeRefusedRequests()
+            if refused.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        #expect(refused == [.init(request: clip2, reason: AgentChatSession.chatFullReason)])
+        #expect(session.status != .failed(AgentChatSession.chatFullReason))
+
+        releaseFirst.open()
+        await first.value
+        await session.waitUntilIdle()
+        #expect(!calls.withLock { $0 }.contains { $0.contains("Tighten clip two") })
+        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.request.text == "Tighten clip two" })
+        #expect(session.takeRefusedRequests().isEmpty)
+    }
+
     @Test func requestWaitingForFirstSpendApprovalIsSavedAsQueued() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

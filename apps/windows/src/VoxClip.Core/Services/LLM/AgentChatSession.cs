@@ -1031,7 +1031,7 @@ public sealed partial class AgentChatSession : IDisposable
                 string? removedTurnId = null;
                 IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
                 var requeuedSaved = false;
-                var shown = blocker;
+                SessionStatus? shown = blocker;
                 lock (commitGate)
                 lock (gate)
                 {
@@ -1066,10 +1066,11 @@ public sealed partial class AgentChatSession : IDisposable
                             }
                             else
                             {
-                                // The chat can't hold it while it waits; drop it rather than keep it only in memory.
+                                // The chat can't hold it while it waits; drop it rather than keep it only in memory, and
+                                // refuse it on its own line so another turn's status can't hide the reason.
                                 scheduler.RemoveQueuedWithoutScheduling(entry.Id);
-                                pendingRequests.Remove(entry.Id);
-                                shown = new SessionStatus.Failed(ChatFullReason);
+                                if (pendingRequests.Remove(entry.Id, out var dropped)) refusedRequests.Add(new(dropped.Request, ChatFullReason));
+                                shown = null;
                                 nextEntries = scheduler.Schedule();
                             }
                         }
@@ -1087,7 +1088,8 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
                 if (requeuedSaved) OnChange?.Invoke();
-                SetPreflightStatus(shown);
+                if (shown is not null) SetPreflightStatus(shown);
+                else RefreshStatusAndNotify();
                 if (nextEntries.Count > 0)
                 {
                     Launch(nextEntries);
@@ -1101,7 +1103,6 @@ public sealed partial class AgentChatSession : IDisposable
             // hold the new amount before anything is sent; at the cap the request waits in the queue.
             var waitsAtCap = false;
             var waitingSaved = false;
-            var waitingDropped = false;
             lock (commitGate)
             lock (gate)
             {
@@ -1120,8 +1121,7 @@ public sealed partial class AgentChatSession : IDisposable
                             else
                             {
                                 scheduler.RemoveQueuedWithoutScheduling(entry.Id);
-                                pendingRequests.Remove(entry.Id);
-                                waitingDropped = true;
+                                if (pendingRequests.Remove(entry.Id, out var dropped)) refusedRequests.Add(new(dropped.Request, ChatFullReason));
                             }
                         }
                     }
@@ -1130,7 +1130,6 @@ public sealed partial class AgentChatSession : IDisposable
             if (waitsAtCap)
             {
                 if (waitingSaved) OnChange?.Invoke();
-                if (waitingDropped) SetPreflightStatus(new SessionStatus.Failed(ChatFullReason));
                 RefreshStatusAndNotify();
                 FinishIdleIfNeeded();
                 return;
@@ -1476,7 +1475,7 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     if (resumable && !saveFailed) resumableRun = live;
                     var undelivered = live.Run.PendingSteering.ToArray();
-                    var steeringDropped = false;
+                    var droppedSteering = new List<AgentRequest>();
                     live.Run.PendingSteering.Clear();
                     if (undelivered.Length > 0 && outcome is not SessionStatus.Stopped)
                     {
@@ -1494,11 +1493,13 @@ public sealed partial class AgentChatSession : IDisposable
                             {
                                 scheduler.RemoveQueuedWithoutScheduling(reqId);
                                 pendingRequests.Remove(reqId);
-                                steeringDropped = true;
+                                droppedSteering.Insert(0, undelivered[idx]);
                             }
                         }
                     }
-                    lastTerminalStatus = steeringDropped ? new SessionStatus.Failed(ChatFullReason) : outcome;
+                    // Steering the chat can't hold is refused on its own line, not in this turn's status.
+                    refusedRequests.AddRange(droppedSteering.Select(item => new RefusedRequest(item, ChatFullReason)));
+                    lastTerminalStatus = outcome;
                     // A stopped turn still pays for the replies it already got.
                     nextEntries = scheduler.Finish(live.Run.RequestId, live.ChargedUsd);
                     live.ChargedUsd = 0m;
@@ -1774,6 +1775,24 @@ public sealed partial class AgentChatSession : IDisposable
     internal const string ChatChargeLabel = "Chat reply";
 
     public const string ChatFullReason = "This chat is full. Start a new chat or remove queued requests.";
+
+    /// <summary>A request refused after <see cref="SendAsync"/> returned, as when its preflight can't save it while it
+    /// waits. The app shows the reason on that request's own composer line and restores its text; it never shares a status
+    /// with other turns.</summary>
+    public sealed record RefusedRequest(AgentRequest Request, string Reason);
+
+    private readonly List<RefusedRequest> refusedRequests = [];
+
+    /// <summary>The requests refused since the last call, oldest first.</summary>
+    public IReadOnlyList<RefusedRequest> TakeRefusedRequests()
+    {
+        lock (gate)
+        {
+            var taken = refusedRequests.ToArray();
+            refusedRequests.Clear();
+            return taken;
+        }
+    }
 
     /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
     private bool PersistQueuedLocked(string requestId)

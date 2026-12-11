@@ -740,6 +740,60 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task AFullChatRefusalDuringPreflightStaysWithItsOwnRequest()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        // 199 protected rows: Clip 1's running row still fits, but no request can be saved while it waits.
+        var thread = project.AgentThread ?? new AgentThread($"agent-{project.Id}", AgentMode.Propose, []);
+        var earlier = Enumerable.Range(0, 199).Select(index => new AgentTurn($"earlier-{index}", AgentTurnKind.Agent,
+            DateTimeOffset.FromUnixTimeSeconds(1_795_790_000), new AgentRequest($"Earlier {index}", []), "claude-code", "fixture", "", [],
+            AgentTurnState.Pending, [], [], []));
+        project = project with { AgentThread = thread with { Turns = [.. thread.Turns, .. earlier] } };
+        var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new List<string>();
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            lock (calls) calls.Add(current);
+            if (current.Contains("Tighten clip one", StringComparison.Ordinal))
+            {
+                enteredFirst.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+            }
+            return new RawCompletion(null, Reply("Done."), model, new StopKind.Complete(), null, null);
+        }) { AuthMethod = "plan" };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+
+        var first = session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation);
+        await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        // The CLI switches to a key: Clip 2 is admitted, then its preflight needs approval and can't be saved to wait.
+        connector.AuthMethod = "api_key";
+        var request2 = new AgentRequest("Tighten clip two", [], AgentAim.Clip(clip2));
+        Assert.Null(await session.SendAsync(request2, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation));
+        IReadOnlyList<AgentChatSession.RefusedRequest> refused = [];
+        for (var attempt = 0; attempt < 500 && refused.Count == 0; attempt++)
+        {
+            refused = session.TakeRefusedRequests();
+            if (refused.Count == 0) await Task.Delay(10, Cancellation);
+        }
+        var refusal = Assert.Single(refused);
+        Assert.Equal("Tighten clip two", refusal.Request.Text);
+        Assert.Equal(AgentChatSession.ChatFullReason, refusal.Reason);
+        Assert.False(session.Status is AgentChatSession.SessionStatus.Failed { Message: AgentChatSession.ChatFullReason });
+
+        releaseFirst.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        lock (calls) Assert.DoesNotContain(calls, call => call.Contains("Tighten clip two", StringComparison.Ordinal));
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten clip two");
+        Assert.Empty(session.TakeRefusedRequests());
+    }
+
+    [Fact]
     public async Task RejectedSaveProposalRollsOutOfMemoryBeforeOtherClipSaves()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
