@@ -20893,6 +20893,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field private keyApprovedTh
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private model
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private music
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private now
+member VoxClip.Core.Services.LLM.AgentChatSession :: field private parkedTurnId
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private projectPath
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private prompt
 member VoxClip.Core.Services.LLM.AgentChatSession :: field private queue
@@ -20907,6 +20908,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: field public MaxMarkPicture
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal AimedChange(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method internal get_LastRequestMetrics()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private .cctor()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private Accept(VoxClip.Core.Domain.Editing.AgentRequest)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private AimContext(VoxClip.Core.Services.LLM.AgentChatSession+Run)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private AppendCheck(VoxClip.Core.Services.LLM.AgentChatSession+Run,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private AppendPartReviewChanges(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,System.Collections.Generic.IReadOnlyDictionary`2<string,string>,VoxClip.Core.Domain.Editing.AgentTurn)
@@ -20949,7 +20951,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private SetPreflight
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SetStatus(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SkillNames(VoxClip.Core.Services.Settings.LearningsStore)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SteeringJson(VoxClip.Core.Services.LLM.AgentChatSession+Run)
-member VoxClip.Core.Services.LLM.AgentChatSession :: method private StopWaitingTurn()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private StopWaitingTurn(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Unordered(VoxClip.Core.Domain.Shared.ProjectEdits)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private get_Mode()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private get_OpenClipId()
@@ -20978,7 +20980,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_PicturesC
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Project()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_PublishingTurnId()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_ReviewLevel()
-member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_RevisingAim()
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_RevisingAims()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_SaveProposal()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public get_Status()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public set_Learnings(VoxClip.Core.Services.Settings.LearningsStore)
@@ -21212,6 +21214,21 @@ member VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting :: metho
 member VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting :: method public op_Equality(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting,VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting)
 member VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting,VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting)
 member VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting :: method public set_Question(VoxClip.Core.Services.LLM.AgentChatSession+Question)
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatSession+Steer)
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method private get_EqualityContract()
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public .ctor(VoxClip.Core.Domain.Editing.AgentRequest,VoxClip.Core.Domain.Editing.AgentChange)
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public Deconstruct(VoxClip.Core.Domain.Editing.AgentRequest&,VoxClip.Core.Domain.Editing.AgentChange&)
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public Equals(VoxClip.Core.Services.LLM.AgentChatSession+Steer)
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public Equals(object)
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public GetHashCode()
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public ToString()
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public get_Request()
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public get_Row()
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public op_Equality(VoxClip.Core.Services.LLM.AgentChatSession+Steer,VoxClip.Core.Services.LLM.AgentChatSession+Steer)
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentChatSession+Steer,VoxClip.Core.Services.LLM.AgentChatSession+Steer)
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public set_Request(VoxClip.Core.Domain.Editing.AgentRequest)
+member VoxClip.Core.Services.LLM.AgentChatSession+Steer :: method public set_Row(VoxClip.Core.Domain.Editing.AgentChange)
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: field private clipIds
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: field private enqueueSnapshot
 member VoxClip.Core.Services.LLM.AgentChatWorkers :: field private gate
@@ -23579,10 +23596,10 @@ member VoxClip.Core.Services.Project.HarnessProposal :: method internal ParsedTi
 member VoxClip.Core.Services.Project.HarnessProposal :: method internal PinTimeline(int,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.Project.HarnessProposal :: method internal Read(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.HarnessProposal :: method internal RenderedSeconds(VoxClip.Core.Domain.Shared.Project,string)
-member VoxClip.Core.Services.Project.HarnessProposal :: method internal ReviewForClip(VoxClip.Core.Domain.Shared.Project,string,string,int,VoxClip.Core.Domain.Transcript.Transcript,bool,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.ProjectMusic>,VoxClip.Core.Domain.Clips.StyleKit,System.Action`2<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Shared.Project>,System.Func`3<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>>)
+member VoxClip.Core.Services.Project.HarnessProposal :: method internal ReviewForClip(VoxClip.Core.Domain.Shared.Project,string,string,int,VoxClip.Core.Domain.Transcript.Transcript,bool,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.ProjectMusic>,VoxClip.Core.Domain.Clips.StyleKit,System.Action`2<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Shared.Project>,System.Func`3<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>>,bool)
 member VoxClip.Core.Services.Project.HarnessProposal :: method private .ctor(System.Guid,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessTimeline>,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.Project.HarnessProposal :: method private .ctor(int,System.Guid,string,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessTimeline>)
-member VoxClip.Core.Services.Project.HarnessProposal :: method private ReviewCore(VoxClip.Core.Domain.Shared.Project,string,int,VoxClip.Core.Domain.Transcript.Transcript,bool,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.ProjectMusic>,VoxClip.Core.Domain.Clips.StyleKit,System.Action`2<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Shared.Project>,System.Func`3<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>>,string)
+member VoxClip.Core.Services.Project.HarnessProposal :: method private ReviewCore(VoxClip.Core.Domain.Shared.Project,string,int,VoxClip.Core.Domain.Transcript.Transcript,bool,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.ProjectMusic>,VoxClip.Core.Domain.Clips.StyleKit,System.Action`2<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Shared.Project>,System.Func`3<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>>,string,bool)
 member VoxClip.Core.Services.Project.HarnessProposal :: method private Revision(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessTimeline>,int)
 member VoxClip.Core.Services.Project.HarnessProposal :: method private Without(int)
 member VoxClip.Core.Services.Project.HarnessProposal :: method private WriteCanonical(System.Text.Json.Nodes.JsonNode,System.Text.Json.Utf8JsonWriter)
@@ -23600,7 +23617,7 @@ member VoxClip.Core.Services.Project.HarnessProposal :: method public HasPinnedR
 member VoxClip.Core.Services.Project.HarnessProposal :: method public Matches(VoxClip.Core.Services.Project.HarnessProposal)
 member VoxClip.Core.Services.Project.HarnessProposal :: method public RecordingKeyAt(int)
 member VoxClip.Core.Services.Project.HarnessProposal :: method public Remaining(int,VoxClip.Core.Domain.Shared.Project)
-member VoxClip.Core.Services.Project.HarnessProposal :: method public Review(VoxClip.Core.Domain.Shared.Project,string,int,VoxClip.Core.Domain.Transcript.Transcript,bool,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.ProjectMusic>,VoxClip.Core.Domain.Clips.StyleKit,System.Action`2<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Shared.Project>,System.Func`3<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>>)
+member VoxClip.Core.Services.Project.HarnessProposal :: method public Review(VoxClip.Core.Domain.Shared.Project,string,int,VoxClip.Core.Domain.Transcript.Transcript,bool,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.ProjectMusic>,VoxClip.Core.Domain.Clips.StyleKit,System.Action`2<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Shared.Project>,System.Func`3<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>>,bool)
 member VoxClip.Core.Services.Project.HarnessProposal :: method public TimelineAt(int)
 member VoxClip.Core.Services.Project.HarnessProposal :: method public ToJson()
 member VoxClip.Core.Services.Project.HarnessProposal :: method public ValidateRevision(VoxClip.Core.Domain.Shared.Project)
@@ -26671,6 +26688,7 @@ type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Running
 type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Stopped
 type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Unavailable
 type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting
+type VoxClip.Core.Services.LLM.AgentChatSession+Steer
 type VoxClip.Core.Services.LLM.AgentChatWorkers
 type VoxClip.Core.Services.LLM.AgentOfferCatalog
 type VoxClip.Core.Services.LLM.AgentOffers
