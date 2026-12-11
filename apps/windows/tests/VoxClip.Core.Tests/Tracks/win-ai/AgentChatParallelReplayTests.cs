@@ -655,4 +655,84 @@ public sealed class AgentChatParallelReplayTests
         Assert.Equal("softSkin", finalSaved.ClipControls.Single(control => control.ClipId == clip2).ColorGrade!.Preset);
         Assert.Single(finalSaved.AgentThread.Turns.Single(turn => turn.Request.Text == two["clip2Request"]!.GetValue<string>()).Changes);
     }
+
+    [Fact]
+    public async Task RevisionRestoringSharedWordIsRefusedWhileOtherClipRuns()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var vector = fixture["revisionSharedWordRefusal"]!;
+        var clip2StartWord = vector["clip2StartWordId"]!.GetValue<string>();
+        var sharedWord = vector["sharedWordId"]!.GetValue<string>();
+        project = project with
+        {
+            Edits = project.Edits with
+            {
+                Clips = project.Edits.Clips.Select(clip => clip.Id == clip2 ? clip with { StartWordId = clip2StartWord } : clip).ToArray()
+            }
+        };
+
+        var soloRequest = vector["soloRequest"]!.GetValue<string>();
+        var revisionRequest = vector["revisionRequest"]!.GetValue<string>();
+        var clip2Request = vector["clip2Request"]!.GetValue<string>();
+        var expectedRefusal = vector["expectedRefusal"]!.GetValue<string>();
+        var soloReply = Reply("Cut shared word on Clip 1.", true, [vector["soloProposal"]!]);
+        var clip2Reply = Reply("Warmed up Clip 2.", true, [vector["clip2Proposal"]!]);
+
+        string? soloTurnId = null;
+        var barrier = new BarrierState();
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRevision = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var revisionDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            if (current.Contains(soloRequest, StringComparison.Ordinal))
+                return new RawCompletion(null, soloReply.DeepClone(), model, new StopKind.Complete(), null, null);
+            if (current.Contains(revisionRequest, StringComparison.Ordinal))
+            {
+                if (barrier.Enter(clip1) == 2) bothIn.TrySetResult();
+                await releaseRevision.Task.WaitAsync(ct);
+                barrier.Leave(clip1);
+                var proposal = vector["revisionProposal"]!.DeepClone().AsObject();
+                proposal["args"]!.AsObject()["revises"] = soloTurnId!;
+                return new RawCompletion(null, Reply("Tried to revise Clip 1.", true, [proposal]), model, new StopKind.Complete(), null, null);
+            }
+            if (barrier.Enter(clip2) == 2) bothIn.TrySetResult();
+            await releaseClip2.Task.WaitAsync(ct);
+            barrier.Leave(clip2);
+            return new RawCompletion(null, clip2Reply.DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new(soloRequest, [], AgentAim.Clip(clip1)), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Contains(sharedWord, session.Project.Edits.CutWordIds);
+        soloTurnId = session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == soloRequest).Id;
+
+        var run2 = session.SendAsync(new(clip2Request, [], AgentAim.Clip(clip2)), Cancellation);
+        await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
+        var run1 = session.SendAsync(new(revisionRequest, [], AgentAim.Clip(clip1)), Cancellation);
+        await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        releaseRevision.SetResult();
+        await WaitUntilAsync(() => session.Project.AgentThread!.Turns.Any(turn => turn.Request.Text == revisionRequest && turn.Steps.Count > 0), Cancellation);
+        Assert.Contains(sharedWord, session.Project.Edits.CutWordIds);
+        revisionDone.SetResult();
+
+        releaseClip2.SetResult();
+        await run1;
+        await run2;
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        var revTurn = session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == revisionRequest);
+        Assert.Contains(revTurn.Steps, step => !step.Ok && step.Digest.Contains(expectedRefusal, StringComparison.Ordinal));
+        Assert.Contains(sharedWord, session.Project.Edits.CutWordIds);
+        Assert.DoesNotContain(session.Project.ClipControls, control => control.ClipId == clip1 && control.Speed > 1.0);
+        Assert.Equal("softSkin", session.Project.ClipControls.Single(control => control.ClipId == clip2).ColorGrade!.Preset);
+    }
 }

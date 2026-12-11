@@ -41,6 +41,17 @@ import VoxClipTestSupport
             let expectedRequiresConfirmation: Bool
             let expectedKeptCutWordIdsAfterUndoClip1: [String]
         }
+        struct RevisionSharedWordRefusal: Decodable {
+            let clip2StartWordId: String
+            let sharedWordId: String
+            let soloRequest: String
+            let soloProposal: JSONValue
+            let revisionRequest: String
+            let revisionProposal: JSONValue
+            let clip2Request: String
+            let clip2Proposal: JSONValue
+            let expectedRefusal: String
+        }
         let project: String
         let clip1: String
         let clip2: String
@@ -50,6 +61,7 @@ import VoxClipTestSupport
         let crossClipRefusal: CrossClip
         let spendHoldAtCap: SpendHold
         let overlapUndo: OverlapUndo
+        let revisionSharedWordRefusal: RevisionSharedWordRefusal
     }
 
     private struct SkillQuestionFixture: Decodable {
@@ -588,5 +600,83 @@ import VoxClipTestSupport
         let overlapPlan = try AgentTurns.planUndo(session.project, turnId: speed1.id)
         #expect(overlapPlan.requiresConfirmation)
         #expect(overlapPlan.dependants.map(\.turnId) == [speed2.id])
+    }
+
+    @Test func revisionRestoringSharedWordIsRefusedWhileOtherClipRuns() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let vector = fixture.revisionSharedWordRefusal
+        if let idx = project.edits.clips.firstIndex(where: { $0.id == fixture.clip2 }) {
+            project.edits.clips[idx].startWordId = vector.clip2StartWordId
+        }
+
+        let soloReply = reply("Cut shared word on Clip 1.", calls: [vector.soloProposal])
+        let clip2Reply = reply("Warmed up Clip 2.", calls: [vector.clip2Proposal])
+        let soloTurnID = Mutex<String?>(nil)
+        let barrier = BarrierState()
+        let bothIn = AsyncGate()
+        let releaseRevision = AsyncGate()
+        let releaseClip2 = AsyncGate()
+
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                if current.contains(vector.soloRequest) {
+                    return RawCompletion(object: soloReply, model: model, stop: .complete)
+                }
+                if current.contains(vector.revisionRequest) {
+                    if barrier.enter(fixture.clip1) == 2 { bothIn.open() }
+                    await releaseRevision.wait()
+                    barrier.leave(fixture.clip1)
+                    var callObj = vector.revisionProposal.aiObject ?? [:]
+                    var argsObj = callObj["args"]?.aiObject ?? [:]
+                    argsObj["revises"] = .string(soloTurnID.withLock { $0 ?? "" })
+                    callObj["args"] = .object(argsObj)
+                    let revReply: JSONValue = .object([
+                        "say": .string("Tried to revise Clip 1."),
+                        "done": .bool(true),
+                        "calls": .array([.object(callObj)]),
+                        "question": .null,
+                        "next": .array([])
+                    ])
+                    return RawCompletion(object: revReply, model: model, stop: .complete)
+                }
+                if barrier.enter(fixture.clip2) == 2 { bothIn.open() }
+                await releaseClip2.wait()
+                barrier.leave(fixture.clip2)
+                return RawCompletion(object: clip2Reply, model: model, stop: .complete)
+            }
+        })
+
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: vector.soloRequest, aim: .clip(fixture.clip1)))
+        await session.waitUntilIdle()
+        #expect(session.project.edits.cutWordIds.contains(vector.sharedWordId))
+        let t1 = try #require(session.project.agentThread?.turns.first { $0.request.text == vector.soloRequest })
+        soloTurnID.withLock { $0 = t1.id }
+
+        let run2 = Task { await session.send(.init(text: vector.clip2Request, aim: .clip(fixture.clip2))) }
+        let startDeadline = ContinuousClock.now + .seconds(2)
+        while session.runningTurns.count < 1 && ContinuousClock.now < startDeadline { await Task.yield() }
+        let run1 = Task { await session.send(.init(text: vector.revisionRequest, aim: .clip(fixture.clip1))) }
+        await bothIn.wait()
+
+        releaseRevision.open()
+        let revDeadline = ContinuousClock.now + .seconds(2)
+        while !(session.project.agentThread?.turns.contains { $0.request.text == vector.revisionRequest && !$0.steps.isEmpty } ?? false) && ContinuousClock.now < revDeadline {
+            await Task.yield()
+        }
+        #expect(session.project.edits.cutWordIds.contains(vector.sharedWordId))
+
+        releaseClip2.open()
+        await run1.value
+        await run2.value
+        await session.waitUntilIdle()
+
+        let revTurn = try #require(session.project.agentThread?.turns.first { $0.request.text == vector.revisionRequest })
+        #expect(revTurn.steps.contains { !$0.ok && $0.digest.contains(vector.expectedRefusal) })
+        #expect(session.project.edits.cutWordIds.contains(vector.sharedWordId))
+        #expect(!session.project.clipControls.contains { $0.clipId == fixture.clip1 && ($0.speed ?? 1.0) > 1.0 })
+        #expect(session.project.clipControls.first(where: { $0.clipId == fixture.clip2 })?.colorGrade?.preset == "softSkin")
     }
 }

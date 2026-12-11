@@ -86,6 +86,38 @@
     "expectedRequiresConfirmation": false,
     "expectedKeptCutWordIdsAfterUndoClip1": ["fq-27"]
   },
+  "revisionSharedWordRefusal": {
+    "clip2StartWordId": "fq-21",
+    "sharedWordId": "fq-21",
+    "soloRequest": "Cut the shared word on Clip 1.",
+    "soloProposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-1",
+        "reason": "Cut shared word on Clip 1.",
+        "cuts": [{"startWord": 20, "endWord": 20, "kind": "filler", "reason": "Trim word."}]
+      }
+    },
+    "revisionRequest": "Revise Clip 1 to speed up instead.",
+    "revisionProposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-1",
+        "reason": "Speed up Clip 1 instead.",
+        "speed": {"rate": 1.2}
+      }
+    },
+    "clip2Request": "Warm up Clip 2.",
+    "clip2Proposal": {
+      "tool": "propose_timeline",
+      "args": {
+        "clipId": "fq-clip-2",
+        "reason": "Warm up Clip 2.",
+        "look": {"id": "softSkin", "amount": 60}
+      }
+    },
+    "expectedRefusal": "Another request is working on Clip 2. Ask again after it finishes."
+  },
   "liveHarness": {
     "clip1Message": "Parallel MCP edit Clip 1.",
     "clip2Message": "Parallel MCP edit Clip 2.",

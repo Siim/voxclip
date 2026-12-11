@@ -410,9 +410,11 @@ public sealed partial class AgentChatSession
                     var liveBasis = revision is not null ? RevisionBasis(live, revision, timeline.Arguments) : live;
                     var priorChangesCount = turn.Changes.Count;
                     (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, liveBasis, candidate, turn, revision, run);
-                    var appliedChanges = revision is null
+                    var appliedChanges = (revision is null
                         ? turn.Changes.Skip(priorChangesCount)
-                        : (candidate.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? []);
+                        : (candidate.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [])).ToList();
+                    if (revision is not null && AgentTurns.Change(live, candidate, "isolation", "isolation", "isolation") is { } delta)
+                        appliedChanges.Add(delta);
                     RequireClipIsolation(run, appliedChanges, live, candidate);
                 }
                 if (tool == HarnessTool.Offer)

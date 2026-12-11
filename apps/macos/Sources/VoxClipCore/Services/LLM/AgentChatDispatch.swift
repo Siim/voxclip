@@ -280,7 +280,12 @@ extension AgentChatSession {
             var fields = result.fields
             if let proposal = result.proposal {
                 let change = try apply(proposal, result: result, to: candidate, turn: &turn, revision: revision)
-                try requireClipIsolation(run: run, changes: change.changes, in: live, candidate: change.project)
+                var isolationChanges = change.changes
+                if revision != nil,
+                   let delta = try AgentTurns.change(from: live, to: change.project, id: "isolation", label: "isolation", undoName: "isolation") {
+                    isolationChanges.append(delta)
+                }
+                try requireClipIsolation(run: run, changes: isolationChanges, in: live, candidate: change.project)
                 candidate = change.project
                 fields["clipIds"] = .array(change.clipIDs.map(JSONValue.string))
                 fields["changes"] = .array(change.changes.map { change in
