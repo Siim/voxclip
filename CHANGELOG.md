@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Claude can offer a rule for one of your skills when you state a preference or keep undoing the same change; review, reword, approve or decline it in Settings → Learnings.
 - Recover skill history after an interrupted save without losing the current recipe.
 - Keep Save as skill disabled until the turn’s API key is approved in the current thread, including after reopening or declining.
 - Charge a paid Save as skill request only once the connector starts it.

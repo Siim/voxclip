@@ -52,6 +52,20 @@ Send the tag on its own or add a message. Bound suggestion chips keep their
 labels and send the same kind of recipe snapshot. Without a recipe, the ordinary
 chat and built-in actions still work. See [ADR-R57](../adr/R57-taste-lives-in-skills.md).
 
+## Learning line (macOS and Windows, issue #113)
+
+When a finished turn offered a rule, one quiet caption line sits under its
+reply: "💡 Learned for music-bed: “Keep music at least 12 dB under my voice.”"
+with **Review** and **Decline**. It never blocks, asks nothing and is the same
+in Claude mode. **Review** opens Settings → Learnings at that rule. **Decline**
+collapses the line to "Declined." with **Undo** for the rest of the session; a
+rule declined earlier shows no line. An approved rule reads "Added to <skill>"
+with **Review** only. VoiceOver and Narrator read "Learned for <skill>: <rule>",
+name the actions "Review the rule for <skill>" and "Decline the rule for
+<skill>", and announce a new offer when the turn ends. See
+[ADR-R57](../adr/R57-taste-lives-in-skills.md#learnings) and the
+[skill library spec](skills.md#learnings).
+
 ## Paid offers (macOS and Windows)
 
 Chat purchases and automatic paid work in Claude mode and Make it postable hold their approved amounts before sending. All three see the video's remaining cap after subtracting live holds. A standalone Make it postable run also respects the price approved for that click. A rewrite that can make multiple paid requests holds its approved allowance until it returns.
