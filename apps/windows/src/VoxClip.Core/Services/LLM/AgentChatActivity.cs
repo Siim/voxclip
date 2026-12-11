@@ -13,6 +13,8 @@ public sealed record AgentChatActivity(
     public IReadOnlyList<RunningTurn> RunningTurns { get; init; } = [];
     public IReadOnlyList<QueuedTurn> QueuedTurns { get; init; } = [];
     public IReadOnlyList<PausedQuestion> PausedQuestions { get; init; } = [];
+    // Requests Stop all cancels: the running turns and those still checking their connector (spec/agent-chat-activity.md).
+    public int StoppableRequestCount { get; init; }
 
     public sealed record Step(int Ordinal, HarnessTool? Kind, string LabelKey, string? TargetClipId, DateTimeOffset StartedAt);
     public sealed record FinishedStep(Step Step, DateTimeOffset EndedAt);

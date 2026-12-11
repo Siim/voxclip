@@ -327,9 +327,11 @@ internal sealed partial class AgentChatViewModel
         return request;
     }
 
-    internal string ComposerStopLabel => WorkingRows.Count > 1 ? $"Stop all ({WorkingRows.Count})" : "Stop";
-    internal string ComposerStopHelp => WorkingRows.Count > 1
-        ? $"Stop all {WorkingRows.Count} running requests at the next safe point"
+    // Requests the composer's Stop cancels: running turns and those still checking their connector.
+    internal int StopAllCount => Math.Max(Activity.StoppableRequestCount, WorkingRows.Count);
+    internal string ComposerStopLabel => StopAllCount > 1 ? $"Stop all ({StopAllCount})" : "Stop";
+    internal string ComposerStopHelp => StopAllCount > 1
+        ? $"Stop all {StopAllCount} running requests at the next safe point"
         : "Stop at the next safe point";
 
     internal void Stop()
@@ -343,7 +345,7 @@ internal sealed partial class AgentChatViewModel
     internal void StopFromComposer()
     {
         if (!CanStop || session is null) return;
-        var count = WorkingRows.Count;
+        var count = StopAllCount;
         Stop();
         Announced?.Invoke(this, new(count > 1 ? $"Stopping all {count} requests." : "Stopping request.", "chat.stop"));
     }

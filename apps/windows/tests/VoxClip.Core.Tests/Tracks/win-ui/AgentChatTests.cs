@@ -3272,6 +3272,72 @@ public sealed class AgentChatTests
         finally { releaseAll.TrySetResult(); }
     }
 
+    // Stop all cancels a request still checking its connector as well as running ones, so the label, its help and the
+    // announcement count it too.
+    [Fact]
+    public async Task ComposerStopCountsARequestStillInPreflight()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        var clip1In = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseProbe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var okReply = new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            clip1In.TrySetResult();
+            await releaseAll.Task.WaitAsync(token);
+            return new RawCompletion(null, okReply, model, new StopKind.Complete(), null, null);
+        })
+        {
+            StatusProbe = async (_, token) =>
+            {
+                if (clip1In.Task.IsCompleted)
+                {
+                    probing.TrySetResult();
+                    await releaseProbe.Task.WaitAsync(token);
+                }
+                return new ConnectorStatus.Ready();
+            },
+        };
+
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var announcements = new List<string>();
+        chat.Announced += (_, item) => announcements.Add(item.Text);
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        try
+        {
+            chat.SetAim(AgentAim.Clip(clip1));
+            var first = chat.SendAsync("Polish Clip 1", ct);
+            await clip1In.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => chat.WorkingRows.Count == 1, ct);
+
+            // Clip 2 is still checking its connector: no Working row yet, but Stop all cancels it too.
+            chat.SetAim(AgentAim.Clip(clip2));
+            var second = chat.SendAsync("Polish Clip 2", ct);
+            await probing.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => chat.ComposerStopLabel == "Stop all (2)", ct);
+            Assert.Single(chat.WorkingRows);
+            Assert.Equal("Stop all 2 running requests at the next safe point", chat.ComposerStopHelp);
+
+            chat.StopFromComposer();
+            Assert.Contains("Stopping all 2 requests.", announcements);
+            releaseProbe.TrySetResult();
+            releaseAll.TrySetResult();
+            await first.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await second.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+            Assert.Equal("Stop", chat.ComposerStopLabel);
+            Assert.Single(connector.Requests);
+        }
+        finally { releaseProbe.TrySetResult(); releaseAll.TrySetResult(); }
+    }
+
     private sealed class FakeWorkingControl(string key)
     {
         public string Key { get; } = key;

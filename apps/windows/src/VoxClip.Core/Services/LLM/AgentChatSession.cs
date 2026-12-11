@@ -82,6 +82,7 @@ public sealed partial class AgentChatSession : IDisposable
                     RunningTurns = running,
                     QueuedTurns = queued,
                     PausedQuestions = questions,
+                    StoppableRequestCount = StoppableRequestCountLocked,
                 };
             }
             return new(status, lastActivityTurnId, lastActivityStartedAt, lastActivityEndedAt, null, lastFinishedSteps, visible)
@@ -90,6 +91,7 @@ public sealed partial class AgentChatSession : IDisposable
                 RunningTurns = running,
                 QueuedTurns = queued,
                 PausedQuestions = questions,
+                StoppableRequestCount = StoppableRequestCountLocked,
             };
         }
     }
@@ -851,6 +853,8 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     private bool IsRunningLocked => activeRuns.Count > 0 || preflightingIds.Count > 0;
+    // Requests Stop cancels: running turns and those still in preflight.
+    private int StoppableRequestCountLocked => activeRuns.Keys.Union(preflightingIds, StringComparer.Ordinal).Count();
 
     private IReadOnlyList<AgentChatActivity.RunningTurn> SnapshotRunningTurnsLocked()
     {
