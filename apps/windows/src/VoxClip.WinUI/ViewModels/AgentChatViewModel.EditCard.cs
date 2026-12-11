@@ -79,7 +79,9 @@ internal sealed partial class AgentChatViewModel
     internal string? ReviseCardReason(ReviewRow row)
     {
         var undo = UndoAction(row.Entry.Turn.Id, row.Change.Id);
-        return undo.Reason ?? (undo.Confirmed ? "A later edit overlaps this change." : null);
+        if (undo.Reason is not null) return undo.Reason;
+        if (AgentTurns.RevisionClipId(row.Change, project()) is null) return AgentTurns.OlderRevisionReason;
+        return undo.Confirmed ? "A later edit overlaps this change." : null;
     }
 
     internal void ReviseChangeCard(ReviewRow row)

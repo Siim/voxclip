@@ -42,7 +42,7 @@ A plain click released inside a timeline mark opens its card. Item handles and d
 
 **Keep** only keeps the selected change. When it was waiting for review, the next Needs you change opens, or the card closes if none remain. **Revise** focuses the composer with the change as its aim. The row says “Revising…” while the request runs, then shows the new version on success; hover over it to see the prior label. **Undo** applies the stored inverse without asking the agent. If later changes overlap, the confirmation appears inside the card and names what else would be undone.
 
-In a read-only project, Keep, Revise and Undo remain visible but disabled with the same read-only reason.
+In a read-only project, Keep, Revise and Undo remain visible but disabled with the same read-only reason. A change row saved before rows named their clip revises the one clip whose parts contain every word and pause it cuts. When no clip or several do, Revise stays visible but disabled with “This older change can't be revised. Undo it and ask again.”
 
 With the card open and focus outside text entry, use **K** to keep, **R** to revise, **X** to undo, **\** to switch preview, **↑** and **↓** to step within the list, and **Esc** to close. The composer keeps normal text and navigation keys while it has focus. In Changes, stepping follows Needs you, Safe · Applied, then Done if it is expanded. The turn-level shortcuts stay the same.
 

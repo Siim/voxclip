@@ -41,6 +41,32 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void OlderChangeRowWithoutOneOwningClipDisablesReviseWithAReason()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/change-owner-cases.json"))!;
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        foreach (var item in vector["cases"]!.AsArray())
+        {
+            var wire = replay["project"]!.DeepClone();
+            wire["edits"]!["clips"]!.AsArray().Add(vector["clip"]!.DeepClone());
+            wire["edits"]!["cutWordIds"] = item!["cut"]!.DeepClone();
+            var turn = vector["turn"]!.DeepClone();
+            turn["changes"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "t1-c1", ["label"] = "Cut a word.", ["undoName"] = "Cut", ["state"] = "applied",
+                ["patch"] = new JsonArray(new JsonObject { ["path"] = "/edits/cutWordIds", ["before"] = new JsonArray(), ["after"] = item["cut"]!.DeepClone() }),
+            });
+            wire["agentThread"] = new JsonObject { ["id"] = "thread", ["mode"] = "propose", ["turns"] = new JsonArray(turn) };
+            wire["schemaVersion"] = 8;
+            var project = ProjectSerialization.Deserialize(wire.ToJsonString());
+            var chat = new AgentChatViewModel(() => project, (_, _) => false) { ShowChanges = true };
+            var row = Assert.Single(chat.ReviewRows, row => row.Change.Id == "t1-c1");
+            var expected = item["owner"] is null ? vector["reason"]!.GetValue<string>() : null;
+            Assert.True(expected == chat.ReviseCardReason(row), item["name"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
     public void ChangesViewKeepsItsSelectionAndKeepsOnlySafeRows()
     {
         var fixture = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/pending-turn.voxclip"));
@@ -53,7 +79,8 @@ public sealed class AgentChatTests
         var thread = fixture.AgentThread!;
         var turn = Assert.Single(thread.Turns);
         var safe = Assert.Single(turn.Changes);
-        var flagged = safe with { Id = "flagged", Check = "Listen for a rough join.", Review = AgentReviewState.NeedsYou };
+        // A current row names its clip; an older row in this clipless project could not be revised (OlderRevisionReason).
+        var flagged = safe with { Id = "flagged", Check = "Listen for a rough join.", Review = AgentReviewState.NeedsYou, ClipId = "clip-flagged" };
         project = fixture with { AgentThread = thread with { Turns = [turn with { Changes = [safe, flagged] }] } };
         Assert.True(chat.ShowChanges);
         var row = Assert.Single(chat.ReviewRows, row => row.State == AgentReviewState.NeedsYou);
