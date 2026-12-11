@@ -1113,7 +1113,7 @@ import VoxClipMedia
     }
 
     func keepReviewRow(_ row: ReviewRow) {
-        if change("Keep chat change", { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
+        if change("Keep chat change", only: row.cursor, { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
             editor.announce("You kept \(row.change.label).")
         }
     }
@@ -1131,9 +1131,17 @@ import VoxClipMedia
         catch { return "This change can't be redone from the chat." }
     }
 
+    /// A card action on one change waits only for a request that could still publish over that change's clips; another clip's
+    /// running turn doesn't block it (#110 under #112). Anything else waits for every running turn.
+    func runningTurnBlocks(_ turnID: String, change changeID: String?) -> Bool {
+        guard isRunning else { return false }
+        guard let changeID, let session else { return true }
+        return session.mayPublishOver(turnID: turnID, changeID: changeID)
+    }
+
     func undoReason(_ id: String, change: String? = nil) -> String? {
-        if isRunning { return "Stop the running turn to undo a change." }
-        if let reason = reviewEditReason { return reason }
+        if runningTurnBlocks(id, change: change) { return "Stop the running turn to undo a change." }
+        guard editor.capabilities.edit else { return "This project can't be edited." }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }
         catch { return reason(for: error) }
     }
@@ -1146,7 +1154,7 @@ import VoxClipMedia
     }
 
     func undo(_ id: String, change changeID: String? = nil) {
-        guard reviewEditReason == nil else { return }
+        guard !runningTurnBlocks(id, change: changeID), editor.capabilities.edit else { return }
         do {
             let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
             if plan.requiresConfirmation { undoConfirmation = plan }
@@ -1178,13 +1186,17 @@ import VoxClipMedia
         undoConfirmation = nil
         let turn = turns.first { $0.id == plan.turnId }
         let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"
-        if change("Undo chat change", resolvesProposal: plan.changeId == nil, { try AgentTurns.undo($0, plan: plan, confirmed: true) }) {
+        let only = plan.changeId.map { ProposalCursor(turnID: plan.turnId, changeID: $0) }
+        if change("Undo chat change", resolvesProposal: plan.changeId == nil, only: only, { try AgentTurns.undo($0, plan: plan, confirmed: true) }) {
             editor.announce("You undid \(label).")
         }
     }
 
-    @discardableResult private func change(_ name: String, resolvesProposal: Bool = false, _ apply: (Project) throws -> Project) -> Bool {
-        guard !isRunning, editor.capabilities.edit else { return false }
+    /// `only`: the one change this edit touches, which may change while other clips' turns run.
+    @discardableResult private func change(_ name: String, resolvesProposal: Bool = false, only: ProposalCursor? = nil,
+                                           _ apply: (Project) throws -> Project) -> Bool {
+        let blocked = only.map { runningTurnBlocks($0.turnID, change: $0.changeID) } ?? isRunning
+        guard !blocked, editor.capabilities.edit else { return false }
         do {
             let project = try apply(editor.project)
             if resolvesProposal { editor.resetAgentPreviewMode() }

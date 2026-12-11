@@ -6,10 +6,13 @@ extension AgentChatViewModel {
 
     var openChange: ReviewRow? { reviewRows.first { $0.cursor == changeCard?.cursor } }
 
-    var revisingChange: ProposalCursor? {
-        guard isRunning, let request = turns.last?.request.aim, request.kind == .change,
-              let turnID = request.turnId, let changeID = request.changeId else { return nil }
-        return ProposalCursor(turnID: turnID, changeID: changeID)
+    /// The changes a running Revise targets. With parallel turns that is any running turn, not only the newest (#112).
+    var revisingChanges: Set<ProposalCursor> {
+        guard isRunning else { return [] }
+        return Set(turns.filter { $0.state == .running }.compactMap { turn in
+            guard let aim = turn.request.aim, aim.kind == .change, let turnID = aim.turnId, let changeID = aim.changeId else { return nil }
+            return ProposalCursor(turnID: turnID, changeID: changeID)
+        })
     }
 
     func openChangeCard(turnID: String, changeID: String, from source: ChangeCardSource) {
@@ -70,7 +73,9 @@ extension AgentChatViewModel {
     }
 
     func keepCardReason(_ row: ReviewRow) -> String? {
-        reviewEditReason ?? (row.state == .kept ? "You already kept this change." : row.state == .undone ? "This change is undone." : nil)
+        if runningTurnBlocks(row.turnID, change: row.change.id) { return Self.runningEditReason }
+        guard editor.capabilities.edit else { return "This project can't be edited." }
+        return row.state == .kept ? "You already kept this change." : row.state == .undone ? "This change is undone." : nil
     }
 
     func reviseCardReason(_ row: ReviewRow) -> String? {

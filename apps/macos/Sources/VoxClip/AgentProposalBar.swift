@@ -7,7 +7,7 @@ extension AgentTurn {
     }
 }
 
-struct ProposalCursor: Equatable {
+struct ProposalCursor: Hashable {
     let turnID: String
     let changeID: String
 }

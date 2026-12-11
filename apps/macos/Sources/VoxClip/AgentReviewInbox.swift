@@ -37,7 +37,7 @@ extension AgentChatViewModel {
         turns.flatMap { turn in
             turn.changes.map { change in
                 ReviewRow(turnID: turn.id, change: change, state: turn.reviewState(for: change),
-                          revising: revisingChange == ProposalCursor(turnID: turn.id, changeID: change.id))
+                          revising: revisingChanges.contains(ProposalCursor(turnID: turn.id, changeID: change.id)))
             }
         }
     }

@@ -2834,6 +2834,66 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(!chat.turns.contains { $0.request.text == "Third on Clip 1" })
     }
 
+    /// #110's card acts on one change while another clip's turn runs: Keep, Revise and Undo stay on for Clip 1's change, the
+    /// change a running Revise targets waits and reads Revising, and Clip 1's Undo survives the other turns finishing.
+    @Test func changeCardActsOnOneChangeWhileAnotherClipsTurnRuns() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2", clip3 = "fq-clip-3"
+        let entered = Mutex(0)
+        let bothIn = ParallelGate()
+        let release = ParallelGate()
+        let clip1Reply = reply([call("propose_timeline", ["clipId": .string(clip1), "reason": .string("Speed up Clip 1"),
+                                                          "speed": .object(["rate": .number(1.15)])])])
+        let clip2Reply = reply([call("propose_timeline", ["clipId": .string(clip2), "reason": .string("Speed up Clip 2"),
+                                                          "speed": .object(["rate": .number(1.2)])])])
+        let idle = reply([])
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Slow it a little") || message.contains("Warm Clip 3") {
+                if entered.withLock({ n -> Int in n += 1; return n }) == 2 { bothIn.open() }
+                await release.wait()
+                return .init(object: idle, model: model, stop: .complete)
+            }
+            return .init(object: message.contains("Speed up Clip 1") ? clip1Reply : clip2Reply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); release.open() }
+        let chat = editor.agentChat
+        chat.aim = .clip(clip1)
+        await chat.send("Speed up Clip 1")
+        chat.aim = .clip(clip2)
+        await chat.send("Speed up Clip 2")
+        let t1 = try #require(chat.turns.first { $0.request.text == "Speed up Clip 1" })
+        let t2 = try #require(chat.turns.first { $0.request.text == "Speed up Clip 2" })
+        let change1 = try #require(t1.changes.first), change2 = try #require(t2.changes.first)
+
+        chat.aim = .change(t2.id, change: change2.id)
+        let revising = Task { await chat.send("Slow it a little") }
+        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        chat.aim = .clip(clip3)
+        await chat.send("Warm Clip 3")
+        await bothIn.wait()
+
+        let row1 = try #require(chat.reviewRows.first { $0.turnID == t1.id })
+        let row2 = try #require(chat.reviewRows.first { $0.turnID == t2.id })
+        #expect(row2.displayState == .revising)
+        #expect(row1.displayState != .revising)
+        #expect(chat.keepCardReason(row1) == nil)
+        #expect(chat.reviseCardReason(row1) == nil)
+        #expect(chat.undoReason(t1.id, change: change1.id) == nil)
+        #expect(chat.keepCardReason(row2) == AgentChatViewModel.runningEditReason)
+        #expect(chat.undoReason(t2.id, change: change2.id) != nil)
+
+        chat.undo(t1.id, change: change1.id)
+        #expect(editor.project.agentThread?.turns.first { $0.id == t1.id }.map { $0.reviewState(for: change1) } == .undone)
+        release.open()
+        await revising.value
+        try #require(await TestDeadline.until { !chat.isRunning })
+        let after = try #require(editor.project.agentThread?.turns.first { $0.id == t1.id })
+        #expect(after.reviewState(for: try #require(after.changes.first)) == .undone)
+        #expect(after.changes.first?.decidedAt != nil)
+    }
+
     @Test func parallelTurnsOnOtherClipsDoNotPausePlaybackOrRebuildActiveClipPreview() async throws {
         let clip1 = "fq-clip-1", clip2 = "fq-clip-2", clip3 = "fq-clip-3"
         let entered = Mutex(0)
