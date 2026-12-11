@@ -186,7 +186,7 @@ import VoxClipCore
         rowErrors[learning.id] = nil
         let task = Task { [weak self] in
             guard let self else { return }
-            defer { if quote == nil { busy = nil }; task = nil }
+            defer { if quote == nil { busy = nil }; self.task = nil }
             do {
                 let prepared = try await AgentSkillDraft.prepareLearning(learning, skills: skills, shared: shared, connector: app.connector(learning.connector))
                 try Task.checkCancellation()
