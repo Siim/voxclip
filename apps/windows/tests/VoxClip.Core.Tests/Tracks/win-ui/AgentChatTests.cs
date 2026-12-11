@@ -459,6 +459,24 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void PickedSkillSendsTheTextSavedAfterItWasPicked()
+    {
+        using var data = new ShapeSkillData();
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false, data: data.Locations);
+        chat.Draft = "/stakes";
+        chat.PickHighlightedSkill();
+        Assert.Equal("hook", chat.ChosenSkill?.Name);
+        var shipped = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "skills", "hook", "SKILL.md"));
+        var header = shipped.IndexOf("\n---\n", 1, StringComparison.Ordinal) + "\n---\n".Length;
+        const string body = "Open on the invented crash, then the fix.";
+        new SkillEditorStore(FixtureLoader.SharedRoot, data.Locations.Root).Save(shipped[..header] + body + "\n", "hook");
+        var request = Assert.IsType<AgentRequest>(chat.TakeDraft());
+        Assert.Equal("hook", request.Skill?.Name);
+        Assert.Equal(body, request.Skill?.Text);
+    }
+
+    [Fact]
     public void WorkspaceActionsStayFindableWithoutAnAgent()
     {
         var (editor, _) = AskClaudeAppTests.Open();

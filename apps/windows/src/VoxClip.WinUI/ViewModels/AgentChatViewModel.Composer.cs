@@ -178,7 +178,7 @@ internal sealed partial class AgentChatViewModel
         if (!SkillPickerOpen && ChosenSkill is null) return;
         skillLibrary = LoadSkills();
         skillIndex = 0;
-        if (ChosenSkill is { } chosen && skillLibrary.EnabledSkill(chosen.Name) is null) ChosenSkill = null;
+        if (ChosenSkill is { } chosen) ChosenSkill = skillLibrary.EnabledSkill(chosen.Name);
         Refresh();
     }
 
@@ -335,11 +335,15 @@ internal sealed partial class AgentChatViewModel
 
     internal AgentRequest? TakeDraft()
     {
-        if (ChosenSkill is { } chosen && LoadSkills().EnabledSkill(chosen.Name) is null)
+        // The draft keeps the skill's name; its effective text is read at send, so a Save or Restore in Settings reaches it.
+        if (ChosenSkill is { } chosen)
         {
-            ChosenSkill = null;
-            Refresh();
-            return null;
+            ChosenSkill = LoadSkills().EnabledSkill(chosen.Name);
+            if (ChosenSkill is null)
+            {
+                Refresh();
+                return null;
+            }
         }
         if (DraftReason is not null) return null;
         ValidateWordAim();
