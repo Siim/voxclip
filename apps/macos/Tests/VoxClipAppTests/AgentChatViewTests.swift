@@ -2610,6 +2610,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         var enteredUpdate: ParallelGate?
         var releaseUpdate: ParallelGate?
         var currentControlsCount: () -> Int = { 0 }
+        /// Runs during each update, after it installs: a save made while the render installs.
+        var onUpdate: ((Int) -> Void)?
+        private(set) var updateCalls = 0
 
         init() { (events, continuation) = AsyncStream.makeStream() }
         func load(_ request: RenderRequest) async throws {
@@ -2626,6 +2629,8 @@ private struct ChatTestKeys: ProviderKeyStore {
             }
             updateStartControlsCounts.append(startCount)
             installedTimeline = request.timeline
+            updateCalls += 1
+            onUpdate?(updateCalls)
         }
         func seek(to editedTime: Double, exact: Bool) async throws {}
         func play() { isPlaying = true }
@@ -2634,6 +2639,65 @@ private struct ChatTestKeys: ProviderKeyStore {
     }
 
     #if DEBUG
+    private func openGatedPreview() throws -> (EditorModel, GatedPreviewEngine) {
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        let project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        let preview = GatedPreviewEngine()
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: preview)
+        editor.mediaResolved = true
+        editor.refresh()
+        return (editor, preview)
+    }
+
+    /// Saves `speed` for `clipID` straight into the document, as a save that schedules no preview update would.
+    private func saveSpeed(_ speed: Double, clipID: String, in editor: EditorModel) {
+        var next = editor.project
+        next.clipControls.removeAll { $0.clipId == clipID }
+        next.clipControls.append(ProjectClipControls(clipId: clipID, speed: speed))
+        editor.document.replaceProject(next)
+    }
+
+    /// Another clip saving during every preview build changes none of Clip 1's render inputs, so Clip 1's first render
+    /// installs instead of being discarded and rebuilt until the saves stop.
+    @Test func unrelatedSavesDuringEveryPreviewBuildStillInstallTheActiveClip() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let (editor, preview) = try openGatedPreview()
+        defer { editor.close() }
+        editor.setScope(clip1)
+        editor.cancelPendingPreviewUpdate()
+        let expected = try RenderCallerInputs.timeline(project: editor.project, clipID: clip1).duration
+        preview.onUpdate = { [unowned editor] call in
+            if call <= 20 { self.saveSpeed(1 + Double(call) / 100, clipID: clip2, in: editor) }
+        }
+        let installs = editor.previewInstallCountForAudit
+        await editor.updatePreview(load: false)
+        await editor.waitForPendingPreviewForAudit()
+        #expect(preview.updateCalls == 1)
+        #expect(editor.previewInstallCountForAudit == installs + 1)
+        #expect(abs((preview.installedTimeline?.duration ?? 0) - expected) < 0.01)
+    }
+
+    /// When Clip 1's own inputs change during every build, the editor rebuilds at most 3 times in a row, then installs
+    /// the latest complete render and builds once more.
+    @Test func activeClipChangingDuringEveryBuildInstallsAfterThreeRetries() async throws {
+        let clip1 = "fq-clip-1"
+        let (editor, preview) = try openGatedPreview()
+        defer { editor.close() }
+        editor.setScope(clip1)
+        editor.cancelPendingPreviewUpdate()
+        preview.onUpdate = { [unowned editor] call in
+            if call <= 6 { self.saveSpeed(1 + Double(call) / 100, clipID: clip1, in: editor) }
+        }
+        let installs = editor.previewInstallCountForAudit
+        await editor.updatePreview(load: false)
+        await editor.waitForPendingPreviewForAudit()
+        #expect(preview.updateCalls == 7)
+        #expect(editor.previewInstallCountForAudit == installs + 2)
+        let expected = try RenderCallerInputs.timeline(project: editor.project, clipID: clip1).duration
+        #expect(abs((preview.installedTimeline?.duration ?? 0) - expected) < 0.01)
+    }
+
     @Test func switchingToClipOneWhileClipTwoSavesReschedulesInvalidatedPreview() async throws {
         let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
         let clip2InFlight = ParallelGate()

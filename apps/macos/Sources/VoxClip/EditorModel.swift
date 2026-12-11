@@ -835,6 +835,10 @@ struct EditorRenderSnapshot {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var updateTask: Task<Void, Never>?
     @ObservationIgnored private(set) var previewRevision: UInt64 = 0
+    /// Preview renders discarded in a row because the open clip's render inputs changed while they built. At
+    /// `previewInputRetryLimit` the editor installs the latest complete render and builds once more.
+    @ObservationIgnored private var previewInputRetries = 0
+    static let previewInputRetryLimit = 3
     var stagedTimelineDucking: (revision: Int, contour: TimelineDuckingContour)?
     @ObservationIgnored var workTask: Task<Void, Never>?
     @ObservationIgnored var exportTask: Task<Void, Never>?
@@ -1505,6 +1509,8 @@ struct EditorRenderSnapshot {
     }
     func cancelPendingPreviewUpdate() { updateTask?.cancel(); previewRevision &+= 1; seekIntent &+= 1 }
     #if DEBUG
+    /// Preview renders the editor accepted as installed, for checks of discarded and retried builds.
+    @ObservationIgnored private(set) var previewInstallCountForAudit = 0
     func waitForPendingPreviewForAudit() async {
         while let task = updateTask {
             await task.value
@@ -2239,7 +2245,8 @@ struct EditorRenderSnapshot {
     }
     func renderRequest(target: ExportTarget? = nil, snapshot: EditorRenderSnapshot? = nil, labelPosition: VoiceLabLabelPosition? = nil,
                        previewBaseline: Project? = nil,
-                       checkingRecordingIdentity: @escaping @Sendable (URL, MediaReference) -> RecordingMediaResolution = JSONProjectStore.recordingIdentity) async throws -> RenderRequest {
+                       checkingRecordingIdentity: @escaping @Sendable (URL, MediaReference) -> RecordingMediaResolution = JSONProjectStore.recordingIdentity,
+                       previewIsCurrent: (() -> Bool)? = nil) async throws -> RenderRequest {
         let snapshot = snapshot ?? renderSnapshot()
         let project = snapshot.project
         let state = snapshot.state
@@ -2279,7 +2286,10 @@ struct EditorRenderSnapshot {
         let recordingResolutions = project.media.spokenSources?.isEmpty == false
             ? await refreshRecordingMedia(for: project, usingLatest: target == nil, checking: checkingRecordingIdentity) : nil
         try Task.checkCancellation()
-        if target == nil, (previewBaseline ?? snapshot.project) != self.project || isLeaving { throw CancellationError() }
+        // A preview build passes its own check: only a change to the open clip's render inputs makes it stale.
+        if target == nil, isLeaving || !(previewIsCurrent?() ?? ((previewBaseline ?? snapshot.project) == self.project)) {
+            throw CancellationError()
+        }
         let source = project.media.source
         let primaryURL = recordingResolutions?[source.contentKey]?.url ?? URL(fileURLWithPath: source.absolutePath)
         let request = RenderRequest(sourceURL: primaryURL, plan: plan, captions: layout?.track ?? CaptionTrack(),
@@ -2385,23 +2395,37 @@ struct EditorRenderSnapshot {
             catch { noteAgentPreviewUnavailable(); snapshot = renderSnapshot() }
         } else { snapshot = renderSnapshot() }
         let mode = agentPreviewMode
-        func isCurrent() -> Bool {
-            revision == previewRevision && baseline == project && mode == agentPreviewMode && !isLeaving && !Task.isCancelled
+        let clipID = baseline.edits.activeClipId
+        // A render goes stale only when the open clip's own render inputs change; another clip's save leaves them as they
+        // were. The Before preview also depends on the pending turns, so any change makes it stale.
+        func inputsChanged() -> Bool {
+            guard baseline != project else { return false }
+            return mode == .before || project.edits.activeClipId != clipID
+                || !AgentChatSession.clipInputsMatch(baseline, project, clipID: clipID)
         }
+        func isLive() -> Bool { revision == previewRevision && mode == agentPreviewMode && !isLeaving && !Task.isCancelled }
+        func isCurrent() -> Bool { isLive() && !inputsChanged() }
         func rescheduleIfInvalidated() {
-            guard revision == previewRevision, baseline != project, mode == agentPreviewMode, !isLeaving, !Task.isCancelled else { return }
+            guard isLive(), inputsChanged() else { return }
+            previewInputRetries += 1
             schedulePreviewUpdate(mediaChanged: false, load: load, debounce: .zero)
         }
+        // After `previewInputRetryLimit` discarded renders in a row, a stale render installs anyway, then one more builds.
+        func installsStale() -> Bool { isLive() && inputsChanged() && previewInputRetries >= Self.previewInputRetryLimit }
         var preparedRequest: RenderRequest?
         while true {
             do {
-                if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot, previewBaseline: baseline) }
-                guard let request = preparedRequest, isCurrent() else { rescheduleIfInvalidated(); return }
+                if preparedRequest == nil {
+                    preparedRequest = try await renderRequest(snapshot: snapshot, previewBaseline: baseline,
+                                                              previewIsCurrent: { !inputsChanged() || installsStale() })
+                }
+                guard let request = preparedRequest, isCurrent() || installsStale() else { rescheduleIfInvalidated(); return }
                 if mode == .proposed { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
                 pendingPreviewRecordings = request.recordings
                 if mode == .before { beforePreviewTimeline = request.timeline }
                 if load { try await preview.load(request) } else { try await preview.update(request) }
-                guard isCurrent() else { rescheduleIfInvalidated(); return }
+                let stale = installsStale()
+                guard isCurrent() || stale else { rescheduleIfInvalidated(); return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
                 if mode == .proposed {
                     beforePreviewTimeline = nil
@@ -2412,8 +2436,19 @@ struct EditorRenderSnapshot {
                 }
                 previewRecordingRebinding = false
                 previewError = nil
+                previewInputRetries = 0
+                #if DEBUG
+                previewInstallCountForAudit += 1
+                #endif
+                if stale { schedulePreviewUpdate(mediaChanged: false, load: load, debounce: .zero) }
                 return
-            } catch is CancellationError { rescheduleIfInvalidated(); return } catch {
+            } catch is CancellationError {
+                // Dropped before it installed: rebuild if the open clip's inputs changed (a counted retry), or if the
+                // project changed at all, since nothing else will rebuild it.
+                if inputsChanged() { rescheduleIfInvalidated() }
+                else if isLive(), baseline != project { schedulePreviewUpdate(mediaChanged: false, load: load, debounce: .zero) }
+                return
+            } catch {
                 guard isCurrent() else { rescheduleIfInvalidated(); return }
                 if load || preview.installedTimeline == nil { preview.close() } else { preview.pause() }
                 isPlaying = false; previewStop = nil
