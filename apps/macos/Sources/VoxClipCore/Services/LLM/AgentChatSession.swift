@@ -649,17 +649,28 @@ import Foundation
         let runningTask = preflightTasks.removeValue(forKey: entry.id)
 
         if wasStopping || Task.isCancelled {
-            scheduler.stopWithoutScheduling(id: entry.id)
+            let nextEntries: [AgentChatScheduler.Entry]
+            if pendingApproval == nil && !awaitingResume {
+                nextEntries = scheduler.stop(id: entry.id)
+            } else {
+                scheduler.stopWithoutScheduling(id: entry.id)
+                nextEntries = []
+            }
             if let pending = pendingRequests.removeValue(forKey: entry.id), let turnID = pending.turnID {
                 removePersistedQueuedTurn(turnID)
             }
             resumingRuns.removeValue(forKey: entry.id)
             setPreflightStatus(.stopped)
+            if !nextEntries.isEmpty {
+                launch(nextEntries)
+                refreshStatusAndNotify()
+            }
             finishIdleIfNeeded()
             return
         }
 
         if let blocker {
+            var nextEntries: [AgentChatScheduler.Entry] = []
             if case .approvalRequired(let approval) = blocker {
                 if let resuming = resumingRuns.removeValue(forKey: entry.id) {
                     resumableRun = resuming
@@ -669,13 +680,21 @@ import Foundation
                 }
                 pendingApproval = approval
             } else {
-                scheduler.stopWithoutScheduling(id: entry.id)
+                if pendingApproval == nil && !awaitingResume {
+                    nextEntries = scheduler.stop(id: entry.id)
+                } else {
+                    scheduler.stopWithoutScheduling(id: entry.id)
+                }
                 if let pending = pendingRequests.removeValue(forKey: entry.id), let turnID = pending.turnID {
                     removePersistedQueuedTurn(turnID)
                 }
                 resumingRuns.removeValue(forKey: entry.id)
             }
             setPreflightStatus(blocker)
+            if !nextEntries.isEmpty {
+                launch(nextEntries)
+                refreshStatusAndNotify()
+            }
             finishIdleIfNeeded()
             return
         }
@@ -703,7 +722,17 @@ import Foundation
             live = LiveRun(run: run, startedAt: now(), spendQuoteUSD: pending.spendQuoteUSD)
             live.task = runningTask
         } else {
-            _ = scheduler.stop(id: entry.id)
+            let nextEntries: [AgentChatScheduler.Entry]
+            if pendingApproval == nil && !awaitingResume {
+                nextEntries = scheduler.stop(id: entry.id)
+            } else {
+                scheduler.stopWithoutScheduling(id: entry.id)
+                nextEntries = []
+            }
+            if !nextEntries.isEmpty {
+                launch(nextEntries)
+                refreshStatusAndNotify()
+            }
             finishIdleIfNeeded()
             return
         }

@@ -1019,4 +1019,55 @@ public sealed class AgentChatParallelReplayTests
             Assert.Equal("softSkin", session.Project.ClipControls.Single(c => c.ClipId == clip2).ColorGrade!.Preset);
         }
     }
+
+    [Fact]
+    public async Task TransientPreflightFailureStartsNextQueuedRequestImmediately()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            if (current.Contains("First queued chain", StringComparison.Ordinal))
+            {
+                enteredFirst.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+                return new RawCompletion(null, Reply("First done.", true), model, new StopKind.Complete(), null, null);
+            }
+            if (current.Contains("Third queued chain", StringComparison.Ordinal))
+            {
+                thirdRan.TrySetResult();
+                return new RawCompletion(null, Reply("Third done.", true), model, new StopKind.Complete(), null, null);
+            }
+            return new RawCompletion(null, Reply("Unexpected.", true), model, new StopKind.Complete(), null, null);
+        })
+        {
+            StatusProbe = (callIndex, _) => Task.FromResult<ConnectorStatus>(callIndex == 2
+                ? new ConnectorStatus.Unavailable("Transient blip")
+                : new ConnectorStatus.Ready())
+        };
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var run1 = session.SendAsync(new("First queued chain", [], AgentAim.Clip(clip1)), Cancellation);
+        await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.SendAsync(new("Second fails preflight", [], AgentAim.Clip(clip1)), Cancellation);
+        await session.SendAsync(new("Third queued chain", [], AgentAim.Clip(clip1)), Cancellation);
+        Assert.Equal(2, session.QueuedRequests.Count);
+
+        releaseFirst.SetResult();
+        await thirdRan.Task.WaitAsync(TimeSpan.FromSeconds(3), Cancellation);
+        await run1.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation);
+
+        Assert.Empty(session.QueuedRequests);
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Contains(turns, t => t.Request.Text == "First queued chain" && t.State == AgentTurnState.Kept);
+        Assert.Contains(turns, t => t.Request.Text == "Third queued chain" && t.State == AgentTurnState.Kept);
+        Assert.DoesNotContain(turns, t => t.Request.Text == "Second fails preflight");
+    }
 }

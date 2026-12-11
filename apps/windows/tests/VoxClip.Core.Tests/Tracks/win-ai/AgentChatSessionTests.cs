@@ -1154,9 +1154,10 @@ public sealed class AgentChatSessionTests
         session.Stop();
         release.SetResult();
         await sending;
+        await session.WaitUntilIdleAsync(Cancellation);
 
-        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
-        Assert.Empty(connector.Requests);
+        Assert.Single(connector.Requests);
+        Assert.Equal(["Queued request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
         await session.SendAsync(new("Next request", []), Cancellation);
         Assert.Equal(["Queued request", "Next request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
     }

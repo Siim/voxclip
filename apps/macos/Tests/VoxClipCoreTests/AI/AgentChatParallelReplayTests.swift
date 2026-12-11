@@ -897,4 +897,49 @@ import VoxClipTestSupport
             #expect(session.project.clipControls.first(where: { $0.clipId == fixture.clip2 })?.colorGrade?.preset == "softSkin")
         }
     }
+
+    @Test func transientPreflightFailureStartsNextQueuedRequestImmediately() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let enteredFirst = AsyncGate()
+        let releaseFirst = AsyncGate()
+        let thirdRan = AsyncGate()
+        let probeCalls = Mutex(0)
+        let firstReply = reply("First done.")
+        let thirdReply = reply("Third done.")
+
+        let connector = ScriptedConnector(script: (0..<2).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                if current.contains("First queued chain") {
+                    enteredFirst.open()
+                    await releaseFirst.wait()
+                    return RawCompletion(object: firstReply, model: model, stop: .complete)
+                }
+                thirdRan.open()
+                return RawCompletion(object: thirdReply, model: model, stop: .complete)
+            }
+        }, availability: {
+            let count = probeCalls.withLock { n -> Int in n += 1; return n }
+            return count == 2 ? .unavailable(reason: "Transient blip") : .ready
+        })
+
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let run1 = Task { await session.send(.init(text: "First queued chain", aim: .clip(fixture.clip1))) }
+        await enteredFirst.wait()
+        await session.send(.init(text: "Second fails preflight", aim: .clip(fixture.clip1)))
+        await session.send(.init(text: "Third queued chain", aim: .clip(fixture.clip1)))
+        #expect(session.queuedRequests.count == 2)
+
+        releaseFirst.open()
+        await thirdRan.wait()
+        await run1.value
+        await session.waitUntilIdle()
+
+        #expect(session.queuedRequests.isEmpty)
+        let turns = try #require(session.project.agentThread?.turns)
+        #expect(turns.contains { $0.request.text == "First queued chain" && $0.state == AgentTurn.State.kept })
+        #expect(turns.contains { $0.request.text == "Third queued chain" && $0.state == AgentTurn.State.kept })
+        #expect(!turns.contains { $0.request.text == "Second fails preflight" })
+    }
 }

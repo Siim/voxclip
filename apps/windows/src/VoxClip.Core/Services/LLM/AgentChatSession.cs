@@ -831,15 +831,24 @@ public sealed partial class AgentChatSession : IDisposable
             if (wasStopping || cancelledDuringPreflight || cts.IsCancellationRequested)
             {
                 string? removedTurnId = null;
+                IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
                 lock (gate)
                 {
-                    scheduler.StopWithoutScheduling(entry.Id);
+                    if (pendingApproval is null && !awaitingResume)
+                        nextEntries = scheduler.Stop(entry.Id);
+                    else
+                        scheduler.StopWithoutScheduling(entry.Id);
                     if (pendingRequests.Remove(entry.Id, out var pending)) removedTurnId = pending.TurnId;
                     resumingRuns.Remove(entry.Id);
                     entryCancellations.Remove(entry.Id);
                 }
                 if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
                 SetPreflightStatus(new SessionStatus.Stopped());
+                if (nextEntries.Count > 0)
+                {
+                    Launch(nextEntries);
+                    RefreshStatusAndNotify();
+                }
                 FinishIdleIfNeeded();
                 return;
             }
@@ -847,6 +856,7 @@ public sealed partial class AgentChatSession : IDisposable
             if (blocker is not null)
             {
                 string? removedTurnId = null;
+                IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
                 lock (gate)
                 {
                     if (blocker is SessionStatus.ApprovalRequired approval)
@@ -864,7 +874,10 @@ public sealed partial class AgentChatSession : IDisposable
                     }
                     else
                     {
-                        scheduler.StopWithoutScheduling(entry.Id);
+                        if (pendingApproval is null && !awaitingResume)
+                            nextEntries = scheduler.Stop(entry.Id);
+                        else
+                            scheduler.StopWithoutScheduling(entry.Id);
                         if (pendingRequests.Remove(entry.Id, out var pending)) removedTurnId = pending.TurnId;
                         resumingRuns.Remove(entry.Id);
                     }
@@ -872,12 +885,18 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
                 SetPreflightStatus(blocker);
+                if (nextEntries.Count > 0)
+                {
+                    Launch(nextEntries);
+                    RefreshStatusAndNotify();
+                }
                 FinishIdleIfNeeded();
                 return;
             }
 
             LiveRun? live = null;
             AgentTurn? transitionTurn = null;
+            IReadOnlyList<AgentChatScheduler.Entry> fallbackNext = [];
             lock (gate)
             {
                 if (resumingRuns.Remove(entry.Id, out var resuming))
@@ -912,7 +931,10 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 else
                 {
-                    scheduler.Stop(entry.Id);
+                    if (pendingApproval is null && !awaitingResume)
+                        fallbackNext = scheduler.Stop(entry.Id);
+                    else
+                        scheduler.StopWithoutScheduling(entry.Id);
                     entryCancellations.Remove(entry.Id);
                 }
                 if (live is not null) activeRuns[entry.Id] = live;
@@ -925,6 +947,11 @@ public sealed partial class AgentChatSession : IDisposable
 
             if (live is null)
             {
+                if (fallbackNext.Count > 0)
+                {
+                    Launch(fallbackNext);
+                    RefreshStatusAndNotify();
+                }
                 FinishIdleIfNeeded();
                 return;
             }
