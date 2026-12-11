@@ -57,6 +57,7 @@ import Testing
         let name: String
         let turns: [Turn]
         let unlogged: JSONValue?
+        let changedAfterPlan: JSONValue?
         let turnId: String
         let changeId: String?
         let redo: Bool?
@@ -108,6 +109,12 @@ import Testing
             #expect(plan.conflictingPaths == item.conflicts ?? [], "\(item.name)")
             if !item.dependants.isEmpty || !(item.conflicts ?? []).isEmpty {
                 #expect(throws: AgentTurns.Refusal.confirmationRequired) { try AgentTurns.undo(project, plan: plan) }
+            }
+            if let changed = item.changedAfterPlan {
+                let updated = try Self.setting(changed, in: project)
+                #expect(throws: AgentTurns.Refusal.stalePlan) { try AgentTurns.undo(updated, plan: plan, confirmed: true) }
+                let refreshed = try AgentTurns.planUndo(updated, turnId: item.turnId, changeId: item.changeId)
+                #expect(refreshed.requiresConfirmation && refreshed != plan)
             }
             let undone = try AgentTurns.undo(project, plan: plan, confirmed: plan.requiresConfirmation)
             #expect(undone.agentThread?.turns.map(\.state) == item.states, "\(item.name)")
@@ -175,6 +182,23 @@ import Testing
         let undone = try AgentTurns.undo(reopened, plan: plan)
         #expect(try Self.editingBytes(hand) == Self.editingBytes(undone))
         #expect(undone.agentThread?.turns.first?.events.contains { $0.kind == .hand && $0.undoName == "Hand style" } == true)
+    }
+
+    @Test func redoOfTheOnlyRegionalEditAfterUndoSavesV10() throws {
+        let before = try Self.base()
+        var after = before
+        after.motionCues = [MotionCue(id: "motion", clipID: "clip-2f1c", sourceStart: 6.5, sourceEnd: 7.5,
+                                      keyframes: [MotionKeyframe(progress: 0), MotionKeyframe(progress: 1, scale: 1.2)],
+                                      region: .init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))]
+        let change = try #require(try AgentTurns.change(from: before, to: after, id: "change", label: "Punch in", undoName: "Edit clip"))
+        let recorded = try Self.record("t1", [change], in: after)
+        // Undo leaves no v10 field; Redo brings the region back in memory, and only the writer picks the version. The Undo
+        // records no decidedAt here, which is a v10 field of its own (#113).
+        let undone = try AgentTurns.undo(recorded, plan: AgentTurns.planUndo(recorded, turnId: "t1", changeId: "change"), at: nil)
+        #expect(try ProjectJSON.decode(ProjectJSON.encode(undone)).schemaVersion == 8)
+        let redone = try AgentTurns.redo(undone, turnId: "t1", changeId: "change")
+        #expect(redone.motionCues.first?.region != nil)
+        #expect(try ProjectJSON.decode(ProjectJSON.encode(redone)).schemaVersion == 10)
     }
 
     private static func record(_ id: String, _ changes: [AgentChange], in project: Project) throws -> Project {

@@ -236,7 +236,7 @@ public static partial class RecordingEdits
         }).ToArray() };
         var result = project with { Media = project.Media with { SpokenSources = remaining.Length == 0 ? null : remaining },
             Edits = editsAfterRemoval, Extensions = extensions, Notes = project.Notes?.Where(note => note.RecordingKey != key).ToArray() };
-        return result.SchemaVersion == ProjectSerialization.RecordingNotesVersion ? result
+        return result.SchemaVersion >= ProjectSerialization.RecordingNotesVersion ? result
             : result with { SchemaVersion = ProjectSerialization.WrittenVersion(result) };
     }
 

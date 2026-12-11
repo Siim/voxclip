@@ -41,15 +41,69 @@ import VoxClipMedia
     private(set) var undoConfirmation: AgentTurns.UndoPlan?
     var proposalCursor: ProposalCursor?
     var proposalFocus: ProposalFocus?
+    var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
+    var reviewDoneOpen = false
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
     private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
+    static let markCutNotice = "The marked frame was cut. Mark it again."
+    static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
+    static let picturesCappedNotice = "Only \(AgentChatSession.maxMarkPictures) pictures go at once, so Claude gets the other marks’ positions."
+    private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
     var aim: AgentAim? {
         didSet {
-            if aim != oldValue, notice == Self.missingWordsNotice { notice = nil }
+            if aim != oldValue, aimNotice { notice = nil }
         }
     }
     var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
+    let frameMarks = FrameMarkComposer()
+
+    var markSendNote: String? {
+        guard currentAim.kind == .mark, let provider, let shared = editor.app.shared,
+              let id = ConnectorID(rawValue: provider.id), let catalogue = try? LLMCatalog(shared: shared) else { return nil }
+        guard catalogue.supportsImages(for: id) else { return "On send: only the mark’s time and coordinates go to this connector." }
+        return "On send: one small marked frame goes to this connector if it accepts images. Otherwise, only the time and coordinates go."
+    }
+
+    func clearAim() { aim = nil }
+
+    func undoMark() {
+        if let entry = frameMarks.undo(current: aim) { aim = entry.previous }
+        else if aim?.kind == .mark { aim = nil } // A mark restored from a saved turn has no earlier aim here.
+    }
+
+    /// What the viewer shows when a restored mark goes out: the project of the composition it has installed (nil when that
+    /// isn't known), whether it is paused, and whether it shows the After state rather than Before.
+    struct MarkViewer {
+        var project: Project?
+        var paused: Bool
+        var showsAfter: Bool
+    }
+
+    /// A restored mark placed on the viewer's installed composition: the mark with the edited time its label says, and the
+    /// rendered time, after the clip's speed, where that same composition shows its source frame. Only the paused viewer
+    /// showing the mark's clip in its After state takes the picture again (ADR-R48), through the same pipeline and look as
+    /// the first capture; otherwise nil, and the mark goes as text.
+    static func viewerPlacement(_ aim: AgentAim, viewer: MarkViewer) -> (aim: AgentAim, rendered: Double)? {
+        guard viewer.paused, viewer.showsAfter, let shown = viewer.project, aim.clipId == shown.edits.activeClipId,
+              let placed = aim.resolvingMark(in: shown), let time = aim.markFrameTime(in: shown) else { return nil }
+        return (placed, time.rendered)
+    }
+
+    /// The JPEG for a mark at Send: the drawn mark's own, or for a restored mark the paused viewer's frame when it shows the
+    /// mark's clip in its After state (ADR-R48). Otherwise Claude gets the mark's time and coordinates, and the composer
+    /// says so. A restored mark never reads its recording file directly: that frame would skip the clip's crop, blur and look.
+    func markedImage(_ aim: AgentAim) async -> LLMImage? {
+        let viewer = MarkViewer(project: editor.viewerProject, paused: editor.nativePreview?.isPlaying == false,
+                                showsAfter: editor.viewerShowsAfter)
+        let shown = Self.viewerPlacement(aim, viewer: viewer)
+        let recapture = shown.flatMap { editor.nativePreview?.stillCapture(at: $0.rendered) }
+        // A mark whose frame was cut gets no picture; the session sends it as the clip aim and says so.
+        guard let placed = shown?.aim ?? aim.resolvingMark(in: editor.project) else { return nil }
+        if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
+        notice = Self.pictureUnavailableNotice
+        return nil
+    }
     var draftSelection: NSRange?
     private(set) var timeInsertionRevision = 0
     var draft = "" {
@@ -177,6 +231,7 @@ import VoxClipMedia
     var placeholder: String {
         switch currentAim.kind {
         case .moment: return "Ask about this moment…"
+        case .mark: return "Ask about this mark…"
         case .range: return "Ask about this range…"
         case .words: return "Say this more simply…"
         case .change: return "Ask about this change…"
@@ -422,7 +477,7 @@ import VoxClipMedia
     }
 
     func providerReason(_ provider: ProviderChoice) -> String? {
-        optionReason ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+        optionReason ?? localChatReason(provider) ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
     }
 
     func billing(_ provider: ProviderChoice) -> String {
@@ -432,6 +487,7 @@ import VoxClipMedia
         case .claudeCode: return "on your plan"
         case .codex: return "on your ChatGPT plan"
         case .anthropic, .openai: return "billed to your key"
+        case .ollama, .lmstudio: return "on this Mac"
         default: return ""
         }
     }
@@ -465,15 +521,20 @@ import VoxClipMedia
     var connectorDisabledReason: String? {
         guard let provider else { return nil }
         guard Self.supports(provider) else {
-            return "The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Find Clips still uses \(editor.app.harnessModelName(provider))."
+            return "Choose a chat connector in Settings › AI. Find Clips still uses \(editor.app.harnessModelName(provider))."
         }
+        if let reason = localChatReason(provider) { return reason }
         if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
         if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
         return nil
     }
 
     static func supports(_ provider: ProviderChoice) -> Bool {
-        [ConnectorID.claudeCode, .codex, .anthropic, .openai].contains { $0.rawValue == provider.id }
+        [ConnectorID.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains { $0.rawValue == provider.id }
+    }
+
+    private func localChatReason(_ provider: ProviderChoice) -> String? {
+        editor.app.localServerHost(provider) == nil ? nil : "For chat, use a server on this Mac or choose another connector."
     }
 
     func connectorReason(_ status: ConnectorStatus, provider: ProviderChoice) -> String? {
@@ -595,6 +656,7 @@ import VoxClipMedia
 
     func syncProject() {
         validateWordAim()
+        validateMarkAim()
         session?.updateProject(editor.project)
         if effectAdjustment != nil && adjustingEffectCard == nil { endEffectAdjustment() }
     }
@@ -604,6 +666,17 @@ import VoxClipMedia
         if let available = editor.chatWordAim(aim.wordIds ?? []), available.recordingKey == aim.recordingKey { return }
         self.aim = nil
         notice = Self.missingWordsNotice
+    }
+
+    /// A mark follows its source frame on the clip clock; a trim or delete that cuts the frame drops it (ADR-R48).
+    private func validateMarkAim() {
+        guard let aim, aim.kind == .mark else { return }
+        if let placed = aim.resolvingMark(in: editor.project) {
+            if placed != aim { self.aim = placed }
+            return
+        }
+        self.aim = nil
+        notice = Self.markCutNotice
     }
 
     func resetOnReload() {
@@ -623,7 +696,7 @@ import VoxClipMedia
         session.reviewLevel = editor.app.agentReviewLevel
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
-        if notice != Self.missingWordsNotice { notice = nil }
+        if !aimNotice { notice = nil }
         sending += 1
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
@@ -674,7 +747,7 @@ import VoxClipMedia
 
     func aimLabel(_ aim: AgentAim) -> String? {
         switch aim.kind {
-        case .range:
+        case .range, .mark:
             return aim.label(clip: aim.clipId.flatMap(editor.clipNumber).map { "Clip \($0)" })
         case .words:
             let ids = Set(aim.wordIds ?? [])
@@ -824,9 +897,9 @@ import VoxClipMedia
 
     private func currentSession() -> AgentChatSession? {
         if isRunning || status.isApprovalRequired { return session }
-        guard let shared = editor.app.shared, let provider else { return nil }
+        guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil else { return nil }
         let model = editor.app.effectiveModel(for: provider)
-        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)")].joined(separator: "\n")
+        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)"), editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
         if sessionKey == key { return session }
         do {
             let connector = editor.app.connector(provider.id)
@@ -839,6 +912,9 @@ import VoxClipMedia
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
                 }, agentWorkers: editor.makeIt.agentWorkers)
             session.learnings = editor.app.learnings.store
+            session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
+            session.onMarkCut = { [weak self] in self?.notice = Self.markCutNotice }
+            session.onPicturesCapped = { [weak self] in self?.notice = Self.picturesCappedNotice }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")
@@ -927,6 +1003,7 @@ import VoxClipMedia
 
     func undoReason(_ id: String, change: String? = nil) -> String? {
         if isRunning { return "Stop the running turn to undo a change." }
+        if let reason = reviewEditReason { return reason }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }
         catch { return reason(for: error) }
     }
@@ -939,7 +1016,7 @@ import VoxClipMedia
     }
 
     func undo(_ id: String, change changeID: String? = nil) {
-        guard !isRunning else { return }
+        guard reviewEditReason == nil else { return }
         do {
             let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
             if plan.requiresConfirmation { undoConfirmation = plan }
@@ -962,6 +1039,12 @@ import VoxClipMedia
 
     func cancelUndo() { undoConfirmation = nil }
     func applyUndo(_ plan: AgentTurns.UndoPlan) {
+        // Every confirm checks the conflict again, whatever the shown plan said, and reopens with the new values.
+        if let refreshed = try? AgentTurns.planUndo(editor.project, turnId: plan.turnId, changeId: plan.changeId),
+           refreshed != plan {
+            undoConfirmation = refreshed
+            return
+        }
         undoConfirmation = nil
         let turn = turns.first { $0.id == plan.turnId }
         let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"
@@ -1070,6 +1153,7 @@ import VoxClipMedia
     func askAgain(for turn: AgentTurn, in shell: WorkspaceShell) {
         aim = turn.request.aim
         validateWordAim()
+        validateMarkAim()
         shell.focusChat(for: editor, includeSelection: false)
     }
 

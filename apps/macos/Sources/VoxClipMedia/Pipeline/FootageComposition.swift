@@ -10,6 +10,7 @@ struct FootageLayer: Sendable {
     let still: CGImage?
     let fadeIn: Double
     let fadeOut: Double
+    let region: ClipEffect.Rect?
 
     static func insert(_ request: RenderRequest, into composition: AVMutableComposition,
                        isolation: isolated (any Actor)? = #isolation) async throws -> [Self] {
@@ -36,7 +37,7 @@ struct FootageLayer: Sendable {
                 generator.requestedTimeToleranceAfter = .zero
                 let image = try await generator.image(at: start).image
                 layers.append(.init(output: output, kind: entry.kind, trackID: nil, orientation: .up, still: image,
-                                    fadeIn: entry.fadeInSeconds ?? 0, fadeOut: entry.fadeOutSeconds ?? 0))
+                                    fadeIn: entry.fadeInSeconds ?? 0, fadeOut: entry.fadeOutSeconds ?? 0, region: entry.region))
                 continue
             }
             guard let source = try await asset.loadTracks(withMediaType: .video).first else {
@@ -61,7 +62,7 @@ struct FootageLayer: Sendable {
             let end = length < available ? time(timing.edited((placement + length).seconds)) : output.end
             layers.append(.init(output: CMTimeRange(start: output.start, end: end), kind: entry.kind, trackID: track.trackID,
                                 orientation: MediaSupport.orientation(transform), still: nil,
-                                fadeIn: entry.fadeInSeconds ?? 0, fadeOut: entry.fadeOutSeconds ?? 0))
+                                fadeIn: entry.fadeInSeconds ?? 0, fadeOut: entry.fadeOutSeconds ?? 0, region: entry.region))
         }
         return layers
     }

@@ -31,11 +31,16 @@ internal static class ProjectValidation
         var supportsStories = schemaVersion >= 5;
         var supportsTimelineEdits = schemaVersion >= TimelineEditFields.Version;
         var supportsFrame = schemaVersion >= ProjectSerialization.FrameVersion;
+        var supportsAgentFields = schemaVersion >= ProjectSerialization.AgentFieldsVersion;
         var supportsSpokenSources = schemaVersion == ProjectSerialization.SpokenSourcesVersion ||
             (supportsFrame && root.TryGetProperty("media", out var mediaFields) && mediaFields.ValueKind == JsonValueKind.Object && mediaFields.TryGetProperty("spokenSources", out _));
         var supportsNotes = schemaVersion >= ProjectSerialization.RecordingNotesVersion;
         Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle styleKit" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : "") + (supportsNotes ? " notes" : ""), path: "/");
-        if (root.TryGetProperty("agentThread", out var thread)) ExpectObject(thread, "agentThread");
+        if (root.TryGetProperty("agentThread", out var thread))
+        {
+            ExpectObject(thread, "agentThread");
+            if (!supportsAgentFields) RejectAgentFields(thread);
+        }
         if (root.TryGetProperty("notes", out var notes))
         {
             var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -108,7 +113,8 @@ internal static class ProjectValidation
         {
             Array(footage, "media/footage", (placement, path) =>
             {
-                Object(placement, "id clipID kind start end footage", supportsTimelineEdits ? "fadeInSeconds fadeOutSeconds" : "", path: path);
+                Object(placement, "id clipID kind start end footage", supportsTimelineEdits ? "fadeInSeconds fadeOutSeconds" + (supportsAgentFields ? " region" : "") : "", path: path);
+                if (placement.TryGetProperty("region", out var region)) Require(VoxClip.Core.Domain.Effects.ClipEffects.RegionIsValid(region), $"{path}/region");
                 String(placement.GetProperty("id"), $"{path}/id", Id); String(placement.GetProperty("clipID"), $"{path}/clipID", Id);
                 Choice(placement.GetProperty("kind"), $"{path}/kind", "bRoll", "screenshot", "videoStack");
                 Number(placement.GetProperty("start"), $"{path}/start", 0); Number(placement.GetProperty("end"), $"{path}/end", 0);
@@ -351,7 +357,7 @@ internal static class ProjectValidation
             }
             Require(context.ProjectId == root.GetProperty("id").GetString() && context.SourceContentKey == source.GetProperty("contentKey").GetString());
         }
-        if (root.TryGetProperty("motionCues", out var cues)) MotionCue.ValidateWire(cues);
+        if (root.TryGetProperty("motionCues", out var cues)) MotionCue.ValidateWire(cues, supportsAgentFields);
         if (root.TryGetProperty("music", out var music)) VoxClip.Core.Domain.Music.MusicProject.ValidateWire(music, supportsTimelineEdits);
         if (root.TryGetProperty("clipEffects", out var effects)) VoxClip.Core.Domain.Effects.ClipEffects.ValidateWire(effects, supportsTimelineEdits);
         if (root.TryGetProperty("clipControls", out var controls)) ClipControlsProject.ValidateWire(controls);
@@ -486,6 +492,27 @@ internal static class ProjectValidation
     private static void ExpectObject(JsonElement value, string path)
     {
         if (value.ValueKind != JsonValueKind.Object) throw Problem(path, "expected object");
+    }
+
+    /// <summary>Below v10 (ADR-R60, ADR-R61) a turn's aim names no picture mark (no mark kind, shape or source frame) and its
+    /// change rows name no clip, previous label or decision stamp (#113).</summary>
+    private static void RejectAgentFields(JsonElement thread)
+    {
+        if (!thread.TryGetProperty("turns", out var turns) || turns.ValueKind != JsonValueKind.Array) return;
+        foreach (var (turn, t) in turns.EnumerateArray().Select((turn, t) => (turn, t)))
+        {
+            if (turn.ValueKind != JsonValueKind.Object) continue;
+            if (turn.TryGetProperty("request", out var request) && request.ValueKind == JsonValueKind.Object &&
+                request.TryGetProperty("aim", out var aim) && aim.ValueKind == JsonValueKind.Object &&
+                (aim.TryGetProperty("kind", out var kind) && kind.ValueKind == JsonValueKind.String && kind.GetString() == "mark" ||
+                    aim.TryGetProperty("shape", out _) || aim.TryGetProperty("sourceSeconds", out _)))
+                throw Problem("agentThread", "picture marks need schema version 10");
+            if (!turn.TryGetProperty("changes", out var changes) || changes.ValueKind != JsonValueKind.Array) continue;
+            foreach (var (change, c) in changes.EnumerateArray().Select((change, c) => (change, c)))
+                foreach (var field in (string[])["clipId", "previousLabel", "decidedAt"])
+                    if (change.ValueKind == JsonValueKind.Object && change.TryGetProperty(field, out _))
+                        throw Problem($"agentThread/turns/{t}/changes/{c}", "unknown field");
+        }
     }
 
     private static void Object(JsonElement value, string required, string optional = "", string path = "/")

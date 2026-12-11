@@ -4,9 +4,18 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Keeping or undoing one change from its card counts as your decision when Claude offers a rule for a skill; Claude mode's own keeps don't.
 - Claude can offer a rule for one of your skills when you state a preference or keep undoing the same change; review, reword, approve or decline it in Settings → Learnings, and the skill editor marks each approved rule "← learned, approved <day>".
 - An interrupted learning approval says it may have been charged and offers a priced Try again instead of resending, and a learned rule is saved only into the skill text Claude was shown.
 - An interrupted learning approval still counts against the video's cap after you reopen it, a reply already paid for survives a draft that won't save, and a rule whose save is still being checked stays read-only until Skills are available.
+- Open a chat change above the timeline to hear it before and after, then keep, revise, or undo just that change.
+- Keep a revised chat change and still see its version in Changes.
+- Revise a chat change and only that change moves: no extra titles, no clip, title or zoom sent somewhere else, and notes you add meanwhile stay.
+- Revise a chat change to swap its music track, or to replace one of its effects with a new one in about the same place.
+- Revise one title of a chat proposal with several titles without moving the others.
+- Revise a chat change that moved an earlier title and added another, and both titles move in place.
+- Draw a box, arrow or freehand mark on a paused frame to show chat exactly which part of the picture you mean.
+- A saved mark sends its picture again only while the viewer is paused on that clip's edited picture; otherwise Claude gets the mark's position, so cropped or blurred parts never go out.
 - Recover skill history after an interrupted save without losing the current recipe.
 - Keep Save as skill disabled until the turn’s API key is approved in the current thread, including after reopening or declining.
 - Charge a paid Save as skill request only once the connector starts it.

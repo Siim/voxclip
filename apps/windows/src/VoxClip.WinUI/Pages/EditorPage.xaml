@@ -181,6 +181,20 @@
                             </Border>
                             <controls:CaptionPositionOverlay x:Name="CaptionDrag"/>
                             <controls:AskClaudeBoxOverlay x:Name="AskClaudeBox"/>
+                            <Canvas x:Name="MarkSurface" Visibility="Collapsed" PointerPressed="MarkPointerPressed" PointerMoved="MarkPointerMoved"
+                                PointerReleased="MarkPointerReleased" PointerCaptureLost="MarkPointerLost" SizeChanged="MarkSurfaceSizeChanged"
+                                AutomationProperties.AccessibilityView="Raw" />
+                            <StackPanel x:Name="MarkTools" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Left"
+                                VerticalAlignment="Top" Margin="8" Spacing="2" PreviewKeyDown="MarkKeyDown" AutomationProperties.Name="Picture mark tools">
+                                <ToggleButton x:Name="MarkBox" Content="▢" Click="MarkToolClicked" AutomationProperties.Name="Mark with a box"
+                                    AutomationProperties.AutomationId="Viewer.Mark.Box" AutomationProperties.HelpText="Use Enter to create or finish a box, arrow keys to move it, and Shift with arrow keys to resize." />
+                                <ToggleButton x:Name="MarkArrow" Content="↗" Click="MarkToolClicked" AutomationProperties.Name="Mark with an arrow"
+                                    AutomationProperties.AutomationId="Viewer.Mark.Arrow" />
+                                <ToggleButton x:Name="MarkScribble" Content="✎" Click="MarkToolClicked" AutomationProperties.Name="Mark freehand"
+                                    AutomationProperties.AutomationId="Viewer.Mark.Scribble" />
+                                <Button x:Name="MarkClear" Content="⌫" Click="MarkClearClicked" AutomationProperties.Name="Clear picture mark"
+                                    AutomationProperties.AutomationId="Viewer.Mark.Clear" />
+                            </StackPanel>
                             <toolkit:Segmented x:Name="ProposalCompare" Visibility="Collapsed" Margin="6" HorizontalAlignment="Right" VerticalAlignment="Top" SelectionChanged="ProposalComparisonChanged" AutomationProperties.Name="Preview comparison">
                                 <toolkit:SegmentedItem Content="Before" Padding="6,2"/>
                                 <toolkit:SegmentedItem Content="Proposed" Padding="6,2"/>
@@ -315,7 +329,11 @@
             <ContentControl x:Name="ClipStripHost" Grid.Row="1" Grid.ColumnSpan="3" IsTabStop="False" HorizontalContentAlignment="Stretch"
                 BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0"/>
             <Border x:Name="TimelineHost" Grid.Row="2" Grid.ColumnSpan="3" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
-                <controls:TimelineView x:Name="Timeline"/>
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <Border x:Name="ChangeCardHost" Visibility="Collapsed" Padding="8,4" Background="{ThemeResource VcBgSurfaceBrush}" AutomationProperties.AutomationId="Chat.ChangeCard"/>
+                    <controls:TimelineView x:Name="Timeline" Grid.Row="1"/>
+                </Grid>
             </Border>
         </Grid>
     </Grid>

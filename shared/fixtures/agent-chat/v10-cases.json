@@ -1,0 +1,105 @@
+{
+  "project": "agent-chat/v10-project.voxclip",
+  "version": 10,
+  "previous": 9,
+  "fields": {
+    "markAim": "/agentThread/turns/0/request/aim",
+    "footageRegion": "/media/footage/0/region",
+    "motionCueRegion": "/motionCues/0/region",
+    "changeClip": "/agentThread/turns/0/changes/0/clipId",
+    "changeDecided": "/agentThread/turns/0/changes/0/decidedAt",
+    "notes": "/notes"
+  },
+  "cases": [
+    {
+      "name": "every v10 field and notes",
+      "keep": [
+        "markAim",
+        "footageRegion",
+        "motionCueRegion",
+        "changeClip",
+        "changeDecided",
+        "notes"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a picture-mark aim",
+      "keep": [
+        "markAim"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a picture-mark aim with notes",
+      "keep": [
+        "markAim",
+        "notes"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "recording notes alone",
+      "keep": [
+        "notes"
+      ],
+      "writes": 9
+    },
+    {
+      "name": "a marked B-roll region",
+      "keep": [
+        "footageRegion"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a marked zoom region",
+      "keep": [
+        "motionCueRegion"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a change row's clip",
+      "keep": [
+        "changeClip"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a change row's decidedAt only",
+      "keep": [
+        "changeDecided"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "no v10 field",
+      "keep": [],
+      "writes": 8
+    }
+  ],
+  "noncanonical": {
+    "project": "agent-chat/v10-noncanonical.json",
+    "fields": {
+      "sourceSeconds": "/agentThread/turns/0/request/aim/sourceSeconds",
+      "shape": "/agentThread/turns/0/request/aim/shape"
+    },
+    "cases": [
+      {
+        "name": "a clip aim with a leftover source time",
+        "keep": [
+          "sourceSeconds"
+        ],
+        "writes": 10
+      },
+      {
+        "name": "a clip aim with a leftover shape",
+        "keep": [
+          "shape"
+        ],
+        "writes": 10
+      }
+    ]
+  }
+}

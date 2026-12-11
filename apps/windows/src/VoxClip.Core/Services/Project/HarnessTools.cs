@@ -81,7 +81,8 @@ public static class HarnessTools
         string? projectPath = null, string? cache = null,
         Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames = null,
         HarnessMusicLibrary? musicLibrary = null, Func<ClipProject, string, IReadOnlyList<string>, JsonElement>? check = null,
-        decimal? postableCap = null, bool chat = true, CancellationToken ct = default, StyleKit? styleKit = null)
+        decimal? postableCap = null, bool chat = true, CancellationToken ct = default, StyleKit? styleKit = null,
+        Func<IReadOnlyList<ClipAutopilotOperation>, ClipProject, IReadOnlyList<ClipAutopilotOperation>>? revisionIds = null)
     {
         if (arguments.ValueKind == JsonValueKind.Undefined) arguments = Empty;
         switch (tool)
@@ -138,7 +139,8 @@ public static class HarnessTools
                     (ClipProject Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending) review;
                     var key = timelines[index].RecordingKey;
                     var transcript = key is null ? null : HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache);
-                    try { review = proposal.Review(project, shared, index, transcript, preview: true, preparedMusic: imported, styleKit: chat ? styleKit : null); }
+                    try { review = proposal.Review(project, shared, index, transcript, preview: true, preparedMusic: imported, styleKit: chat ? styleKit : null,
+                        ids: revisionIds); }
                     catch (HarnessTimelineEditException refusal)
                     {
                         refusals.Add((JsonNode)new JsonObject { ["timelineIndex"] = index, ["reason"] = refusal.Message });

@@ -12,6 +12,9 @@ public sealed record MotionKeyframe(double Progress, double Scale, double Anchor
 public sealed record MotionCue(string Id, [property: JsonPropertyName("clipID")] string ClipID,
     double SourceStart, double SourceEnd, IReadOnlyList<MotionKeyframe> Keyframes)
 {
+    /// <summary>The source-picture box a marked cue zooms toward.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VoxClip.Core.Domain.Effects.ClipEffectRect? Region { get; init; }
     /// <summary>Validate canonical motion, identities, source bounds and per-clip limits without normalization.</summary>
     public static void ValidateAll(Project project)
     {
@@ -38,12 +41,16 @@ public sealed record MotionCue(string Id, [property: JsonPropertyName("clipID")]
         }
     }
 
-    internal static void ValidateWire(JsonElement value)
+    /// <summary>Check the cue list on the wire; a cue's marked region is allowed only when <paramref name="regions"/> is set,
+    /// for a v10 project (ADR-R61).</summary>
+    internal static void ValidateWire(JsonElement value, bool regions)
     {
         Require(value.ValueKind == JsonValueKind.Array);
         foreach (var cue in value.EnumerateArray())
         {
-            Object(cue, "id clipID sourceStart sourceEnd keyframes");
+            var region = regions && cue.TryGetProperty("region", out var found) ? found : default;
+            Object(cue, region.ValueKind != JsonValueKind.Undefined ? "id clipID sourceStart sourceEnd keyframes region" : "id clipID sourceStart sourceEnd keyframes");
+            Require(region.ValueKind == JsonValueKind.Undefined || VoxClip.Core.Domain.Effects.ClipEffects.RegionIsValid(region));
             foreach (var key in new[] { "id", "clipID" })
                 Require(cue.GetProperty(key).ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(cue.GetProperty(key).GetString()));
             ValidateRange(Number(cue.GetProperty("sourceStart")), Number(cue.GetProperty("sourceEnd")));
@@ -131,12 +138,16 @@ public static class MotionCueRendering
     }
 
     /// <summary>The crop at <paramref name="sourceTime"/> from the earliest of <paramref name="cues"/> covering it (ties by id).</summary>
-    public static MotionCropTransform Transform(IReadOnlyList<MotionCue> cues, double sourceTime)
+    public static MotionCropTransform Transform(IReadOnlyList<MotionCue> cues, double sourceTime,
+        Func<VoxClip.Core.Domain.Effects.ClipEffectRect, VoxClip.Core.Domain.Effects.ClipEffectRect?>? mapRegion = null)
     {
         if (!double.IsFinite(sourceTime)) return MotionCropTransform.Identity;
         var cue = cues.Take(64).Where(item => sourceTime >= item.SourceStart && sourceTime < item.SourceEnd)
             .OrderBy(item => item.SourceStart).ThenBy(item => item.Id, StringComparer.Ordinal).FirstOrDefault();
-        return cue is null ? MotionCropTransform.Identity : Transform(cue, sourceTime);
+        if (cue is null) return MotionCropTransform.Identity;
+        var motion = Transform(cue, sourceTime);
+        if (motion.Scale <= 1 || cue.Region is not { } region || mapRegion?.Invoke(region) is not { } shown) return motion;
+        return new(motion.Scale, shown.X + shown.Width / 2, shown.Y + shown.Height / 2);
     }
 
     /// <summary>The cues a render of <paramref name="clipId"/> applies; none for the full video.</summary>

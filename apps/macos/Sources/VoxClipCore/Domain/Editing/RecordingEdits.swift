@@ -255,7 +255,7 @@ public enum RecordingEdits {
             result.edits.clips[index].displacedVersions = !sources.isEmpty && retained?.isEmpty == false ? retained : nil
         }
         if sources.isEmpty {
-            if result.schemaVersion != ProjectMigrations.recordingNotesVersion {
+            if result.schemaVersion < ProjectMigrations.recordingNotesVersion {
                 result.schemaVersion = ProjectMigrations.writtenVersion(result)
             }
             for index in result.edits.clips.indices {

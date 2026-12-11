@@ -604,6 +604,19 @@ struct TimelineContent: Equatable {
 
     // MARK: Pointer and keys
 
+    func agentChange(at point: NSPoint) -> String? {
+        guard trackClip.frame.contains(point) else { return nil }
+        for lane in trackLanes {
+            let local = lane.convert(point, from: self)
+            guard lane.bounds.contains(local) else { continue }
+            if let hit = lane.agentGhosts.ghosts.last(where: { ghost in
+                ghost.rects(viewport: viewport, header: headerWidth, height: lane.agentGhosts.rowHeight,
+                            width: lane.bounds.width).contains { $0.insetBy(dx: -3, dy: 0).contains(local) }
+            }) { return hit.changeID }
+        }
+        return nil
+    }
+
     override func mouseDown(with event: NSEvent) {
         interaction.mouseDown(event)
     }
@@ -785,9 +798,10 @@ struct TimelineContent: Equatable {
                     height: view.agentGhosts.rowHeight, width: bounds.width).first else { return nil }
                 let frame = convert(rect, from: view).intersection(trackClip.frame)
                 guard !frame.isEmpty else { return nil }
-                let element = NSAccessibilityElement()
+                let element = TimelineAgentChangeElement()
+                element.open = { [weak self] in self?.model.agentChat.openTimelineChange(ghost.changeID) }
                 element.setAccessibilityParent(self)
-                element.setAccessibilityRole(.staticText)
+                element.setAccessibilityRole(.button)
                 element.setAccessibilityLabel(ghost.accessibilityLabel)
                 element.setAccessibilityFrameInParentSpace(frame)
                 return element
@@ -796,6 +810,15 @@ struct TimelineContent: Equatable {
         }
         return times + [selectionElement] + lanes + storyJoinButtons.filter { !$0.isHidden }
             + [horizontalScroller, verticalScroller].filter { !$0.isHidden }
+    }
+}
+
+final class TimelineAgentChangeElement: NSAccessibilityElement {
+    nonisolated(unsafe) var open: @MainActor () -> Void = {}
+    override func accessibilityPerformPress() -> Bool {
+        let open = open
+        MainActor.assumeIsolated { open() }
+        return true
     }
 }
 

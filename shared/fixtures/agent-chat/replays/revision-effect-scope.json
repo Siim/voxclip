@@ -1,0 +1,6 @@
+{
+  "setup": {"say": "Named the opening on screen.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name the opening.", "effects": [{"kind": "motionTitle", "startWord": 0, "endWord": 1, "text": "The paper desk", "reason": "Name the opening."}]}}]},
+  "message": "Move this title somewhere else.",
+  "reply": {"say": "Moved the title.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Move the title later.", "effects": [{"kind": "motionTitle", "startWord": 12, "endWord": 13, "text": "The paper desk", "reason": "Move the title later."}]}}]},
+  "refusal": "Outside what the creator pointed at"
+}

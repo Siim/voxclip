@@ -11,7 +11,9 @@ enum AgentThreadWire {
         return try encoder.encode(thread).count
     }
 
-    static func validate(_ raw: JSONValue?) throws {
+    /// `agentFields`: a v10 project (ADR-R60, ADR-R61), whose change rows may name their clip and previous label and
+    /// carry the creator's `decidedAt` stamp (#113), and whose aims may name a picture mark.
+    static func validate(_ raw: JSONValue?, agentFields: Bool) throws {
         func fields(_ value: JSONValue?, _ required: String, _ optional: String = "") throws -> [String: JSONValue] {
             try ProjectValidation.object(value, required: required, optional: optional, at: "agentThread")
         }
@@ -28,7 +30,14 @@ enum AgentThreadWire {
             }
             let request = try fields(turn["request"], "text context", "aim skill styleKit")
             if let aim = request["aim"] {
-                _ = try fields(aim, "kind", "clipId seconds start end recordingKey wordIds turnId changeId")
+                let aim = try fields(aim, "kind", "clipId seconds start end recordingKey wordIds turnId changeId" + (agentFields ? " shape sourceSeconds" : ""))
+                if !agentFields, aim["kind"] == .string(AgentAim.Kind.mark.rawValue) { try ProjectValidation.fail("picture marks need schema version 10", at: "agentThread") }
+                if let shape = aim["shape"] {
+                    let shape = try fields(shape, "kind", "x y w h x1 y1 x2 y2 points")
+                    if let points = shape["points"] {
+                        for point in try ProjectValidation.array(points) { _ = try fields(point, "x y") }
+                    }
+                }
             }
             if let skill = request["skill"] { _ = try fields(skill, "name text") }
             if let kit = request["styleKit"] { _ = try StyleKit.read(JSONEncoder().encode(kit)) }
@@ -40,7 +49,7 @@ enum AgentThreadWire {
                 for link in try ProjectValidation.array(links) { _ = try fields(link, "panel label", "target") }
             }
             for item in try ProjectValidation.array(turn["changes"]) {
-                let change = try fields(item, "id label undoName state patch", "check review version decidedAt")
+                let change = try fields(item, "id label undoName state patch", "check review version" + (agentFields ? " previousLabel clipId decidedAt" : ""))
                 try patch(change["patch"])
             }
             for offer in try ProjectValidation.array(turn["offers"]) { _ = try fields(offer, "id kind label quoteUSD state", "assetId target brief words") }

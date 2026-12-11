@@ -36,8 +36,20 @@ internal static class AgentAimBounds
         return new(wordIds, pauses, AgentAim.Span(lower, upper), AgentAimContext.Build(aim, project));
     }
 
+    internal const string ChangeRefusal = "Outside what the creator pointed at (this change). Change only inside it, or ask.";
+
     internal static void Require(AgentAim? aim, Range? range, ClipProject project, JsonElement arguments, string? revision, bool appliesStyleKit)
     {
+        if (aim?.Kind == AgentAimKind.Change)
+        {
+            var change = project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == aim.TurnId)?.Changes.FirstOrDefault(row => row.Id == aim.ChangeId);
+            var target = change is not null ? AgentTurns.RevisionClipId(change, project)
+                : project.Edits.Clips.Count == 1 ? project.Edits.Clips[0].Id : null;
+            var timelines = arguments.TryGetProperty("timelines", out var batch) ? batch.EnumerateArray().ToArray() : [arguments];
+            if (appliesStyleKit || target is null || timelines.Length != 1 || !timelines[0].TryGetProperty("clipId", out var id) ||
+                id.ValueKind != JsonValueKind.String || id.GetString() != target) throw new HarnessException(ChangeRefusal);
+            return;
+        }
         if (aim?.Kind is not (AgentAimKind.Range or AgentAimKind.Words)) return;
         var proposals = arguments.TryGetProperty("timelines", out var series) ? series.EnumerateArray().ToArray() : [arguments];
         var clock = ProjectClock.Build(project);

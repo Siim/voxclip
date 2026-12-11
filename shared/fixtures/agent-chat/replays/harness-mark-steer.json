@@ -1,0 +1,34 @@
+{
+  "message": "Point at what I marked.",
+  "initialAim": {
+    "kind": "clip",
+    "clipId": "clip-2f1c"
+  },
+  "aim": {
+    "kind": "mark",
+    "clipId": "clip-2f1c",
+    "seconds": 9.9,
+    "shape": {
+      "kind": "box",
+      "x": 0.25,
+      "y": 0.125,
+      "w": 0.5,
+      "h": 0.25
+    },
+    "recordingKey": "57b4c88847792026348b90412999d8bcf58cdb14367c7d5cfee893c6e4610547",
+    "sourceSeconds": 6.5
+  },
+  "calls": [
+    {
+      "tool": "read_clips",
+      "args": {},
+      "ok": true
+    }
+  ],
+  "result": {
+    "say": "I read the clip.",
+    "done": true,
+    "question": null,
+    "next": []
+  }
+}

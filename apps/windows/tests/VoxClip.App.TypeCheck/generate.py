@@ -9,6 +9,7 @@ app = pathlib.Path(sys.argv[1])
 PRESENTATION = 'http://schemas.microsoft.com/winfx/2006/xaml/presentation'
 XAML = 'http://schemas.microsoft.com/winfx/2006/xaml'
 SPECIAL = {
+    'ToggleButton': 'Microsoft.UI.Xaml.Controls.Primitives',
     'Rectangle': 'Microsoft.UI.Xaml.Shapes', 'Ellipse': 'Microsoft.UI.Xaml.Shapes', 'Line': 'Microsoft.UI.Xaml.Shapes', 'Path': 'Microsoft.UI.Xaml.Shapes',
     'KeyboardAccelerator': 'Microsoft.UI.Xaml.Input', 'SolidColorBrush': 'Microsoft.UI.Xaml.Media', 'Storyboard': 'Microsoft.UI.Xaml.Media.Animation',
     'MicaBackdrop': 'Microsoft.UI.Xaml.Media', 'ResourceDictionary': 'Microsoft.UI.Xaml', 'Setter': 'Microsoft.UI.Xaml', 'Style': 'Microsoft.UI.Xaml',

@@ -14,7 +14,10 @@ public static class ProjectSerialization
     internal const int AgentThreadVersion = FrameVersion;
     internal const int ColorGradeVersion = FrameVersion;
     internal const int RecordingNotesVersion = 9;
-    internal const int CurrentVersion = RecordingNotesVersion;
+    /// <summary>The v10 step (ADR-R60, ADR-R61): every agent-chat field an older reader would refuse. A change row's clip and
+    /// previous label, a picture-mark aim, and the marked region on footage and motion cues.</summary>
+    internal const int AgentFieldsVersion = 10;
+    internal const int CurrentVersion = AgentFieldsVersion;
     /// <summary>Read a project with source-generated metadata; unknown keys are refused except inside extensions and merge patches.</summary>
     public static Project Deserialize(string json) => Deserialize(json, CurrentVersion);
 
@@ -114,19 +117,32 @@ public static class ProjectSerialization
         return json;
     }
 
-    /// <summary>The version the fields present need: 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken
-    /// recordings, 4 with a recording fingerprint, otherwise none (1); story parts and timeline edit fields promote on their own.</summary>
+    /// <summary>The version the fields present need: 10 with a v10 field, 9 with recording notes, 8 with cut edges, an agent
+    /// thread or a clip's colour grade, 7 with spoken recordings, 4 with a recording fingerprint, otherwise none (1); story parts
+    /// and timeline edit fields promote on their own.</summary>
     internal static int RequiredVersion(Project project) =>
-        project.Notes is { Count: > 0 } ? RecordingNotesVersion
+        UsesAgentFields(project) ? AgentFieldsVersion
+        : project.Notes is { Count: > 0 } ? RecordingNotesVersion
         : project.AgentThread is not null || project.Edits.CutEdges is { Count: > 0 } || project.ClipControls.Any(entry => entry.ColorGrade is not null) ? FrameVersion
         : project.Media.SpokenSources is not null ? SpokenSourcesVersion : project.Media.Source.RecordingHash is not null ? 4 : 1;
 
-    /// <summary>The version written: raised to <see cref="RequiredVersion"/>, and lowered from 7 or 8 once those fields are gone,
+    /// <summary>Whether the project holds a v10 field: a change row naming its clip or previous label or carrying the
+    /// creator's decision stamp (#113), a turn aimed at a picture mark or any aim with a mark's shape or source time (a file
+    /// another producer wrote may leave them on a clip aim), or a marked region on footage or a motion cue.</summary>
+    internal static bool UsesAgentFields(Project project) =>
+        project.AgentThread?.Turns.Any(turn =>
+            (turn.Request.Aim is { } aim && (aim.Kind == AgentAimKind.Mark || aim.Shape is not null || aim.SourceSeconds is not null)) ||
+            turn.Changes.Any(change => change.ClipId is not null || change.PreviousLabel is not null || change.DecidedAt is not null)) == true ||
+        project.Media.Footage?.Any(entry => entry.Region is not null) == true || project.MotionCues.Any(cue => cue.Region is not null);
+
+    /// <summary>The version written: raised to <see cref="RequiredVersion"/>; lowered from 10 once its fields are gone, to 9 with
+    /// recording notes and otherwise to the v8 frame; lowered from 9 to the v8 frame once the notes are gone; and lowered from 7 or 8
     /// to 7 with spoken recordings and otherwise to 6, the timeline edit version every v7 or v8 project already meets.</summary>
     internal static int WrittenVersion(Project project)
     {
         var required = RequiredVersion(project);
         if (project.SchemaVersion >= 1 && project.SchemaVersion < required) return required;
+        if (project.SchemaVersion == AgentFieldsVersion && required < AgentFieldsVersion) return Math.Max(required, FrameVersion);
         if (project.SchemaVersion == RecordingNotesVersion && required < RecordingNotesVersion) return FrameVersion;
         if (project.SchemaVersion >= SpokenSourcesVersion && project.SchemaVersion > required) return Math.Max(required, TimelineEditFields.Version);
         return project.SchemaVersion;

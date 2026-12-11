@@ -72,6 +72,18 @@ public sealed class AskClaudeAppTests
         Assert.Equal("The words you pointed at are gone. Aiming at the clip.", chat.Notice?.Text);
     }
 
+    [Fact]
+    public void TrimmingPastTheMarkedFrameReturnsTheComposerToTheClip()
+    {
+        var project = AimProject();
+        var chat = new AgentChatViewModel(() => project, (_, _) => true);
+        chat.SetAim(Assert.IsType<AgentAim>(AgentAim.Mark("clip-aim", 0.5, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project)));
+        project = project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip with { StartWordId = "w2" }).ToArray() } };
+        chat.UpdateProject();
+        Assert.Equal(AgentAim.Clip("clip-aim"), chat.CurrentAim);
+        Assert.Equal("The marked frame was cut. Mark it again.", chat.Notice?.Text);
+    }
+
     [Theory]
     [InlineData(true, "Continue")]
     [InlineData(false, "Try Again")]
