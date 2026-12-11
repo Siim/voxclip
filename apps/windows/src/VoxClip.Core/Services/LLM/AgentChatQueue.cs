@@ -362,14 +362,37 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         try
         {
             RemoveActive(id);
-            if (holds.Remove(id, out var hold))
-            {
-                if (chargedUsd > 0m) hold.Capture(chargedUsd);
-                hold.Release();
-            }
+            Settle(id, chargedUsd);
         }
         finally { inMutation = previous; }
         return Schedule();
+    }
+
+    /// Charges what a paused run has spent so far; it keeps the rest of its hold for when it resumes.
+    public void Charge(string id, decimal usd)
+    {
+        if (usd <= 0m) return;
+        if (holds.TryGetValue(id, out var hold)) hold.Capture(usd);
+        else if (spendBudget?.Reserve(0m) is { } charge)
+        {
+            charge.Capture(usd);
+            charge.Release();
+        }
+    }
+
+    /// Charges what the entry spent and releases only the unused rest of its hold.
+    private void Settle(string id, decimal chargedUsd)
+    {
+        if (holds.Remove(id, out var hold))
+        {
+            if (chargedUsd > 0m) hold.Capture(chargedUsd);
+            hold.Release();
+        }
+        else if (chargedUsd > 0m && spendBudget?.Reserve(0m) is { } charge)
+        {
+            charge.Capture(chargedUsd);
+            charge.Release();
+        }
     }
 
     public IReadOnlyList<Entry> Stop(string id)

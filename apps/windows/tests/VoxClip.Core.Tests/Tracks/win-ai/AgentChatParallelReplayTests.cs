@@ -1270,6 +1270,62 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public void ChatChargeFollowsTheSharedCases()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/chat-charge-cases.json"))!;
+        foreach (var item in vector["cases"]!.AsArray())
+        {
+            var usage = item!["usage"]!.AsArray().Select(entry => entry is null ? null : new LlmUsage(
+                entry["input"]?.GetValue<long>(), entry["output"]?.GetValue<long>(),
+                entry["cacheRead"]?.GetValue<long>(), entry["cacheWrite"]?.GetValue<long>())).ToArray();
+            var connector = item["connector"]!.GetValue<string>() switch
+            {
+                "codex" => ConnectorId.Codex,
+                "claude-code" => ConnectorId.ClaudeCode,
+                "openai" => ConnectorId.OpenAI,
+                _ => ConnectorId.Anthropic,
+            };
+            var charge = AgentChatPricing.ChatChargeUsd(usage, connector, item["model"]!.GetValue<string>(), FixtureLoader.SharedRoot,
+                decimal.Parse(item["quoteUSD"]!.GetValue<string>(), CultureInfo.InvariantCulture));
+            Assert.True(decimal.Parse(item["chargeUSD"]!.GetValue<string>(), CultureInfo.InvariantCulture) == charge, item["name"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
+    public async Task PaidChatReplyChargesTheBudgetSoTheNextSendWaitsAtTheCap()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/chat-charge-cases.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var pool = new AgentSpendPool(0.06m);
+        var requests = 0;
+        var connector = new ScriptedConnector(ConnectorId.Anthropic, (request, model, ct) =>
+        {
+            Interlocked.Increment(ref requests);
+            return Task.FromResult(new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null));
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "claude-sonnet-5-5", spendBudget: pool);
+
+        await session.SendAsync(new("First pass", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        await session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.Equal(0m, pool.Remaining);
+        var first = session.Project.AgentThread!.Turns.First();
+        Assert.Contains(first.Events, item => item.Kind == AgentEventKind.Bought &&
+            item.UndoName == vector["eventUndoName"]!.GetValue<string>() && item.Target == vector["label"]!.GetValue<string>());
+        Assert.Equal(0.06m, AgentOffers.Spent(session.Project));
+
+        await session.SendAsync(new("Second pass", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(1, Volatile.Read(ref requests));
+        var waiting = Assert.Single(session.QueuedRequests);
+        Assert.Equal("Second pass", waiting.Request.Text);
+        Assert.IsType<AgentChatScheduler.QueuePlacement.WaitingForCap>(waiting.Placement);
+    }
+
+    [Fact]
     public async Task QueuedSeatRequestIsRequotedAndHeldWhenTheCliSwitchesToAKey()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
@@ -1302,6 +1358,7 @@ public sealed class AgentChatParallelReplayTests
         var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
         await session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var afterWarmUp = pool.Remaining;
 
         connector.AuthMethod = "plan";
         var first = session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation);
@@ -1314,8 +1371,8 @@ public sealed class AgentChatParallelReplayTests
 
         var quote = AgentChatPricing.SpendQuoteUsd(ConnectorId.ClaudeCode, "fixture", FixtureLoader.SharedRoot, usesKey: true);
         Assert.True(quote > 0m);
-        // Clip one has finished and released its hold; only the follow-up holds now.
-        Assert.Equal(5m - quote, pool.Remaining);
+        // Clip one ran on the seat and released its hold; only the follow-up holds now.
+        Assert.Equal(afterWarmUp - quote, pool.Remaining);
         releaseFollowUp.SetResult();
         await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);

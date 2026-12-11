@@ -328,11 +328,29 @@ public struct AgentChatScheduler {
     @discardableResult
     public mutating func finish(id: String, chargedUSD: Decimal = 0) -> [Entry] {
         removeActive(id: id)
+        settle(id: id, chargedUSD: chargedUSD)
+        return schedule()
+    }
+
+    /// Charges what a paused run has spent so far; it keeps the rest of its hold for when it resumes.
+    public mutating func charge(id: String, usd: Decimal) {
+        guard usd > 0 else { return }
+        if let hold = holds[id] { hold.capture(usd) }
+        else if let charge = spendBudget?.reserve(0) {
+            charge.capture(usd)
+            charge.release()
+        }
+    }
+
+    /// Charges what the entry spent and releases only the unused rest of its hold.
+    private mutating func settle(id: String, chargedUSD: Decimal) {
         if let hold = holds.removeValue(forKey: id) {
             if chargedUSD > 0 { hold.capture(chargedUSD) }
             hold.release()
+        } else if chargedUSD > 0, let charge = spendBudget?.reserve(0) {
+            charge.capture(chargedUSD)
+            charge.release()
         }
-        return schedule()
     }
 
     @discardableResult

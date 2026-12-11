@@ -68,6 +68,30 @@ public enum AgentChatPricing {
         return fallbackMaxQuoteUSD
     }
 
+    /// What a finished paid chat turn costs: reported tokens priced the way card planning prices them
+    /// (input and cache at 5/4, output at 10 times the listed input rate), or the quote when any reply's
+    /// usage is unknown. Nothing when no reply came back. Rounded up to the cent.
+    public static func chatChargeUSD(usage: [LLMUsage?], connector: ConnectorID, model: String, shared: SharedResources?,
+                                     quoteUSD: Decimal) -> Decimal {
+        guard !usage.isEmpty else { return 0 }
+        let priced: ConnectorID = switch connector {
+        case .claudeCode: .anthropic
+        case .codex: .openai
+        default: connector
+        }
+        guard let shared, let prices = try? ClipAutopilotImagePrices(shared: shared),
+              let rate = prices.usd(tokens: 1_000_000, connector: priced, model: model) else { return quoteUSD }
+        var input = 0
+        var output = 0
+        for reply in usage {
+            guard let reply, let replyInput = reply.input, let replyOutput = reply.output else { return quoteUSD }
+            // Codex reports cached tokens inside its input count.
+            input += replyInput + (connector == .codex ? 0 : (reply.cacheRead ?? 0) + (reply.cacheWrite ?? 0))
+            output += replyOutput
+        }
+        return roundUpToCent((Decimal(input) * 5 / 4 + Decimal(output) * 10) * rate / 1_000_000)
+    }
+
     private static func roundUpToCent(_ value: Decimal) -> Decimal {
         var scaled = max(0, value) * 100
         var rounded = Decimal()

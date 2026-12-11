@@ -943,6 +943,58 @@ import VoxClipTestSupport
         #expect(!turns.contains { $0.request.text == "Second fails preflight" })
     }
 
+    private struct ChargeCases: Decodable {
+        struct Case: Decodable {
+            let name: String
+            let connector: ConnectorID
+            let model: String
+            let quoteUSD: String
+            let usage: [LLMUsage?]
+            let chargeUSD: String
+        }
+        let label: String
+        let eventUndoName: String
+        let cases: [Case]
+    }
+
+    @Test func chatChargeFollowsTheSharedCases() throws {
+        let vector = try FixtureLoader.decode(ChargeCases.self, at: "fixtures/agent-chat/chat-charge-cases.json")
+        let shared = try SharedResources.locate()
+        for item in vector.cases {
+            let charge = AgentChatPricing.chatChargeUSD(usage: item.usage, connector: item.connector, model: item.model,
+                                                        shared: shared, quoteUSD: usd(item.quoteUSD))
+            #expect(charge == usd(item.chargeUSD), "\(item.name)")
+        }
+    }
+
+    @Test func paidChatReplyChargesTheBudgetSoTheNextSendWaitsAtTheCap() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let vector = try FixtureLoader.decode(ChargeCases.self, at: "fixtures/agent-chat/chat-charge-cases.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let pool = AgentSpendPool(cap: usd("0.06"))
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply("First pass done."), reply("Second pass done.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                           model: "claude-sonnet-5-5", spendBudget: pool)
+
+        await session.send(.init(text: "First pass", aim: .clip(fixture.clip1)))
+        guard case .approvalRequired(let approval) = session.status else {
+            Issue.record("Expected spending approval, got \(session.status)")
+            return
+        }
+        await session.respond(to: approval, allow: true)
+        await session.waitUntilIdle()
+
+        #expect(pool.remaining == 0)
+        let first = try #require(session.project.agentThread?.turns.first)
+        #expect(first.events.contains { $0.kind == .bought && $0.undoName == vector.eventUndoName && $0.target == vector.label })
+
+        await session.send(.init(text: "Second pass", aim: .clip(fixture.clip1)))
+        #expect(await connector.requests.count == 1)
+        let waiting = try #require(session.queuedRequests.first)
+        #expect(waiting.request.text == "Second pass")
+        #expect(waiting.placement == .waitingForCap(shortfallUSD: usd("0.06"), remainingUSD: 0, capUSD: usd("0.06")))
+    }
+
     @Test func queuedSeatRequestIsRequotedAndHeldWhenTheCLISwitchesToAKey() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
@@ -975,6 +1027,7 @@ import VoxClipTestSupport
         }
         await session.respond(to: approval, allow: true)
         await session.waitUntilIdle()
+        let afterWarmUp = pool.remaining
 
         await connector.setAuthMethod("plan")
         let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
@@ -988,8 +1041,8 @@ import VoxClipTestSupport
         let quote = AgentChatPricing.spendQuoteUSD(connector: .claudeCode, model: "fixture", shared: try SharedResources.locate(),
                                                    cliSignIn: .apiKey)
         #expect(quote > 0)
-        // Clip one has finished and released its hold; only the follow-up holds now.
-        #expect(pool.remaining == 5 - quote)
+        // Clip one ran on the seat and released its hold; only the follow-up holds now.
+        #expect(pool.remaining == afterWarmUp - quote)
         releaseFollowUp.open()
         await first.value
         await session.waitUntilIdle()

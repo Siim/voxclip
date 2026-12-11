@@ -1,0 +1,54 @@
+{
+  "label": "Chat reply",
+  "eventUndoName": "Bought: Chat reply · $0.06",
+  "cases": [
+    {
+      "name": "reported usage is priced like card planning",
+      "connector": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "quoteUSD": "0.06",
+      "usage": [{ "input": 6000, "output": 500, "cacheRead": 1000, "cacheWrite": 1000 }],
+      "chargeUSD": "0.03"
+    },
+    {
+      "name": "codex input already includes cached tokens",
+      "connector": "codex",
+      "model": "gpt-6.1-sol",
+      "quoteUSD": "0.06",
+      "usage": [{ "input": 8000, "output": 500, "cacheRead": 4000 }],
+      "chargeUSD": "0.03"
+    },
+    {
+      "name": "steps add up and round up to the cent",
+      "connector": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "quoteUSD": "0.06",
+      "usage": [{ "input": 3001, "output": 400 }, { "input": 1000, "output": 100 }],
+      "chargeUSD": "0.03"
+    },
+    {
+      "name": "unknown usage charges the quote",
+      "connector": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "quoteUSD": "0.06",
+      "usage": [null],
+      "chargeUSD": "0.06"
+    },
+    {
+      "name": "a missing output count charges the quote",
+      "connector": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "quoteUSD": "0.06",
+      "usage": [{ "input": 1000 }],
+      "chargeUSD": "0.06"
+    },
+    {
+      "name": "no completion charges nothing",
+      "connector": "anthropic",
+      "model": "claude-sonnet-5-5",
+      "quoteUSD": "0.06",
+      "usage": [],
+      "chargeUSD": "0"
+    }
+  ]
+}

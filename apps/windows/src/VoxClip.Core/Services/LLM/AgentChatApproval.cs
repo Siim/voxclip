@@ -95,6 +95,30 @@ public static class AgentChatPricing
         catch (Exception) { return null; }
     }
 
+    /// What a finished paid chat turn costs: reported tokens priced the way card planning prices them
+    /// (input and cache at 5/4, output at 10 times the listed input rate), or the quote when any reply's
+    /// usage is unknown. Nothing when no reply came back. Rounded up to the cent.
+    public static decimal ChatChargeUsd(IReadOnlyList<LlmUsage?> usage, ConnectorId connector, string model, string? sharedRoot, decimal quoteUsd)
+    {
+        if (usage.Count == 0) return 0m;
+        var catalogConnector = connector switch
+        {
+            ConnectorId.ClaudeCode => "anthropic",
+            ConnectorId.Codex => "openai",
+            _ => LlmCatalog.WireId(connector),
+        };
+        if (TryLoadRate(sharedRoot, catalogConnector, model) is not { } rate) return quoteUsd;
+        long input = 0, output = 0;
+        foreach (var reply in usage)
+        {
+            if (reply is not { Input: { } replyInput, Output: { } replyOutput }) return quoteUsd;
+            // Codex reports cached tokens inside its input count.
+            input += replyInput + (connector == ConnectorId.Codex ? 0 : (reply.CacheRead ?? 0) + (reply.CacheWrite ?? 0));
+            output += replyOutput;
+        }
+        return RoundUpToCent((input * 5m / 4m + output * 10m) * rate / 1_000_000m);
+    }
+
     private static decimal RoundUpToCent(decimal value) =>
         Math.Max(0.01m, Math.Ceiling(Math.Max(0m, value) * 100m) / 100m);
 }

@@ -210,6 +210,9 @@ public sealed partial class AgentChatSession : IDisposable
         internal Question? PendingQuestion;
         internal decimal SpendQuoteUsd = spendQuoteUsd;
         internal decimal ChargedUsd { get; set; }
+        /// Set at launch: this run's replies are billed (an API connector, or a CLI signed in with a key).
+        internal bool Metered { get; set; }
+        internal List<LlmUsage?> Usage { get; } = [];
     }
 
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
@@ -1143,7 +1146,11 @@ public sealed partial class AgentChatSession : IDisposable
                         scheduler.StopWithoutScheduling(entry.Id);
                     entryCancellations.Remove(entry.Id);
                 }
-                if (live is not null) activeRuns[entry.Id] = live;
+                if (live is not null)
+                {
+                    live.Metered = AgentChatPricing.IsPaid(connector.Id, detectedCliUsesKey);
+                    activeRuns[entry.Id] = live;
+                }
             }
 
             if (transitionTurn is not null)
@@ -1234,6 +1241,7 @@ public sealed partial class AgentChatSession : IDisposable
                         raw = await CompleteAsync(request, live, ct);
                     }
                     usage.Add(raw.Usage);
+                    lock (gate) live.Usage.Add(raw.Usage);
                     if (live.Stopping || ct.IsCancellationRequested) break;
                     reply = AgentChatReply.Read(raw, harness);
                     badReply = false;
@@ -1395,6 +1403,8 @@ public sealed partial class AgentChatSession : IDisposable
                     live.PendingQuestion = pausedOnQuestion;
                     pausedRuns[live.Run.RequestId] = live;
                     lastTerminalStatus = outcome;
+                    scheduler.Charge(live.Run.RequestId, live.ChargedUsd);
+                    live.ChargedUsd = 0m;
                     nextEntries = scheduler.Pause(live.Run.RequestId);
                     shouldLaunchNext = nextEntries.Count > 0;
                 }
@@ -1425,9 +1435,9 @@ public sealed partial class AgentChatSession : IDisposable
                         }
                     }
                     lastTerminalStatus = steeringDropped ? new SessionStatus.Failed(ChatFullReason) : outcome;
-                    nextEntries = outcome is SessionStatus.Stopped || toolDiscoveryFailed
-                        ? scheduler.Stop(live.Run.RequestId)
-                        : scheduler.Finish(live.Run.RequestId, live.ChargedUsd);
+                    // A stopped turn still pays for the replies it already got.
+                    nextEntries = scheduler.Finish(live.Run.RequestId, live.ChargedUsd);
+                    live.ChargedUsd = 0m;
                     shouldLaunchNext = nextEntries.Count > 0 && pendingApproval is null;
                 }
             }
@@ -1651,8 +1661,29 @@ public sealed partial class AgentChatSession : IDisposable
             _ => AgentTurnState.Stopped
         };
         live.Run.Turn = live.Run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
-        Save(live.Run.Turn);
+        // Paid chat output counts against the same video budget as other AI jobs, and the bought event
+        // lets a reopened editor count it again.
+        AgentEvent[] charged = [];
+        if (live.Metered)
+        {
+            LlmUsage?[] usage;
+            lock (gate)
+            {
+                usage = live.Usage.ToArray();
+                live.Usage.Clear();
+            }
+            var charge = AgentChatPricing.ChatChargeUsd(usage, connector.Id, model, sharedRoot, live.SpendQuoteUsd);
+            if (charge > 0m)
+            {
+                live.ChargedUsd += charge;
+                var amount = charge.ToString("0.00##########################", System.Globalization.CultureInfo.InvariantCulture);
+                charged = [new(AgentEventKind.Bought, $"Bought: {ChatChargeLabel} · ${amount}", ChatChargeLabel, now())];
+            }
+        }
+        Save(live.Run.Turn, appendingEvents: charged);
     }
+
+    internal const string ChatChargeLabel = "Chat reply";
 
     public const string ChatFullReason = "This chat is full. Start a new chat or remove queued requests.";
 
@@ -1677,7 +1708,8 @@ public sealed partial class AgentChatSession : IDisposable
         projectRevision++;
     }
 
-    private ClipProject? Save(AgentTurn turn, ClipProject? candidate = null, bool appliedProposal = false)
+    private ClipProject? Save(AgentTurn turn, ClipProject? candidate = null, bool appliedProposal = false,
+        IReadOnlyList<AgentEvent>? appendingEvents = null)
     {
         ClipProject previous;
         ClipProject checkpoint;
@@ -1694,6 +1726,7 @@ public sealed partial class AgentChatSession : IDisposable
                     var offers = current.Offers.ToDictionary(offer => offer.Id);
                     turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
                 }
+                if (appendingEvents is { Count: > 0 }) turn = turn with { Events = [.. turn.Events, .. appendingEvents] };
                 previous = project;
                 checkpoint = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
                 if (saveProposal is null)

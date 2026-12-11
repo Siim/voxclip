@@ -238,6 +238,9 @@ import Foundation
         var pendingQuestion: Question?
         var spendQuoteUSD: Decimal
         var chargedUSD: Decimal = 0
+        /// Set at launch: this run's replies are billed (an API connector, or a CLI signed in with a key).
+        var metered = false
+        var usage: [LLMUsage?] = []
 
         init(run: Run, startedAt: Date, spendQuoteUSD: Decimal) {
             self.run = run
@@ -819,6 +822,7 @@ import Foundation
             return
         }
 
+        live.metered = AgentChatPricing.isPaid(connector: connector.id, cliSignIn: detectedCLISignIn)
         activeRuns[entry.id] = live
         await execute(live)
     }
@@ -871,6 +875,8 @@ import Foundation
                 live.pendingQuestion = question
                 pausedRuns[live.run.requestID] = live
                 lastTerminalStatus = .question(question)
+                scheduler.charge(id: live.run.requestID, usd: live.chargedUSD)
+                live.chargedUSD = 0
                 let nextEntries = scheduler.pause(id: live.run.requestID)
                 refreshStatusAndNotify()
                 launch(nextEntries)
@@ -897,9 +903,9 @@ import Foundation
                     }
                 }
                 lastTerminalStatus = steeringDropped ? .failed(Self.chatFullReason) : outcome
-                let nextEntries = (outcome == .stopped || toolDiscoveryFailed)
-                    ? scheduler.stop(id: live.run.requestID)
-                    : scheduler.finish(id: live.run.requestID, chargedUSD: live.chargedUSD)
+                // A stopped turn still pays for the replies it already got.
+                let nextEntries = scheduler.finish(id: live.run.requestID, chargedUSD: live.chargedUSD)
+                live.chargedUSD = 0
                 // Notify terminal state before starting the next turn so sequential announcements fire cleanly.
                 refreshStatusAndNotify()
                 if !nextEntries.isEmpty && pendingApproval == nil {
@@ -947,6 +953,7 @@ import Foundation
                         raw = try await complete(request, in: live)
                     }
                     usage.append(raw.usage)
+                    live.usage.append(raw.usage)
                     guard !live.stopping, !Task.isCancelled else { break }
                     reply = try AgentChatReply(raw, harness: harness)
                     badReply = false
@@ -1200,6 +1207,19 @@ import Foundation
     }
 
     private func finish(_ live: LiveRun, status outcome: Status) throws {
+        // Paid chat output counts against the same video budget as other AI jobs, and the bought event
+        // lets a reopened editor count it again.
+        var charged: [AgentTurn.Event] = []
+        if live.metered {
+            let charge = AgentChatPricing.chatChargeUSD(usage: live.usage, connector: connector.id, model: model,
+                                                        shared: shared, quoteUSD: live.spendQuoteUSD)
+            live.usage.removeAll()
+            if charge > 0 {
+                live.chargedUSD += charge
+                charged.append(.init(kind: .bought, undoName: "Bought: \(Self.chatChargeLabel) · $" + NSDecimalNumber(decimal: charge).stringValue,
+                                     target: Self.chatChargeLabel, at: now()))
+            }
+        }
         switch outcome {
         case .finished:
             live.run.turn.completedAt = now()
@@ -1211,11 +1231,14 @@ import Foundation
         default:
             live.run.turn.state = .stopped
         }
-        try save(live.run.turn)
+        try save(live.run.turn, appendingEvents: charged)
     }
 
+    static let chatChargeLabel = "Chat reply"
+
     @discardableResult
-    func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false) throws -> Project? {
+    func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false,
+              appendingEvents: [AgentTurn.Event] = []) throws -> Project? {
         var basis = candidate ?? project
         let thread = basis.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
         var checkpoint = turn
@@ -1224,6 +1247,7 @@ import Foundation
             let currentOffers = Dictionary(uniqueKeysWithValues: current.offers.map { ($0.id, $0) })
             checkpoint.offers = turn.offers.map { currentOffers[$0.id] ?? $0 }
         }
+        checkpoint.events += appendingEvents
         basis.agentThread = thread
         let previous = project
         let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id)
