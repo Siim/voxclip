@@ -294,6 +294,41 @@
           }
         }
       ]
+    },
+    {
+      "name": "closing releases holds of paused questions and queued requests",
+      "capUSD": "2.00",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "2.00"},
+        {"op": "pause", "id": "q1"},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "2.00"}
+      ],
+      "expected": {
+        "running": [],
+        "paused": ["q1"],
+        "queued": [{"id": "q2", "placement": "upNext"}],
+        "remainingUSD": "0.00"
+      },
+      "then": [
+        {
+          "actions": [{"op": "close", "id": ""}],
+          "expected": {
+            "running": [],
+            "paused": [],
+            "queued": [],
+            "remainingUSD": "2.00"
+          }
+        },
+        {
+          "actions": [{"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "2.00"}],
+          "expected": {
+            "running": ["q2"],
+            "paused": [],
+            "queued": [],
+            "remainingUSD": "0.00"
+          }
+        }
+      ]
     }
   ]
 }

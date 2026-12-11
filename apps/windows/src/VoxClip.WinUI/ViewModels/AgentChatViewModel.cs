@@ -228,6 +228,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             session.OnChange = null;
             session.SaveProposal = null;
+            if (!ReferenceEquals(session, next)) session.Close();
         }
         session = next;
         session.UpdateProject(project());

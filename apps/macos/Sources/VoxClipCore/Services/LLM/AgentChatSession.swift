@@ -377,7 +377,10 @@ import Foundation
 
     public func stop() {
         guard isRunning else { return }
-        for id in preflightingIDs { preflightStoppingIDs.insert(id) }
+        for id in preflightingIDs {
+            preflightStoppingIDs.insert(id)
+            preflightTasks[id]?.cancel()
+        }
         for live in activeRuns.values {
             live.stopping = true
             live.activeHarness?.stop()
@@ -385,6 +388,29 @@ import Foundation
             live.task?.cancel()
         }
         refreshStatusAndNotify()
+    }
+
+    public func close() {
+        for id in preflightingIDs {
+            preflightStoppingIDs.insert(id)
+            preflightTasks[id]?.cancel()
+        }
+        for live in activeRuns.values {
+            live.stopping = true
+            live.activeHarness?.stop()
+            live.harnessTask?.cancel()
+            live.task?.cancel()
+        }
+        pausedRuns.removeAll()
+        resumingRuns.removeAll()
+        resumableRun = nil
+        pendingRequests.removeAll()
+        pendingApproval = nil
+        awaitingResume = false
+        scheduler.close()
+        lastTerminalStatus = .idle
+        refreshStatusAndNotify()
+        finishIdleIfNeeded()
     }
 
     public func stop(turnID: String) {

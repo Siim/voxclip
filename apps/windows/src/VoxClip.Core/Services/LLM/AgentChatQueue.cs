@@ -370,6 +370,22 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         finally { inMutation = previous; }
     }
 
+    public void Close()
+    {
+        var previous = inMutation;
+        inMutation = true;
+        try
+        {
+            running.Clear();
+            paused.Clear();
+            queued.Clear();
+            var activeHolds = holds.Values.ToArray();
+            holds.Clear();
+            foreach (var hold in activeHolds) hold.Release();
+        }
+        finally { inMutation = previous; }
+    }
+
     public IReadOnlyList<Entry> Schedule()
     {
         if (inMutation) return [];

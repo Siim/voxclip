@@ -640,7 +640,7 @@ import VoxClipMedia
         closed = true
         endEffectAdjustment()
         editor.videoSpendBudget.onSpendChange = nil
-        session?.stop()
+        session?.close()
         session = nil
         activity = .idle()
     }
@@ -753,6 +753,7 @@ import VoxClipMedia
                     }
                 }
             }
+            self.session?.close()
             self.session = session
             announcedActivityStep = nil
             stepAnnouncement = nil

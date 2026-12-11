@@ -106,6 +106,8 @@ public final class AgentSpendPool: AgentSpendBudget, Sendable {
             self.amount = Mutex(amount)
         }
 
+        deinit { release() }
+
         var held: Decimal { amount.withLock { $0 } }
 
         func capture(_ actual: Decimal) {
@@ -329,6 +331,15 @@ public struct AgentChatScheduler {
         if let hold = holds.removeValue(forKey: id) {
             hold.release()
         }
+    }
+
+    public mutating func close() {
+        running.removeAll()
+        paused.removeAll()
+        queued.removeAll()
+        let activeHolds = Array(holds.values)
+        holds.removeAll()
+        for hold in activeHolds { hold.release() }
     }
 
     @discardableResult

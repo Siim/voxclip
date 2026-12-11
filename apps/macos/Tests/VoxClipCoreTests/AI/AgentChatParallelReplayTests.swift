@@ -748,4 +748,52 @@ import VoxClipTestSupport
         let afterResumeRaw = try ProjectJSON.decoder().decode(JSONValue.self, from: ProjectJSON.encode(session2.project))
         #expect(afterResumeRaw[ai: "schemaVersion"] == .number(8))
     }
+
+    @Test func closingChatReleasesPausedQuestionAndQueuedHoldsAndResumingReacquires() async throws {
+        let fixture = try FixtureLoader.decode(SkillQuestionFixture.self, at: "fixtures/agent-chat/replays/skill-queued-question.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let pool = AgentSpendPool(cap: Decimal(2))
+        let connector1 = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: fixture.firstQuestion, model: model, stop: .complete) }
+        ])
+
+        let session1 = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector1, model: "fixture",
+                                            spendBudget: pool, spendQuote: { _ in Decimal(2) })
+        await session1.send(.init(text: fixture.firstMessage, aim: .clip(fixture.clip1)))
+        #expect(session1.openQuestions.count == 1)
+        #expect(pool.remaining == 0)
+
+        let skill = ResolvedSkill(name: fixture.skillName, text: "Apply \(fixture.skillName).")
+        await session1.send(.init(text: fixture.skillMessage, aim: .clip(fixture.clip1), skill: skill))
+        #expect(session1.queuedRequests.count == 1)
+        #expect(pool.remaining == 0)
+
+        // Closing the chat releases every hold of the unanswered question and queued request.
+        session1.close()
+        #expect(pool.remaining == Decimal(2))
+        #expect(session1.openQuestions.isEmpty)
+
+        // Reopening does not take a hold until the creator presses Resume; resuming reacquires the hold.
+        let entered = AsyncGate()
+        let release = AsyncGate()
+        let skillReply = reply(fixture.skillFinish)
+        let connector2 = ScriptedConnector(script: [
+            { _, model in
+                entered.open()
+                await release.wait()
+                return RawCompletion(object: skillReply, model: model, stop: .complete)
+            }
+        ])
+        let reopened = AgentTurns.recoveringAfterRelaunch(session1.project)
+        let session2 = try AgentChatSession(project: reopened, shared: SharedResources.locate(), connector: connector2, model: "fixture",
+                                            spendBudget: pool, spendQuote: { _ in Decimal(2) })
+        #expect(pool.remaining == Decimal(2))
+        #expect(session2.needsResume)
+        session2.resumeQueued()
+        await entered.wait()
+        #expect(pool.remaining == 0)
+        release.open()
+        await session2.waitUntilIdle()
+        #expect(pool.remaining == Decimal(2))
+    }
 }

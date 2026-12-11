@@ -9,7 +9,7 @@ using ClipProject = VoxClip.Core.Domain.Shared.Project;
 namespace VoxClip.Core.Services.LLM;
 
 /// <summary>Runs agent turns on the owning project's context. It can stage edits and quote offers, but cannot buy them.</summary>
-public sealed partial class AgentChatSession
+public sealed partial class AgentChatSession : IDisposable
 {
     public sealed record Question(string Text, IReadOnlyList<string> Answers);
     public abstract record SessionStatus
@@ -389,6 +389,42 @@ public sealed partial class AgentChatSession
     }
 
     public void Stop() => StopInternal(cancelActiveStepTokens: false);
+
+    public void Dispose() => Close();
+
+    public void Close()
+    {
+        List<(HarnessHttp? Harness, CancellationTokenSource? HarnessCts, CancellationTokenSource? RunCts)> toCancel = [];
+        lock (gate)
+        {
+            foreach (var id in preflightingIds)
+            {
+                preflightStoppingIds.Add(id);
+                if (entryCancellations.TryGetValue(id, out var cts)) toCancel.Add((null, null, cts));
+            }
+            foreach (var live in activeRuns.Values)
+            {
+                live.Stopping = true;
+                toCancel.Add((live.ActiveHarness, live.HarnessCancellation, live.RunCancellation));
+            }
+            pausedRuns.Clear();
+            resumingRuns.Clear();
+            resumableRun = null;
+            pendingRequests.Clear();
+            pendingApproval = null;
+            awaitingResume = false;
+            scheduler.Close();
+            lastTerminalStatus = new SessionStatus.Idle();
+        }
+        foreach (var item in toCancel)
+        {
+            item.Harness?.Dispose();
+            try { item.HarnessCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { item.RunCts?.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        RefreshStatusAndNotify();
+        FinishIdleIfNeeded();
+    }
 
     private void StopInternal(bool cancelActiveStepTokens)
     {

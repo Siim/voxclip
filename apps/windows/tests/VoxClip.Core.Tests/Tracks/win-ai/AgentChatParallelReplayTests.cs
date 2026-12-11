@@ -801,4 +801,57 @@ public sealed class AgentChatParallelReplayTests
         Assert.Equal(AgentTurnState.Kept, session2.Project.AgentThread!.Turns.Single(turn => turn.Id == persistedTurn.Id).State);
         Assert.Equal(8, JsonNode.Parse(ProjectSerialization.Serialize(session2.Project))!["schemaVersion"]!.GetValue<int>());
     }
+
+    [Fact]
+    public async Task ClosingChatReleasesPausedQuestionAndQueuedHoldsAndResumingReacquires()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-queued-question.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var firstMessage = fixture["firstMessage"]!.GetValue<string>();
+        var skillName = fixture["skillName"]!.GetValue<string>();
+        var skillMessage = fixture["skillMessage"]!.GetValue<string>();
+        var skillFinish = fixture["skillFinish"]!.GetValue<string>();
+        var pool = new AgentSpendPool(2.00m);
+        var connector1 = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
+            Task.FromResult(new RawCompletion(null, fixture["firstQuestion"]!.DeepClone(), model, new StopKind.Complete(), null, null)));
+
+        var session1 = new AgentChatSession(project, FixtureLoader.SharedRoot, connector1, "fixture",
+            spendBudget: pool, spendQuote: _ => 2.00m);
+        await session1.SendAsync(new(firstMessage, [], AgentAim.Clip(clip1)), Cancellation);
+        Assert.Single(session1.OpenQuestions);
+        Assert.Equal(0m, pool.Remaining);
+
+        var skill = new ResolvedSkill(skillName, $"Apply {skillName}.");
+        await session1.SendAsync(new(skillMessage, [], AgentAim.Clip(clip1), Skill: skill), Cancellation);
+        Assert.Single(session1.QueuedRequests);
+        Assert.Equal(0m, pool.Remaining);
+
+        // Closing the chat releases every hold of the unanswered question and queued request.
+        session1.Close();
+        Assert.Equal(2.00m, pool.Remaining);
+        Assert.Empty(session1.OpenQuestions);
+
+        // Reopening takes no hold until Resume; resuming reacquires the hold and releases it on finish.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var skillReply = Reply(skillFinish, true);
+        var connector2 = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, ct) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return new RawCompletion(null, skillReply.DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+        var reopened = AgentTurns.RecoveringAfterRelaunch(session1.Project);
+        var session2 = new AgentChatSession(reopened, FixtureLoader.SharedRoot, connector2, "fixture",
+            spendBudget: pool, spendQuote: _ => 2.00m);
+        Assert.Equal(2.00m, pool.Remaining);
+        Assert.True(session2.NeedsResume);
+        session2.ResumeQueued();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(0m, pool.Remaining);
+        release.SetResult();
+        await session2.WaitUntilIdleAsync(Cancellation);
+        Assert.Equal(2.00m, pool.Remaining);
+    }
 }

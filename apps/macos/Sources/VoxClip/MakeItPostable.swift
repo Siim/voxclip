@@ -221,6 +221,8 @@ struct MakeItRow: Identifiable, Equatable {
                 self.amount = Mutex(amount)
             }
 
+            deinit { release() }
+
             var held: Decimal { amount.withLock { $0 } }
 
             func capture(_ actual: Decimal) {

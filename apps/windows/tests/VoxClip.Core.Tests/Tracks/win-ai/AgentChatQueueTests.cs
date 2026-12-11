@@ -68,6 +68,9 @@ public sealed class AgentChatQueueTests
                         case "resume":
                             scheduler.Resume(id);
                             break;
+                        case "close":
+                            scheduler.Close();
+                            break;
                         default:
                             Assert.Fail($"Unknown op {op}");
                             break;

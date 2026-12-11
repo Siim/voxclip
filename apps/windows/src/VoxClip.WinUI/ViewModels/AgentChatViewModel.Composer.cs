@@ -243,6 +243,7 @@ internal sealed partial class AgentChatViewModel
         {
             session.OnChange = null;
             session.SaveProposal = null;
+            session.Close();
         }
         session = null;
         syncedSessionProjectRevision = 0;
