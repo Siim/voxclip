@@ -256,4 +256,26 @@ import VoxClipMedia
         #expect(!answers.contains(true))
     }
 }
+
+/// The synthetic source movie is cached by its samples, and suites run side by side: a caller never gets the file while
+/// another caller is still writing it. On hosted runners "Preview failure on the stage" and AgentChatViewTests asked for
+/// it together, and the second got a half-written MOV that the probe refused as `unsupportedContainer("MOV")`.
+@Suite struct SourceMovieFixtureTests {
+    @Test @MainActor func callersAskingTogetherEachGetACompleteMovie() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-source-movie-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pcm: [Float] = (0..<(24_000 * 8)).map { (index: Int) -> Float in Float(sin(Double(index) * 0.05) * 0.2) }
+        @MainActor func movieSeconds() async throws -> Double {
+            let movie = try await DebugRewriteSmoke.sourceMovie(pcm, rate: 24_000, seconds: 8, root: root)
+            return try await AVMediaProbe().probe(movie).durationSeconds
+        }
+        async let first = movieSeconds()
+        async let second = movieSeconds()
+        let seconds: [Double] = try await [first, second]
+        #expect(seconds.allSatisfy { abs($0 - 8) < 0.1 })
+        let movies = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(movies.count == 1)
+    }
+}
 #endif
