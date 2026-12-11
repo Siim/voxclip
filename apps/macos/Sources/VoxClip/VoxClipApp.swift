@@ -490,7 +490,7 @@ import VoxClipCore
            editor.correctionID == nil, Self.compareKeyAllowed(NSApp.keyWindow?.firstResponder),
            event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
            let key = event.charactersIgnoringModifiers {
-            let action = switch event.keyCode { case 126: "up"; case 125: "down"; case 53: "escape"; default: key.lowercased() }
+            let action = switch event.keyCode { case 126: "up"; case 125: "down"; case 53: "escape"; case 48: "tab"; default: key.lowercased() }
             if event.type == .keyDown, !event.isARepeat || action == "up" || action == "down",
                editor.agentChat.handleChangeKey(action) { return true }
             if action == "\\" {

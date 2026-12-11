@@ -42,6 +42,7 @@ import VoxClipMedia
     var proposalCursor: ProposalCursor?
     var proposalFocus: ProposalFocus?
     var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
+    var showingAlternateID: String?
     var reviewDoneOpen = false
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
@@ -952,6 +953,12 @@ import VoxClipMedia
     func keepReviewRow(_ row: ReviewRow) {
         if change("Keep chat change", { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
             editor.announce("You kept \(row.change.label).")
+        }
+    }
+
+    func keepAlternateRow(_ row: ReviewRow, alternateID: String) {
+        if change("Keep version \(alternateID)", { try AgentTurns.chooseAlternate($0, turnId: row.turnID, changeId: row.change.id, alternateId: alternateID) }) {
+            editor.announce("You kept version \(alternateID) of \(row.change.label).")
         }
     }
 

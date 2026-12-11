@@ -12,6 +12,50 @@ extension AgentChatViewModel {
         return ProposalCursor(turnID: turnID, changeID: changeID)
     }
 
+    func activeAlternate(for row: ReviewRow) -> AgentChange.Alternate? {
+        guard let alternates = row.change.alternates, alternates.count > 1 else { return nil }
+        if changeCard?.cursor == row.cursor, let id = showingAlternateID,
+           let matched = alternates.first(where: { $0.id == id }) {
+            return matched
+        }
+        if let chosen = row.change.chosenAlternate,
+           let matched = alternates.first(where: { $0.id == chosen }) {
+            return matched
+        }
+        return alternates.first
+    }
+
+    func activeAlternateID(for row: ReviewRow) -> String? {
+        activeAlternate(for: row)?.id
+    }
+
+    func showingAlternateOffer(for row: ReviewRow) -> AgentTurn.Offer? {
+        guard let offerID = activeAlternate(for: row)?.offerId,
+              let turn = turns.first(where: { $0.id == row.turnID }),
+              let offer = turn.offers.first(where: { $0.id == offerID }),
+              offer.state != .bought else { return nil }
+        return offer
+    }
+
+    func generateToHearTitle(for offer: AgentTurn.Offer) -> String {
+        let prefix: String = switch offer.kind {
+        case .revoice, .lipSync: "about "
+        case .makeItPostable: "up to "
+        default: ""
+        }
+        return "Generate to hear · \(prefix)$\(offer.quoteUSD)"
+    }
+
+    func keepCardTitle(for row: ReviewRow) -> String {
+        if let alt = activeAlternate(for: row) { return "Keep \(alt.id)  K" }
+        return "Keep  K"
+    }
+
+    func keepCardAccessibilityLabel(for row: ReviewRow) -> String {
+        if let alt = activeAlternate(for: row) { return "Keep \(alt.id), K" }
+        return "Keep, K"
+    }
+
     func openChangeCard(turnID: String, changeID: String, from source: ChangeCardSource) {
         let cursor = ProposalCursor(turnID: turnID, changeID: changeID)
         guard let row = reviewRows.first(where: { $0.cursor == cursor }) else { return }
@@ -22,6 +66,7 @@ extension AgentChatViewModel {
         let cursor = row.cursor
         if changeCard?.cursor != cursor { editor.endChangePreview(); cancelUndo() }
         changeCard = (cursor, source)
+        showingAlternateID = row.change.chosenAlternate ?? row.change.alternates?.first?.id
         if !editor.app.shell.timelineShown { editor.app.shell.toggleTimeline() }
         revealProposal(turnID: row.turnID, change: row.change)
     }
@@ -33,10 +78,34 @@ extension AgentChatViewModel {
 
     func closeChangeCard() {
         changeCard = nil
+        showingAlternateID = nil
         proposalCursor = nil
         proposalFocus = nil
         cancelUndo()
         editor.endChangePreview()
+    }
+
+    func selectChangeAlternate(_ row: ReviewRow, id alternateID: String) {
+        guard let alternates = row.change.alternates, alternates.count > 1,
+              let index = alternates.firstIndex(where: { $0.id == alternateID }) else { return }
+        showingAlternateID = alternateID
+        let alt = alternates[index]
+        editor.announce("Version \(alt.id) of \(alternates.count), \(alt.label)")
+        if editor.changePreviewReason(for: row.cursor, alternateID: alternateID) == nil {
+            editor.playChangePreview(row.cursor, change: row.change, alternateID: alternateID, forceAfter: true)
+        } else if editor.changePreviewCursor == row.cursor {
+            editor.endChangePreview()
+        }
+    }
+
+    @discardableResult
+    func cycleChangeAlternate(_ row: ReviewRow) -> Bool {
+        guard let alternates = row.change.alternates, alternates.count > 1 else { return false }
+        let currentID = activeAlternateID(for: row) ?? alternates[0].id
+        let currentIndex = alternates.firstIndex(where: { $0.id == currentID }) ?? 0
+        let nextIndex = (currentIndex + 1) % alternates.count
+        selectChangeAlternate(row, id: alternates[nextIndex].id)
+        return true
     }
 
     func changeCardShowsUndo(_ plan: AgentTurns.UndoPlan) -> Bool {
@@ -61,7 +130,11 @@ extension AgentChatViewModel {
         guard keepCardReason(row) == nil else { return }
         let waiting = waitingReviewRows
         let index = waiting.firstIndex { $0.cursor == row.cursor }
-        keepReviewRow(row)
+        if row.change.hasAlternates, let altID = activeAlternateID(for: row) {
+            keepAlternateRow(row, alternateID: altID)
+        } else {
+            keepReviewRow(row)
+        }
         guard let index, !waitingReviewRows.contains(where: { $0.cursor == row.cursor }) else { closeChangeCard(); return }
         let remaining = waitingReviewRows
         guard !remaining.isEmpty else { closeChangeCard(); return }
@@ -70,7 +143,17 @@ extension AgentChatViewModel {
     }
 
     func keepCardReason(_ row: ReviewRow) -> String? {
-        reviewEditReason ?? (row.state == .kept ? "You already kept this change." : row.state == .undone ? "This change is undone." : nil)
+        if let reason = reviewEditReason { return reason }
+        if row.state == .undone { return "This change is undone." }
+        if row.change.hasAlternates {
+            if showingAlternateOffer(for: row) != nil { return "Generate this version before keeping it." }
+            if let altID = activeAlternateID(for: row), altID != row.change.chosenAlternate,
+               (try? AgentTurns.planUndo(editor.project, turnId: row.turnID, changeId: row.change.id))?.requiresConfirmation == true {
+                return "A later edit overlaps this change."
+            }
+            return nil
+        }
+        return row.state == .kept ? "You already kept this change." : nil
     }
 
     func reviseCardReason(_ row: ReviewRow) -> String? {
@@ -89,8 +172,9 @@ extension AgentChatViewModel {
     }
 
     func compareChangeCard(_ row: ReviewRow) {
-        guard editor.changePreviewReason(for: row.cursor) == nil else { return }
-        editor.playChangePreview(row.cursor, change: row.change)
+        let altID = activeAlternateID(for: row)
+        guard editor.changePreviewReason(for: row.cursor, alternateID: altID) == nil else { return }
+        editor.playChangePreview(row.cursor, change: row.change, alternateID: altID)
     }
 
     func handleChangeKey(_ key: String, editingText: Bool = false) -> Bool {
@@ -100,6 +184,7 @@ extension AgentChatViewModel {
         case "r": reviseChangeCard(row)
         case "x": undo(row.turnID, change: row.change.id)
         case "\\": compareChangeCard(row)
+        case "tab": return cycleChangeAlternate(row)
         case "up": stepChangeCard(-1)
         case "down": stepChangeCard(1)
         case "escape": closeChangeCard()
@@ -114,25 +199,126 @@ extension AgentChatViewModel {
     let row: AgentChatViewModel.ReviewRow
 
     var body: some View {
-        let context = AgentChangeContext.build(row.change, in: chat.editor.project)
+        let alternates = row.change.alternates ?? []
+        let hasAlternates = alternates.count > 1
+        let activeAlt = chat.activeAlternate(for: row)
+        let activeID = activeAlt?.id
         let mode = chat.editor.changePreviewCursor == row.cursor ? chat.editor.agentPreviewMode : .proposed
+        let compareReason = chat.editor.changePreviewReason(for: row.cursor, alternateID: activeID)
+        let checkReason = hasAlternates ? (activeAlt?.check ?? row.change.check) : row.change.check
+        VStack(alignment: .leading, spacing: 5) {
+            headerView(alternates: alternates, activeID: activeID)
+            if hasAlternates {
+                alternatesBody(alternates: alternates, activeID: activeID)
+            } else {
+                let context = AgentChangeContext.build(row.change, in: chat.editor.project)
+                line("Before", context.before)
+                line("After", context.after)
+            }
+            if let reason = checkReason { Text("Review: \(reason)").foregroundStyle(.orange) }
+            controlsRow(hasAlternates: hasAlternates, mode: mode, compareReason: compareReason)
+            if let plan = chat.undoConfirmation, plan.turnId == row.turnID, plan.changeId == row.change.id {
+                AgentUndoConfirmation(chat: chat, plan: plan, agent: chat.turns.first { $0.id == row.turnID }?.displayAgent ?? "the agent")
+            }
+        }
+        .font(.caption)
+        .padding(8)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 6)
+        .accessibilityIdentifier("agent-change-card")
+    }
+
+    private func cardTitle(alternatesCount: Int) -> String {
+        let time = chat.reviewTime(row)
+        if alternatesCount > 1 {
+            return "\(time) \(row.change.label) · \(alternatesCount) versions"
+        }
         let marker = chat.reviewMarker(row)
         let clip = chat.editor.activeClip.flatMap { active in chat.editor.project.edits.clips.firstIndex { $0.id == active.id } }
-        let title = (["\(chat.reviewTime(row)) \(row.change.changedIDs(at: "/edits/cutWordIds").isEmpty ? row.change.label : "Cut")"]
-            + (marker.hasSuffix(" s") ? [marker] : []) + (clip.map { ["Clip \($0 + 1)"] } ?? [])).joined(separator: " · ")
-        let compareReason = chat.editor.changePreviewReason(for: row.cursor)
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(title).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
-                if row.displayState == .revising { Text("Revising…").foregroundStyle(.secondary) }
-                if row.change.reviewVersion > 1 { Text("v\(row.change.reviewVersion)").foregroundStyle(.secondary) }
-                Spacer()
+        let baseLabel = row.change.changedIDs(at: "/edits/cutWordIds").isEmpty ? row.change.label : "Cut"
+        var parts = ["\(time) \(baseLabel)"]
+        if marker.hasSuffix(" s") { parts.append(marker) }
+        if let clip { parts.append("Clip \(clip + 1)") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func headerView(alternates: [AgentChange.Alternate], activeID: String?) -> some View {
+        HStack {
+            Text(cardTitle(alternatesCount: alternates.count)).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+            if row.displayState == .revising { Text("Revising…").foregroundStyle(.secondary) }
+            if row.change.reviewVersion > 1 { Text("v\(row.change.reviewVersion)").foregroundStyle(.secondary) }
+            Spacer()
+            if alternates.count > 1 {
+                HStack(spacing: 4) {
+                    ForEach(Array(alternates.enumerated()), id: \.element.id) { index, alt in
+                        versionPill(alt, index: index, total: alternates.count, selected: alt.id == activeID)
+                    }
+                }
+            } else {
                 Text("↑ ↓ step · Esc closes").foregroundStyle(.secondary)
             }
-            line("Before", context.before)
-            line("After", context.after)
-            if let reason = row.change.check { Text("Review: \(reason)").foregroundStyle(.orange) }
-            HStack {
+        }
+    }
+
+    private func versionPill(_ alt: AgentChange.Alternate, index: Int, total: Int, selected: Bool) -> some View {
+        Button { chat.selectChangeAlternate(row, id: alt.id) } label: {
+            Text(alt.id)
+                .fontWeight(selected ? .semibold : .regular)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.05), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(versionHelpText(alt: alt, total: total))
+        .accessibilityLabel(versionSpokenLabel(alt: alt, total: total))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("agent-change-version-\(alt.id)")
+    }
+
+    private func alternatesBody(alternates: [AgentChange.Alternate], activeID: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(alternates, id: \.id) { alt in
+                let selected = alt.id == activeID
+                Button { chat.selectChangeAlternate(row, id: alt.id) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(alt.id)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                            .frame(width: 14, alignment: .leading)
+                        Text(alt.label)
+                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(versionSpokenLabel(alt: alt, total: alternates.count))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            if let offer = chat.showingAlternateOffer(for: row) {
+                let title = chat.generateToHearTitle(for: offer)
+                let reason = chat.offerReason(offer)
+                ChatAction(title: title, reason: reason) { chat.openOffer(offer) }
+                    .accessibilityLabel(title)
+                if let topUp = chat.topUp(for: offer), offer.state == .offered {
+                    let topUpTitle = "Continue · \(EditorModel.makeItDollars(topUp))"
+                    ChatAction(title: topUpTitle, reason: chat.offerReason(offer, ignoringCap: true)) {
+                        chat.approveTopUp(for: offer, amount: topUp, in: chat.editor.app.shell)
+                    }
+                    .accessibilityLabel(topUpTitle)
+                }
+            }
+        }
+    }
+
+    private func controlsRow(hasAlternates: Bool, mode: AgentPreviewMode, compareReason: String?) -> some View {
+        let compareSpoken = compareAccessibilityLabel(mode: mode)
+        let keepTitle = chat.keepCardTitle(for: row)
+        let keepSpoken = chat.keepCardAccessibilityLabel(for: row)
+        return HStack {
+            HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 3) {
                     Button { chat.compareChangeCard(row) } label: {
                         HStack(spacing: 4) {
@@ -146,26 +332,56 @@ extension AgentChatViewModel {
                     .controlSize(.small)
                     .disabled(compareReason != nil)
                     .help(compareReason ?? "Compare this change (\\)")
-                    .accessibilityLabel("Before and After, \(mode == .before ? "Before" : "After") selected, backslash")
+                    .accessibilityLabel(compareSpoken)
                     if let compareReason { Text(compareReason).foregroundStyle(.secondary) }
                 }
-                Spacer()
-                ChatAction(title: "Revise  R", reason: chat.reviseCardReason(row)) { chat.reviseChangeCard(row) }
-                    .help("Revise this change (R)")
-                ChatAction(title: "Undo  X", reason: chat.undoReason(row.turnID, change: row.change.id)) { chat.undo(row.turnID, change: row.change.id) }
-                    .help("Undo this change (X)")
-                ChatAction(title: "Keep  K", reason: chat.keepCardReason(row)) { chat.keepChangeCard(row) }
-                    .help("Keep this change (K)")
+                if hasAlternates {
+                    Button { chat.cycleChangeAlternate(row) } label: {
+                        HStack(spacing: 3) {
+                            Text("Tab").monospaced()
+                            Text("next version").foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("Switch to the next version (Tab)")
+                    .accessibilityLabel("Next version, Tab")
+                    .accessibilityIdentifier("agent-change-next-version")
+                }
             }
-            if let plan = chat.undoConfirmation, plan.turnId == row.turnID, plan.changeId == row.change.id {
-                AgentUndoConfirmation(chat: chat, plan: plan, agent: chat.turns.first { $0.id == row.turnID }?.displayAgent ?? "the agent")
-            }
+            Spacer()
+            ChatAction(title: "Revise  R", reason: chat.reviseCardReason(row)) { chat.reviseChangeCard(row) }
+                .help("Revise this change (R)")
+                .accessibilityLabel("Revise, R")
+            ChatAction(title: "Undo  X", reason: chat.undoReason(row.turnID, change: row.change.id)) { chat.undo(row.turnID, change: row.change.id) }
+                .help("Undo this change (X)")
+                .accessibilityLabel("Undo, X")
+            ChatAction(title: keepTitle, reason: chat.keepCardReason(row)) { chat.keepChangeCard(row) }
+                .help(keepSpoken)
+                .accessibilityLabel(keepSpoken)
         }
-        .font(.caption)
-        .padding(8)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-        .padding(.horizontal, 6)
-        .accessibilityIdentifier("agent-change-card")
+    }
+
+    private func versionSpokenLabel(alt: AgentChange.Alternate, total: Int) -> String {
+        var text = "Version "
+        text += alt.id
+        text += " of "
+        text += String(total)
+        text += ", "
+        text += alt.label
+        return text
+    }
+
+    private func versionHelpText(alt: AgentChange.Alternate, total: Int) -> String {
+        var text = "Version "
+        text += alt.id
+        text += " of "
+        text += String(total)
+        return text
+    }
+
+    private func compareAccessibilityLabel(mode: AgentPreviewMode) -> String {
+        let selected = mode == .before ? "Before" : "After"
+        return "Before and After, \(selected) selected, backslash"
     }
 
     private func side(_ title: String, selected: Bool) -> some View {

@@ -189,6 +189,7 @@ struct EditorRenderSnapshot {
     }
     var agentPreviewChoice = AgentPreviewMode.proposed
     var changePreviewCursor: ProposalCursor?
+    var changePreviewAlternateID: String?
     var agentPreviewNote: String?
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
     /// The viewer shows the After state: After is chosen and no Before composition is still installed.
@@ -2013,23 +2014,26 @@ struct EditorRenderSnapshot {
         }
     }
 
-    func playChangePreview(_ cursor: ProposalCursor, change: AgentChange) {
-        let before = changePreviewCursor != cursor || agentPreviewChoice != .before
+    func playChangePreview(_ cursor: ProposalCursor, change: AgentChange, alternateID: String? = nil, forceAfter: Bool = false) {
+        let before = forceAfter ? false : (changePreviewCursor != cursor || changePreviewAlternateID != alternateID || agentPreviewChoice != .before)
         preview.pause()
         isPlaying = false
         previewStop = nil
         changePreviewCursor = cursor
+        changePreviewAlternateID = alternateID
         agentPreviewChoice = before ? .before : .proposed
         schedulePreviewUpdate(mediaChanged: false)
         seekIntent &+= 1
         let intent = seekIntent
         let update = updateTask
+        let useAlternateTimeline = !before && alternateID != nil && alternateID != change.chosenAlternate
         Task { [weak self] in
             await update?.value
             guard let self, isCurrentSeek(intent), changePreviewCursor == cursor,
+                  changePreviewAlternateID == alternateID,
                   agentPreviewChoice == (before ? .before : .proposed),
-                  let timeline = before ? beforePreviewTimeline : renderTimeline else { return }
-            let span = changePreviewSpan(cursor, change: change, before: before, on: timeline)
+                  let timeline = (before || useAlternateTimeline) ? beforePreviewTimeline : renderTimeline else { return }
+            let span = changePreviewSpan(cursor, change: change, before: before, alternateID: alternateID, on: timeline)
             let start = span.lowerBound, end = span.upperBound
             guard end > start else { return }
             seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
@@ -2038,9 +2042,19 @@ struct EditorRenderSnapshot {
 
     /// Core's Before/After span, given the version that plays and the project before the change (its checkpoint), so a deleted
     /// item plays where it was.
-    func changePreviewSpan(_ cursor: ProposalCursor, change: AgentChange, before: Bool, on timeline: RenderTimeline) -> ClosedRange<Double> {
+    func changePreviewSpan(_ cursor: ProposalCursor, change: AgentChange, before: Bool, alternateID: String? = nil,
+                           on timeline: RenderTimeline) -> ClosedRange<Double> {
         let checkpoint = try? AgentTurns.undo(project, plan: AgentTurns.planUndo(project, turnId: cursor.turnID, changeId: change.id))
-        return AgentChangeContext.previewSpan(change, in: before ? checkpoint ?? project : project, before: checkpoint, on: timeline,
+        var effectiveChange = change
+        var afterProject = project
+        if let alternateID, let alt = change.alternates?.first(where: { $0.id == alternateID }) {
+            effectiveChange.patch = alt.patch
+            if !before, alternateID != change.chosenAlternate,
+               let previewed = try? AgentTurns.previewAlternate(project, turnId: cursor.turnID, changeId: cursor.changeID, alternateId: alternateID) {
+                afterProject = previewed
+            }
+        }
+        return AgentChangeContext.previewSpan(effectiveChange, in: before ? checkpoint ?? project : afterProject, before: checkpoint, on: timeline,
                                               clipID: project.edits.activeClipId)
     }
 
@@ -2372,28 +2386,39 @@ struct EditorRenderSnapshot {
         pendingPreviewRecordings = []
         defer { if revision == previewRevision { pendingPreviewRecordings = [] } }
         let baseline = project
+        let alternatePreview: (cursor: ProposalCursor, id: String)? = {
+            guard agentPreviewMode == .proposed, let cursor = changePreviewCursor, let altID = changePreviewAlternateID,
+                  let change = baseline.agentThread?.turns.first(where: { $0.id == cursor.turnID })?.changes.first(where: { $0.id == cursor.changeID }),
+                  change.chosenAlternate != altID else { return nil }
+            return (cursor, altID)
+        }()
         let snapshot: EditorRenderSnapshot
+        let usingTemporaryPreview: Bool
         if agentPreviewMode == .before {
-            do { snapshot = try agentBeforeSnapshot() }
-            catch { noteAgentPreviewUnavailable(); snapshot = renderSnapshot() }
-        } else { snapshot = renderSnapshot() }
+            do { snapshot = try agentBeforeSnapshot(); usingTemporaryPreview = true }
+            catch { noteAgentPreviewUnavailable(); snapshot = renderSnapshot(); usingTemporaryPreview = false }
+        } else if let alternatePreview {
+            do { snapshot = try agentAlternateSnapshot(cursor: alternatePreview.cursor, alternateID: alternatePreview.id); usingTemporaryPreview = true }
+            catch { noteAgentPreviewUnavailable(); snapshot = renderSnapshot(); usingTemporaryPreview = false }
+        } else { snapshot = renderSnapshot(); usingTemporaryPreview = false }
         let mode = agentPreviewMode
+        let expectedAlt = changePreviewAlternateID
         func isCurrent() -> Bool {
-            revision == previewRevision && baseline == project && mode == agentPreviewMode && !isLeaving && !Task.isCancelled
+            revision == previewRevision && baseline == project && mode == agentPreviewMode && expectedAlt == changePreviewAlternateID && !isLeaving && !Task.isCancelled
         }
         var preparedRequest: RenderRequest?
         while true {
             do {
                 if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot, previewBaseline: baseline) }
                 guard let request = preparedRequest, isCurrent() else { return }
-                if mode == .proposed { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
+                if mode == .proposed && !usingTemporaryPreview { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
                 pendingPreviewRecordings = request.recordings
-                if mode == .before { beforePreviewTimeline = request.timeline }
+                if usingTemporaryPreview { beforePreviewTimeline = request.timeline }
                 if load { try await preview.load(request) } else { try await preview.update(request) }
                 guard isCurrent() else { return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
-                viewerInstall = mode == .proposed ? nativePreview.map { (snapshot.project, $0.installs) } : nil
-                if mode == .proposed {
+                viewerInstall = mode == .proposed && !usingTemporaryPreview ? nativePreview.map { (snapshot.project, $0.installs) } : nil
+                if mode == .proposed && !usingTemporaryPreview {
                     beforePreviewTimeline = nil
                     beforePlaybackPosition = nil
                     stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in

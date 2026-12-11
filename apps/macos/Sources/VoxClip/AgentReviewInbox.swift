@@ -62,12 +62,16 @@ extension AgentChatViewModel {
 
     func reviewMarker(_ row: ReviewRow) -> String {
         switch row.displayState {
-        case .kept: return row.keptLabel
+        case .kept:
+            let others = row.change.otherVersionCount
+            if others > 0 { return others == 1 ? "1 other version" : "\(others) other versions" }
+            return row.keptLabel
         case .undone: return "Undone"
         case .revising: return "Revising…"
         case .needsYou, .applied: break
         }
         let change = row.change
+        if change.hasAlternates, let count = change.alternates?.count { return "\(count) versions" }
         if change.reviewVersion > 1 { return "v\(change.reviewVersion)" }
         if change.touches("/motionCues") { return "Zoom" }
         if change.touches("/music") { return "Music" }

@@ -2534,4 +2534,174 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.map(\.request.text) == ["Start", "Queued separately"])
         #expect(chat.draft.isEmpty)
     }
+
+    @Test func alternateVersionsCardTabCompareKeepAndDoneRow() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = editor.words
+        try #require(words.count >= 6)
+
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        var projectB = basis
+        projectB.edits.cutWordIds = [words[1].id]
+        var projectC = basis
+        projectC.edits.cutWordIds = [words[2].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
+        let patchC = try #require(AgentTurns.change(from: basis, to: projectC, id: "c", label: "C", undoName: "Cut")?.patch)
+
+        var change = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                 review: .needsYou, version: 1,
+                                 alternates: [.init(id: "A", label: "First opening line", patch: patchA),
+                                              .init(id: "B", label: "Second opening line", patch: patchB),
+                                              .init(id: "C", label: "Third opening line", patch: patchC)],
+                                 chosenAlternate: "A")
+        change.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Three hooks"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        let proposed = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
+        editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+
+        let chat = editor.agentChat
+        let row = try #require(chat.waitingReviewRows.first)
+        #expect(chat.reviewMarker(row) == "3 versions")
+        chat.openReviewRow(row)
+        #expect(chat.openChange?.change.id == change.id)
+        #expect(chat.activeAlternateID(for: row) == "A")
+        #expect(chat.keepCardTitle(for: row) == "Keep A  K")
+        #expect(chat.keepCardAccessibilityLabel(for: row) == "Keep A, K")
+
+        // Tab cycles A -> B -> C -> A without mutating the saved project.
+        let tab1 = chat.handleChangeKey("tab")
+        #expect(tab1)
+        #expect(chat.activeAlternateID(for: row) == "B")
+        #expect(chat.keepCardTitle(for: row) == "Keep B  K")
+        #expect(chat.keepCardAccessibilityLabel(for: row) == "Keep B, K")
+        #expect(editor.project.edits.cutWordIds == projectA.edits.cutWordIds)
+
+        // Before/After on B previews B's temporary snapshot against Before (basis).
+        let altSnapB = try editor.agentAlternateSnapshot(cursor: row.cursor, alternateID: "B")
+        #expect(altSnapB.project.edits.cutWordIds == projectB.edits.cutWordIds)
+        let beforeSnap = try editor.agentBeforeSnapshot()
+        #expect(beforeSnap.project.edits.cutWordIds == basis.edits.cutWordIds)
+        let toggleToBefore = chat.handleChangeKey("\\")
+        #expect(toggleToBefore)
+        #expect(editor.agentPreviewMode == .before)
+        let toggleToAfterB = chat.handleChangeKey("\\")
+        #expect(toggleToAfterB)
+        #expect(editor.agentPreviewMode == .proposed)
+        #expect(editor.changePreviewAlternateID == "B")
+
+        // Pill click jumps directly to C, then back to B.
+        chat.selectChangeAlternate(row, id: "C")
+        #expect(chat.activeAlternateID(for: row) == "C")
+        #expect(chat.keepCardTitle(for: row) == "Keep C  K")
+        let cardHost = NSHostingView(rootView: AgentEditCard(chat: chat, row: row).frame(width: 560))
+        cardHost.layoutSubtreeIfNeeded()
+        #expect(cardHost.fittingSize.height > 0)
+        chat.selectChangeAlternate(row, id: "B")
+        #expect(chat.activeAlternateID(for: row) == "B")
+
+        // Keep B applies B, keeps it, and withdraws the others in one undo step.
+        undo.beginUndoGrouping()
+        let keptHandled = chat.handleChangeKey("k")
+        undo.endUndoGrouping()
+        #expect(keptHandled)
+        #expect(editor.project.edits.cutWordIds == projectB.edits.cutWordIds)
+        #expect(editor.project.agentThread?.turns.first?.changes.first?.alternates == nil)
+
+        // Editor Undo restores A and all 3 alternates in one undo step.
+        undo.undo()
+        #expect(editor.project.edits.cutWordIds == projectA.edits.cutWordIds)
+        #expect(editor.project.agentThread?.turns.first?.changes.first?.alternates?.count == 3)
+
+        // Keep B again, then Undo X removes the change cleanly with B applied.
+        let reopenedRow = try #require(chat.waitingReviewRows.first)
+        chat.openReviewRow(reopenedRow)
+        chat.selectChangeAlternate(reopenedRow, id: "B")
+        undo.beginUndoGrouping()
+        let keptAgain = chat.handleChangeKey("k")
+        undo.endUndoGrouping()
+        #expect(keptAgain)
+        let doneAfterKeep = try #require(chat.doneReviewRows.first)
+        chat.openReviewRow(doneAfterKeep)
+        // Non-alternate card does not steal Tab.
+        let tabIgnored = chat.handleChangeKey("tab")
+        #expect(!tabIgnored)
+        undo.beginUndoGrouping()
+        let undoneHandled = chat.handleChangeKey("x")
+        undo.endUndoGrouping()
+        #expect(undoneHandled)
+        #expect(editor.project.edits.cutWordIds == basis.edits.cutWordIds)
+    }
+
+    @Test func claudeModeDoneRowShowsOtherVersionsAndPaidAlternateShowsGenerateToHear() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let clipID = try #require(basis.edits.clips.first?.id)
+        let words = editor.words
+        try #require(words.count >= 4)
+
+        var projectA = basis
+        projectA.edits.cutWordIds = [words[0].id]
+        var projectB = basis
+        projectB.edits.cutWordIds = [words[1].id]
+        let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
+        let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
+
+        let voiceOffer = AgentTurn.Offer(id: "t1-o1", kind: .revoice, label: "Revoice in Rewrite", quoteUSD: "0.05",
+                                         state: .offered, target: clipID, brief: "Spoken C", words: [words[0].id])
+        var claudeChange = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
+                                       review: .kept, version: 1,
+                                       alternates: [.init(id: "A", label: "First hook", patch: patchA),
+                                                    .init(id: "B", label: "Second hook", patch: patchB),
+                                                    .init(id: "C", label: "Spoken C", patch: [], offerId: voiceOffer.id)],
+                                       chosenAlternate: "A")
+        claudeChange.clipId = clipID
+        var turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Pick a hook"),
+                             connector: "fixture", model: "fixture", state: .kept, changes: [claudeChange], offers: [voiceOffer])
+        turn.wasKept = true
+        let saved = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
+        editor.replace(saved, name: "Claude pick", fromAgentChat: true)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+
+        let chat = editor.agentChat
+        #expect(chat.waitingReviewRows.isEmpty)
+        let doneRow = try #require(chat.doneReviewRows.first)
+        #expect(chat.reviewMarker(doneRow) == "2 other versions")
+        #expect(doneRow.accessibilityLabel(time: "0:00", marker: chat.reviewMarker(doneRow)) == "0:00, Hook, Kept, 2 other versions")
+
+        chat.openReviewRow(doneRow)
+        // Switching to paid ungenerated version C surfaces Generate to hear and guards Keep/Compare.
+        chat.selectChangeAlternate(doneRow, id: "C")
+        let offer = try #require(chat.showingAlternateOffer(for: doneRow))
+        #expect(chat.generateToHearTitle(for: offer) == "Generate to hear · about $0.05")
+        #expect(chat.keepCardReason(doneRow) == "Generate this version before keeping it.")
+        #expect(editor.changePreviewReason(for: doneRow.cursor, alternateID: "C") == "Generate to hear this version first.")
+        let paidHost = NSHostingView(rootView: AgentEditCard(chat: chat, row: doneRow).frame(width: 560))
+        paidHost.layoutSubtreeIfNeeded()
+        #expect(paidHost.fittingSize.height > 0)
+
+        // Switching to free version B from Done enables Keep B as one undo step.
+        chat.selectChangeAlternate(doneRow, id: "B")
+        #expect(chat.keepCardReason(doneRow) == nil)
+        undo.beginUndoGrouping()
+        let keptFromDone = chat.handleChangeKey("k")
+        undo.endUndoGrouping()
+        #expect(keptFromDone)
+        #expect(editor.project.edits.cutWordIds == projectB.edits.cutWordIds)
+        #expect(chat.reviewMarker(try #require(chat.doneReviewRows.first)) == "Kept")
+        undo.undo()
+        #expect(editor.project.edits.cutWordIds == projectA.edits.cutWordIds)
+        #expect(chat.reviewMarker(try #require(chat.doneReviewRows.first)) == "2 other versions")
+    }
 }
