@@ -148,6 +148,31 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         string.Join("\n", learning.Evidence.Select(evidence => $"{evidence.TurnId}/{evidence.ChangeId}/{EvidenceLabel(evidence)}")),
         OpenChat(learning.ProjectId) is not null);
 
+    /// <summary>
+    /// The keyed parts under a row's rule box and skill picker, in order: evidence, error, status, then the actions while the rule can
+    /// still change. The pane keeps a part whose key stays and updates it in place, so the next click target survives an error or
+    /// status change beside it.
+    /// </summary>
+    internal static IReadOnlyList<string> DetailKeys(LearningRowState state)
+    {
+        var keys = state.Evidence.Length == 0 ? [] : state.Evidence.Split('\n').Select((line, index) => $"evidence:{index}:{state.ProjectOpen}:{line}").ToList();
+        if (state.Error is not null) keys.Add("error");
+        if (state.Status is not null) keys.Add("status");
+        if (state.State == LearningState.Approved) return keys;
+        if (state.Busy) keys.Add("working");
+        if (state.Price is not null) keys.Add("billed");
+        keys.Add("buttons");
+        if (state.Reason is not null) keys.Add("reason");
+        return keys;
+    }
+
+    /// <summary>The status line's parts: its text, and Undo after a Decline.</summary>
+    internal static IReadOnlyList<string> StatusKeys(LearningRowState state) => state.State == LearningState.Declined ? ["text", "undo"] : ["text"];
+
+    /// <summary>The action buttons: Approve (or Try again) with Decline, or with Not now while a price is shown.</summary>
+    internal static IReadOnlyList<string> ButtonKeys(LearningRowState state) =>
+        state.Price is not null ? ["approve", "notNow"] : state.State == LearningState.Declined ? ["approve"] : ["approve", "decline"];
+
     internal void Retarget(string id, string skill)
     {
         if (sharedRoot is null) return;

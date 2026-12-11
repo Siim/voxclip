@@ -1,5 +1,6 @@
 #if WIN_UI_TESTS
 using System.Text.Json.Nodes;
+using VoxClip.App.Controls;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
@@ -113,6 +114,40 @@ public sealed class LearningsSettingsTests
         fixture.Model.Store.Add(offer, fixture.Project.Id, "t1", "claude-code", "fixture", DateTimeOffset.UtcNow);
         fixture.Model.Reload();
         Assert.Equal(shown, fixture.Model.RowState(fixture.Model.Learnings.Single(item => item.Id == fixture.Learning.Id)));
+    }
+
+    /// <summary>
+    /// N6: a row's parts are keyed. Leaving the rule box with corrected text clears the error, and the row updates in place: the Approve
+    /// button the creator is clicking is the same instance.
+    /// </summary>
+    [Fact]
+    public void ClearingAnErrorKeepsTheSameApproveButton()
+    {
+        using var fixture = Open();
+        var details = new List<object>();
+        var parts = new Dictionary<string, object>();
+        var buttons = new List<object>();
+        var buttonParts = new Dictionary<string, object>();
+        void Show(LearningRowState state)
+        {
+            KeyedParts.Reconcile(details, parts, LearningsSettingsModel.DetailKeys(state), _ => new object(), (_, _) => { });
+            KeyedParts.Reconcile(buttons, buttonParts, LearningsSettingsModel.ButtonKeys(state), _ => new object(), (_, _) => { });
+        }
+        // Enter on a two-sentence rule shows an error.
+        fixture.Model.Reword(fixture.Learning.Id, "Use Roboto. Never use Arial.");
+        var failed = fixture.Model.RowState(fixture.Model.Learnings.Single());
+        Assert.NotNull(failed.Error);
+        Show(failed);
+        var approve = buttonParts["approve"];
+        var row = parts["buttons"];
+        // Leaving the box saves the corrected rule, which clears the error.
+        fixture.Model.Reword(fixture.Learning.Id, "Use Roboto for captions.");
+        var cleared = fixture.Model.RowState(fixture.Model.Learnings.Single());
+        Assert.Null(cleared.Error);
+        Show(cleared);
+        Assert.Same(approve, buttonParts["approve"]);
+        Assert.Same(row, parts["buttons"]);
+        Assert.Equal(LearningsSettingsModel.DetailKeys(cleared), details.Select(part => parts.Single(item => ReferenceEquals(item.Value, part)).Key));
     }
 
     [Fact]

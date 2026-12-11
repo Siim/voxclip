@@ -77,6 +77,11 @@ internal sealed class LearningsSettingsPane : UserControl
         private readonly TextBox rule;
         private readonly ComboBox skill = new() { Header = "Skill", MinWidth = 220 };
         private readonly StackPanel details = new() { Spacing = 6 };
+        private readonly StackPanel statusLine = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+        private readonly StackPanel buttons = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+        private readonly Dictionary<string, UIElement> parts = [];
+        private readonly Dictionary<string, UIElement> statusParts = [];
+        private readonly Dictionary<string, UIElement> buttonParts = [];
         private Learning learning;
         private LearningRowState? shown;
         private string[] names = [];
@@ -90,7 +95,13 @@ internal sealed class LearningsSettingsPane : UserControl
             this.learning = learning;
             rule = new TextBox { Text = learning.Rule, TextWrapping = TextWrapping.Wrap, MaxLength = 400 };
             // Leaving the box saves only a changed rule; the store's change event then updates this row in place.
-            rule.LostFocus += (_, _) => pane.model.Reword(this.learning.Id, rule.Text);
+            // Leaving the box saves after the current input completes, so a click that moved the focus lands on the button it pressed.
+            rule.LostFocus += (_, _) =>
+            {
+                var id = this.learning.Id;
+                var text = rule.Text;
+                if (pane.DispatcherQueue?.TryEnqueue(() => pane.model.Reword(id, text)) != true) pane.model.Reword(id, text);
+            };
             rule.KeyDown += (_, args) =>
             {
                 if (args.Key != Windows.System.VirtualKey.Enter) return;
@@ -140,65 +151,87 @@ internal sealed class LearningsSettingsPane : UserControl
             created.Text = next.CreatedAt.LocalDateTime.ToString("g");
             Border.BorderThickness = new(state.Focused ? 2 : 1);
             Border.BorderBrush = (Brush)Application.Current.Resources[state.Focused ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"];
-            details.Children.Clear();
-            var chat = pane.model.OpenChat(next.ProjectId);
-            foreach (var evidence in next.Evidence)
-            {
-                var label = LearningsSettingsModel.EvidenceLabel(evidence);
-                if (chat is not null && evidence.ChangeId is { } changeId)
-                {
-                    var link = new HyperlinkButton { Content = label, Padding = new(0) };
-                    AutomationProperties.SetName(link, $"Open the change: {evidence.Summary}");
-                    link.Click += (_, _) => chat.RevealChange(evidence.TurnId, changeId);
-                    details.Children.Add(link);
-                }
-                else details.Children.Add(Text(label, small: true));
-            }
-            if (state.Error is { } error) details.Children.Add(Text(error, small: true, live: true));
-            if (state.Status is { } status)
-            {
-                var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                line.Children.Add(Text(status, small: true, live: true));
-                if (next.State == LearningState.Declined)
-                    line.Children.Add(Button("Undo", () => { pane.model.UndoDecline(next.Id); pane.Refresh(); }, $"Undo decline for {next.Skill}"));
-                details.Children.Add(line);
-            }
-            if (editable) details.Children.Add(pane.Actions(next, rule));
+            // Each part keeps its key, so an error clearing or a status change updates the row in place and never replaces the button
+            // the creator is about to click.
+            KeyedParts.Reconcile(details.Children, parts, LearningsSettingsModel.DetailKeys(state), Create, (key, part) => Show(key, part, state));
         }
-    }
 
-    /// <summary>Approve always sends the wording shown: the rule box is saved first, and a changed rule needs a new price.</summary>
-    private StackPanel Actions(Learning learning, TextBox rule)
-    {
-        var panel = new StackPanel { Spacing = 4 };
-        if (model.Busy == learning.Id) panel.Children.Add(Text($"Working the rule into {learning.Skill}…", small: true));
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var verb = model.IsInterrupted(learning) ? "Try again" : "Approve";
-        string? reason;
-        if (model.Quote is { } quote && quote.Id == learning.Id && quote.Prepared.MaximumUsd is { } price)
+        private UIElement Create(string key)
         {
-            panel.Children.Add(Text("Billed to your key.", small: true));
-            reason = model.PriceReason(learning);
-            buttons.Children.Add(Button(model.ApproveTitle(learning), () =>
+            if (key.StartsWith("evidence:", StringComparison.Ordinal))
             {
-                _ = Run(model.ConfirmDraftAsync(learning.Id, rule.Text, lifetime));
-            },
-                $"{verb} the rule for {learning.Skill}, up to {LearningsSettingsModel.Price(price)}", reason));
-            buttons.Children.Add(Button("Not now", () => { model.CancelQuote(); Refresh(); }));
+                var index = int.Parse(key.Split(':')[1], System.Globalization.CultureInfo.InvariantCulture);
+                var evidence = learning.Evidence[index];
+                var label = LearningsSettingsModel.EvidenceLabel(evidence);
+                if (pane.model.OpenChat(learning.ProjectId) is not { } chat || evidence.ChangeId is not { } changeId) return Text(label, small: true);
+                var link = new HyperlinkButton { Content = label, Padding = new(0) };
+                AutomationProperties.SetName(link, $"Open the change: {evidence.Summary}");
+                link.Click += (_, _) => chat.RevealChange(evidence.TurnId, changeId);
+                return link;
+            }
+            return key switch
+            {
+                "error" => Text("", small: true, live: true),
+                "status" => statusLine,
+                "buttons" => buttons,
+                _ => Text("", small: true)
+            };
         }
-        else
+
+        private void Show(string key, UIElement part, LearningRowState state)
         {
-            reason = model.ApproveReason(learning);
-            buttons.Children.Add(Button(model.ApproveTitle(learning), () =>
+            switch (key)
             {
-                _ = Run(model.ApproveDraftAsync(learning.Id, rule.Text, lifetime));
-            }, $"{verb} the rule for {learning.Skill}", reason));
-            if (learning.State != LearningState.Declined)
-                buttons.Children.Add(Button("Decline", () => { model.Decline(learning.Id); Refresh(); }, $"Decline the rule for {learning.Skill}"));
+                case "error": Say((TextBlock)part, state.Error!); break;
+                case "status":
+                    KeyedParts.Reconcile(statusLine.Children, statusParts, LearningsSettingsModel.StatusKeys(state), status => status == "undo"
+                        ? Button("Undo", () => { pane.model.UndoDecline(learning.Id); pane.Refresh(); })
+                        : Text("", small: true, live: true), (status, item) =>
+                        {
+                            if (status == "undo") AutomationProperties.SetName(item, $"Undo decline for {learning.Skill}");
+                            else Say((TextBlock)item, state.Status!);
+                        });
+                    break;
+                case "working": ((TextBlock)part).Text = $"Working the rule into {learning.Skill}…"; break;
+                case "billed": ((TextBlock)part).Text = "Billed to your key."; break;
+                case "buttons": KeyedParts.Reconcile(buttons.Children, buttonParts, LearningsSettingsModel.ButtonKeys(state), CreateButton, (name, item) => ShowButton(name, (Button)item, state)); break;
+                case "reason": ((TextBlock)part).Text = state.Reason!; break;
+            }
         }
-        panel.Children.Add(buttons);
-        if (reason is not null) panel.Children.Add(Text(reason, small: true));
-        return panel;
+
+        private UIElement CreateButton(string key) => key switch
+        {
+            // Approve reads the row as it is when clicked: the rule box is saved first, and a shown price is confirmed.
+            "approve" => Button("", () => _ = pane.Run(pane.model.Quote?.Id == learning.Id
+                ? pane.model.ConfirmDraftAsync(learning.Id, rule.Text, pane.lifetime)
+                : pane.model.ApproveDraftAsync(learning.Id, rule.Text, pane.lifetime))),
+            "notNow" => Button("Not now", () => { pane.model.CancelQuote(); pane.Refresh(); }),
+            _ => Button("Decline", () => { pane.model.Decline(learning.Id); pane.Refresh(); })
+        };
+
+        private void ShowButton(string key, Button button, LearningRowState state)
+        {
+            switch (key)
+            {
+                case "approve":
+                    var verb = pane.model.IsInterrupted(learning) ? "Try again" : "Approve";
+                    var price = state.Price is { } amount ? $", up to {LearningsSettingsModel.Price(amount)}" : "";
+                    button.Content = pane.model.ApproveTitle(learning);
+                    button.IsEnabled = state.Reason is null;
+                    AutomationProperties.SetName(button, $"{verb} the rule for {learning.Skill}{price}");
+                    AutomationProperties.SetHelpText(button, state.Reason ?? "");
+                    break;
+                case "decline": AutomationProperties.SetName(button, $"Decline the rule for {learning.Skill}"); break;
+            }
+        }
+
+        /// <summary>Updates a live text in place and tells Narrator it changed.</summary>
+        private static void Say(TextBlock block, string text)
+        {
+            if (block.Text == text) return;
+            block.Text = text;
+            FrameworkElementAutomationPeer.CreatePeerForElement(block)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
     }
 
     private async Task Run(Task work)
