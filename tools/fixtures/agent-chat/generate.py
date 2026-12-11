@@ -478,9 +478,9 @@ def canonical_times(value):
 change_clip = canonical_times(project_from(three[:1], clip=True, turn="kept"))
 change_clip["schemaVersion"] = 10
 change_clip["agentThread"]["turns"][0]["changes"][0].update(previousLabel="Captions on", clipId="clip-main", version=2)
-write(ROOT / "projects/change-clip-v10.voxclip", change_clip)
-write(ROOT / "projects/change-clip-versions.json", dict(
-    project="fixtures/projects/change-clip-v10.voxclip",
+write(ROOT / "agent-chat/change-clip-v10.voxclip", change_clip)
+write(ROOT / "agent-chat/change-clip-versions.json", dict(
+    project="fixtures/agent-chat/change-clip-v10.voxclip",
     note=dict(id="note-change", recordingKey=change_clip["media"]["source"]["contentKey"], seconds=1, text="Synthetic note.",
               spoken=False, createdAt="2026-12-01T12:00:00.000Z"),
     writer=[

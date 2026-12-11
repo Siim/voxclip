@@ -123,7 +123,7 @@ private actor SettingsDebounceClock {
             let notes: Bool?, written: Int?, schemaVersion: Int?, opens: Bool?, tooNew: Bool?
         }
         struct Vector: Decodable { let project: String, note: RecordingNote, writer: [Case], reader: [Case] }
-        let vector = try ProjectJSON.decoder().decode(Vector.self, from: FixtureLoader.data("fixtures/projects/change-clip-versions.json"))
+        let vector = try ProjectJSON.decoder().decode(Vector.self, from: FixtureLoader.data("fixtures/agent-chat/change-clip-versions.json"))
         let golden = try FixtureLoader.data(vector.project)
         let opened = try ProjectJSON.decode(golden)
         #expect(opened.schemaVersion == 10)

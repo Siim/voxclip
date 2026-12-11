@@ -68,7 +68,7 @@ public sealed class EditingProjectTests
     [Fact]
     public void ChangeRowClipsWriteAndReadOnlySchemaVersion10()
     {
-        var vector = JsonNode.Parse(File.ReadAllText(Path.Join(FixtureLoader.SharedRoot, "fixtures", "projects", "change-clip-versions.json")))!;
+        var vector = JsonNode.Parse(File.ReadAllText(Path.Join(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "change-clip-versions.json")))!;
         var golden = File.ReadAllText(Path.Join(FixtureLoader.SharedRoot, vector["project"]!.GetValue<string>()));
         var opened = ProjectSerialization.Deserialize(golden);
         Assert.Equal(10, opened.SchemaVersion);
