@@ -300,6 +300,57 @@ public sealed class LearningsSettingsTests
         Assert.Null(fixture.Model.Learnings.Single().Pending);
     }
 
+    /// <summary>
+    /// N1: a priced approval whose connector fails after the request went out is Interrupted, never resent on its own. Try again is a
+    /// fresh priced click with a new request.
+    /// </summary>
+    [Fact]
+    public async Task AFailureAfterDispatchIsInterruptedAndTryAgainIsAFreshPricedClick()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!;
+        using var fixture = Open(usesApiKey: true);
+        var billed = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (request, _, _) =>
+            {
+                request.SkillDraftDispatch?.MarkSent();
+                return Task.FromException<RawCompletion>(new HttpRequestException("The connection was lost."));
+            },
+            (_, model, _) => Task.FromResult(Edit(replay["approve"]!["edit"]!, model)),
+        }, authMethod: "api_key");
+        fixture.Model.Connector = _ => billed;
+        fixture.Model.Register(fixture.Project.Id, new PricedChat());
+        await fixture.Model.ApproveAsync(fixture.Learning, Cancellation);
+        await fixture.Model.ConfirmQuoteAsync(Cancellation);
+        var interrupted = fixture.Model.Learnings.Single();
+        Assert.True(interrupted.State == LearningState.Approving && interrupted.Request is not null);
+        Assert.True(fixture.Model.IsInterrupted(interrupted));
+        Assert.Equal(LearningsSettingsModel.InterruptedText, fixture.Model.RowState(interrupted).Status);
+        Assert.Equal("Try again", fixture.Model.ApproveTitle(interrupted));
+
+        await fixture.Model.ApproveAsync(interrupted, Cancellation);
+        Assert.Single(billed.Requests);
+        Assert.StartsWith("Try again · up to $", fixture.Model.ApproveTitle(interrupted));
+        await fixture.Model.ConfirmQuoteAsync(Cancellation);
+        Assert.Equal(2, billed.Requests.Count);
+        Assert.Equal(LearningState.Approved, fixture.Model.Learnings.Single().State);
+    }
+
+    /// <summary>N1: reopening Learnings after VoxClip stopped before the reply shows the row as Interrupted.</summary>
+    [Fact]
+    public void AnApprovalCutOffBeforeItsReplyIsInterruptedAfterReopening()
+    {
+        using var fixture = Open();
+        var skills = new SkillEditorStore(FixtureLoader.SharedRoot, fixture.Root);
+        var recipe = skills.Library().Entries.Single(entry => entry.Name == "music-bed").Markdown;
+        new LearningsStore(fixture.Root).Begin(fixture.Learning.Id, fixture.Learning.Rule, "music-bed", SkillPassages.Hash(recipe), skills);
+        fixture.Model.Reload();
+        var row = fixture.Model.Learnings.Single();
+        Assert.True(fixture.Model.IsInterrupted(row));
+        Assert.Equal("Try again", fixture.Model.ApproveTitle(row));
+        Assert.Null(fixture.Model.ApproveReason(row));
+    }
+
     [Fact]
     public async Task DeclineWhileTheConnectorWaitsEndsDeclined()
     {

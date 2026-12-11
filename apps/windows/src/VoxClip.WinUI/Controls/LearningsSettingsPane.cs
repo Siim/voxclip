@@ -173,27 +173,28 @@ internal sealed class LearningsSettingsPane : UserControl
         var panel = new StackPanel { Spacing = 4 };
         if (model.Busy == learning.Id) panel.Children.Add(Text($"Working the rule into {learning.Skill}…", small: true));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var verb = model.IsInterrupted(learning) ? "Try again" : "Approve";
         string? reason;
         if (model.Quote is { } quote && quote.Id == learning.Id && quote.Prepared.MaximumUsd is { } price)
         {
             panel.Children.Add(Text("Billed to your key.", small: true));
             reason = model.PriceReason(learning);
-            buttons.Children.Add(Button($"Approve · up to {LearningsSettingsModel.Price(price)}", () =>
+            buttons.Children.Add(Button(model.ApproveTitle(learning), () =>
             {
                 model.Reword(learning.Id, rule.Text);
                 _ = Run(model.ConfirmQuoteAsync(lifetime));
             },
-                $"Approve the rule for {learning.Skill}, up to {LearningsSettingsModel.Price(price)}", reason));
+                $"{verb} the rule for {learning.Skill}, up to {LearningsSettingsModel.Price(price)}", reason));
             buttons.Children.Add(Button("Not now", () => { model.CancelQuote(); Refresh(); }));
         }
         else
         {
             reason = model.ApproveReason(learning);
-            buttons.Children.Add(Button("Approve", () =>
+            buttons.Children.Add(Button(model.ApproveTitle(learning), () =>
             {
                 model.Reword(learning.Id, rule.Text);
                 if (model.Learnings.FirstOrDefault(item => item.Id == learning.Id) is { } current) _ = Run(model.ApproveAsync(current, lifetime));
-            }, $"Approve the rule for {learning.Skill}", reason));
+            }, $"{verb} the rule for {learning.Skill}", reason));
             if (learning.State != LearningState.Declined)
                 buttons.Children.Add(Button("Decline", () => { model.Decline(learning.Id); Refresh(); }, $"Decline the rule for {learning.Skill}"));
         }

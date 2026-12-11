@@ -142,7 +142,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     /// and actions only when this changes, so typing, focus and the next click target survive a reword or another offer.
     /// </summary>
     internal LearningRowState RowState(Learning learning) => new(learning.Id, learning.Skill, learning.State, learning.CreatedAt,
-        StatusText(learning), rowErrors.GetValueOrDefault(learning.Id), Busy == learning.Id,
+        Status(learning), rowErrors.GetValueOrDefault(learning.Id), Busy == learning.Id,
         Quote is { } quote && quote.Id == learning.Id ? quote.Prepared.MaximumUsd : null,
         Quote?.Id == learning.Id ? PriceReason(learning) : ApproveReason(learning), Focused == learning.Id,
         string.Join("\n", learning.Evidence.Select(evidence => $"{evidence.TurnId}/{evidence.ChangeId}/{EvidenceLabel(evidence)}")),
@@ -208,6 +208,22 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         return chat.KeyApproved(connector) ? null : AgentSkillDraft.KeyApprovalReason;
     }
 
+    internal const string InterruptedText = "Interrupted. The last try may have been charged.";
+
+    /// <summary>Approving with no reply while nothing here waits on it: VoxClip stopped, or the connector failed after sending.</summary>
+    internal bool IsInterrupted(Learning learning) =>
+        learning.Interrupted && Busy != learning.Id && !(held.TryGetValue(learning.Id, out var kept) && kept.Request == learning.Request);
+
+    /// <summary>"Approve", or "Try again" after an interruption, with the price once it is shown.</summary>
+    internal string ApproveTitle(Learning learning)
+    {
+        var verb = IsInterrupted(learning) ? "Try again" : "Approve";
+        return Quote is { } quote && quote.Id == learning.Id && quote.Prepared.MaximumUsd is { } price ? $"{verb} · up to {Price(price)}" : verb;
+    }
+
+    /// <summary>The row's status line: Approved, Declined, Not saved with the reason, or Interrupted.</summary>
+    internal string? Status(Learning learning) => IsInterrupted(learning) ? InterruptedText : StatusText(learning);
+
     internal string? PriceReason(Learning learning)
     {
         if (Quote is not { } quote || quote.Id != learning.Id || quote.Prepared.MaximumUsd is not { } amount) return null;
@@ -223,14 +239,20 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     {
         if (ApproveReason(learning) is not null || sharedRoot is null || Connector is not { } connector) return;
         var skills = new SkillEditorStore(sharedRoot, store.Data);
-        if (learning.Request is { } paid && (learning.Reply is not null || held.TryGetValue(learning.Id, out var kept) && kept.Request == paid))
+        if (learning.Request is { } answered && learning.Reply is null && held.TryGetValue(learning.Id, out var kept) && kept.Request == answered)
         {
-            // Claude already answered this request: finish the save, with no second request.
-            var recipe = skills.Library().Entries.FirstOrDefault(entry => entry.Name == learning.Skill) is { } entry ? SkillPassages.Hash(entry.Markdown) : "";
+            // Claude answered and learnings.json couldn't take the reply: store it now and save, with no second request.
+            Complete(learning.Id, answered, kept.Reply, skills);
+            Reload();
+            return;
+        }
+        var recipe = skills.Library().Entries.FirstOrDefault(entry => entry.Name == learning.Skill) is { } entry ? SkillPassages.Hash(entry.Markdown) : null;
+        if (learning.Request is { } paid && learning.Reply is not null && recipe is not null && learning.Recipe == recipe)
+        {
+            // Claude already answered this request for this recipe: finish the save, with no second request.
             if (Begin(learning.Id, learning.Rule, learning.Skill, recipe, skills) == paid)
             {
-                if (learning.Reply is null && held.TryGetValue(learning.Id, out var reply)) Complete(learning.Id, paid, reply.Reply, skills);
-                else Finish(learning.Id, paid, skills);
+                Finish(learning.Id, paid, skills);
                 Reload();
             }
             Changed?.Invoke();
@@ -257,14 +279,15 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
                 return;
             }
             if (Begin(learning.Id, learning.Rule, learning.Skill, prepared.Recipe ?? "", skills) is not { } request) return;
+            var dispatch = new AgentSkillDraft.Dispatch();
             try
             {
-                var edit = await prepared.SendEditAsync(false, cancellation.Token);
+                var edit = await prepared.SendEditAsync(false, cancellation.Token, dispatch);
                 cancellation.Token.ThrowIfCancellationRequested();
                 Complete(learning.Id, request, edit, skills);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-            catch (Exception error) { Fail(learning.Id, request, error); }
+            catch (Exception error) { Fail(learning.Id, request, error, dispatch.WasSent); }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally
@@ -327,7 +350,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
                 Complete(learning.Id, request, edit, skills);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-            catch (Exception error) { Fail(learning.Id, request, error); }
+            catch (Exception error) { Fail(learning.Id, request, error, dispatch.WasSent); }
             finally
             {
                 if (dispatch.WasSent) Capture();
@@ -347,6 +370,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         {
             store.Record(id, request, edit);
             held.Remove(id);
+            rowErrors.Remove(id);
         }
         catch (LearningsStore.SupersededException)
         {
@@ -370,8 +394,13 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { rowErrors[id] = ReplyHeld; }
     }
 
-    private void Fail(string id, string request, Exception error)
+    /// <summary>
+    /// A failed request. Once it went out it may have been charged, so unless Claude's reply itself was unusable, the offer keeps its
+    /// request and shows as interrupted; the creator retries it knowingly. Before that, nothing started: Not saved.
+    /// </summary>
+    private void Fail(string id, string request, Exception error, bool sent)
     {
+        if (sent && error is not SkillEditorStore.EditException) return;
         var reason = error is SkillEditorStore.EditException edit ? edit.Message : ConnectorFailure;
         try { store.NotSaved(id, request, reason); }
         catch (LearningsStore.SupersededException) { }
