@@ -88,11 +88,14 @@ if aim_review['message'] in prompt:
         for call in aim_review['calls']:
             for cut in call['args'].get('cuts', []):
                 cut['check'] = aim_review['check']
-revision_scope = json.loads(Path(__file__).with_name('revision-scope.json').read_text(encoding='utf-8'))
-if revision_scope['message'] in prompt:
-    replay = revision_scope['reply']
+scoped_replies = []
+for name in ('revision-scope.json', 'revision-effect-scope.json'):
+    scope = json.loads(Path(__file__).with_name(name).read_text(encoding='utf-8'))
+    scoped_replies.append(scope['reply'])
+    if scope['message'] in prompt:
+        replay = scope['reply']
 for call in replay['calls']:
     reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
-    if replay is not range_aim and replay is not revision_scope['reply']:
+    if replay is not range_aim and all(replay is not scoped for scoped in scoped_replies):
         assert (not reply.get('isError', False)) == call['ok'], reply
 finish(replay.get('result'))

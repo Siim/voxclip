@@ -51,16 +51,22 @@ public sealed class AgentChatReviewTests
         }
     }
 
+    /// <summary>revision-scope: another clip; revision-effect-scope: a title moved far from the change it revises.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AimedRevisionCannotChangeAnotherClip(bool live)
+    [InlineData("revision-scope", false)]
+    [InlineData("revision-scope", true)]
+    [InlineData("revision-effect-scope", false)]
+    [InlineData("revision-effect-scope", true)]
+    public async Task AimedRevisionStaysInsideItsChange(string name, bool live)
     {
-        var scope = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/revision-scope.json"))!;
+        var scope = JsonNode.Parse(FixtureLoader.ReadText($"fixtures/agent-chat/replays/{name}.json"))!;
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
         var wire = replay["project"]!;
-        wire["transcript"]!["words"]![scope["wordIndex"]!.GetValue<int>()]!["id"] = scope["wordId"]!.GetValue<string>();
-        wire["edits"]!["clips"]!.AsArray().Add(scope["clip"]!.DeepClone());
+        if (scope["wordIndex"] is { } wordIndex)
+        {
+            wire["transcript"]!["words"]![wordIndex.GetValue<int>()]!["id"] = scope["wordId"]!.GetValue<string>();
+            wire["edits"]!["clips"]!.AsArray().Add(scope["clip"]!.DeepClone());
+        }
         var project = ProjectSerialization.Deserialize(wire.ToJsonString());
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([scope["setup"], scope["reply"]]), "fixture");
         var cancellation = TestContext.Current.CancellationToken;
@@ -68,6 +74,7 @@ public sealed class AgentChatReviewTests
         var turn = session.Project.AgentThread!.Turns.Last();
         var change = Assert.Single(turn.Changes);
         var edits = JsonSerializer.Serialize(session.Project.Edits);
+        var effects = JsonSerializer.Serialize(session.Project.ClipEffects);
         using var runner = live ? ProcessAndCliTests.RevisionScopeRunner() : null;
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
         if (runner is not null)
@@ -81,6 +88,7 @@ public sealed class AgentChatReviewTests
         Assert.False(refused.Ok, refused.Digest);
         Assert.Contains(scope["refusal"]!.GetValue<string>(), refused.Digest);
         Assert.Equal(edits, JsonSerializer.Serialize(session.Project.Edits));
+        Assert.Equal(effects, JsonSerializer.Serialize(session.Project.ClipEffects));
         Assert.Equal(turn.Changes, session.Project.AgentThread!.Turns.First().Changes);
     }
 

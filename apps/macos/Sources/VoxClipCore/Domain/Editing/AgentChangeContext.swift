@@ -127,6 +127,22 @@ public struct AgentChangeContext: Equatable, Sendable {
         return result
     }
 
+    /// The source seconds the effects and overlays a change touches cover in `project`, from the first start to the last end.
+    static func effectSpan(_ change: AgentChange, in project: Project) -> ClosedRange<Double>? {
+        var ids = Set<String>()
+        for patch in change.patch {
+            guard let tokens = AgentPatchPath.tokens(patch.path), tokens.first == .key("clipEffects") else { continue }
+            if tokens.count > 1, case .member(let id) = tokens[1] { ids.insert(id); continue }
+            let before = patch.before.aiArray, after = patch.after.aiArray
+            for item in before + after where !(before.contains(item) && after.contains(item)) {
+                if let id = item[ai: "id"].aiString { ids.insert(id) }
+            }
+        }
+        let spans = project.clipEffects.filter { ids.contains($0.id) }.map { min($0.start, $0.end)...max($0.start, $0.end) }
+        guard let first = spans.first else { return nil }
+        return spans.reduce(first) { min($0.lowerBound, $1.lowerBound)...max($0.upperBound, $1.upperBound) }
+    }
+
     private mutating func append(_ old: String, _ new: String) {
         before.append(.init(text: old, mark: .removed))
         after.append(.init(text: new, mark: .added))

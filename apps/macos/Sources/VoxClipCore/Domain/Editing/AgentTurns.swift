@@ -281,6 +281,13 @@ public enum AgentTurns {
             let newSpan = AgentChangeContext.build(revised, in: proposed).sourceSpan
             if let oldSpan, let newSpan,
                !oldSpan.contains(newSpan.lowerBound) || !oldSpan.contains(newSpan.upperBound) { throw Refusal.outsideAim }
+            // An effect or overlay revision overlaps the original change: its effects' spans before and after it.
+            let oldEffects = [AgentChangeContext.effectSpan(oldChange, in: basis), AgentChangeContext.effectSpan(oldChange, in: project)]
+                .compactMap { $0 }.reduce(nil as ClosedRange<Double>?) { span, next in
+                    span.map { min($0.lowerBound, next.lowerBound)...max($0.upperBound, next.upperBound) } ?? next
+                }
+            if let oldEffects, let newEffects = AgentChangeContext.effectSpan(revised, in: proposed),
+               !oldEffects.overlaps(newEffects) { throw Refusal.outsideAim }
             for replacement in revised.patch {
                 if let members = AgentPatchPath.cutDelta(replacement) {
                     let original = oldChange.patch.filter { $0.path == replacement.path }

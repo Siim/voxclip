@@ -167,19 +167,22 @@ import VoxClipTestSupport
         }
     }
 
-    @Test(arguments: [false, true]) func aimedRevisionCannotChangeAnotherClip(live: Bool) async throws {
-        let scope = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/revision-scope.json")
+    /// revision-scope: another clip; revision-effect-scope: a title moved far from the change it revises.
+    @Test(arguments: ["revision-scope", "revision-effect-scope"], [false, true])
+    func aimedRevisionStaysInsideItsChange(scope name: String, live: Bool) async throws {
+        let scope = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/\(name).json")
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
         var project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
-        let wordIndex = try #require(scope[ai: "wordIndex"].aiInt)
-        project.transcript?.words[wordIndex].id = try #require(scope[ai: "wordId"].aiString)
-        project.edits.clips.append(try JSONDecoder().decode(ClipRange.self, from: scope[ai: "clip"].aiEncoded()))
+        if let wordIndex = scope[ai: "wordIndex"].aiInt {
+            project.transcript?.words[wordIndex].id = try #require(scope[ai: "wordId"].aiString)
+            project.edits.clips.append(try JSONDecoder().decode(ClipRange.self, from: scope[ai: "clip"].aiEncoded()))
+        }
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
             connector: ScriptedConnector(replies: [scope[ai: "setup"], scope[ai: "reply"]]), model: "fixture")
         await session.send(.init(text: replay.request))
         let turn = try #require(session.project.agentThread?.turns.last)
         let change = try #require(turn.changes.last)
-        let edits = session.project.edits
+        let edits = session.project.edits, effects = session.project.clipEffects
         let revision = if live {
             try AgentChatSession(project: session.project, shared: SharedResources.locate(),
                 connector: await CLIConnectorTests.revisionScopeConnector(), model: "default")
@@ -191,6 +194,7 @@ import VoxClipTestSupport
         let refusal = try #require(scope[ai: "refusal"].aiString)
         #expect(!refused.ok && refused.digest.contains(refusal), "\(refused.tool): \(refused.digest)")
         #expect(revision.project.edits == edits)
+        #expect(revision.project.clipEffects == effects)
         #expect(revision.project.agentThread?.turns.first?.changes == turn.changes)
     }
 

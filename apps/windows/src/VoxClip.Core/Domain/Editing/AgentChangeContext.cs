@@ -166,6 +166,34 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
     private static HashSet<string> Ids(JsonElement value) => value.ValueKind == JsonValueKind.Array
         ? value.EnumerateArray().Select(Text).OfType<string>().ToHashSet(StringComparer.Ordinal) : new(StringComparer.Ordinal);
 
+    /// <summary>The source seconds the effects and overlays a change touches cover in <paramref name="project"/>, from the first
+    /// start to the last end.</summary>
+    internal static (double Start, double End)? EffectSpan(AgentChange change, Project project)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var patch in change.Patch)
+        {
+            if (AgentPatchPath.Tokens(patch.Path) is not [{ Name: "clipEffects", Member: false }, ..] tokens) continue;
+            if (tokens.Length > 1 && tokens[1].Member) { ids.Add(tokens[1].Name); continue; }
+            var before = patch.Before.ValueKind == JsonValueKind.Array ? patch.Before.EnumerateArray().ToArray() : [];
+            var after = patch.After.ValueKind == JsonValueKind.Array ? patch.After.EnumerateArray().ToArray() : [];
+            foreach (var item in before.Concat(after))
+                if (!(before.Any(other => JsonElement.DeepEquals(other, item)) && after.Any(other => JsonElement.DeepEquals(other, item))) &&
+                    item.ValueKind == JsonValueKind.Object && item.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
+                    ids.Add(id.GetString()!);
+        }
+        (double Start, double End)? span = null;
+        foreach (var effect in project.ClipEffects)
+        {
+            if (effect.ValueKind != JsonValueKind.Object || !effect.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String ||
+                !ids.Contains(id.GetString()!) || !effect.TryGetProperty("start", out var start) || !effect.TryGetProperty("end", out var end) ||
+                start.ValueKind != JsonValueKind.Number || end.ValueKind != JsonValueKind.Number) continue;
+            var (low, high) = (Math.Min(start.GetDouble(), end.GetDouble()), Math.Max(start.GetDouble(), end.GetDouble()));
+            span = span is { } known ? (Math.Min(known.Start, low), Math.Max(known.End, high)) : (low, high);
+        }
+        return span;
+    }
+
     internal static string Display(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.String => value.GetString()!,

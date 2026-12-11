@@ -295,6 +295,13 @@ public static class AgentTurns
                 AgentChangeContext.Build(revised, proposed).SourceSpan is { } replacementSpan &&
                 (replacementSpan.Start < originalSpan.Start || replacementSpan.End > originalSpan.End))
                 throw new AgentTurnException(AgentTurnError.OutsideAim);
+            // An effect or overlay revision overlaps the original change: its effects' spans before and after it.
+            (double Start, double End)? oldEffects = null;
+            foreach (var known in new[] { AgentChangeContext.EffectSpan(oldChange, basis), AgentChangeContext.EffectSpan(oldChange, project) }.OfType<(double Start, double End)>())
+                oldEffects = oldEffects is { } span ? (Math.Min(span.Start, known.Start), Math.Max(span.End, known.End)) : known;
+            if (oldEffects is { } originalEffects && AgentChangeContext.EffectSpan(revised, proposed) is { } replacementEffects &&
+                (replacementEffects.End < originalEffects.Start || replacementEffects.Start > originalEffects.End))
+                throw new AgentTurnException(AgentTurnError.OutsideAim);
             foreach (var replacement in revised.Patch)
             {
                 var allowed = AgentPatchPath.CutDelta(replacement) is { } members
