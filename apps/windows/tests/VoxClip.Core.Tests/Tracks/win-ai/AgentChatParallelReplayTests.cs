@@ -1071,6 +1071,74 @@ public sealed class AgentChatParallelReplayTests
         Assert.DoesNotContain(turns, t => t.Request.Text == "Second fails preflight");
     }
 
+    private sealed record TwoClipRig(AgentChatSession Session, string Clip1, string Clip2, List<string> Calls,
+        TaskCompletionSource EnteredFirst, TaskCompletionSource ReleaseFirst, TaskCompletionSource EnteredSecond);
+
+    private static TwoClipRig GatedTwoClipRig(Func<AgentRequest, decimal>? spendQuote = null)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var calls = new List<string>();
+        var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            lock (calls) calls.Add(current);
+            if (current.Contains("Tighten clip one", StringComparison.Ordinal))
+            {
+                enteredFirst.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+                return new RawCompletion(null, Reply("Clip one done.", true), model, new StopKind.Complete(), null, null);
+            }
+            enteredSecond.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return new RawCompletion(null, Reply("Clip two done.", true), model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", spendQuote: spendQuote);
+        return new(session, fixture["clip1"]!.GetValue<string>(), fixture["clip2"]!.GetValue<string>(), calls, enteredFirst, releaseFirst, enteredSecond);
+    }
+
+    [Fact]
+    public async Task SendWithCancellationAlreadyRequestedNeverStartsAParallelTurn()
+    {
+        var rig = GatedTwoClipRig();
+        var first = rig.Session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(rig.Clip1)), Cancellation);
+        await rig.EnteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await rig.Session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(rig.Clip2)), cancelled.Token).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        rig.ReleaseFirst.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        lock (rig.Calls) Assert.DoesNotContain(rig.Calls, call => call.Contains("Tighten clip two", StringComparison.Ordinal));
+        Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten clip two");
+        Assert.Empty(rig.Session.QueuedRequests);
+    }
+
+    [Fact]
+    public async Task CancellingASecondSendLaterStopsOnlyThatTurn()
+    {
+        var rig = GatedTwoClipRig();
+        var first = rig.Session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(rig.Clip1)), Cancellation);
+        await rig.EnteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        using var second = new CancellationTokenSource();
+        await rig.Session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(rig.Clip2)), second.Token).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.EnteredSecond.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        second.Cancel();
+        rig.ReleaseFirst.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        var turns = rig.Session.Project.AgentThread!.Turns;
+        Assert.Contains(turns, turn => turn.Request.Text == "Tighten clip one" && turn.State == AgentTurnState.Kept);
+        Assert.Contains(turns, turn => turn.Request.Text == "Tighten clip two" && turn.State == AgentTurnState.Stopped);
+    }
+
     [Fact]
     public async Task RequestWaitingForFirstSpendApprovalIsSavedAsQueued()
     {

@@ -144,6 +144,7 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly HashSet<string> preflightingIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> preflightStoppingIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CancellationTokenSource> entryCancellations = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, CancellationTokenRegistration> requestBindings = new(StringComparer.Ordinal);
     private AgentChatApproval? pendingApproval;
     private SessionStatus lastTerminalStatus = new SessionStatus.Idle();
     private sealed class EntryWaiter(string requestId, AgentChatScope scope, TaskCompletionSource completion)
@@ -286,6 +287,7 @@ public sealed partial class AgentChatSession : IDisposable
 
     public async Task SendAsync(AgentRequest request, CancellationToken ct = default, decimal? spendQuoteUsd = null)
     {
+        if (ct.IsCancellationRequested) return;
         bool shouldWait;
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
         string? answerTurnId = null;
@@ -337,6 +339,7 @@ public sealed partial class AgentChatSession : IDisposable
         }
 
         if (queuedTurnSaved) OnChange?.Invoke();
+        if (ownRequestId is not null) BindCancellation(ownRequestId, ct);
         Launch(started);
         RefreshStatusAndNotify();
         if (shouldWait && ownRequestId is not null && ownScope is not null && started.Any(item => item.Id == ownRequestId))
@@ -417,6 +420,7 @@ public sealed partial class AgentChatSession : IDisposable
     public void Close()
     {
         List<(HarnessHttp? Harness, CancellationTokenSource? HarnessCts, CancellationTokenSource? RunCts)> toCancel = [];
+        CancellationTokenRegistration[] bindings;
         lock (gate)
         {
             foreach (var id in preflightingIds)
@@ -437,7 +441,10 @@ public sealed partial class AgentChatSession : IDisposable
             awaitingResume = false;
             scheduler.Close();
             lastTerminalStatus = new SessionStatus.Idle();
+            bindings = requestBindings.Values.ToArray();
+            requestBindings.Clear();
         }
+        foreach (var binding in bindings) binding.Dispose();
         foreach (var item in toCancel)
         {
             item.Harness?.Dispose();
@@ -695,6 +702,36 @@ public sealed partial class AgentChatSession : IDisposable
         try { harnessCts?.Cancel(); } catch (ObjectDisposedException) { }
         try { runCts?.Cancel(); } catch (ObjectDisposedException) { }
         if (changed) RefreshStatusAndNotify();
+    }
+
+    /// Ties the caller's token to this one request for as long as the session knows it.
+    private void BindCancellation(string requestId, CancellationToken ct)
+    {
+        if (!ct.CanBeCanceled) return;
+        var registration = ct.Register(() => CancelRequest(requestId));
+        List<CancellationTokenRegistration> stale = [];
+        lock (gate)
+        {
+            foreach (var id in requestBindings.Keys.Where(id => !IsRequestKnownLocked(id)).ToArray())
+            {
+                stale.Add(requestBindings[id]);
+                requestBindings.Remove(id);
+            }
+            if (IsRequestKnownLocked(requestId)) requestBindings[requestId] = registration;
+            else stale.Add(registration);
+        }
+        foreach (var item in stale) item.Dispose();
+    }
+
+    private bool IsRequestKnownLocked(string requestId) =>
+        pendingRequests.ContainsKey(requestId) || preflightingIds.Contains(requestId) || activeRuns.ContainsKey(requestId) ||
+        resumingRuns.ContainsKey(requestId) || scheduler.Running.Any(entry => entry.Id == requestId);
+
+    private void CancelRequest(string requestId)
+    {
+        if (RemoveQueued(requestId)) return;
+        StopEntry(requestId, cancelActiveStepToken: true);
+        FinishIdleIfNeeded();
     }
 
     private async Task WaitForEntryAsync(string requestId, AgentChatScope scope, CancellationToken ct)

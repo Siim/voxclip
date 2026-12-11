@@ -318,6 +318,9 @@ import Foundation
     }
 
     public func send(_ request: AgentTurn.Request, spendQuote: Decimal? = nil) async {
+        // A cancelled caller never enqueues. From here to launch this runs on the main actor without
+        // suspending, so this one check also covers the launch.
+        guard !Task.isCancelled else { return }
         let shouldWait = !isRunning
         var stamped = request
         stamped.aim = stamped.aim ?? .clip(openClipID)
