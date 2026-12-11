@@ -9011,6 +9011,7 @@ member VoxClip.Core.Domain.Editing.SkillLibrary :: method private Parse(string,s
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method private ResolveEntries(System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Editing.SkillLibrary+Preference>)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method private ShippedChoices(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method private SkillName()
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method private UnavailableNotice(VoxClip.Core.Domain.Editing.ResolvedSkill,string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method private get_ValidCreatorOverrides()
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public .ctor(System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Editing.SkillLibrary+Preference>)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public Bind(string,string)
