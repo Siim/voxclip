@@ -103,25 +103,45 @@ public final class ClipStillFrame: @unchecked Sendable {
         guard let shape = aim.shape, let seconds = aim.seconds else { return nil }
         let shown = shape.mapped(controls: instruction.request.clipControls, crop: try markGeometry())
         let image = try await Self.image(request().rendered(by: Self.compositor, instruction: instruction))
-        let jpeg = try FrameJPEG.encode(image, edge: 320) { context, size in
-            let path = CGMutablePath()
-            for stroke in shown.strokes {
-                path.addLines(between: stroke.map { CGPoint(x: $0.x * size.width, y: (1 - $0.y) * size.height) })
-            }
-            context.setLineCap(.round)
-            context.setLineJoin(.round)
-            context.setStrokeColor(red: 0, green: 0, blue: 0, alpha: 0.9)
-            context.setLineWidth(4)
-            context.addPath(path)
-            context.strokePath()
-            context.setStrokeColor(red: 1, green: 0.83, blue: 0.12, alpha: 1)
-            context.setLineWidth(2)
-            context.addPath(path)
-            context.strokePath()
-        }
+        let jpeg = try FrameJPEG.encode(image, edge: 320) { context, size in Self.draw(shown, in: context, size: size) }
+        return Self.markedImage(jpeg, seconds: seconds)
+    }
+
+    /// A restored mark's picture straight from its recording (ADR-R48): the upright source frame at the mark's
+    /// `sourceSeconds`, with the source-space mark drawn on it. For when the viewer isn't showing the mark's clip; it reads
+    /// neither the viewer nor its playback.
+    public static func sourceMarkedImage(_ recording: URL, aim: AgentAim) async throws -> LLMImage? {
+        guard let shape = aim.shape, let source = aim.sourceSeconds, let seconds = aim.seconds else { return nil }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: recording))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let image = try await generator.image(at: CMTime(seconds: max(0, source), preferredTimescale: 60_000)).image
+        let jpeg = try FrameJPEG.encode(image, edge: 320) { context, size in draw(shape, in: context, size: size) }
+        return markedImage(jpeg, seconds: seconds)
+    }
+
+    private static func markedImage(_ jpeg: Data, seconds: Double) -> LLMImage? {
         guard let dimensions = FrameJPEG.size(jpeg) else { return nil }
         return .init(label: "Marked frame at \(AgentAim.time(seconds))", mediaType: "image/jpeg", data: jpeg,
                      width: dimensions.width, height: dimensions.height)
+    }
+
+    private static func draw(_ shape: FrameMark, in context: CGContext, size: CGSize) {
+        let path = CGMutablePath()
+        for stroke in shape.strokes {
+            path.addLines(between: stroke.map { CGPoint(x: $0.x * size.width, y: (1 - $0.y) * size.height) })
+        }
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.setStrokeColor(red: 0, green: 0, blue: 0, alpha: 0.9)
+        context.setLineWidth(4)
+        context.addPath(path)
+        context.strokePath()
+        context.setStrokeColor(red: 1, green: 0.83, blue: 0.12, alpha: 1)
+        context.setLineWidth(2)
+        context.addPath(path)
+        context.strokePath()
     }
 
     private func markGeometry() throws -> ClipEffect.Rect {

@@ -76,14 +76,28 @@ import VoxClipMedia
         return aim.markFrameTime(in: project)?.rendered
     }
 
-    /// The JPEG for a mark at Send; without one, Claude gets the mark's time and coordinates and the composer says so.
+    /// The JPEG for a mark at Send: the drawn mark's own, or for a restored mark the viewer's frame when it shows the mark's
+    /// clip, otherwise the mark's recording at its source frame, whatever clip is showing (ADR-R48). Only when the recording
+    /// itself can't be read does Claude get the mark's time and coordinates, and the composer says so.
     func markedImage(_ aim: AgentAim) async -> LLMImage? {
         let placed = aim.resolvingMark(in: editor.project) ?? aim
         let recapture = Self.viewerRecaptureSeconds(aim, project: editor.project, activeClipID: editor.renderedActiveClipID)
             .flatMap { editor.nativePreview?.stillCapture(at: $0) }
         if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
+        if let recording = recordingURL(of: placed), let image = try? await ClipStillFrame.sourceMarkedImage(recording, aim: placed) {
+            return image
+        }
         notice = Self.pictureUnavailableNotice
         return nil
+    }
+
+    /// The file of the recording a mark was drawn on, when it is still there.
+    private func recordingURL(of aim: AgentAim) -> URL? {
+        let media = editor.project.media
+        guard aim.kind == .mark, let key = aim.recordingKey,
+              let reference = ([media.source] + media.additionalSources).first(where: { $0.contentKey == key }) else { return nil }
+        let url = editor.recordingURL(reference)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
     var draftSelection: NSRange?
     private(set) var timeInsertionRevision = 0

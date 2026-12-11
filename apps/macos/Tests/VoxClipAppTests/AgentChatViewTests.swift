@@ -109,6 +109,23 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(AgentChatViewModel.viewerRecaptureSeconds(mark, project: project, activeClipID: "another-clip") == nil)
     }
 
+    @Test func restoredMarkOnAnotherClipSendsItsRecordingsFrame() async throws {
+        let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
+        await connector.setImageSupport(true)
+        let recording = try SharedResources.locate().root.appendingPathComponent("fixtures/media/fillers-chirp.mp4")
+        let editor = try open(connector, recording: recording)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let other = try #require(editor.project.edits.clips.first { $0.id != editor.renderedActiveClipID })
+        // As after Ask again: no capture from this session, and the viewer shows another clip.
+        chat.aim = try #require(AgentAim.mark(other.id, seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
+        await chat.send("Blur this.")
+        let sent = try #require(await connector.requests.first)
+        #expect(sent.images.count == 1)
+        #expect(sent.images.first?.mediaType == "image/jpeg")
+        #expect(chat.notice != AgentChatViewModel.pictureUnavailableNotice)
+    }
+
     @Test func markOverlayFollowsTheViewerMapping() throws {
         let editor = try open()
         defer { editor.close() }
@@ -252,7 +269,8 @@ private struct ChatTestKeys: ProviderKeyStore {
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
 
-    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false) throws -> EditorModel {
+    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false,
+                      recording: URL? = nil) throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
         app.providerKeyStoreOverride = ChatTestKeys()
         app.connectorOverride = { _ in connector ?? ScriptedConnector(replies: []) }
@@ -275,6 +293,7 @@ private struct ChatTestKeys: ProviderKeyStore {
                 TimedWord(id: "last", text: "lanterns", start: 12, end: 12.4)
             ]
         }
+        if let recording { project.media.source.absolutePath = recording.path }
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
         editor.refresh()
