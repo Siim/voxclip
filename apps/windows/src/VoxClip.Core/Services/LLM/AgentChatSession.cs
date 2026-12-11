@@ -384,7 +384,8 @@ public sealed partial class AgentChatSession : IDisposable
         return null;
     }
 
-    public Task SteerAsync(AgentRequest request, CancellationToken ct = default)
+    /// Returns the reason when the steer is refused inline and nothing was sent.
+    public Task<string?> SteerAsync(AgentRequest request, CancellationToken ct = default, decimal? spendQuoteUsd = null)
     {
         lock (gate)
         {
@@ -393,11 +394,26 @@ public sealed partial class AgentChatSession : IDisposable
             var scope = AgentChatScope.Resolve(stamped, project, open);
             if (SteeringTargetLocked(scope) is { } target)
             {
+                // Steering a paid turn can cost it another paid reply: hold that reply's quote first, or refuse.
+                if (target.Metered)
+                {
+                    var quote = ResolveQuoteLocked(stamped, spendQuoteUsd);
+                    if (quote > 0m)
+                    {
+                        if (!scheduler.AddStepHold(target.Run.RequestId, quote))
+                        {
+                            var state = scheduler.SpendState ?? (0m, 0m);
+                            return Task.FromResult<string?>(AgentChatPricing.CapReason(
+                                Math.Max(0m, quote - state.RemainingUsd), state.RemainingUsd, state.CapUsd));
+                        }
+                        target.SpendQuoteUsd += quote;
+                    }
+                }
                 target.Run.PendingSteering.Add(request);
-                return Task.CompletedTask;
+                return Task.FromResult<string?>(null);
             }
         }
-        return SendAsync(request, ct);
+        return SendAsync(request, ct, spendQuoteUsd);
     }
 
     public bool RemoveQueued(string id)

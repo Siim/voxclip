@@ -212,6 +212,8 @@ public struct AgentChatScheduler {
     /// While set, nothing is promoted, so no hold is taken for an entry the session cannot launch yet
     /// (spending approval pending, or a queue waiting for explicit Resume).
     public var holdsPromotion = false
+    /// Extra reply quotes held for running entries, as when the creator steers a paid turn.
+    private var stepHolds: [String: [any AgentSpendHold]] = [:]
 
     public init(maxConcurrent: Int = defaultMaxConcurrent, spendBudget: (any AgentSpendBudget)? = nil) {
         self.maxConcurrent = max(1, maxConcurrent)
@@ -261,8 +263,27 @@ public struct AgentChatScheduler {
     public mutating func requeueFront(id: String) {
         guard let index = running.firstIndex(where: { $0.id == id }) else { return }
         let entry = running.remove(at: index)
-        if let hold = holds.removeValue(forKey: id) { hold.release() }
+        releaseHolds(id: id)
         queued.insert(entry, at: 0)
+    }
+
+    /// Holds one more reply's quote for a running entry, as when the creator steers a paid turn. False
+    /// when the cap can't cover it; nothing is held then.
+    public mutating func addStepHold(id: String, usd: Decimal) -> Bool {
+        guard usd > 0, let spendBudget else { return true }
+        guard running.contains(where: { $0.id == id }), let hold = spendBudget.reserve(usd) else { return false }
+        stepHolds[id, default: []].append(hold)
+        return true
+    }
+
+    /// The video cap and what is left of it, when a spend budget applies.
+    public var spendState: (capUSD: Decimal, remainingUSD: Decimal)? {
+        spendBudget.map { ($0.cap, $0.remaining) }
+    }
+
+    private mutating func releaseHolds(id: String) {
+        holds.removeValue(forKey: id)?.release()
+        for hold in stepHolds.removeValue(forKey: id) ?? [] { hold.release() }
     }
 
     /// Raises a running entry's hold when its billing turns out to be metered at launch. False when the
@@ -344,9 +365,12 @@ public struct AgentChatScheduler {
 
     /// Charges what the entry spent and releases only the unused rest of its hold.
     private mutating func settle(id: String, chargedUSD: Decimal) {
-        if let hold = holds.removeValue(forKey: id) {
-            if chargedUSD > 0 { hold.capture(chargedUSD) }
-            hold.release()
+        var taken = holds.removeValue(forKey: id).map { [$0] } ?? []
+        taken += stepHolds.removeValue(forKey: id) ?? []
+        if let first = taken.first {
+            // Capture charges the whole amount once; the other holds just free what they reserved.
+            if chargedUSD > 0 { first.capture(chargedUSD) }
+            for hold in taken { hold.release() }
         } else if chargedUSD > 0, let charge = spendBudget?.reserve(0) {
             charge.capture(chargedUSD)
             charge.release()
@@ -356,25 +380,22 @@ public struct AgentChatScheduler {
     @discardableResult
     public mutating func stop(id: String) -> [Entry] {
         removeActive(id: id)
-        if let hold = holds.removeValue(forKey: id) {
-            hold.release()
-        }
+        releaseHolds(id: id)
         return schedule()
     }
 
     public mutating func stopWithoutScheduling(id: String) {
         removeActive(id: id)
-        if let hold = holds.removeValue(forKey: id) {
-            hold.release()
-        }
+        releaseHolds(id: id)
     }
 
     public mutating func close() {
         running.removeAll()
         paused.removeAll()
         queued.removeAll()
-        let activeHolds = Array(holds.values)
+        let activeHolds = Array(holds.values) + stepHolds.values.flatMap { $0 }
         holds.removeAll()
+        stepHolds.removeAll()
         for hold in activeHolds { hold.release() }
     }
 

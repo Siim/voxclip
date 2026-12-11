@@ -995,6 +995,64 @@ import VoxClipTestSupport
         #expect(waiting.placement == .waitingForCap(shortfallUSD: usd("0.06"), remainingUSD: 0, capUSD: usd("0.06")))
     }
 
+    /// A paid Clip 1 turn holds its quote and waits inside its first reply.
+    private func paidTurnInFlight(cap: Decimal, replies: Int) async throws
+        -> (AgentChatSession, AgentSpendPool, ScriptedConnector, AsyncGate, Task<String?, Never>, String) {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let pool = AgentSpendPool(cap: cap)
+        let entered = AsyncGate()
+        let release = AsyncGate()
+        let calls = Mutex(0)
+        let first = reply("First pass done.")
+        let connector = ScriptedConnector(id: .anthropic, script: (0..<(replies + 1)).map { _ in
+            { _, model in
+                let count = calls.withLock { n -> Int in n += 1; return n }
+                if count == 2 {
+                    entered.open()
+                    await release.wait()
+                }
+                return RawCompletion(object: first, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                           model: "claude-sonnet-5-5", spendBudget: pool)
+        // Approve spending on a warm-up turn first (it charges its $0.06) so the paid turn starts at once.
+        await session.send(.init(text: "Warm up", aim: .clip(fixture.clip2)))
+        if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
+        await session.waitUntilIdle()
+        let running = Task { await session.send(.init(text: "First pass", aim: .clip(fixture.clip1))) }
+        await entered.wait()
+        return (session, pool, connector, release, running, fixture.clip1)
+    }
+
+    @Test func steeringAPaidTurnPastTheCapIsRefusedAndNothingIsSent() async throws {
+        let (session, pool, connector, release, running, clip1) = try await paidTurnInFlight(cap: usd("0.12"), replies: 1)
+        #expect(pool.remaining == 0)
+
+        let refusal = await session.steer(.init(text: "Also trim the ending", aim: .clip(clip1)))
+        #expect(refusal == "Needs $0.06 more — $0.00 left of $0.12 cap. Nothing was sent.")
+        release.open()
+        _ = await running.value
+        await session.waitUntilIdle()
+
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(!requests.contains { $0.instruction.contains("Also trim the ending") })
+    }
+
+    @Test func steeringAPaidTurnHoldsItsStepQuote() async throws {
+        let (session, pool, _, release, running, clip1) = try await paidTurnInFlight(cap: 1, replies: 2)
+        let before = pool.remaining
+
+        let refusal = await session.steer(.init(text: "Also trim the ending", aim: .clip(clip1)))
+        #expect(refusal == nil)
+        #expect(pool.remaining == before - usd("0.06"))
+        release.open()
+        _ = await running.value
+        await session.waitUntilIdle()
+    }
+
     @Test func queuedSeatRequestIsRequotedAndHeldWhenTheCLISwitchesToAKey() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

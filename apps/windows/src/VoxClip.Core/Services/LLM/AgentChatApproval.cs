@@ -119,6 +119,14 @@ public static class AgentChatPricing
         return RoundUpToCent((input * 5m / 4m + output * 10m) * rate / 1_000_000m);
     }
 
+    /// "$1.05": rounded up to the cent, as the composer shows money.
+    public static string Dollars(decimal usd) =>
+        "$" + (Math.Ceiling(Math.Max(0m, usd) * 100m) / 100m).ToString("0.00", CultureInfo.InvariantCulture);
+
+    /// Why a paid step was refused at the video cap.
+    public static string CapReason(decimal needsUsd, decimal remainingUsd, decimal capUsd) =>
+        $"Needs {Dollars(needsUsd)} more — {Dollars(remainingUsd)} left of {Dollars(capUsd)} cap. Nothing was sent.";
+
     private static decimal RoundUpToCent(decimal value) =>
         Math.Max(0.01m, Math.Ceiling(Math.Max(0m, value) * 100m) / 100m);
 }

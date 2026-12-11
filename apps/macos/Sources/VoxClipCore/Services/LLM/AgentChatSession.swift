@@ -372,15 +372,29 @@ import Foundation
         return nil
     }
 
-    public func steer(_ request: AgentTurn.Request) async {
+    /// Returns the reason when the steer is refused inline and nothing was sent.
+    @discardableResult
+    public func steer(_ request: AgentTurn.Request, spendQuote: Decimal? = nil) async -> String? {
         var stamped = request
         if stamped.aim == nil, let open = openClipID { stamped.aim = .clip(open) }
         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
         if let target = steeringTarget(for: scope) {
+            // Steering a paid turn can cost it another paid reply: hold that reply's quote first, or refuse.
+            if target.metered {
+                let quote = resolveQuote(for: stamped, explicit: spendQuote)
+                if quote > 0 {
+                    guard scheduler.addStepHold(id: target.run.requestID, usd: quote) else {
+                        let state = scheduler.spendState ?? (capUSD: 0, remainingUSD: 0)
+                        return AgentChatPricing.capReason(needsUSD: max(0, quote - state.remainingUSD),
+                                                          remainingUSD: state.remainingUSD, capUSD: state.capUSD)
+                    }
+                    target.spendQuoteUSD += quote
+                }
+            }
             target.pendingSteering.append(request)
-            return
+            return nil
         }
-        await send(request)
+        return await send(request, spendQuote: spendQuote)
     }
 
     @discardableResult

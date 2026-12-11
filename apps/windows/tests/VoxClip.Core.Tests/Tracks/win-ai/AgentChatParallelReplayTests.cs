@@ -1325,6 +1325,78 @@ public sealed class AgentChatParallelReplayTests
         Assert.IsType<AgentChatScheduler.QueuePlacement.WaitingForCap>(waiting.Placement);
     }
 
+    private sealed record PaidTurnRig(AgentChatSession Session, AgentSpendPool Pool, Func<int> Requests, Func<IReadOnlyList<string>> Instructions,
+        TaskCompletionSource Release, Task Running, string Clip1);
+
+    // A paid Clip 1 turn holds its quote and waits inside its first reply. A warm-up turn approves spending first
+    // and charges its own $0.06.
+    private static async Task<PaidTurnRig> PaidTurnInFlightAsync(decimal cap, int replies, CancellationToken cancellation)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var pool = new AgentSpendPool(cap);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var instructions = new List<string>();
+        var connector = new ScriptedConnector(ConnectorId.Anthropic, async (request, model, ct) =>
+        {
+            int count;
+            lock (instructions)
+            {
+                instructions.Add(request.Instruction);
+                count = instructions.Count;
+            }
+            if (count > replies + 1) throw new InvalidOperationException("No more scripted replies.");
+            if (count == 2)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            }
+            return new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "claude-sonnet-5-5", spendBudget: pool);
+        await session.SendAsync(new("Warm up", [], AgentAim.Clip(clip2)), cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        if (session.Status is AgentChatSession.SessionStatus.ApprovalRequired approval)
+            await session.RespondAsync(approval.Approval, true, cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        var running = session.SendAsync(new("First pass", [], AgentAim.Clip(clip1)), cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        return new(session, pool, () => { lock (instructions) return instructions.Count; },
+            () => { lock (instructions) return instructions.ToArray(); }, release, running, clip1);
+    }
+
+    [Fact]
+    public async Task SteeringAPaidTurnPastTheCapIsRefusedAndNothingIsSent()
+    {
+        var rig = await PaidTurnInFlightAsync(0.12m, 1, Cancellation);
+        Assert.Equal(0m, rig.Pool.Remaining);
+
+        var refusal = await rig.Session.SteerAsync(new("Also trim the ending", [], AgentAim.Clip(rig.Clip1)), Cancellation);
+        Assert.Equal("Needs $0.06 more — $0.00 left of $0.12 cap. Nothing was sent.", refusal);
+        rig.Release.SetResult();
+        await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.Equal(2, rig.Requests());
+        Assert.DoesNotContain(rig.Instructions(), instruction => instruction.Contains("Also trim the ending", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SteeringAPaidTurnHoldsItsStepQuote()
+    {
+        var rig = await PaidTurnInFlightAsync(1m, 2, Cancellation);
+        var before = rig.Pool.Remaining;
+
+        var refusal = await rig.Session.SteerAsync(new("Also trim the ending", [], AgentAim.Clip(rig.Clip1)), Cancellation);
+        Assert.Null(refusal);
+        Assert.Equal(before - 0.06m, rig.Pool.Remaining);
+        rig.Release.SetResult();
+        await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+    }
+
     [Fact]
     public async Task QueuedSeatRequestIsRequotedAndHeldWhenTheCliSwitchesToAKey()
     {

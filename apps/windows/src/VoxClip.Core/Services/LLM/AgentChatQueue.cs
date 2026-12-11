@@ -215,6 +215,29 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     /// While set, nothing is promoted, so no hold is taken for an entry the session cannot launch yet
     /// (spending approval pending, or a queue waiting for explicit Resume).
     public bool HoldsPromotion { get; set; }
+
+    /// Extra reply quotes held for running entries, as when the creator steers a paid turn.
+    private readonly Dictionary<string, List<IAgentSpendHold>> stepHolds = new(StringComparer.Ordinal);
+
+    /// Holds one more reply's quote for a running entry, as when the creator steers a paid turn. False
+    /// when the cap can't cover it; nothing is held then.
+    public bool AddStepHold(string id, decimal usd)
+    {
+        if (usd <= 0m || spendBudget is null) return true;
+        if (!running.Any(entry => entry.Id == id) || spendBudget.Reserve(usd) is not { } hold) return false;
+        if (!stepHolds.TryGetValue(id, out var list)) stepHolds[id] = list = [];
+        list.Add(hold);
+        return true;
+    }
+
+    /// The video cap and what is left of it, when a spend budget applies.
+    public (decimal CapUsd, decimal RemainingUsd)? SpendState => spendBudget is null ? null : (spendBudget.Cap, spendBudget.Remaining);
+
+    private void ReleaseHolds(string id)
+    {
+        if (holds.Remove(id, out var hold)) hold.Release();
+        if (stepHolds.Remove(id, out var extra)) foreach (var item in extra) item.Release();
+    }
     private bool inMutation;
 
     public IReadOnlyList<Entry> Running => running;
@@ -289,7 +312,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
             {
                 var entry = running[index];
                 running.RemoveAt(index);
-                if (holds.Remove(id, out var hold)) hold.Release();
+                ReleaseHolds(id);
                 queued.Insert(0, entry);
                 return;
             }
@@ -298,7 +321,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
             {
                 var entry = paused[pausedIndex];
                 paused.RemoveAt(pausedIndex);
-                if (holds.Remove(id, out var hold)) hold.Release();
+                ReleaseHolds(id);
                 queued.Insert(0, entry);
             }
         }
@@ -383,10 +406,14 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     /// Charges what the entry spent and releases only the unused rest of its hold.
     private void Settle(string id, decimal chargedUsd)
     {
-        if (holds.Remove(id, out var hold))
+        var taken = new List<IAgentSpendHold>();
+        if (holds.Remove(id, out var hold)) taken.Add(hold);
+        if (stepHolds.Remove(id, out var extra)) taken.AddRange(extra);
+        if (taken.Count > 0)
         {
-            if (chargedUsd > 0m) hold.Capture(chargedUsd);
-            hold.Release();
+            // Capture charges the whole amount once; the other holds just free what they reserved.
+            if (chargedUsd > 0m) taken[0].Capture(chargedUsd);
+            foreach (var item in taken) item.Release();
         }
         else if (chargedUsd > 0m && spendBudget?.Reserve(0m) is { } charge)
         {
@@ -402,7 +429,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         try
         {
             RemoveActive(id);
-            if (holds.Remove(id, out var hold)) hold.Release();
+            ReleaseHolds(id);
         }
         finally { inMutation = previous; }
         return Schedule();
@@ -415,7 +442,7 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         try
         {
             RemoveActive(id);
-            if (holds.Remove(id, out var hold)) hold.Release();
+            ReleaseHolds(id);
         }
         finally { inMutation = previous; }
     }
@@ -429,8 +456,9 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
             running.Clear();
             paused.Clear();
             queued.Clear();
-            var activeHolds = holds.Values.ToArray();
+            var activeHolds = holds.Values.Concat(stepHolds.Values.SelectMany(list => list)).ToArray();
             holds.Clear();
+            stepHolds.Clear();
             foreach (var hold in activeHolds) hold.Release();
         }
         finally { inMutation = previous; }

@@ -92,6 +92,20 @@ public enum AgentChatPricing {
         return roundUpToCent((Decimal(input) * 5 / 4 + Decimal(output) * 10) * rate / 1_000_000)
     }
 
+    /// "$1.05": rounded up to the cent, as the composer shows money.
+    public static func dollars(_ usd: Decimal) -> String {
+        var value = max(0, usd) * 100
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &value, 0, .up)
+        let cents = NSDecimalNumber(decimal: rounded).intValue
+        return String(format: "$%d.%02d", cents / 100, cents % 100)
+    }
+
+    /// Why a paid step was refused at the video cap.
+    public static func capReason(needsUSD: Decimal, remainingUSD: Decimal, capUSD: Decimal) -> String {
+        "Needs \(dollars(needsUSD)) more — \(dollars(remainingUSD)) left of \(dollars(capUSD)) cap. Nothing was sent."
+    }
+
     private static func roundUpToCent(_ value: Decimal) -> Decimal {
         var scaled = max(0, value) * 100
         var rounded = Decimal()
