@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Paid chat replies now count against the video's spend cap, steering a paid turn reserves its cost first, and a chat too full to save another queued request says so instead of losing it.
 - Keep chatting while Claude works: queue follow-ups that survive reopening with inline Resume or × to cancel, run up to three different clips in parallel with per-clip Working rows, per-turn Stop, or Stop all, and share the video spend cap without interrupting the active clip.
 - Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
 - A style kit's caption choice affects only the clip you apply it to.
