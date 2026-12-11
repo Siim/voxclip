@@ -73,7 +73,8 @@ internal sealed partial class AgentChatViewModel
     internal void OpenChangeCard(AgentProposalChange entry, ChangeCardSource source)
     {
         var target = Key(entry);
-        if (changeCard?.Cursor != target) { EndChangePreview(); ChangeUndoConfirmation = null; }
+        EndChangePreview();
+        if (changeCard?.Cursor != target) ChangeUndoConfirmation = null;
         changeCard = (target, source);
         showingAlternateId = entry.Change.ChosenAlternate ?? entry.Change.Alternates?.FirstOrDefault()?.Id;
         Review(entry, false);
@@ -296,7 +297,7 @@ internal sealed partial class AgentChatViewModel
 
     private void EndChangePreview()
     {
-        if (changePreview is null && changePreviewAlternateId is null) return;
+        if (changePreview is null && changePreviewAlternateId is null && !ComparingBefore) return;
         ClearTemporaryPreview();
         ChangePreviewEnded?.Invoke();
     }

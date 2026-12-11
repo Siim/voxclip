@@ -3129,6 +3129,62 @@ public sealed class AgentChatTests
         Assert.Contains("chat.CardCheckReason(row)", editCard);
     }
 
+    /// <summary>#114 A8: reopening the same card resets any temporary alternate or Before preview back to the applied
+    /// version so the card label and playback agree.</summary>
+    [Fact]
+    public void ReopeningSameCardResetsTemporaryPreviewToAppliedVersion()
+    {
+        var basis = Basis();
+        var clipId = basis.Edits.Clips[0].Id;
+        var words = basis.Transcript!.Words.Where(word => word.Kind == WordKind.Word).ToArray();
+        Assert.True(words.Length >= 3);
+
+        var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
+        var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
+        var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
+
+        var claudeChange = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
+            Review: AgentReviewState.Kept, Version: 1, ClipId: clipId,
+            Alternates: [new("A", "First hook", patchA), new("B", "Second hook", patchB)],
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Pick a hook", []),
+            "fixture", "fixture", "Picked A", [], AgentTurnState.Kept, [claudeChange], [], [], WasKept: true);
+        var saved = AgentTurns.Record(turn, projectA, "fixture");
+
+        var editor = new EditorViewModel(saved);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var previewEnded = 0;
+        chat.ChangePreviewEnded += () => previewEnded++;
+
+        var doneRow = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(doneRow);
+        chat.SelectChangeAlternate(doneRow, "B");
+        var previewB = chat.PreviewProject();
+        Assert.Equal("B", chat.ActiveAlternateId(doneRow));
+        Assert.True(chat.UsesTemporaryPreview);
+        Assert.Equal("B", chat.PreviewAlternateId);
+        Assert.True(chat.IsSelectedPreview(previewB));
+
+        // Clicking the same Done row again resets both the card selection and the installed preview to applied A.
+        chat.OpenReviewRow(doneRow);
+        Assert.Equal("A", chat.ActiveAlternateId(doneRow));
+        Assert.False(chat.UsesTemporaryPreview);
+        Assert.Null(chat.PreviewAlternateId);
+        Assert.Equal(1, previewEnded);
+        Assert.False(chat.IsSelectedPreview(previewB));
+        Assert.True(chat.IsSelectedPreview(editor.Project));
+
+        // Reopening after toggling Before also clears the Before preview.
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.True(chat.ComparingBefore);
+        chat.OpenReviewRow(doneRow);
+        Assert.False(chat.ComparingBefore);
+        Assert.False(chat.UsesTemporaryPreview);
+        Assert.Equal(2, previewEnded);
+    }
+
     [Fact]
     public void AgentToolDefinitionsInlineEffectSchemasAndIncludeBlurGuidance()
     {
