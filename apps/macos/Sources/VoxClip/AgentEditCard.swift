@@ -503,10 +503,11 @@ struct ChangeCardLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let body = subviews.first else { return .zero }
         let footer = subviews.dropFirst().map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }
-        let footerHeight = footer.reduce(0) { $0 + $1.height + spacing }
+        let footerHeight: CGFloat = footer.reduce(0) { $0 + $1.height + spacing }
         let ideal = body.sizeThatFits(.init(width: proposal.width, height: nil))
-        let room = proposal.height.map { max(0, $0 - footerHeight) } ?? ideal.height
-        let width = proposal.width ?? ([ideal.width] + footer.map(\.width)).max() ?? 0
+        let room: CGFloat = proposal.height.map { max(0, $0 - footerHeight) } ?? ideal.height
+        let widths: [CGFloat] = [ideal.width] + footer.map { $0.width }
+        let width: CGFloat = proposal.width ?? widths.max() ?? 0
         return CGSize(width: width, height: min(ideal.height, room) + footerHeight)
     }
 
@@ -532,8 +533,9 @@ struct ChangeCardActionsLayout: Layout {
         let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
         let oneRow = sizes.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, sizes.count - 1))
         let width = proposal.width ?? oneRow
-        let height = oneRow <= width ? sizes.map(\.height).max() ?? 0
-            : sizes.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, sizes.count - 1))
+        let tallest: CGFloat = sizes.map { $0.height }.max() ?? 0
+        let stacked: CGFloat = sizes.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, sizes.count - 1))
+        let height: CGFloat = oneRow <= width ? tallest : stacked
         return CGSize(width: width, height: height)
     }
 
