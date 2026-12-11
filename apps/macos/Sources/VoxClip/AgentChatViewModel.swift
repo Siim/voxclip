@@ -897,13 +897,13 @@ import VoxClipMedia
     }
     func keepAll() {
         let count = pendingCount
-        if change("Keep all turns", resolvesProposal: true, AgentTurns.keepAll) {
+        if change("Keep all turns", resolvesProposal: true, { try AgentTurns.keepAll($0) }) {
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
     func keepSafeReviewRows() {
         let count = safeReviewRows.count
-        if change("Keep safe changes", AgentTurns.keepSafe) { editor.announce("You kept \(count) changes.") }
+        if change("Keep safe changes", { try AgentTurns.keepSafe($0) }) { editor.announce("You kept \(count) changes.") }
     }
 
     func keepReviewRow(_ row: ReviewRow) {
