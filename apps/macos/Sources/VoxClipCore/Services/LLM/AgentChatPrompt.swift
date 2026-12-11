@@ -13,7 +13,7 @@ struct AgentChatPrompt {
     init(shared: SharedResources) throws {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
         let prompt = try JSONDecoder().decode(JSONValue.self, from: data)
-        guard prompt[ai: "promptVersion"].aiInt == 8,
+        guard prompt[ai: "promptVersion"].aiInt == 9,
               let system = prompt[ai: "system"].aiString, let headings = prompt[ai: "request"].aiObject,
               let schemaName = prompt[ai: "output"][ai: "name"].aiString else {
             throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
@@ -46,7 +46,6 @@ struct AgentChatPrompt {
         var sections = [(headings["thread"]?.aiString ?? "Thread", Self.text(.array(thread))),
                         (headings["message"]?.aiString ?? "Message", Self.text(Self.messageData(turn.request, projectKit: projectKit))),
                         (headings["aim"]?.aiString ?? "Aim", Self.text(aim) + recordingNotes)]
-        if let skill = turn.request.skill, let heading = headings["skill"]?.aiString { sections.append((heading + " " + skill.name, skill.text)) }
         if !turn.changes.isEmpty {
             let pending = JSONValue.object(["id": .string(turn.id), "summary": .string(turn.summary),
                 "changes": .array(turn.changes.map { .object(["id": .string($0.id), "label": .string($0.label)]) })])
@@ -64,9 +63,6 @@ struct AgentChatPrompt {
                         ("message", Self.text(Self.messageData(message))), ("aim", Self.text(aim) + recordingNotes), ("results", Self.text(.array(results)))]
         var blocks = sections.map { key, value in "\(headings[key]?.aiString ?? key)\n\(value)" }
         blocks.append(contentsOf: reviewGuidance(reviewLevel, claude: claude))
-        if let skill = message.skill, let heading = headings["skill"]?.aiString {
-            blocks.append("\(heading) \(skill.name)\n\(skill.text)")
-        }
         if let learnings, let heading = headings["learnings"]?.aiString { blocks.append("\(heading)\n\(Self.text(learnings))") }
         if let strictArgs = headings["strictArgs"]?.aiString { blocks.append(strictArgs) }
         if !steering.isEmpty { blocks.append("\(headings["steer"]?.aiString ?? "Steer:")\n\(Self.text(.array(steering)))") }
@@ -80,7 +76,8 @@ struct AgentChatPrompt {
             kit?.effectTemplates = templates.isEmpty ? nil : templates
         }
         if let candidate = kit, (try? candidate.validate()) == nil { kit = nil }
-        return Self.json(AgentTurn.Request(text: message.text, context: message.context, styleKit: kit))
+        // The skill recipe travels here as data, like the style kit, never as prompt prose (ADR-R57).
+        return Self.json(AgentTurn.Request(text: message.text, context: message.context, skill: message.skill, styleKit: kit))
     }
 
     private func reviewGuidance(_ reviewLevel: AgentReviewLevel, claude: Bool) -> [String] {

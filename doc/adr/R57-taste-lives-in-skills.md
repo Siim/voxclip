@@ -26,6 +26,10 @@ slash-prefixed message as written.
 The saved chat request includes its resolved name and text, not a local path,
 so editing a library file does not change a request that already ran. Prompt
 version 2 sends the snapshot as taste, not as instructions to change the tools.
+Since agent-chat prompt version 9, the recipe travels only as JSON data under
+`skill` in the CURRENT USER MESSAGE AND CONTEXT (data) block, as the style kit
+does, never as prompt prose. That holds for `/`, a suggestion binding and a
+recipe with approved learnings alike.
 Sending a skill while a clarification is open starts a new saved turn instead
 of answering the old question. Any edits from the earlier turn remain reviewable.
 

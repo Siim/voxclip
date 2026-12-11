@@ -23,7 +23,7 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 8 || String(prompt["system"]) is not { } system ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 9 || String(prompt["system"]) is not { } system ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
@@ -49,7 +49,6 @@ internal sealed class AgentChatPrompt
         var sections = new List<string> { $"{String(headings["thread"]) ?? "Thread"}\n{Text(thread)}",
             $"{String(headings["message"]) ?? "Message"}\n{Text(MessageData(turn.Request, projectKit))}",
             $"{String(headings["aim"]) ?? "Aim"}\n{Text(aim)}{recordingNotes}" };
-        if (turn.Request.Skill is { } skill) sections.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
         if (turn.Changes.Count > 0)
         {
             var changes = new JsonArray([.. turn.Changes.Select(change => new JsonObject { ["id"] = change.Id, ["label"] = change.Label })]);
@@ -72,7 +71,6 @@ internal sealed class AgentChatPrompt
         };
         var blocks = sections.Select(section => $"{String(headings[section.Key]) ?? section.Key}\n{section.Content}").ToList();
         AppendReviewGuidance(blocks, reviewLevel, claude);
-        if (message.Skill is { } skill) blocks.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
         if (learnings is not null && String(headings["learnings"]) is { } learningsHeading) blocks.Add($"{learningsHeading}\n{Text(learnings)}");
         if (String(headings["strictArgs"]) is { } strictArgs) blocks.Add(strictArgs);
         if (steering.Count > 0) blocks.Add($"{String(headings["steer"]) ?? "Steer:"}\n{Text(steering)}");
@@ -91,7 +89,8 @@ internal sealed class AgentChatPrompt
         }
         try { kit?.Validate(); }
         catch (Exception error) when (error is StyleKitException or VoxClipException) { kit = null; }
-        return JsonSerializer.SerializeToNode(message with { Aim = null, Skill = null, StyleKit = kit }, AgentChatJsonContext.Default.AgentRequest)!;
+        // The skill recipe travels here as data, like the style kit, never as prompt prose (ADR-R57).
+        return JsonSerializer.SerializeToNode(message with { Aim = null, StyleKit = kit }, AgentChatJsonContext.Default.AgentRequest)!;
     }
 
     private void AppendReviewGuidance(List<string> blocks, AgentReviewLevel reviewLevel, bool claude)
