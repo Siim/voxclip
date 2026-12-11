@@ -48,11 +48,25 @@ internal sealed partial class AgentChatViewModel
 
     internal bool IsOpenReviewRow(ReviewRow row) => cursor == (row.Entry.Turn.Id, row.Change.Id);
     internal void OpenReviewRow(ReviewRow row) => OpenChangeCard(row.Entry, ChangeCardSource.Changes);
-    internal void KeepSafeReviewRows() => Edit("Keep safe changes", current => AgentTurns.KeepSafe(current));
-    internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
-    internal void KeepAlternateRow(ReviewRow row, string alternateId) => Edit($"Keep version {alternateId}",
-        current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId, PublishingTurnId),
-        afterEdit: (_, _) => Announced?.Invoke(this, new($"You kept version {alternateId} of {row.Change.Label}.", "chat.change.keep")));
+    internal void KeepSafeReviewRows()
+    {
+        if (KeepSafeWaitReason is { } reason) { Announced?.Invoke(this, new(reason, "chat.change.wait")); return; }
+        Edit("Keep safe changes", current => AgentTurns.KeepSafe(current));
+    }
+
+    internal void KeepReviewRow(ReviewRow row)
+    {
+        if (WaitsForRevision(row.Entry.Turn.Id, row.Change.Id)) return;
+        Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
+    }
+
+    internal void KeepAlternateRow(ReviewRow row, string alternateId)
+    {
+        if (WaitsForRevision(row.Entry.Turn.Id, row.Change.Id)) return;
+        Edit($"Keep version {alternateId}",
+            current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId, PublishingTurnId),
+            afterEdit: (_, _) => Announced?.Invoke(this, new($"You kept version {alternateId} of {row.Change.Label}.", "chat.change.keep")));
+    }
 
     internal (string Time, string Marker) ReviewRowDetails(ReviewRow row)
     {
@@ -157,7 +171,11 @@ internal sealed partial class AgentChatViewModel
         else if (Turns.LastOrDefault(row => row.Turn.IsPending) is { } row) Keep(row.Turn.Id);
     }
 
-    internal void UndoReviewed(AgentTurns.UndoPlan plan) => Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true));
+    internal void UndoReviewed(AgentTurns.UndoPlan plan)
+    {
+        if (WaitsForRevision(plan.TurnId, plan.ChangeId)) return;
+        Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true));
+    }
 
     internal bool IsSelectedPreview(Project? loaded) => loaded is not null && (UsesTemporaryPreview
         ? ReferenceEquals(loaded, beforeProject) && ReferenceEquals(project(), beforeSource) && previewKey == CurrentPreviewKey()

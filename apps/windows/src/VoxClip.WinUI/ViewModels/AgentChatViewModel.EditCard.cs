@@ -11,6 +11,8 @@ internal sealed partial class AgentChatViewModel
     private ((string Turn, string Change) Cursor, ChangeCardSource Source)? changeCard;
     private (string Turn, string Change)? changePreview;
     private string? showingAlternateId;
+    /// <summary>The open card whose wait for a turn was last announced (#114 W2).</summary>
+    private (string Turn, string Change)? announcedHold;
     private string? changePreviewAlternateId;
     internal ReviewRow? OpenChange => ReviewRows.FirstOrDefault(row => changeCard?.Cursor == Key(row.Entry));
     internal AgentTurns.UndoPlan? ChangeUndoConfirmation { get; private set; }
@@ -54,6 +56,7 @@ internal sealed partial class AgentChatViewModel
         changeCard = (target, source);
         showingAlternateId = entry.Change.ChosenAlternate ?? entry.Change.Alternates?.FirstOrDefault()?.Id;
         Review(entry, false);
+        AnnounceCardHold();
     }
 
     internal void OpenTimelineChangeCard(string changeId)
@@ -65,11 +68,25 @@ internal sealed partial class AgentChatViewModel
     internal void CloseChangeCard()
     {
         changeCard = null;
+        announcedHold = null;
         showingAlternateId = null;
         cursor = null;
         ChangeUndoConfirmation = null;
         EndChangePreview();
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Why the open card waits for a turn: its row is being revised, or its versions' turn can still publish.</summary>
+    internal string? CardWaitReason(ReviewRow row) => VersionWaitReason(row) ?? RevisionWaitReason(row.Entry.Turn.Id, row.Change.Id);
+
+    /// <summary>Says once that the open card waits for a turn when it starts to, and not again while it stays held. The
+    /// inline reason stays on the card (#114 W2).</summary>
+    internal void AnnounceCardHold()
+    {
+        var held = OpenChange is { } row && CardWaitReason(row) is not null ? Key(row.Entry) : ((string Turn, string Change)?)null;
+        if (held == announcedHold) return;
+        announcedHold = held;
+        if (held is not null) Announced?.Invoke(this, new(AgentTurns.WaitForTurn, "chat.change.wait"));
     }
 
     /// <summary>While the row's turn can still publish (running, or parked on a question), its versions can't be chosen:
@@ -161,7 +178,11 @@ internal sealed partial class AgentChatViewModel
 
     internal void KeepChangeCard(ReviewRow row)
     {
-        if (KeepCardReason(row) is not null) return;
+        if (KeepCardReason(row) is not null)
+        {
+            if (CardWaitReason(row) is { } wait) Announced?.Invoke(this, new(wait, "chat.change.wait"));
+            return;
+        }
         var waiting = ReviewRows.Where(item => item.State == AgentReviewState.NeedsYou).ToArray();
         var index = Array.FindIndex(waiting, item => Key(item.Entry) == Key(row.Entry));
         if (row.Change.HasAlternates && ActiveAlternateId(row) is { } altId)
@@ -215,6 +236,7 @@ internal sealed partial class AgentChatViewModel
 
     internal void UndoChangeCard(ReviewRow row)
     {
+        if (WaitsForRevision(row.Entry.Turn.Id, row.Change.Id)) return;
         var undo = UndoAction(row.Entry.Turn.Id, row.Change.Id);
         if (undo.Plan is not { } plan) return;
         EndChangePreview();
@@ -232,6 +254,7 @@ internal sealed partial class AgentChatViewModel
             return;
         }
         ChangeUndoConfirmation = null;
+        // UndoReviewed asks the gate too: a row held since the confirmation opened stays as it is (#114 W1).
         if (confirm && displayed is not null) UndoReviewed(displayed);
         Changed?.Invoke(this, EventArgs.Empty);
     }

@@ -40,7 +40,7 @@ public sealed partial class EditorPage
         Set(PreviousChange, index > 0 ? null : "This is the first change.");
         Set(NextChange, index + 1 < chat.ReviewChanges.Length ? null : "This is the last change.");
         ProposalKeep.Content = chat.PendingCount > 1 ? "Keep All" : "Keep";
-        Set(ProposalKeep, chat.EditReason);
+        Set(ProposalKeep, chat.ProposalKeepReason);
         Set(ProposalUndo, chat.UndoAction(newest.Turn.Id).Reason);
         Set(ProposalCompare, !chat.ComparingBefore && (media is null || ViewModel.IsReadOnly || RecordingPlaybackHold is not null) ? "Locate the recording to compare the preview." : null);
         syncingComparison = true;

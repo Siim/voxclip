@@ -2915,6 +2915,79 @@ public sealed class AgentChatTests
         Assert.Null(chat.UndoAction(after.Entry.Turn.Id, after.Change.Id).Reason);
     }
 
+    /// <summary>A row with two versions whose Revise turn is parked on a question, its card open; the chat edits a live
+    /// project and records what it announces.</summary>
+    private static async Task<(AgentChatViewModel Chat, AgentChatViewModel.ReviewRow Row, List<string> Said, Func<Project> Live)>
+        ParkedReviseAsync(bool openBeforeRevise = false)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["reviseAfterKeep"]!;
+        var replies = new JsonArray(section["initialReplies"]![0]!.DeepClone(), section["reviseQuestion"]!.DeepClone());
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        var live = session.Project;
+        var chat = new AgentChatViewModel(() => live, (next, _) => { live = next; return true; });
+        chat.AttachSession(session);
+        var said = new List<string>();
+        chat.Announced += (_, announcement) => said.Add(announcement.Text);
+        var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
+        if (openBeforeRevise) chat.OpenReviewRow(row);
+        await session.SendAsync(new(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(row.Entry.Turn.Id, row.Change.Id)),
+            cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        chat.UpdateProject();
+        var waiting = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
+        if (!openBeforeRevise) chat.OpenReviewRow(waiting);
+        return (chat, waiting, said, () => live);
+    }
+
+    /// <summary>#114 W1: every way to keep or undo a held row goes through the same hold as its buttons. During a parked
+    /// Revise, X and K change nothing and each says why once, and the row and version Keep paths keep nothing.</summary>
+    [Fact]
+    public async Task HeldRowShortcutsAndEntryPointsChangeNothing()
+    {
+        var (chat, row, said, live) = await ParkedReviseAsync();
+        var before = live();
+        said.Clear();
+        Assert.True(chat.HandleChangeKey("x"));
+        Assert.True(chat.HandleChangeKey("k"));
+        Assert.Equal([AgentTurns.WaitForTurn, AgentTurns.WaitForTurn], said);
+        chat.KeepReviewRow(row);
+        chat.KeepAlternateRow(row, "B");
+        chat.Undo(row.Entry.Turn.Id, row.Change.Id);
+        chat.KeepSafeReviewRows();
+        Assert.Same(before, live());
+        Assert.Null(chat.ChangeUndoConfirmation);
+    }
+
+    /// <summary>#114 W2: an open card that starts waiting for a Revise turn says so once, and not again while it stays held.</summary>
+    [Fact]
+    public async Task AnOpenCardAnnouncesTheHoldOnce()
+    {
+        var (_, _, said, _) = await ParkedReviseAsync(openBeforeRevise: true);
+        Assert.Single(said, text => text == AgentTurns.WaitForTurn);
+    }
+
+    /// <summary>#114 W3: the proposal bar's Keep waits while the turn it would keep has a held row, and keeps nothing.</summary>
+    [Fact]
+    public async Task TheProposalBarKeepWaitsForAHeldRow()
+    {
+        var (chat, row, _, live) = await ParkedReviseAsync();
+        Assert.Equal([row.Entry.Turn.Id], chat.Turns.Where(item => item.Turn.IsPending).Select(item => item.Turn.Id));
+        Assert.Equal(AgentTurns.WaitForTurn, chat.ProposalKeepReason);
+        Assert.Equal(AgentTurns.WaitForTurn, chat.KeepAllWaitReason);
+        // The bar disables Keep with this reason as its help text.
+        Assert.Contains("Set(ProposalKeep, chat.ProposalKeepReason);",
+            File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.ProposalReview.cs")));
+        var before = live();
+        chat.KeepPending();
+        chat.Keep(row.Entry.Turn.Id);
+        chat.KeepAll();
+        Assert.Same(before, live());
+    }
+
     [Fact]
     public void AlternateVersionsCardTabCompareKeepAndDoneRow()
     {

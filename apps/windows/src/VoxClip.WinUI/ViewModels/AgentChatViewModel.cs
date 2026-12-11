@@ -224,10 +224,38 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal string? PublishingTurnId => session?.PublishingTurnId;
     internal IReadOnlyList<AgentAim> RevisingAims => session?.RevisingAims ?? [];
 
-    /// <summary>While a Revise turn that can still publish is aimed at this row (or, with no change named, at a row of this
-    /// turn), its revision replaces the row: the row's Keep, choose and Undo wait for the turn (#114 T4).</summary>
+    /// <summary>The one gate for keeping, choosing or undoing a row now (#114 T4, W1). While a Revise turn that can still
+    /// publish is aimed at this row (or, with no change named, at a row of this turn), its revision replaces the row, so the
+    /// row waits for the turn. The card's buttons and keys, the review inbox, the proposal bar and the chat's turn actions
+    /// all ask it.</summary>
     internal string? RevisionWaitReason(string turnId, string? changeId) =>
         RevisingAims.Any(aim => aim.TurnId == turnId && (changeId is null || aim.ChangeId == changeId)) ? AgentTurns.WaitForTurn : null;
+
+    /// <summary>The gate's action side: a keep, choice or undo on a held row changes nothing and says why, whatever started
+    /// it (#114 W1).</summary>
+    private bool WaitsForRevision(string turnId, string? changeId)
+    {
+        if (RevisionWaitReason(turnId, changeId) is not { } reason) return false;
+        Announced?.Invoke(this, new(reason, "chat.change.wait"));
+        return true;
+    }
+
+    /// <summary>The gate over several turns at once: the first held row's reason (#114 W3).</summary>
+    internal string? TurnsWaitReason(IEnumerable<string> turnIds) =>
+        turnIds.Select(turnId => RevisionWaitReason(turnId, null)).FirstOrDefault(reason => reason is not null);
+
+    /// <summary>Keep All waits while any pending turn has a held row (#114 W3).</summary>
+    internal string? KeepAllWaitReason => TurnsWaitReason(Turns.Where(row => row.Turn.IsPending).Select(row => row.Turn.Id));
+
+    /// <summary>Keep all safe changes waits while one of them is held (#114 W1).</summary>
+    internal string? KeepSafeWaitReason => ReviewRows
+        .Where(row => row.State == AgentReviewState.Applied && row.Change.Check is null)
+        .Select(row => RevisionWaitReason(row.Entry.Turn.Id, row.Change.Id)).FirstOrDefault(reason => reason is not null);
+
+    /// <summary>Why the proposal bar's Keep (or Keep All) is disabled: the general edit reason, or a held row in the turns it
+    /// would keep (#114 W3).</summary>
+    internal string? ProposalKeepReason => EditReason ?? (PendingCount > 1 ? KeepAllWaitReason
+        : Turns.LastOrDefault(row => row.Turn.IsPending) is { } newest ? RevisionWaitReason(newest.Turn.Id, null) : null);
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;
@@ -310,6 +338,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
         AnnounceActivityStep();
         AnnounceSessionChange(current);
+        AnnounceCardHold();
     }
 
     internal void Refresh()
@@ -554,7 +583,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
         session is { } active ? DispatchAsync(() => active.RespondAsync(approval, allow, ct)) : Task.CompletedTask;
 
-    internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
+    internal void Keep(string turnId)
+    {
+        if (WaitsForRevision(turnId, null)) return;
+        Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
+    }
 
     private static bool SameProjectIgnoringScope(Project a, Project b) =>
         ReferenceEquals(a, b) || (a with { Edits = a.Edits with { ActiveClipId = b.Edits.ActiveClipId } }) == b;
@@ -614,9 +647,17 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Edit("Redo effects", _ => restored);
     }
 
-    internal void KeepAll() => Edit("Keep all turns", current => AgentTurns.KeepAll(current));
-    internal void Undo(string turnId, string? changeId = null, bool confirmed = false) => Edit("Undo turn change",
-        current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed));
+    internal void KeepAll()
+    {
+        if (KeepAllWaitReason is { } reason) { Announced?.Invoke(this, new(reason, "chat.change.wait")); return; }
+        Edit("Keep all turns", current => AgentTurns.KeepAll(current));
+    }
+
+    internal void Undo(string turnId, string? changeId = null, bool confirmed = false)
+    {
+        if (WaitsForRevision(turnId, changeId)) return;
+        Edit("Undo turn change", current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed));
+    }
     internal void Redo(string turnId, string changeId) => Edit("Redo turn change", current => AgentTurns.Redo(current, turnId, changeId));
 
     internal void UndoHandEdit(string turnId, int eventIndex, AgentEvent item) => Edit($"Undo {item.UndoName}",
