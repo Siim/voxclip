@@ -155,12 +155,22 @@ public struct ClipRequestBuilder: Sendable {
         let all = (try? formatTranscript(words).lines) ?? []
         let positions = Dictionary(all.enumerated().map { ($0.element.firstIndex, $0.offset) }, uniquingKeysWith: { first, _ in first })
         let template = prompt.document[ai: "transcriptBlock"][ai: "line"].aiString ?? "{line} {time} {text}"
+        // The template is split at its placeholders once. A regex literal is parsed again each time it runs, and a local
+        // model's small windows render thousands of lines, which took most of a dry run's time.
+        var pieces: [(literal: String, key: String?)] = []
+        var rest: Substring = template[...]
+        for match in template.matches(of: #/\{(line|time|text)\}/#) {
+            pieces.append((String(template[rest.startIndex..<match.range.lowerBound]), nil))
+            pieces.append((String(match.0), String(match.1)))
+            rest = template[match.range.upperBound...]
+        }
+        pieces.append((String(rest), nil))
         let rendered = lines.compactMap { line -> String? in
             guard let position = positions[line.firstIndex] else { return nil }
             let own = all[position]
             let text = words[own.firstPos...own.lastPos].map(\.text).joined(separator: " ")
             let values = ["line": String(position + 1), "time": AIText.formatTime(own.start), "text": text]
-            return template.replacing(#/\{(line|time|text)\}/#) { values[String($0.1)] ?? String($0.0) }
+            return pieces.map { piece in piece.key.flatMap { values[$0] } ?? piece.literal }.joined()
         }
         let block = prompt.document[ai: "transcriptBlock"]
         return (block[ai: "prefix"].aiString ?? "") + rendered.joined(separator: "\n") + (block[ai: "suffix"].aiString ?? "")
