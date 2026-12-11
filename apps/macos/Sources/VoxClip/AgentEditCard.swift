@@ -61,6 +61,7 @@ extension AgentChatViewModel {
         showingAlternateID = row.change.chosenAlternate ?? row.change.alternates?.first?.id
         if !editor.app.shell.timelineShown { editor.app.shell.toggleTimeline() }
         revealProposal(turnID: row.turnID, change: row.change)
+        announceCardHold()
     }
 
     func openTimelineChange(_ changeID: String) {
@@ -70,6 +71,7 @@ extension AgentChatViewModel {
 
     func closeChangeCard() {
         changeCard = nil
+        announcedHold = nil
         showingAlternateID = nil
         proposalCursor = nil
         proposalFocus = nil
@@ -85,11 +87,38 @@ extension AgentChatViewModel {
         return revisionWaitReason(row.turnID, change: row.change.id)
     }
 
-    /// While a Revise turn that can still publish is aimed at this row (or, with no change named, at a row of this turn), its
-    /// revision replaces the row: the row's Keep, choose and Undo wait for the turn (#114 T4).
+    /// The one gate for keeping, choosing or undoing a row now (#114 T4, W1). While a Revise turn that can still publish is
+    /// aimed at this row (or, with no change named, at a row of this turn), its revision replaces the row, so the row waits
+    /// for the turn. The card's buttons and keys, the review inbox, the proposal bar and the chat's turn actions all ask it.
     func revisionWaitReason(_ turnID: String, change changeID: String?) -> String? {
         guard revisingAims.contains(where: { $0.turnId == turnID && (changeID == nil || $0.changeId == changeID) }) else { return nil }
         return AgentTurns.waitForTurn
+    }
+
+    /// The gate's action side: a keep, choice or undo on a held row changes nothing and says why, whatever started it (#114 W1).
+    func waitsForRevision(_ turnID: String, change changeID: String?) -> Bool {
+        guard let reason = revisionWaitReason(turnID, change: changeID) else { return false }
+        editor.announce(reason)
+        return true
+    }
+
+    /// The gate over several turns at once: the first held row's reason (#114 W3).
+    func turnsWaitReason(_ turnIDs: [String]) -> String? {
+        turnIDs.lazy.compactMap { self.revisionWaitReason($0, change: nil) }.first
+    }
+
+    /// Why the open card waits for a turn: its row is being revised, or its versions' turn can still publish.
+    func cardWaitReason(_ row: ReviewRow) -> String? {
+        versionWaitReason(for: row) ?? revisionWaitReason(row.turnID, change: row.change.id)
+    }
+
+    /// Says once that the open card waits for a turn when it starts to, and not again while it stays held. The inline reason
+    /// stays on the card (#114 W2).
+    func announceCardHold() {
+        let held = openChange.flatMap { cardWaitReason($0) == nil ? nil : $0.cursor }
+        guard held != announcedHold else { return }
+        announcedHold = held
+        if held != nil { editor.announce(AgentTurns.waitForTurn) }
     }
 
     func selectChangeAlternate(_ row: ReviewRow, id alternateID: String) {
@@ -136,7 +165,10 @@ extension AgentChatViewModel {
     }
 
     func keepChangeCard(_ row: ReviewRow) {
-        guard keepCardReason(row) == nil else { return }
+        guard keepCardReason(row) == nil else {
+            if let reason = cardWaitReason(row) { editor.announce(reason) }
+            return
+        }
         let waiting = waitingReviewRows
         let index = waiting.firstIndex { $0.cursor == row.cursor }
         if row.change.hasAlternates, let altID = activeAlternateID(for: row) {

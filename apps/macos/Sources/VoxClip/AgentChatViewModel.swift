@@ -42,6 +42,8 @@ import VoxClipMedia
     var proposalCursor: ProposalCursor?
     var proposalFocus: ProposalFocus?
     var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
+    /// The open card whose wait for a turn was last announced (#114 W2).
+    var announcedHold: ProposalCursor?
     var showingAlternateID: String?
     var reviewDoneOpen = false
     private(set) var notice: String?
@@ -945,6 +947,7 @@ import VoxClipMedia
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")
                 if case .running = session.status {} else { self.refreshLearnings() }
+                self.announceCardHold()
                 if let turn = self.turns.last {
                     self.announceProgress(turn, from: previousStatus)
                     for offer in turn.offers where offer.state == .offered && !knownOffers.contains(offer.id) {
@@ -984,28 +987,40 @@ import VoxClipMedia
     }
 
     func keep(_ id: String) {
+        guard !waitsForRevision(id, change: nil) else { return }
         if change("Keep turn", resolvesProposal: true, { try AgentTurns.keep($0, turnId: id) }) {
             editor.announce("You kept 1 turn.")
         }
     }
     func keepAll() {
+        if let reason = keepAllWaitReason { editor.announce(reason); return }
         let count = pendingCount
         if change("Keep all turns", resolvesProposal: true, { try AgentTurns.keepAll($0) }) {
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
+    /// Keep All waits while any pending turn has a held row (#114 W3).
+    var keepAllWaitReason: String? { turnsWaitReason(turns.filter(\.isPending).map(\.id)) }
+    /// Keep all safe changes waits while one of them is held (#114 W1).
+    var keepSafeWaitReason: String? {
+        safeReviewRows.lazy.compactMap { self.revisionWaitReason($0.turnID, change: $0.change.id) }.first
+    }
+
     func keepSafeReviewRows() {
+        if let reason = keepSafeWaitReason { editor.announce(reason); return }
         let count = safeReviewRows.count
         if change("Keep safe changes", { try AgentTurns.keepSafe($0) }) { editor.announce("You kept \(count) changes.") }
     }
 
     func keepReviewRow(_ row: ReviewRow) {
+        guard !waitsForRevision(row.turnID, change: row.change.id) else { return }
         if change("Keep chat change", { try AgentTurns.keepChange($0, turnId: row.turnID, changeId: row.change.id) }) {
             editor.announce("You kept \(row.change.label).")
         }
     }
 
     func keepAlternateRow(_ row: ReviewRow, alternateID: String) {
+        guard !waitsForRevision(row.turnID, change: row.change.id) else { return }
         if change("Keep version \(alternateID)", { try AgentTurns.chooseAlternate($0, turnId: row.turnID, changeId: row.change.id, alternateId: alternateID,
                                                                                    publishingTurnID: publishingTurnID) }) {
             editor.announce("You kept version \(alternateID) of \(row.change.label).")
@@ -1041,7 +1056,7 @@ import VoxClipMedia
     }
 
     func undo(_ id: String, change changeID: String? = nil) {
-        guard reviewEditReason == nil else { return }
+        guard reviewEditReason == nil, !waitsForRevision(id, change: changeID) else { return }
         do {
             let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
             if plan.requiresConfirmation { undoConfirmation = plan }
@@ -1064,6 +1079,7 @@ import VoxClipMedia
 
     func cancelUndo() { undoConfirmation = nil }
     func applyUndo(_ plan: AgentTurns.UndoPlan) {
+        guard !waitsForRevision(plan.turnId, change: plan.changeId) else { return }
         // Every confirm checks the conflict again, whatever the shown plan said, and reopens with the new values.
         if let refreshed = try? AgentTurns.planUndo(editor.project, turnId: plan.turnId, changeId: plan.changeId),
            refreshed != plan {

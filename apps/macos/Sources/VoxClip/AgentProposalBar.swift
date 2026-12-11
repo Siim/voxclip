@@ -53,7 +53,9 @@ extension AgentChatViewModel {
 
     var proposalKeepReason: String? {
         if isRunning { return "Stop the running turn to keep these changes." }
-        return editor.capabilities.edit ? nil : "This project can't be edited."
+        guard editor.capabilities.edit else { return "This project can't be edited." }
+        // Keep (or Keep All) would resolve a row a Revise turn is still waiting to replace (#114 W3).
+        return pendingCount > 1 ? keepAllWaitReason : newestProposal.flatMap { revisionWaitReason($0.id, change: nil) }
     }
 
     var proposalUndoReason: String? {
@@ -162,6 +164,7 @@ extension AgentChatViewModel {
                         .disabled(bar.nextReason != nil)
                     Button(bar.turnCount > 1 ? "Keep All" : "Keep") { chat.keepProposal() }
                         .disabled(chat.proposalKeepReason != nil)
+                        .help(chat.proposalKeepReason ?? (bar.turnCount > 1 ? "Keep all pending turns" : "Keep this turn"))
                     Button("Undo") { chat.undoProposal() }.disabled(chat.proposalUndoReason != nil)
                 }.frame(minHeight: 26)
                 ForEach(Set([bar.previousReason, bar.nextReason, chat.proposalKeepReason, chat.proposalUndoReason]

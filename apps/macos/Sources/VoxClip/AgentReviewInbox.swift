@@ -139,7 +139,7 @@ extension AgentChatViewModel {
                     heading("Safe · Applied", chat.safeReviewRows.count)
                     Spacer()
                     ChatAction(title: "Keep all \(chat.safeReviewRows.count)",
-                               reason: chat.reviewEditReason ?? (chat.safeReviewRows.isEmpty ? "No safe changes to keep." : nil)) {
+                               reason: chat.reviewEditReason ?? chat.keepSafeWaitReason ?? (chat.safeReviewRows.isEmpty ? "No safe changes to keep." : nil)) {
                         chat.keepSafeReviewRows()
                     }
                 }

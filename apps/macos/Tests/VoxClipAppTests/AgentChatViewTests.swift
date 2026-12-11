@@ -2653,6 +2653,76 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.undoReason(after.turnID, change: after.change.id) == nil)
     }
 
+    /// A row with two versions, opened on its card, whose Revise turn is parked on a question.
+    private func parkedRevise() async throws -> (editor: EditorModel, row: AgentChatViewModel.ReviewRow) {
+        let probe = try open()
+        let clip = try #require(probe.project.edits.clips.first)
+        let clipID = clip.id
+        let first = try #require(probe.index(clip.startWordId))
+        probe.close()
+        func cut(_ end: Int) -> JSONValue {
+            .array([.object(["startWord": .number(Double(first)), "endWord": .number(Double(first + end)), "kind": .string("falseStart"),
+                             "reason": .string("Start later.")])])
+        }
+        let args: JSONValue = .object([
+            "clipId": .string(clipID), "label": .string("Opening"), "reason": .string("Start on the second word."), "cuts": cut(0),
+            "alternates": .array([.object(["clipId": .string(clipID), "reason": .string("Start on the third word."), "cuts": cut(1)])]),
+        ])
+        let connector = ScriptedConnector(replies: [
+            .object(["say": .string("Two openings are on the card."), "done": .bool(true),
+                     "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])])]),
+            .object(["say": .string("Before I revise it:"), "done": .bool(false), "calls": .array([]),
+                     "question": .object(["text": .string("Keep the false start?"), "answers": .array([.string("Yes"), .string("No")])])]),
+        ])
+        let editor = try open(connector)
+        let chat = editor.agentChat
+        await chat.send("Give me two ways to open this clip.")
+        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
+        chat.openReviewRow(row)
+        chat.reviseChangeCard(row)
+        await chat.send("Make the opening tighter.")
+        guard case .question = chat.status else { throw CancellationError() }
+        return (editor, try #require(chat.reviewRows.first { $0.change.id == row.change.id }))
+    }
+
+    /// #114 W1: the card's keys go through the same hold as its buttons. During a parked Revise, X and K change nothing and
+    /// each says why once.
+    @Test func heldRowShortcutsChangeNothing() async throws {
+        let (editor, row) = try await parkedRevise()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let before = editor.project
+        let said = editor.announcements.count
+        #expect(chat.handleChangeKey("x"))
+        #expect(editor.project == before)
+        #expect(chat.undoConfirmation == nil)
+        #expect(chat.handleChangeKey("k"))
+        #expect(editor.project == before)
+        #expect(Array(editor.announcements.dropFirst(said)) == [AgentTurns.waitForTurn, AgentTurns.waitForTurn])
+        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.state == row.state)
+    }
+
+    /// #114 W2: an open card that starts waiting for a Revise turn says so once, and not again while it stays held.
+    @Test func anOpenCardAnnouncesTheHoldOnce() async throws {
+        let (editor, _) = try await parkedRevise()
+        defer { editor.close() }
+        #expect(editor.announcements.filter { $0 == AgentTurns.waitForTurn }.count == 1)
+    }
+
+    /// #114 W3: the proposal bar's Keep waits while the turn it would keep has a held row, with the same reason, and keeps
+    /// nothing.
+    @Test func theProposalBarKeepWaitsForAHeldRow() async throws {
+        let (editor, row) = try await parkedRevise()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(chat.turns.filter(\.isPending).map(\.id) == [row.turnID])
+        #expect(chat.proposalKeepReason == AgentTurns.waitForTurn)
+        let before = editor.project
+        chat.keepProposal()
+        chat.keep(row.turnID)
+        #expect(editor.project == before)
+    }
+
     /// #114 S8: a Rewrite purchase that settles after its offer was declined is recorded by the offer's ID, and the asset
     /// is kept.
     @Test func lateReceiptForADeclinedOfferIsRecorded() throws {
