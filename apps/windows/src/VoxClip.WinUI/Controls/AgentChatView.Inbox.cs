@@ -257,9 +257,7 @@ public sealed partial class AgentChatView
             if (holder.Primary is { } title)
             {
                 if (title.Text != queued.WorkingRowLabel) title.Text = queued.WorkingRowLabel;
-                title.Foreground = Ui.ThemeBrush(this, queued.StatusDetail is not null ? "VcWarningTextBrush" : "VcTextSecondaryBrush");
             }
-            if (holder.Detail is { } detail) SetLine(detail, queued.StatusDetail);
             if (holder.Action is { } remove) AutomationProperties.SetName(remove, $"Remove queued request: {queued.Text}");
             return;
         }
@@ -299,17 +297,14 @@ public sealed partial class AgentChatView
         var grid = new Grid { ColumnSpacing = 8 };
         grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var title = DetailLine(item.WorkingRowLabel, warning: item.StatusDetail is not null);
+        var title = DetailLine(item.WorkingRowLabel);
         title.VerticalAlignment = VerticalAlignment.Center;
         var remove = ActionButton("×", null, () => model.RemoveQueued(item.Id), $"Remove queued request: {item.Text}", $"Chat.WorkingQueued.{item.Id}.remove");
         Grid.SetColumn(remove, 1);
         grid.Children.Add(title);
         grid.Children.Add(remove);
         box.Children.Add(grid);
-        var detail = DetailLine(item.StatusDetail ?? "", warning: true);
-        detail.Visibility = item.StatusDetail is null ? Visibility.Collapsed : Visibility.Visible;
-        box.Children.Add(detail);
-        if (key is not null) box.Tag = new WorkingRowHolder(key, Primary: title, Detail: detail, Action: remove);
+        if (key is not null) box.Tag = new WorkingRowHolder(key, Primary: title, Action: remove);
         return box;
     }
 

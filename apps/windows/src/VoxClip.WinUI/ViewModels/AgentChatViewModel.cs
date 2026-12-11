@@ -510,21 +510,18 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return SendAsync(new AgentRequest(text, [], CurrentAim), ct: ct);
     }
 
-    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default, decimal? spendQuoteUsd = null)
+    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
     {
         if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
         current.ReviewLevel = ReadReviewLevel();
         request = request with { Text = request.Text.Trim() };
-        var effectiveQuote = spendQuoteUsd ?? SpendQuote?.Invoke(request);
         localNotice = null;
         showAimResetNotice = false;
         if (dispatching || current.IsRunning)
         {
             Refresh();
             var refusalsBefore = refusalsRestored;
-            var queued = steer
-                ? current.SteerAsync(request, ct, effectiveQuote)
-                : current.SendAsync(request, ct, spendQuoteUsd: effectiveQuote);
+            var queued = steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct);
             // A refused send or steer returns at once with its reason, so it never reads as queued.
             if (queued.IsCompletedSuccessfully && queued.Result is { } refusal)
             {
@@ -536,7 +533,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             return ShowRefusalAsync(queued);
         }
         lastRequest = request;
-        return DispatchAsync(() => ShowRefusalAsync(current.SendAsync(request, ct, spendQuoteUsd: effectiveQuote)));
+        return DispatchAsync(() => ShowRefusalAsync(current.SendAsync(request, ct)));
     }
 
     private async Task ShowRefusalAsync(Task<string?> sending)
@@ -672,9 +669,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             current.ReviewLevel = ReadReviewLevel();
             localNotice = null;
             showAimResetNotice = false;
-            // An answer past the cap is refused inline: the question stays open and nothing is sent.
-            if (dispatching || current.IsRunning) await ShowRefusalAsync(current.AnswerAsync(turnId, request, ct));
-            else await DispatchAsync(() => ShowRefusalAsync(current.AnswerAsync(turnId, request, ct)));
+            if (dispatching || current.IsRunning) await current.AnswerAsync(turnId, request, ct);
+            else await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
             return;
         }
         if (WorkspaceEditor?.LlmRuns is not { } runs)
@@ -682,7 +678,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             current.ReviewLevel = ReadReviewLevel();
             localNotice = null;
             showAimResetNotice = false;
-            await DispatchAsync(() => ShowRefusalAsync(current.AnswerAsync(turnId, request, ct)));
+            await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
             return;
         }
         if (!waitingLeaseAnswers.Add(turnId)) return;
@@ -709,7 +705,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             onLeaseAcquired?.Invoke();
             try
             {
-                await DispatchAsync(() => ShowRefusalAsync(current.AnswerAsync(turnId, request, ct)));
+                await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
             }
             finally
             {
@@ -752,7 +748,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task WaitUntilIdleAsync(CancellationToken ct = default) => session?.WaitUntilIdleAsync(ct) ?? Task.CompletedTask;
 
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request
-        ? DispatchAsync(() => ShowRefusalAsync(active.SendAsync(request, ct, spendQuoteUsd: SpendQuote?.Invoke(request)))) : Task.CompletedTask;
+        ? DispatchAsync(() => ShowRefusalAsync(active.SendAsync(request, ct))) : Task.CompletedTask;
     internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
         ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
     internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>

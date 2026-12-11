@@ -28,18 +28,6 @@ public sealed partial class EditorPage
     private int chatProbeRevision;
     private bool probingChat;
     private bool sendingChat;
-    private MakeItBudget? chatSpendBudget;
-
-    private void BindChatSpendBudget(MakeItBudget budget)
-    {
-        if (ReferenceEquals(chatSpendBudget, budget)) return;
-        if (chatSpendBudget is not null) chatSpendBudget.Changed -= ChatSpendBudgetChanged;
-        chatSpendBudget = budget;
-        chatSpendBudget.Changed += ChatSpendBudgetChanged;
-    }
-
-    private void ChatSpendBudgetChanged(object? sender, EventArgs args) =>
-        DispatcherQueue.TryEnqueue(() => { if (!disposed) agentChat?.Session?.RecheckQueue(); });
 
     private void InitializeAgentChat()
     {
@@ -250,16 +238,9 @@ public sealed partial class EditorPage
         if (current.Session is null || agentChatProvider != key)
         {
             var connector = App.Services.Connector(provider.Id);
-            var estimate = AgentChatPricing.EstimatedTurnUsd(model);
-            var budget = ViewModel.VideoSpendBudget;
-            BindChatSpendBudget(budget);
-            decimal Quote(AgentRequest _) => AgentChatPricing.SpendQuoteUsd(
-                provider.Id, model, root, estimate,
-                AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, provider.Id));
-            current.SpendQuote = Quote;
+            (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
             current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
-                estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers,
-                spendBudget: ViewModel.VideoSpendBudget, spendQuote: Quote), root);
+                estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers), root);
             agentChatProvider = key;
         }
         return true;

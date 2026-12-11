@@ -2576,74 +2576,6 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task SpendHoldSharesVideoSpendBudgetAndWakesQueuedTurnOnRelease()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var entered = 0;
-        var twoIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
-        {
-            var message = CurrentPromptMessage(request.Instruction);
-            if (message.Contains("Plan Clip 1", StringComparison.Ordinal))
-            {
-                if (Interlocked.Increment(ref entered) == 2) twoIn.TrySetResult();
-                await releaseFirst.Task.WaitAsync(cancellation);
-            }
-            else if (message.Contains("Plan Clip 2", StringComparison.Ordinal))
-            {
-                if (Interlocked.Increment(ref entered) == 2) twoIn.TrySetResult();
-                await releaseSecond.Task.WaitAsync(cancellation);
-            }
-            return Completion(model);
-        });
-        var editor = new EditorViewModel(FiveQuestions());
-        var budget = new MakeItBudget(2.00m);
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
-            cap: () => budget, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
-        editor.Changed += (_, _) => chat.UpdateProject();
-        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture", spendBudget: budget);
-        budget.Changed += (_, _) => session.RecheckQueue();
-        chat.AttachSession(session);
-
-        try
-        {
-            chat.SetAim(AgentAim.Clip("fq-clip-1"));
-            var sending = chat.SendAsync(new AgentRequest("Plan Clip 1", [], chat.CurrentAim), ct: ct, spendQuoteUsd: 1.20m);
-            await WaitUntilAsync(() => chat.WorkingRows.Count >= 1, ct);
-            chat.SetAim(AgentAim.Clip("fq-clip-2"));
-            await chat.SendAsync(new AgentRequest("Plan Clip 2", [], chat.CurrentAim), ct: ct, spendQuoteUsd: 0.80m);
-            await twoIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-
-            chat.SetAim(AgentAim.Clip("fq-clip-3"));
-            await chat.SendAsync(new AgentRequest("Plan Clip 3", [], chat.CurrentAim), ct: ct, spendQuoteUsd: 0.50m);
-
-            Assert.Equal(2, chat.WorkingRows.Count);
-            Assert.Equal(0m, budget.Remaining);
-            var waiting = Assert.Single(chat.QueuedBubbles);
-            Assert.Equal("Plan Clip 3", waiting.Text);
-            Assert.Equal("Waiting for cap", waiting.StatusLabel);
-            Assert.Contains("$0.50", waiting.StatusDetail);
-            Assert.Equal("Waiting for cap · Clip 3", waiting.WorkingRowLabel);
-
-            releaseFirst.TrySetResult();
-            await WaitUntilAsync(() => chat.QueuedBubbles.Count == 0, ct);
-            releaseSecond.TrySetResult();
-            await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
-            await chat.WaitUntilIdleAsync(ct);
-
-            Assert.Equal(2.00m, budget.Remaining);
-            Assert.Equal(3, chat.Turns.Count);
-        }
-        finally
-        {
-            releaseFirst.TrySetResult();
-            releaseSecond.TrySetResult();
-        }
-    }
-
-    [Fact]
     public async Task ParallelTurnsOnOtherClipsSkipPreviewRebuildAndKeepActiveTimelineFast()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -2758,12 +2690,10 @@ public sealed class AgentChatTests
             Assert.True(previewRebuilds > preClip1Preview);
             Assert.Equal(1.15, editor.Project.ClipControls.First(item => item.ClipId == clip1).Speed);
 
-            // Verify WinUI page wiring gates UpdatePreviewAsync on ViewModel.PreviewUpdateNeeded and passes spendBudget.
+            // Verify WinUI page wiring gates UpdatePreviewAsync on ViewModel.PreviewUpdateNeeded.
             var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
             var editorPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.xaml.cs"));
             Assert.Contains("if (ViewModel.PreviewUpdateNeeded)", editorPage);
-            var agentPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.AgentChat.cs"));
-            Assert.Contains("spendBudget: ViewModel.VideoSpendBudget", agentPage);
         }
         finally { release.TrySetResult(); }
     }
@@ -2830,165 +2760,6 @@ public sealed class AgentChatTests
             Assert.Equal(skill, chat.Turns[^1].Turn.Request.Skill);
         }
         finally { if (Directory.Exists(tempData)) Directory.Delete(tempData, recursive: true); }
-    }
-
-    [Fact]
-    public async Task AnsweringAPaidQuestionPastTheCapShowsTheCapReasonAndSendsNothing()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var calls = 0;
-        var connector = new ScriptedConnector(ConnectorId.Anthropic, (_, _, _) =>
-        {
-            var reply = new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
-            if (Interlocked.Increment(ref calls) == 1)
-                reply["question"] = new JsonObject { ["text"] = "Should I trim?", ["answers"] = new JsonArray("Yes", "No") };
-            return Task.FromResult(new RawCompletion(null, reply, "claude-sonnet-5-5", new StopKind.Complete(), null, null));
-        });
-        var editor = new EditorViewModel(FiveQuestions());
-        var budget = new MakeItBudget(1.00m);
-        budget.Charge(0.94m);
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
-            cap: () => budget, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
-        editor.Changed += (_, _) => chat.UpdateProject();
-        var announcements = new List<string>();
-        chat.Announced += (_, line) => announcements.Add(line.Text);
-        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "claude-sonnet-5-5",
-            estimatedUSD: (0.02m, 0.06m), spendBudget: budget));
-
-        chat.SetAim(AgentAim.Clip("fq-clip-1"));
-        chat.Draft = "First pass";
-        await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct);
-        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
-        await chat.RespondAsync(approval, allow: true, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        await chat.WaitUntilIdleAsync(ct);
-        // The question spent the $0.06 the cap had left.
-        var question = Assert.Single(chat.Session!.OpenQuestions);
-
-        await chat.AnswerQuestionAsync(question.TurnId, "Yes", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        Assert.Equal("Needs $0.06 more — $0.00 left of $1.00 cap. Nothing was sent.", chat.Notice?.Text);
-        Assert.Equal("Needs $0.06 more — $0.00 left of $1.00 cap. Nothing was sent.", announcements[^1]);
-        Assert.Equal(question.TurnId, Assert.Single(chat.Session!.OpenQuestions).TurnId);
-        Assert.Equal(1, Volatile.Read(ref calls));
-    }
-
-    [Fact]
-    public async Task SteeringAPaidTurnPastTheCapShowsTheCapReasonAndSendsNothing()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        var calls = 0;
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var connector = new ScriptedConnector(ConnectorId.Anthropic, async (_, _, cancellation) =>
-        {
-            if (Interlocked.Increment(ref calls) == 1)
-            {
-                entered.TrySetResult();
-                await release.Task.WaitAsync(cancellation);
-            }
-            return new RawCompletion(null, new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() }, "claude-sonnet-5-5", new StopKind.Complete(), null, null);
-        });
-        var editor = new EditorViewModel(FiveQuestions());
-        var budget = new MakeItBudget(1.00m);
-        budget.Charge(0.94m);
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
-            cap: () => budget, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
-        editor.Changed += (_, _) => chat.UpdateProject();
-        var announcements = new List<string>();
-        chat.Announced += (_, line) => announcements.Add(line.Text);
-        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "claude-sonnet-5-5",
-            estimatedUSD: (0.02m, 0.06m), spendBudget: budget));
-
-        chat.SetAim(AgentAim.Clip("fq-clip-1"));
-        chat.Draft = "First pass";
-        await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct);
-        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
-        var running = chat.RespondAsync(approval, allow: true, ct);
-        try
-        {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-            chat.Draft = "Also trim the ending";
-            await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), steer: true, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-            Assert.Equal("Needs $0.06 more — $0.00 left of $1.00 cap. Nothing was sent.", chat.Notice?.Text);
-            Assert.Equal("Needs $0.06 more — $0.00 left of $1.00 cap. Nothing was sent.", announcements[^1]);
-        }
-        finally { release.TrySetResult(); }
-        await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
-        await chat.WaitUntilIdleAsync(ct);
-        Assert.Equal(1, Volatile.Read(ref calls));
-    }
-
-    [Fact]
-    public async Task PaidComposerRequestsCarryQuoteAndHoldUnknownModelAtConnectorMax()
-    {
-        var ct = TestContext.Current.CancellationToken;
-
-        // 1. Known paid Claude model ($0.02–$0.06 -> quote $0.06) through the real composer draft path.
-        var sonnetCalls = 0;
-        var sonnetConnector = new ScriptedConnector(ConnectorId.Anthropic, (_, _, _) =>
-        {
-            Interlocked.Increment(ref sonnetCalls);
-            return Task.FromResult(new RawCompletion(null, new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() }, "claude-sonnet-5-5", new StopKind.Complete(), null, null));
-        });
-        var editor = new EditorViewModel(FiveQuestions());
-        var budget = new MakeItBudget(2.00m);
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
-            cap: () => budget, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
-        editor.Changed += (_, _) => chat.UpdateProject();
-        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, sonnetConnector, "claude-sonnet-5-5",
-            estimatedUSD: (0.02m, 0.06m), spendBudget: budget);
-        chat.AttachSession(session);
-
-        chat.SetAim(AgentAim.Clip("fq-clip-1"));
-        chat.Draft = "First pass";
-        var firstRequest = Assert.IsType<AgentRequest>(chat.TakeDraft());
-        await chat.SendAsync(firstRequest, ct: ct);
-        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
-        await chat.RespondAsync(approval, allow: true, ct);
-        await chat.WaitUntilIdleAsync(ct);
-        Assert.Equal(1, sonnetCalls);
-
-        // The first pass charged its $0.06 quote. Spend down to $0.04 remaining — below the $0.06 displayed quote.
-        budget.Charge(1.90m);
-        Assert.Equal(0.04m, budget.Remaining);
-
-        chat.SetAim(AgentAim.Clip("fq-clip-1"));
-        chat.Draft = "Tighten Clip 1";
-        var secondRequest = Assert.IsType<AgentRequest>(chat.TakeDraft());
-        await chat.SendAsync(secondRequest, ct: ct);
-        Assert.Equal(1, sonnetCalls);
-        var waiting = Assert.Single(chat.QueuedBubbles);
-        Assert.Equal("Waiting for cap · Clip 1", waiting.WorkingRowLabel);
-        Assert.Contains("$0.06", waiting.StatusDetail ?? "");
-
-        // 2. Unknown model on a paid connector holds the connector's maximum quote ($0.15 for Anthropic).
-        var customCalls = 0;
-        var customConnector = new ScriptedConnector(ConnectorId.Anthropic, (_, _, _) =>
-        {
-            Interlocked.Increment(ref customCalls);
-            return Task.FromResult(new RawCompletion(null, new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() }, "claude-custom-unknown", new StopKind.Complete(), null, null));
-        });
-        var customEditor = new EditorViewModel(FiveQuestions());
-        var customBudget = new MakeItBudget(2.00m);
-        customBudget.Charge(1.90m);
-        var customChat = new AgentChatViewModel(() => customEditor.Project, customEditor.ReplaceChatProject,
-            cap: () => customBudget, saveProposal: customEditor.SaveChatProposal) { WorkspaceEditor = customEditor };
-        customEditor.Changed += (_, _) => customChat.UpdateProject();
-        customChat.AttachSession(new(customEditor.Project, FixtureLoader.SharedRoot, customConnector, "claude-custom-unknown",
-            spendBudget: customBudget));
-
-        customChat.SetAim(AgentAim.Clip("fq-clip-1"));
-        customChat.Draft = "Polish Clip 1";
-        var thirdRequest = Assert.IsType<AgentRequest>(customChat.TakeDraft());
-        await customChat.SendAsync(thirdRequest, ct: ct);
-        Assert.Equal(0, customCalls);
-        var customWaiting = Assert.Single(customChat.QueuedBubbles);
-        Assert.Equal("Waiting for cap · Clip 1", customWaiting.WorkingRowLabel);
-        Assert.Contains("$0.15", customWaiting.StatusDetail ?? "");
-
-        // 3. Verify EditorPage.AgentChat.cs passes spendQuote to AgentChatSession.
-        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
-        var agentPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.AgentChat.cs"));
-        Assert.Contains("spendQuote:", agentPage);
     }
 
     [Fact]
@@ -3543,16 +3314,16 @@ public sealed class AgentChatTests
         var removeButton = controls[1].ButtonInstance;
 
         // Live step update & Stopping transition preserve the exact Stop and × control/button instances.
-        Reconcile([("turn:t1", "Proposing Clip 1", true), ("queued:q1", "Waiting for cap · Clip 1", false)]);
+        Reconcile([("turn:t1", "Proposing Clip 1", true), ("queued:q1", "Queued · Clip 1", false)]);
         Assert.Equal(2, created);
         Assert.Same(stopButton, controls[0].ButtonInstance);
         Assert.Same(removeButton, controls[1].ButtonInstance);
         Assert.Equal("Proposing Clip 1", controls[0].Text);
         Assert.True(controls[0].Stopping);
-        Assert.Equal("Waiting for cap · Clip 1", controls[1].Text);
+        Assert.Equal("Queued · Clip 1", controls[1].Text);
 
         // Adding a sibling turn keeps existing Stop and × button instances intact.
-        Reconcile([("turn:t1", "Proposing Clip 1", true), ("turn:t2", "Working Clip 2", false), ("queued:q1", "Waiting for cap · Clip 1", false)]);
+        Reconcile([("turn:t1", "Proposing Clip 1", true), ("turn:t2", "Working Clip 2", false), ("queued:q1", "Queued · Clip 1", false)]);
         Assert.Equal(3, created);
         Assert.Same(stopButton, controls[0].ButtonInstance);
         Assert.Same(removeButton, controls[2].ButtonInstance);
@@ -3632,64 +3403,69 @@ public sealed class AgentChatTests
     // paused on a question and Clip 2 waits for cap while another AI job holds the lease; freeing the cap must not start
     // Clip 2 alongside that job, and answering Clip 1 can't skip the lease just because Clip 2 is starting.
     [Fact]
-    public async Task BudgetTriggeredStartAndAnswerWaitForTheProjectLeaseInline()
+    public async Task QueuePromotedStartAndAnswerWaitForTheProjectLeaseInline()
     {
         var ct = TestContext.Current.CancellationToken;
         var runs = 0;
         var runsHoldingLease = 0;
-        var asked = 0;
+        var askedClip1 = 0;
+        var askedClip2 = 0;
         EditorViewModel? editorRef = null;
-        var qReply = new JsonObject
+        JsonObject Question(string text) => new()
         {
-            ["say"] = "Which tone?",
+            ["say"] = text,
             ["done"] = false,
             ["calls"] = new JsonArray(),
             ["question"] = new JsonObject { ["text"] = "Pick a tone", ["answers"] = new JsonArray("Crisp", "Warm") },
         };
         var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
         {
-            if (CurrentPromptMessage(request.Instruction).Contains("Ask Clip 1", StringComparison.Ordinal) && Interlocked.Exchange(ref asked, 1) == 0)
-                return Task.FromResult(new RawCompletion(null, qReply.DeepClone(), model, new StopKind.Complete(), null, null));
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Ask Clip 1", StringComparison.Ordinal) && Interlocked.Exchange(ref askedClip1, 1) == 0)
+                return Task.FromResult(new RawCompletion(null, Question("Which tone for Clip 1?"), model, new StopKind.Complete(), null, null));
+            if (message.Contains("Ask Clip 2", StringComparison.Ordinal) && Interlocked.Exchange(ref askedClip2, 1) == 0)
+                return Task.FromResult(new RawCompletion(null, Question("Which tone for Clip 2?"), model, new StopKind.Complete(), null, null));
             Interlocked.Increment(ref runs);
             if (editorRef!.LlmRuns.TryAcquire() is { } unheld) unheld.Dispose();
             else Interlocked.Increment(ref runsHoldingLease);
             return Task.FromResult(Completion(model));
         });
         var editor = editorRef = new EditorViewModel(FiveQuestions());
-        var budget = new MakeItBudget(1.00m);
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
-            cap: () => budget, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
         editor.Changed += (_, _) => chat.UpdateProject();
-        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture", spendBudget: budget);
-        budget.Changed += (_, _) => session.RecheckQueue();
-        chat.AttachSession(session);
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
         IDisposable? otherJob = null;
         try
         {
             chat.SetAim(AgentAim.Clip("fq-clip-1"));
-            await chat.SendAsync(new AgentRequest("Ask Clip 1", [], chat.CurrentAim), ct: ct, spendQuoteUsd: 0.10m);
-            var paused = Assert.Single(chat.OpenQuestions);
+            await chat.SendAsync(new AgentRequest("Ask Clip 1", [], chat.CurrentAim), ct: ct);
+            chat.SetAim(AgentAim.Clip("fq-clip-2"));
+            await chat.SendAsync(new AgentRequest("Ask Clip 2", [], chat.CurrentAim), ct: ct);
+            Assert.Equal(2, chat.OpenQuestions.Count);
+            var clip1Question = chat.OpenQuestions.Single(item => item.Scope == new AgentChatScope.Clip("fq-clip-1"));
+            var clip2Question = chat.OpenQuestions.Single(item => item.Scope == new AgentChatScope.Clip("fq-clip-2"));
             Assert.False(editor.LlmRuns.IsBusy);
 
-            var spentElsewhere = budget.ReservePurchase(0.80m);
-            Assert.NotNull(spentElsewhere);
-            chat.SetAim(AgentAim.Clip("fq-clip-2"));
-            await chat.SendAsync(new AgentRequest("Plan Clip 2", [], chat.CurrentAim), ct: ct, spendQuoteUsd: 0.50m);
-            Assert.Equal("Waiting for cap", Assert.Single(chat.QueuedBubbles).StatusLabel);
+            // A skill on Clip 1 waits behind its open question.
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            await chat.SendAsync(new AgentRequest("Tighten Clip 1", [], chat.CurrentAim, Skill: new ResolvedSkill("tighten", "Tighten it.")), ct: ct);
+            Assert.Single(chat.QueuedBubbles);
 
             otherJob = editor.LlmRuns.TryAcquire();
             Assert.NotNull(otherJob);
-            spentElsewhere.Dispose();
+            // Stopping Clip 1's question promotes the skill; it waits for the project lease inline instead of running.
+            chat.Stop(clip1Question.TurnId);
             await WaitUntilAsync(() => chat.QueuedBubbles.Count == 0, ct);
             await WaitUntilAsync(() => chat.Notice?.Text == AgentChatViewModel.WaitingToStartReason, ct);
             Assert.Equal(0, runs);
             Assert.False(chat.HoldsChatLease);
 
-            var answering = chat.AnswerQuestionAsync(paused.TurnId, "Crisp", ct);
+            var answering = chat.AnswerQuestionAsync(clip2Question.TurnId, "Crisp", ct);
             await Task.Delay(50, ct);
             Assert.Equal(0, runs);
             Assert.False(answering.IsCompleted);
-            Assert.Equal(AgentChatViewModel.WaitingForLeaseReason, chat.QuestionWaitReason(paused.TurnId));
+            Assert.Equal(AgentChatViewModel.WaitingForLeaseReason, chat.QuestionWaitReason(clip2Question.TurnId));
 
             otherJob.Dispose();
             otherJob = null;

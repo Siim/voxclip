@@ -256,70 +256,42 @@ public sealed record MakeItRow(string Id, string Text)
 /// <summary>Claude mode's per-video spend (design §6.7): every run of the video draws on one pool. The cap is the approval for
 /// paid voice; a step that needs more waits at the cap until Continue approves exactly the shortfall, or Stop. Nothing is ever
 /// spent past <see cref="Approved"/>.</summary>
-public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true, Func<decimal>? configuredCap = null) : IAgentSpendBudget
+public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true, Func<decimal>? configuredCap = null)
 {
-    private readonly object gate = new();
     private TaskCompletionSource<bool>? waiting;
     private decimal reserved;
     private decimal addedApproval;
-    private decimal spent;
     /// <summary>The per-video cap the creator chose.</summary>
     public decimal Cap => configuredCap?.Invoke() ?? cap;
     /// <summary>The cap plus every amount Continue approved.</summary>
-    public decimal Approved { get { lock (gate) return Cap + addedApproval; } }
-    public decimal Spent { get { lock (gate) return spent; } }
+    public decimal Approved => Cap + addedApproval;
+    public decimal Spent { get; private set; }
     /// <summary>What the waiting step needs beyond what is left, in whole cents; null while nothing waits.</summary>
     public decimal? Needed { get; private set; }
-    public decimal Remaining { get { lock (gate) return Math.Max(0, Cap + addedApproval - spent - reserved); } }
+    public decimal Remaining => Math.Max(0, Approved - Spent - reserved);
     /// <summary>A $0 cap means no paid voice at all: fixes are cuts and wording only, and nothing asks for more.</summary>
     public bool PaidAllowed => Cap > 0;
-    /// <summary>Raised when <see cref="Needed"/> or remaining cap changes.</summary>
+    /// <summary>Raised when <see cref="Needed"/> changes.</summary>
     public event EventHandler? Changed;
-    public void Charge(decimal usd)
-    {
-        if (usd == 0) return;
-        lock (gate) spent += usd;
-        Changed?.Invoke(this, EventArgs.Empty);
-    }
-
-    IAgentSpendHold? IAgentSpendBudget.Reserve(decimal amount) => ReservePurchase(amount);
+    public void Charge(decimal usd) => Spent += usd;
 
     internal Purchase? ReservePurchase(decimal amount)
     {
-        if (amount < 0) return null;
-        if (amount == 0) return new Purchase(this, 0);
-        lock (gate)
-        {
-            var available = Math.Max(0, Cap + addedApproval - spent - reserved);
-            if (amount > available) return null;
-            reserved += amount;
-        }
-        Changed?.Invoke(this, EventArgs.Empty);
+        if (amount < 0 || amount > Remaining) return null;
+        reserved += amount;
         return new Purchase(this, amount);
     }
 
-    internal sealed class Purchase(MakeItBudget budget, decimal amount) : IAgentSpendHold, IDisposable
+    internal sealed class Purchase(MakeItBudget budget, decimal amount) : IDisposable
     {
-        private readonly object holdGate = new();
         private decimal held = amount;
 
-        public decimal Held { get { lock (holdGate) return held; } }
-
-        public void Capture(decimal actual)
+        internal void Capture(decimal actual)
         {
-            var safeActual = Math.Max(0m, actual);
-            decimal captured;
-            lock (holdGate)
-            {
-                captured = Math.Min(held, safeActual);
-                held -= captured;
-            }
-            lock (budget.gate)
-            {
-                budget.reserved = Math.Max(0m, budget.reserved - captured);
-                budget.spent += safeActual;
-            }
-            budget.Changed?.Invoke(budget, EventArgs.Empty);
+            var captured = Math.Min(held, actual);
+            budget.reserved -= captured;
+            held -= captured;
+            budget.Charge(actual);
         }
 
         internal void Settle(decimal actual)
@@ -328,19 +300,10 @@ public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true, Func<deci
             budget.Charge(actual);
         }
 
-        public void Release() => Dispose();
-
         public void Dispose()
         {
-            decimal release;
-            lock (holdGate)
-            {
-                release = held;
-                held = 0;
-            }
-            if (release <= 0) return;
-            lock (budget.gate) budget.reserved = Math.Max(0m, budget.reserved - release);
-            budget.Changed?.Invoke(budget, EventArgs.Empty);
+            budget.reserved -= held;
+            held = 0;
         }
     }
 
@@ -358,7 +321,7 @@ public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true, Func<deci
     public void ApproveNeeded()
     {
         if (Needed is not { } needed || waiting is not { } pending) return;
-        lock (gate) addedApproval += needed;
+        addedApproval += needed;
         Needed = null; waiting = null;
         Changed?.Invoke(this, EventArgs.Empty);
         pending.TrySetResult(true);

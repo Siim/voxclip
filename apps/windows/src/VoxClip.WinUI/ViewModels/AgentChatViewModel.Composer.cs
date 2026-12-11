@@ -40,7 +40,6 @@ internal sealed partial class AgentChatViewModel
     private bool mentionsDismissed;
 
     internal AgentChatAgent? Provider { get; set; }
-    internal Func<AgentRequest, decimal>? SpendQuote { get; set; }
     internal Func<AgentMode> DefaultMode { get; set; } = () => AgentMode.Propose;
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;

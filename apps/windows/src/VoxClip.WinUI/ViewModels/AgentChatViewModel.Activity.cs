@@ -11,7 +11,7 @@ internal sealed record AgentWorkerRow(string Id, string Label, string State, str
 
 internal sealed record AgentWorkingTurnRow(string Id, string ScopeLabel, string Label, bool Stopping);
 
-internal sealed record AgentQueuedBubble(string Id, string Text, string ScopeLabel, string StatusLabel, string? StatusDetail,
+internal sealed record AgentQueuedBubble(string Id, string Text, string ScopeLabel, string StatusLabel,
     string WorkingRowLabel, string? SkillName, string? StyleKitName);
 
 internal sealed record AgentQuestionPresentation(string ScopeLabel, string HeaderText, string SpokenHeader,
@@ -90,24 +90,15 @@ internal sealed partial class AgentChatViewModel
             {
                 var (turn, scope) = item;
                 var scopeLabel = ScopeLabel(scope);
-                return new AgentQueuedBubble(turn.Id, turn.Request.Text, scopeLabel, "Queued", null,
+                return new AgentQueuedBubble(turn.Id, turn.Request.Text, scopeLabel, "Queued",
                     $"Queued · {scopeLabel}", turn.Request.Skill?.Name, turn.Request.StyleKit?.MentionName());
             }).ToArray()
         : InClipTabOrder(Activity.QueuedTurns, item => item.Scope).Select(item =>
         {
             var scopeLabel = ScopeLabel(item.Scope);
-            var (statusLabel, detail, workingPrefix) = item.Placement switch
-            {
-                AgentChatScheduler.QueuePlacement.UpNext => ("Up next", (string?)null, "Queued"),
-                AgentChatScheduler.QueuePlacement.Queued => ("Queued", (string?)null, "Queued"),
-                AgentChatScheduler.QueuePlacement.WaitingForCap wait => (
-                    "Waiting for cap",
-                    $"Needs {Dollars(item.SpendQuoteUsd)} · {Dollars(wait.RemainingUsd)} left of {Dollars(wait.CapUsd)} cap",
-                    "Waiting for cap"),
-                _ => ("Queued", (string?)null, "Queued"),
-            };
-            return new AgentQueuedBubble(item.Id, item.Request.Text, scopeLabel, statusLabel, detail,
-                $"{workingPrefix} · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName());
+            var statusLabel = item.Placement is AgentChatScheduler.QueuePlacement.UpNext ? "Up next" : "Queued";
+            return new AgentQueuedBubble(item.Id, item.Request.Text, scopeLabel, statusLabel,
+                $"Queued · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName());
         }).ToArray();
 
     internal IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions => InClipTabOrder(Activity.PausedQuestions, paused => paused.Scope).ToArray();

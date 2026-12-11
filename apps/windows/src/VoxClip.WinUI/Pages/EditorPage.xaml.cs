@@ -1581,7 +1581,6 @@ public sealed partial class EditorPage : Page
         await pendingSave;
         await pendingWaveform;
         await pendingStandIn;
-        if (chatSpendBudget is not null) { chatSpendBudget.Changed -= ChatSpendBudgetChanged; chatSpendBudget = null; }
         if (ViewModel is not null)
         {
             ViewModel.Changed -= ModelChanged;

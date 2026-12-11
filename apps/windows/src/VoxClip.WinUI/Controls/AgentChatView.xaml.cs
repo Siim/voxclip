@@ -282,8 +282,7 @@ public sealed partial class AgentChatView : UserControl
         Grid.SetColumn(remove, 1);
         top.Children.Add(remove);
         box.Children.Add(top);
-        box.Children.Add(DetailLine($"{item.StatusLabel} · {item.ScopeLabel}", warning: item.StatusDetail is not null));
-        if (item.StatusDetail is { } detail) box.Children.Add(DetailLine(detail, warning: true));
+        box.Children.Add(DetailLine($"{item.StatusLabel} · {item.ScopeLabel}"));
         panel.Children.Add(new Border
         {
             Child = box,
