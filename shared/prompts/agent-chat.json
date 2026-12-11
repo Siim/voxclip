@@ -1,7 +1,7 @@
 {
   "id": "agent-chat",
   "schemaVersion": 1,
-  "promptVersion": 11,
+  "promptVersion": 12,
   "mark": "A mark aim points at a frame, not a time restriction. Its seconds are on the edited clip clock; shape and region are normalized top-left source-frame coordinates. The optional marked JPEG shows the edited frame for orientation. For blur, zoom, titles or B-roll aimed at the mark, use its region on the marked clip. If a blur has no tracking, explain that it holds still; do not claim it follows the subject.",
   "feature": "agentChat",
   "harnessSession": {
