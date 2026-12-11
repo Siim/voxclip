@@ -20,7 +20,7 @@ public sealed record AgentChatApproval
         ThreadId = threadId;
     }
 
-    internal static bool? UsesKey(string? auth, ConnectorId connector)
+    public static bool? UsesKey(string? auth, ConnectorId connector)
     {
         var method = auth?.Trim().ToLowerInvariant().Replace('-', '_').Replace('.', '_');
         if (method is "api_key" or "apikey") return true;

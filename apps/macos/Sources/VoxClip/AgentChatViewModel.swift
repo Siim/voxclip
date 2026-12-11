@@ -107,15 +107,27 @@ import VoxClipMedia
     var draft = "" {
         didSet {
             guard draft != oldValue else { return }
+            let previous = highlightedStyleKit(in: oldValue)?.id
             skillIndex = 0
+            styleKitIndex = 0
+            mentionsDismissed = false
             if !draft.hasPrefix("/") { skillsDismissed = false }
             if draft.hasPrefix("/"), !oldValue.hasPrefix("/") { skillLibrary = loadSkills() }
+            if let kit = highlightedStyleKit, kit.id != previous { announceStyleKit(kit) }
         }
     }
     private var skillLibrary = SkillLibrary(shipped: [:], creator: [:])
     private var skillsDismissed = false
     private var skillIndex = 0
+    private var styleKitIndex = 0
+    private var mentionsDismissed = false
     private(set) var chosenSkill: ResolvedSkill?
+    private(set) var skillDraftTurn: String?
+    private(set) var skillDraftError: String?
+    private(set) var skillDraftQuote: AgentSkillDraft.Prepared?
+    private(set) var skillDraftBusy = false
+    @ObservationIgnored private var skillDraftTask: Task<Void, Never>?
+    private(set) var chosenStyleKit: StyleKit?
     private(set) var attachments: [AgentTurn.Context] = []
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
     private(set) var focusRevision = 0
@@ -209,7 +221,7 @@ import VoxClipMedia
     var draftReason: String? {
         if let disabledReason { return disabledReason }
         if skillPickerOpen { return "Choose a skill or enter a message." }
-        return chosenSkill == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter a message to send." : nil
+        return chosenSkill == nil && chosenStyleKit == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter a message to send." : nil
     }
 
     private var skillQuery: String? {
@@ -218,8 +230,10 @@ import VoxClipMedia
     var skillPickerOpen: Bool { skillQuery != nil && !skillsDismissed }
     var skillMatches: [SkillLibrary.Entry] { skillPickerOpen ? skillLibrary.matching(skillQuery ?? "") : [] }
     private var enabledSkills: [SkillLibrary.Entry] {
-        let matches = skillMatches
-        return SkillLibrary.Category.allCases.flatMap { category in matches.filter { $0.category == category && $0.resolved != nil } }
+        let matches = skillMatches.filter { $0.resolved != nil }
+        return matches.filter(\.preference.starred) + SkillLibrary.Category.allCases.flatMap { category in
+            matches.filter { $0.category == category && !$0.preference.starred }
+        }
     }
     var highlightedSkill: SkillLibrary.Entry? { enabledSkills.dropFirst(skillIndex).first }
 
@@ -235,6 +249,190 @@ import VoxClipMedia
     }
     func dismissSkills() { skillsDismissed = true }
     func removeSkill() { chosenSkill = nil }
+
+    func refreshSkills() {
+        if skillPickerOpen || chosenSkill != nil {
+            skillLibrary = loadSkills()
+            skillIndex = 0
+            if let chosenSkill, skillLibrary.enabledSkill(named: chosenSkill.name) == nil { self.chosenSkill = nil }
+        }
+    }
+
+    var skillDraftReason: String? {
+        if isRunning { return "Wait until the running turn finishes." }
+        if skillDraftBusy { return "VoxClip is drafting a skill." }
+        if skillDraftQuote != nil { return "Answer the skill price first." }
+        return editor.app.shared == nil ? "The skill library is unavailable." : nil
+    }
+
+    func skillDraftReason(for turn: AgentTurn) -> String? {
+        guard AgentSkillDraft.canDraft(turn) else { return "Only finished turns can be saved as a skill." }
+        guard let connector = ConnectorID(rawValue: turn.connector) else { return "The connector that ran this turn is unavailable." }
+        switch connector {
+        case .claudeCode, .codex:
+            if case .approvalRequired(let approval) = status, approval.connector == connector { return AgentSkillDraft.keyApprovalReason }
+            guard let signIn = editor.app.cliSignIn(connector) else { return "Select this agent to check how it’s signed in." }
+            if signIn == .apiKey && session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
+        case .ollama, .lmstudio, .appleFoundation: break
+        default:
+            if session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
+        }
+        return skillDraftReason
+    }
+
+    var skillDraftPriceReason: String? {
+        if let prepared = skillDraftQuote, session?.hasKeyApproval(for: prepared.connectorID) != true {
+            return AgentSkillDraft.keyApprovalReason
+        }
+        guard let amount = skillDraftQuote?.maximumUSD, let left = capLeft, left >= amount else {
+            return "This request would exceed the video's cap."
+        }
+        return isRunning ? "Wait until the running turn finishes." : nil
+    }
+
+    @ObservationIgnored var showSkillSettings: @MainActor () -> Void = { openVoxClipSettings() }
+
+    @discardableResult
+    func prepareSkillDraft(_ turn: AgentTurn) -> Task<Void, Never>? {
+        guard !closed, skillDraftReason(for: turn) == nil, let shared = editor.app.shared else { return nil }
+        skillDraftTurn = turn.id
+        skillDraftError = nil
+        skillDraftBusy = true
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { skillDraftBusy = false; skillDraftTask = nil }
+            do {
+                let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: editor.app.connector(turn.connector))
+                try Task.checkCancellation()
+                if prepared.maximumUSD != nil {
+                    guard session?.hasKeyApproval(for: prepared.connectorID) == true else {
+                        skillDraftError = AgentSkillDraft.keyApprovalReason
+                        return
+                    }
+                    skillDraftQuote = prepared
+                } else { try await openSkillDraft(prepared, approved: false) }
+            } catch { showSkillDraftError(error) }
+        }
+        skillDraftTask = task
+        return task
+    }
+
+    func confirmSkillDraft() {
+        guard !closed, !skillDraftBusy, skillDraftPriceReason == nil, let prepared = skillDraftQuote,
+              let amount = prepared.maximumUSD, let hold = editor.videoSpendBudget.reservePurchase(amount, extra: 0) else { return }
+        skillDraftQuote = nil
+        skillDraftBusy = true
+        skillDraftTask = Task { [weak self] in
+            guard let self else { hold.release(); return }
+            var captured = false
+            let capture: @MainActor @Sendable () -> Void = {
+                guard !captured else { return }
+                captured = true
+                _ = hold.capture(amount)
+            }
+            let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
+            defer {
+                if dispatch.wasSent { capture() }
+                hold.release()
+                skillDraftBusy = false
+                skillDraftTask = nil
+            }
+            do {
+                try Task.checkCancellation()
+                try await openSkillDraft(prepared, approved: true, dispatch: dispatch)
+            } catch { showSkillDraftError(error) }
+        }
+    }
+
+    func cancelSkillDraftQuote() { skillDraftQuote = nil }
+
+    private func openSkillDraft(_ prepared: AgentSkillDraft.Prepared, approved: Bool, dispatch: AgentSkillDraft.Dispatch? = nil) async throws {
+        let markdown = try await prepared.send(approved: approved, keyApproved: session?.hasKeyApproval(for: prepared.connectorID) == true,
+                                               dispatch: dispatch)
+        try Task.checkCancellation()
+        guard !closed, let shared = editor.app.shared else { return }
+        let store = SkillEditorStore(shared: shared.root, data: editor.app.locations.root)
+        _ = try store.validate(markdown)
+        editor.app.skillsSettings.load(store)
+        editor.app.skillsSettings.openDraft(markdown)
+        editor.app.settingsPane = "skills"
+        skillDraftTurn = nil
+        showSkillSettings()
+    }
+
+    private func showSkillDraftError(_ error: Error) {
+        guard !closed, !(error is CancellationError) else { return }
+        skillDraftError = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn't draft the skill. Your turn is unchanged."
+    }
+
+    var mentionQuery: String? { mentionQuery(in: draft) }
+
+    private func mentionQuery(in text: String) -> String? {
+        guard !mentionsDismissed, !skillPickerOpen, let at = text.lastIndex(of: "@"),
+              at == text.startIndex || text[text.index(before: at)].isWhitespace else { return nil }
+        let query = text[text.index(after: at)...]
+        return query.contains(where: \.isNewline) ? nil : String(query)
+    }
+
+    var highlightedStyleKit: StyleKit? { highlightedStyleKit(in: draft) }
+
+    private func highlightedStyleKit(in text: String) -> StyleKit? {
+        mentionQuery(in: text).flatMap { styleKitMatches($0).dropFirst(styleKitIndex).first }
+    }
+
+    /// The kit last read out while the `@` list was open; cleared when the list closes, so reopening reads it again.
+    private var announcedStyleKitID: String?
+    private func announceStyleKit(_ kit: StyleKit) {
+        announcedStyleKitID = kit.id
+        editor.announce(styleKitAccessibilityName(kit))
+    }
+    /// The `@` list appeared: read the highlight unless a draft edit just did.
+    func styleKitListAppeared() {
+        if let kit = highlightedStyleKit, announcedStyleKitID != kit.id { announceStyleKit(kit) }
+    }
+    func styleKitListDisappeared() { announcedStyleKitID = nil }
+
+    @discardableResult
+    func moveStyleKitHighlight(_ offset: Int) -> Bool {
+        guard let query = mentionQuery else { return false }
+        let matches = styleKitMatches(query)
+        let count = matches.count
+        guard count > 0 else { return false }
+        let previousIndex = styleKitIndex % count
+        styleKitIndex = (previousIndex + offset + count) % count
+        if styleKitIndex != previousIndex { announceStyleKit(matches[styleKitIndex]) }
+        return true
+    }
+
+    func pickHighlightedStyleKit() -> Bool {
+        guard let kit = highlightedStyleKit else { return false }
+        pickStyleKit(kit)
+        return true
+    }
+
+    func dismissMentions() -> Bool {
+        guard mentionQuery != nil else { return false }
+        mentionsDismissed = true
+        return true
+    }
+
+    func styleKitMatches(_ query: String) -> [StyleKit] {
+        guard let library = try? editor.app.openStyleKitLibrary() else { return [] }
+        return Array(library.list().filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.mentionName.contains(query.lowercased()) }.prefix(8))
+    }
+
+    var currentStyleKitID: String? { editor.project.styleKit?.id ?? (try? editor.app.openStyleKitLibrary().defaultID) }
+
+    func styleKitAccessibilityName(_ kit: StyleKit) -> String {
+        "\(kit.name), \(kit.id == currentStyleKitID ? "Current kit" : "Not current"), \(kit.summary)"
+    }
+
+    func pickStyleKit(_ kit: StyleKit) {
+        chosenStyleKit = kit
+        if let at = draft.lastIndex(of: "@") { draft.removeSubrange(at...) }
+    }
+
+    func removeStyleKit() { chosenStyleKit = nil }
 
     private func loadSkills() -> SkillLibrary {
         guard let shared = editor.app.shared?.root else { return SkillLibrary(shipped: [:], creator: [:]) }
@@ -459,8 +657,8 @@ import VoxClipMedia
         effectEditRedo = nil
     }
 
-    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], skill: ResolvedSkill? = nil,
-              preserveWhitespace: Bool = false) async {
+    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil,
+              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         session.reviewLevel = editor.app.agentReviewLevel
@@ -469,23 +667,34 @@ import VoxClipMedia
         if !aimNotice { notice = nil }
         sending += 1
         defer { sending -= 1 }
-        let request = AgentTurn.Request(text: text, context: context, aim: currentAim, skill: skill)
+        let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
         if steer { await session.steer(request) }
-        else { await session.send(request) }
+        else {
+            await session.send(request, startsNewTurn: startsNewTurn) {
+                onAccepted()
+                syncProject()
+            }
+        }
     }
 
     func submitDraft(steer: Bool = false) async {
+        if let chosenSkill, loadSkills().enabledSkill(named: chosenSkill.name) == nil {
+            self.chosenSkill = nil
+            return
+        }
         guard !closed, draftReason == nil else { return }
         let skill = chosenSkill
+        let kit = chosenStyleKit
         let preserveWhitespace = skillQuery != nil
-        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? "" : draft
+        let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? kit.map { "Apply @\($0.mentionName)." } ?? "" : draft
         let context = attachments
         draft = ""
         draftSelection = nil
         chosenSkill = nil
+        chosenStyleKit = nil
         attachments = []
         selectionAttachments = []
-        await send(message, steer: steer && skill == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace)
+        await send(message, steer: steer && skill == nil && kit == nil, context: context, skill: skill, preserveWhitespace: preserveWhitespace, styleKit: kit)
     }
 
     func focusComposer(includeSelection: Bool) {
@@ -621,6 +830,7 @@ import VoxClipMedia
     }
 
     func close() {
+        skillDraftTask?.cancel()
         closed = true
         endEffectAdjustment()
         session?.stop()

@@ -85,6 +85,17 @@ public sealed class WindowsShellV2Tests
     }
 
     [Fact]
+    public void NotesGuardAppliesToTheViewCommandAndSplitTimeline()
+    {
+        var root = Path.GetDirectoryName(FixtureLoader.SharedRoot)!;
+        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Shell.cs"));
+        Assert.Contains("TimelineShown => CanToggleShellTimeline &&", shell);
+        Assert.Contains("() => CanToggleShellTimeline, ToggleShellTimeline,", shell);
+        Assert.Matches(@"ToggleShellTimeline\(\)\s*\{\s*if \(!CanToggleShellTimeline\) return;", shell);
+        Assert.DoesNotContain("TimelineHost.Visibility = timelineVisible ?", shell);
+    }
+
+    [Fact]
     public void WorkspaceVariantsFitSharedWidthsAndFollowReadingOrder()
     {
         using var fixture = FixtureLoader.ReadJson("fixtures/workspace/layouts.json");

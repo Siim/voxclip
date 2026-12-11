@@ -139,7 +139,7 @@ EditState {
   corrections: Map<wordId, String>     // only kind == word; value != the transcribed text
   clips: [ClipRange]                   // the clip range layer
   activeClipId: String?                // the selected clip, or null for the full take
-  cutEdges: Map<wordId, Double>        // §5.10: later word's clock id -> that recording's local seconds; v8 only
+  cutEdges: Map<wordId, Double>        // §5.10: later word's clock id -> that recording's local seconds; v8 and later
 }
 ClipRange { id, startWordId, endWordId, title?, origin: manual | ai, aiResultId?, aiClipIndex?, selected: Bool, parts?, kind? }
 ```
@@ -1059,6 +1059,18 @@ Re-transcribing ("Transcribe Again…", design 11.3) replaces `transcript` and a
 - `share.captions` maps an export target (`full` or a clip id) to the caption text the user edited in the share row (publishing 2.1). Entries for removed clips are dropped by `removeClip` and on load (10.4).
 - `voiceLab.segments` is reserved for M3 and MUST be empty in schemaVersion 1. `extensions` holds reverse-DNS-keyed data from forks, which VoxClip preserves when saving.
 
+### 10.8 Recording notes
+
+Recording notes are stored in the project's `notes` array (see [ADR-R59](../adr/R59-notes-are-part-of-the-project.md)). Times are nonnegative seconds on each raw recording, not on the project or edited playback clock. A range end may not precede its start. Identifiers are unique within the project. A project with notes saves as v9; without notes it saves as v8. One exception: a v2 project with Voice Lab segments pending review stays at v2 on saves that don't otherwise need a newer schema, and adding notes does not bypass that guard. Upgrading keeps Voice Lab speaking-rate samples. Saving a project writes v9 when notes exist and v8 otherwise, regardless of the version originally opened. Notes follow a confirmed relink to the new recording key and are deleted when their recording is removed.
+
+**Edit now instead** starts a separate timestamped chat request, even if chat was asking a question. If a turn is running, the new request waits in the queue. The original note stays in the project until chat accepts the request.
+
+Adding, editing, and deleting notes each have their own Undo step, separate from any running edit even when the changes share a Mac undo event. Undoing a saved note dismisses its notice and **Edit now instead** action.
+
+A transcript gutter mark belongs to the paragraph on the same recording. A hidden recording's notes do not mark a visible paragraph.
+
+**Take notes on this recording** uses the selected transcript recording when there is one, otherwise the recording under the playhead.
+
 ## 11. Conformance
 
 ### 11.1 What must pass
@@ -1190,6 +1202,38 @@ Regenerate `shared/fixtures/recordings/command-cases.json` with `python3 tools/f
 ## 14. Agent turns
 
 If the creator stops a turn during its final media check, save the turn as stopped and discard the late check result. Keep any edits already made.
+
+### Style kits
+
+A style kit names the existing clip style and adds a look, title and motion template IDs, a music taste note, sound effect IDs, and optional intro and outro media IDs. Kit files live at `<data dir>/kits/<id>.json`; `.default` stores the default kit ID. The first use copies the previous default clip style into **My style**, without its project-specific caption picks. A `.voxclipkit` is one JSON file matching `shared/schemas/style-kit.schema.json`. Import and library reload reject files over 256 KiB before reading and cap the read in case the file grows. Imports never replace an existing kit with the same ID or retrieve assets.
+
+A project saves the complete applied kit, including its ID and version, in `styleKit`. Accepting the default kit on the first clip style card and applying a tagged kit through a proposal each save the snapshot alongside the style as one undo step, even if the timeline already matches. Library edits and **Save this to my style** only create a new library version; they don't change a project. **Update to latest kit** applies the clip style and look and replaces the project's snapshot in one undo step. The card confirms which values changed. The title and motion templates and the music note guide the next title, motion or music choice; they never replace rendered work. Saved effects reuse appearance and settings, not source time ranges or local media paths.
+
+Omit unset kit notes and clip tones from a kit file rather than writing JSON `null`.
+
+Updating a kit pins its fixed caption choice on the selected clip. Switching the kit to Auto removes the matching old pin so the clip follows the project default again. Undo restores the previous caption choice and kit snapshot together.
+
+If the migrated default kit cannot be read, the clip style card shows the error and uses the fallback style. Done still saves that clip style without retrying the bad kit or recording it as the project's kit.
+
+In the `@` list, Up and Down move the style kit highlight, Enter picks the highlighted kit, and Escape closes the list without changing the draft. Opening the list, moving the highlight, or filtering to a different highlighted kit announces the kit name, whether it is current, and its summary.
+
+The aim, selected skill and selected kit tags share a row inside the composer, above the message text.
+
+Settings saves against the version it opened. If another edit saved a newer version, Settings reloads it and keeps the typed name for the next save.
+
+Settings lists saved effects with their kind, any captured text, and the main saved values, such as position, animation, or look amount.
+
+Deleting the applied kit disables **Save this to my style** immediately on open effect cards and shows the reason. The button stays visible until the creator picks an available kit.
+
+A successful effect save refreshes **Update to latest kit** immediately without changing the project's applied snapshot.
+
+A bad default kit file shows a read error inline on the clip style card. The card still opens with the saved clip style as a fallback.
+
+Import errors on both platforms start with “Couldn't import this kit:” and explain the invalid field or why the file could not be read.
+
+An update that includes a look needs a selected clip. Until then, the button stays visible but disabled and the saved kit version does not advance.
+
+Type `@` in chat to pick a kit. The request keeps the resolved kit as JSON data with the current message, not a reference that can change while a request waits. Kit names and music notes retain their validation limits, and individual effect templates over 2 KiB are omitted from the prompt. Kit preferences never extend the request or the tool rules. An editing proposal uses the existing `propose_timeline` tool in either loop. A range or words aim needs to widen before a proposal can apply a kit to the whole clip. A fixed caption choice, including Off, is pinned to the target clip without changing the project's caption default or the other clips. A catalogue look gets its own effect card and **Save this to my style** saves the preset and its amount. A kit never authorizes a paid action or an asset download.
 
 A clip card in a pending turn can be kept independently. Its reference records `wasKept` only when kept separately; the other cards remain pending, and one editor Undo restores the card's previous state.
 

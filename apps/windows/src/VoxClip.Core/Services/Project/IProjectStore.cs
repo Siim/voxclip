@@ -58,11 +58,15 @@ public sealed class ProjectStore : IProjectStore
         var key = await ComputeContentKeyAsync(mediaPath, null, ct).ConfigureAwait(false);
         var size = new FileInfo(mediaPath).Length;
         var source = project.Media.Source;
+        var oldKey = source.ContentKey;
         var decision = Relinking.Decide(source.SizeBytes, source.ContentKey, source.DurationSeconds, size, key, probe.DurationSeconds, confirmedDifferent);
         if (decision is RelinkDecision.NeedsConfirmation or RelinkDecision.Refused) return new(decision, null);
         source = source with { AbsolutePath = Path.GetFullPath(mediaPath) };
         if (decision == RelinkDecision.Different) source = source with { SizeBytes = size, ContentKey = key, Video = probe.Video, Audio = probe.Audio };
         return new(decision, project with { Media = decision == RelinkDecision.Different ? new(source) : project.Media with { Source = source },
+            Notes = decision == RelinkDecision.Different
+                ? project.Notes?.Where(note => note.RecordingKey == oldKey).Select(note => note with { RecordingKey = key }).ToArray()
+                : project.Notes,
             ContextDemo = decision == RelinkDecision.Different ? null : project.ContextDemo,
             MotionCues = decision == RelinkDecision.Different ? [] : project.MotionCues });
     }
@@ -127,7 +131,7 @@ public sealed class ProjectStore : IProjectStore
         project = project with { ModifiedAt = DateTimeOffset.UtcNow, SavedBy = new("VoxClip", appVersion, OperatingSystem.IsWindows() ? "windows" : "macos"),
             Media = project.Media with { Source = source with { RelativePath = relative } },
             Ai = new(project.Ai.Results.Where(result => referenced.Contains(result.Id) || newest.Contains(result.Id)).ToArray()) };
-        var json = ProjectSerialization.Serialize(project);
+        var json = ProjectSerialization.SerializeForSave(project);
         ProjectValidation.Validate(json);
         await AtomicFile.WriteAsync(path, json, ct, overwrite: overwrite).ConfigureAwait(false);
         return json;

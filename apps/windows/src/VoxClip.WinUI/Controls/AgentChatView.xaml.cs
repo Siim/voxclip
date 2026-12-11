@@ -48,9 +48,11 @@ public sealed partial class AgentChatView : UserControl
         workingClock = DispatcherQueue.CreateTimer();
         workingClock.Interval = TimeSpan.FromSeconds(1);
         workingClock.Tick += (_, _) => RefreshWorkingActivity();
-        Loaded += (_, _) => { model.Changed += ModelChanged; Ui.EffectsChanged += WorkingEffectsChanged; ModelChanged(this, EventArgs.Empty); };
-        Unloaded += (_, _) => { model.Changed -= ModelChanged; Ui.EffectsChanged -= WorkingEffectsChanged; workingClock.Stop(); SetWorkingPulse(false); model.EndEffectAdjustment(); };
+        Loaded += (_, _) => { model.Changed += ModelChanged; Ui.EffectsChanged += WorkingEffectsChanged; App.SkillLibraryChanged += SkillLibraryChanged; ModelChanged(this, EventArgs.Empty); };
+        Unloaded += (_, _) => { model.Changed -= ModelChanged; Ui.EffectsChanged -= WorkingEffectsChanged; App.SkillLibraryChanged -= SkillLibraryChanged; workingClock.Stop(); SetWorkingPulse(false); model.EndEffectAdjustment(); };
     }
+
+    private void SkillLibraryChanged(object? sender, EventArgs args) => model.RefreshSkillLibrary();
 
     private void ModelChanged(object? sender, EventArgs args)
     {
@@ -312,6 +314,7 @@ public sealed partial class AgentChatView : UserControl
             body.Children.Add(footer);
         }
         if (turn.Changes.Count > 0 || turn.IsPending || turn.Check is not null || row.Offers.Count > 0) body.Children.Add(TurnCard(row));
+        if (row.SkillDraft is { } skill) body.Children.Add(SkillDraftActions(turn, skill));
         foreach (var (index, item) in turn.Events.Index())
         {
             var label = item.Kind switch
@@ -441,6 +444,31 @@ public sealed partial class AgentChatView : UserControl
         panel.Children.Add(Line($"{card.Title} · {card.State}", strong: true));
         panel.Children.Add(Line(range, small: true));
         panel.Children.Add(Line(EffectDetail(card, range), small: true));
+        if (StyleKit.EffectPart(card) is not null)
+        {
+            var saveReason = model.StyleKitSaveReason(card);
+            var feedback = Line(saveReason ?? "", small: true);
+            var saveButton = ActionButton("Save this to my style", saveReason,
+                () => feedback.Text = model.SaveToStyleKit(card), "Save this to my style");
+            void RefreshSaveReason(string? kitId)
+            {
+                if (kitId is not null && kitId != model.CurrentStyleKitId) return;
+                var reason = model.StyleKitSaveReason(card);
+                if (reason == saveReason) return;
+                saveReason = reason;
+                saveButton.IsEnabled = reason is null;
+                AutomationProperties.SetHelpText(saveButton, reason ?? "");
+                feedback.Text = reason ?? "";
+            }
+            saveButton.Loaded += (_, _) =>
+            {
+                StyleKitSettingsModel.KitDeleted += RefreshSaveReason;
+                RefreshSaveReason(null);
+            };
+            saveButton.Unloaded += (_, _) => StyleKitSettingsModel.KitDeleted -= RefreshSaveReason;
+            panel.Children.Add(saveButton);
+            panel.Children.Add(feedback);
+        }
         var retargeted = row.RetargetedEffectPaths.Contains(card.Path);
         if (card.Effect is { Kind: "blur" or "pixelate" } tracked)
         {
@@ -654,6 +682,7 @@ public sealed partial class AgentChatView : UserControl
     private static string EffectDetail(AgentEffectCard card, string range)
     {
         if (card.State == AgentEffectCardState.Undone) return "Removed from this turn. Use Edit › Redo to bring it back.";
+        if (card.ActionReason is null && card.CatalogueLook is { } look) return $"{look.Id} · {look.Amount}%";
         if (card.ActionReason is { } reason) return reason;
         if (card.Effect is { } effect)
         {
@@ -699,6 +728,25 @@ public sealed partial class AgentChatView : UserControl
         foreach (var reason in new[] { clip.KeepReason, clip.UndoReason, clip.PlayReason, clip.ActionReason }.OfType<string>().Distinct())
             card.Children.Add(Line(reason, small: true));
         return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
+    }
+
+    private StackPanel SkillDraftActions(AgentTurn turn, AgentSkillDraftRow skill)
+    {
+        var panel = new StackPanel { Spacing = 5 };
+        var prefix = $"Chat.{turn.Id}.skill";
+        panel.Children.Add(ActionRow("Save as skill", skill.Reason, () => _ = model.PrepareSkillAsync(turn, lifetime), actionId: prefix));
+        if (skill.Busy) panel.Children.Add(Line("Drafting skill…", small: true));
+        if (skill.Price is { } price)
+        {
+            panel.Children.Add(Line("Billed to your key. Review the draft before saving it.", small: true));
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var amount = price.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+            buttons.Children.Add(ActionRow($"Draft skill · up to ${amount}", skill.PriceReason, () => _ = model.ConfirmSkillAsync(lifetime), actionId: $"{prefix}-confirm"));
+            buttons.Children.Add(ActionButton("Not now", null, model.CancelSkillQuote, actionId: $"{prefix}-cancel"));
+            panel.Children.Add(buttons);
+        }
+        if (skill.Error is { } error) panel.Children.Add(Line(error, small: true));
+        return panel;
     }
 
     private static StackPanel ActionRow(string label, string? reason, Action action, string? explanation = null, string? actionId = null)

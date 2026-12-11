@@ -13,7 +13,7 @@ struct AgentChatPrompt {
     init(shared: SharedResources) throws {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
         let prompt = try JSONDecoder().decode(JSONValue.self, from: data)
-        guard prompt[ai: "promptVersion"].aiInt == 6, let mark = prompt[ai: "mark"].aiString,
+        guard prompt[ai: "promptVersion"].aiInt == 8, let mark = prompt[ai: "mark"].aiString,
               let system = prompt[ai: "system"].aiString, let headings = prompt[ai: "request"].aiObject,
               let schemaName = prompt[ai: "output"][ai: "name"].aiString else {
             throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
@@ -41,11 +41,10 @@ struct AgentChatPrompt {
     }
 
     func harnessInstruction(turn: AgentTurn, thread: [JSONValue], aim: JSONValue, steering: [JSONValue],
-                            reviewLevel: AgentReviewLevel, claude: Bool) -> String {
-        let message = AgentTurn.Request(text: turn.request.text, context: turn.request.context)
+                            reviewLevel: AgentReviewLevel, claude: Bool, recordingNotes: String = "", projectKit: StyleKit? = nil) -> String {
         var sections = [(headings["thread"]?.aiString ?? "Thread", Self.text(.array(thread))),
-                        (headings["message"]?.aiString ?? "Message", Self.text(Self.json(message))),
-                        (headings["aim"]?.aiString ?? "Aim", Self.text(aim))]
+                        (headings["message"]?.aiString ?? "Message", Self.text(Self.messageData(turn.request, projectKit: projectKit))),
+                        (headings["aim"]?.aiString ?? "Aim", Self.text(aim) + recordingNotes)]
         if let skill = turn.request.skill, let heading = headings["skill"]?.aiString { sections.append((heading + " " + skill.name, skill.text)) }
         if !turn.changes.isEmpty {
             let pending = JSONValue.object(["id": .string(turn.id), "summary": .string(turn.summary),
@@ -57,10 +56,9 @@ struct AgentChatPrompt {
     }
 
     func instruction(digest: JSONValue, thread: [JSONValue], message: AgentTurn.Request, aim: JSONValue, results: [JSONValue],
-                     steering: [JSONValue], feedback: String?, reviewLevel: AgentReviewLevel, claude: Bool) -> String {
-        let current = AgentTurn.Request(text: message.text, context: message.context)
+                     steering: [JSONValue], feedback: String?, reviewLevel: AgentReviewLevel, claude: Bool, recordingNotes: String) -> String {
         let sections = [("tools", tools), ("project", Self.text(digest)), ("thread", Self.text(.array(thread))),
-                        ("message", Self.text(Self.json(current))), ("aim", Self.text(aim)), ("results", Self.text(.array(results)))]
+                        ("message", Self.text(Self.messageData(message))), ("aim", Self.text(aim) + recordingNotes), ("results", Self.text(.array(results)))]
         var blocks = sections.map { key, value in "\(headings[key]?.aiString ?? key)\n\(value)" }
         blocks.append(contentsOf: reviewGuidance(reviewLevel, claude: claude))
         if let skill = message.skill, let heading = headings["skill"]?.aiString {
@@ -70,6 +68,15 @@ struct AgentChatPrompt {
         if !steering.isEmpty { blocks.append("\(headings["steer"]?.aiString ?? "Steer:")\n\(Self.text(.array(steering)))") }
         if let feedback { blocks.append(feedback) }
         return blocks.joined(separator: "\n\n")
+    }
+
+    private static func messageData(_ message: AgentTurn.Request, projectKit: StyleKit? = nil) -> JSONValue {
+        var kit = message.styleKit ?? projectKit
+        if let templates = kit?.effectTemplates?.filter({ Self.text($0.value).utf8.count <= 2_048 }) {
+            kit?.effectTemplates = templates.isEmpty ? nil : templates
+        }
+        if let candidate = kit, (try? candidate.validate()) == nil { kit = nil }
+        return Self.json(AgentTurn.Request(text: message.text, context: message.context, styleKit: kit))
     }
 
     private func reviewGuidance(_ reviewLevel: AgentReviewLevel, claude: Bool) -> [String] {

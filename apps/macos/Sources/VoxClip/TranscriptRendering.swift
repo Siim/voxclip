@@ -332,6 +332,21 @@ struct TranscriptAppearance: Equatable {
     private(set) var font = DesignValues.transcriptFont(size: DesignValues.transcriptTextSize)
     /// The take's display paragraphs in text order; they never reflow per clip (notes.md §5).
     private(set) var paragraphs: [TranscriptParagraph] = []
+
+    func paragraphHasRecordingNote(_ index: Int, model: EditorModel) -> Bool {
+        guard model.recordingNotesMode == nil else { return false }
+        let current = paragraphs[index]
+        guard model.words.indices.contains(current.firstWord) else { return false }
+        let primary = model.project.media.source.contentKey
+        let recording = model.recordingClock?.region(of: model.words[current.firstWord].id)?.key ?? primary
+        return model.project.notes.contains { note in
+            guard note.recordingKey == recording else { return false }
+            let clock = model.recordingClock?.clockTime(key: recording, localSeconds: note.seconds)
+            let time = clock ?? (recording == primary ? note.seconds : -1)
+            return time >= current.start && paragraph(atTime: time) == index
+        }
+    }
+
     private var paragraphsByTime: [Int] = []
     /// The paragraph holding the playhead, whose timecode reads in text.secondary.
     private(set) var currentParagraph: Int?

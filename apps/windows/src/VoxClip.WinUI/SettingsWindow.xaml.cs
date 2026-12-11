@@ -19,6 +19,8 @@ namespace VoxClip.App;
 
 public sealed partial class SettingsWindow : Window
 {
+    private static readonly SkillsSettingsModel skills = new() { LibraryChanged = App.NotifySkillLibraryChanged };
+    private SkillsSettingsPane? skillsPane;
     private readonly CancellationTokenSource lifetime = new();
     private readonly InfoBar notice = Ui.Notice();
     private Func<Task>? refreshFalCleanup;
@@ -121,6 +123,7 @@ public sealed partial class SettingsWindow : Window
         textCommits.Clear();
         Body.Children.Clear(); notice.IsOpen = false;
         voiceLabPane = null; followModels = null;
+        skillsPane = null;
         if ((string)item.Tag != "Voice Lab") Body.Children.Add(Ui.Text((string)item.Tag, "TitleTextBlockStyle"));
         Body.Children.Add(notice);
         await Ui.RunAsync(notice, async () =>
@@ -129,18 +132,31 @@ public sealed partial class SettingsWindow : Window
             {
                 case "General": General(); break;
                 case "Clips": Clips(); break;
+                case "Style kits": StyleKits(); break;
                 case "Transcription": await TranscriptionAsync(); break;
                 case "Providers & Keys": await ProvidersAsync(); break;
                 case "Local Models": await ModelsAsync(); break;
                 case "Export": Export(); break;
                 case "Accounts": Body.Children.Add(Ui.Text("VoxConvo sharing is coming later. No account is needed to cut, caption or export.")); break;
                 case "Voice Lab": voiceLabPane = new(this, lifetime.Token); Body.Children.Add(voiceLabPane); break;
+                case "Skills":
+                    if (App.Services.SharedRoot is { } shared) skills.Load(new(shared, VoxClip.Core.Services.Project.DataLocations.Resolve().Root));
+                    skillsPane = new(skills);
+                    Body.Children.Add(skillsPane);
+                    break;
                 case "About": await AboutAsync(); break;
             }
         }, "Settings");
         }
         finally { navigating = false; Navigation.IsEnabled = !preparing; }
     }
+    internal void ShowSkillDraft(string markdown)
+    {
+        skills.OpenDraft(markdown);
+        if (skillsPane is { } pane) pane.Refresh();
+        else ShowSection("Skills");
+    }
+
     internal void ShowCreateVoice() => ShowCreateVoice(null);
     /// <summary>Opens Create Your Voice. <paramref name="from"/> is the window that asked, whose editor project the sheet offers as
     /// training audio (voice-lab.md §6.5.2); without it, the first window with an editor project.</summary>

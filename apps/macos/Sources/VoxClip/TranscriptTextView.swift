@@ -125,6 +125,7 @@ import VoxClipCore
             var agentProposalRevision: Int?
             var recordingScope: RecordingTranscriptChoice?
             var recordingOpenLineID: String?
+            var recordingNotes: [RecordingNote]
             /// The focused change's Rewrite thread and the room it needs under its paragraph.
             var thread: EditorModel.RewriteThreadSlot?
             @MainActor init(model: EditorModel) {
@@ -136,6 +137,7 @@ import VoxClipCore
                 agentProposalRevision = model.agentChat.pendingCount > 0 ? model.projectRevision : nil
                 recordingScope = model.hasSeveralRecordings ? model.transcriptRecordingScope : nil
                 recordingOpenLineID = model.recordingOpenLineID
+                recordingNotes = model.project.notes
                 thread = model.rewriteThreadSlot(proposal)
             }
         }
@@ -314,6 +316,10 @@ private struct TranscriptDrawingFragment: @unchecked Sendable { let value: Trans
             let color = renderer.currentParagraph == index ? DesignValues.nsColor("text.secondary")
                 : DesignValues.nsColor(renderer.isInScope(paragraph: index) ? "gutter.text" : "gutter.textOut")
             TranscriptGutter.drawTimecode(TranscriptGutter.timecode(renderer.paragraphs[index].start), color: color, right: left + TranscriptGutter.timecodeRight, box: box, in: context)
+            if let editor = text.model, renderer.paragraphHasRecordingNote(index, model: editor) {
+                context.setFillColor(NSColor.systemPurple.cgColor)
+                context.fillEllipse(in: CGRect(x: left + 73, y: box.midY - 2.5, width: 5, height: 5))
+            }
         }
         let shown = marks.filter { $0.role != .slot }
         let aiVoice = text.map.intersecting(lineRange).contains { renderer.aiWordIDs.contains($0.id) && NSIntersectionRange($0.range, lineRange).length > 0 }

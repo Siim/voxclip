@@ -6,6 +6,7 @@ public sealed record ProcessRequest(string Executable, IReadOnlyList<string> Arg
 {
     internal bool CaptureTimeoutOutput { get; init; }
     internal Func<ReadOnlyMemory<byte>, ValueTask>? OnOutputLine { get; init; }
+    internal VoxClip.Core.Services.LLM.AgentSkillDraft.Dispatch? SkillDraftDispatch { get; init; }
 }
 
 // Only CLI generations opt in; other process consumers keep their existing timeout contract.

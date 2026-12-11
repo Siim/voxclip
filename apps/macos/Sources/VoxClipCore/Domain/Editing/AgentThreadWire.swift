@@ -27,7 +27,7 @@ enum AgentThreadWire {
             if let clips = turn["proposedClips"], clips != .null {
                 for clip in try ProjectValidation.array(clips) { _ = try fields(clip, "id number title", "wasKept") }
             }
-            let request = try fields(turn["request"], "text context", "aim skill")
+            let request = try fields(turn["request"], "text context", "aim skill styleKit")
             if let aim = request["aim"] {
                 let aim = try fields(aim, "kind", "clipId seconds start end recordingKey wordIds turnId changeId" + (marks ? " shape sourceSeconds" : ""))
                 if !marks, aim["kind"] == .string(AgentAim.Kind.mark.rawValue) { try ProjectValidation.fail("picture marks need schema version 10", at: "agentThread") }
@@ -39,6 +39,7 @@ enum AgentThreadWire {
                 }
             }
             if let skill = request["skill"] { _ = try fields(skill, "name text") }
+            if let kit = request["styleKit"] { _ = try StyleKit.read(JSONEncoder().encode(kit)) }
             for context in try ProjectValidation.array(request["context"]) {
                 _ = try fields(context, "kind", "clipId part sourceKey startWordId endWordId line panel itemId itemKind startSeconds endSeconds")
             }

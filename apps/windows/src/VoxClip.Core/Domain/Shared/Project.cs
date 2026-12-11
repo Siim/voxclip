@@ -16,6 +16,9 @@ public sealed record Project(string Format, int SchemaVersion, string Id, DateTi
     /// <summary>Optional persistent agent thread; only written in schema v8.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentThread? AgentThread { get; init; }
+    /// <summary>Creator notes on source recordings, omitted when none are stored.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<RecordingNote>? Notes { get; init; }
     /// <summary>The unreviewed spoken retake cuts, if any.</summary>
     [JsonIgnore]
     public SpokenRetakeReceipt? PendingSpokenRetakes
@@ -56,6 +59,9 @@ public sealed record Project(string Format, int SchemaVersion, string Id, DateTi
     /// <summary>How clips should be made (design §6.6); absent until the user chooses on the clip style card.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ClipStyle? ClipStyle { get; init; }
+    /// <summary>The saved revision of the style kit applied to this project.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StyleKit? StyleKit { get; init; }
     /// <summary>Unknown reverse-DNS fork entries preserved unchanged; editing §10.7.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, JsonElement>? Extensions { get; init; }

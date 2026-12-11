@@ -147,7 +147,9 @@ import Testing
         let loaded = try await store.load(from: path)
         #expect(loaded.voiceLab == accepted.voiceLab && loaded.edits == accepted.edits)
         #expect(loaded.transcript == accepted.transcript)
+        #expect(loaded.schemaVersion == ProjectMigrations.frameVersion)
         var normalized = loaded
+        normalized.schemaVersion = accepted.schemaVersion
         // Save updates writer/time and a project-relative media path by the established store contract.
         normalized.modifiedAt = accepted.modifiedAt
         normalized.savedBy = accepted.savedBy

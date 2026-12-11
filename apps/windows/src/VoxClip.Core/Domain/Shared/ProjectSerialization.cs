@@ -13,6 +13,7 @@ public static class ProjectSerialization
     internal const int FrameVersion = 8;
     internal const int AgentThreadVersion = FrameVersion;
     internal const int ColorGradeVersion = FrameVersion;
+    internal const int RecordingNotesVersion = 9;
     /// <summary>The v10 step (ADR-R61): every agent-chat field an older reader would refuse. On this branch, a picture-mark aim
     /// and the marked region on footage and motion cues.</summary>
     internal const int AgentFieldsVersion = 10;
@@ -104,20 +105,24 @@ public static class ProjectSerialization
         }
     }
     /// <summary>UTF8-compatible JSON with stable timestamps and LF terminator; source word doubles retain round-trip precision.</summary>
-    public static string Serialize(Project project)
+    public static string Serialize(Project project) => SerializePrepared(ForWriting(project));
+
+    internal static string SerializeForSave(Project project) => SerializePrepared(ForWriting(project, FrameVersion));
+
+    private static string SerializePrepared(Project project)
     {
-        project = ForWriting(project);
         Validate(project);
         var json = JsonSerializer.Serialize(project, ProjectJsonContext.Default.Project) + "\n";
         VoxClip.Core.Services.Project.ProjectValidation.Validate(json);
         return json;
     }
 
-    /// <summary>The version the fields present need: 10 with a v10 field, 8 with cut edges, an agent thread or a clip's colour
-    /// grade, 7 with spoken recordings, 4 with a recording fingerprint, otherwise none (1); story parts and timeline edit fields
-    /// promote on their own.</summary>
+    /// <summary>The version the fields present need: 10 with a v10 field, 9 with recording notes, 8 with cut edges, an agent
+    /// thread or a clip's colour grade, 7 with spoken recordings, 4 with a recording fingerprint, otherwise none (1); story parts
+    /// and timeline edit fields promote on their own.</summary>
     internal static int RequiredVersion(Project project) =>
         UsesAgentFields(project) ? AgentFieldsVersion
+        : project.Notes is { Count: > 0 } ? RecordingNotesVersion
         : project.AgentThread is not null || project.Edits.CutEdges is { Count: > 0 } || project.ClipControls.Any(entry => entry.ColorGrade is not null) ? FrameVersion
         : project.Media.SpokenSources is not null ? SpokenSourcesVersion : project.Media.Source.RecordingHash is not null ? 4 : 1;
 
@@ -128,30 +133,36 @@ public static class ProjectSerialization
             (aim.Kind == AgentAimKind.Mark || aim.Shape is not null || aim.SourceSeconds is not null)) == true ||
         project.Media.Footage?.Any(entry => entry.Region is not null) == true || project.MotionCues.Any(cue => cue.Region is not null);
 
-    /// <summary>The version written: raised to <see cref="RequiredVersion"/>; lowered from 10 to the v8 frame once its fields are
-    /// gone, and from 7 or 8 to 7 with spoken recordings and otherwise to 6, the timeline edit version every v7 or v8 project already
-    /// meets.</summary>
+    /// <summary>The version written: raised to <see cref="RequiredVersion"/>; lowered from 10 once its fields are gone, to 9 with
+    /// recording notes and otherwise to the v8 frame; lowered from 9 to the v8 frame once the notes are gone; and lowered from 7 or 8
+    /// to 7 with spoken recordings and otherwise to 6, the timeline edit version every v7 or v8 project already meets.</summary>
     internal static int WrittenVersion(Project project)
     {
         var required = RequiredVersion(project);
         if (project.SchemaVersion >= 1 && project.SchemaVersion < required) return required;
         if (project.SchemaVersion == AgentFieldsVersion && required < AgentFieldsVersion) return Math.Max(required, FrameVersion);
+        if (project.SchemaVersion == RecordingNotesVersion && required < RecordingNotesVersion) return FrameVersion;
         if (project.SchemaVersion >= SpokenSourcesVersion && project.SchemaVersion > required) return Math.Max(required, TimelineEditFields.Version);
         return project.SchemaVersion;
     }
 
     /// <summary>The project at <see cref="WrittenVersion"/>, upgraded to the v4 shape when it rises past 3.</summary>
-    public static Project Framed(Project project)
+    public static Project Framed(Project project) => Framed(project, 1);
+
+    private static Project Framed(Project project, int minimumVersion)
     {
         var version = WrittenVersion(project);
+        var needsVoiceLabReview = version == 2 && project.VoiceLab.Segments.Count > 0;
+        if (version >= 1 && version < minimumVersion && !needsVoiceLabReview) version = minimumVersion;
         if (version == project.SchemaVersion) return project;
         return (project.SchemaVersion < 4 ? ContextDemoProject.UpgradeToV4(project) : project) with { SchemaVersion = version };
     }
 
-    internal static Project ForWriting(Project project)
+    internal static Project ForWriting(Project project, int minimumVersion = 1)
     {
         if (project.Edits.CutEdges is { Count: 0 }) project = project with { Edits = project.Edits with { CutEdges = null } };
-        return StoryClips.ForWriting(TimelineEditFields.Promoting(Framed(project)));
+        if (project.Notes is { Count: 0 }) project = project with { Notes = null };
+        return StoryClips.ForWriting(TimelineEditFields.Promoting(Framed(project, minimumVersion)));
     }
 
     /// <summary>Validate supported format, voice policy, context/motion invariants and immutable word timings.</summary>
@@ -177,6 +188,7 @@ public static class ProjectSerialization
             throw new VoxClipException(VoxClipErrorCode.ProjectUnreadable, "Agent threads require project version 8.");
         CutEdges.Validate(project);
         if (project.AgentThread is { } thread) AgentThreadWire.Validate(thread);
+        project.StyleKit?.Validate();
         VoiceLabProject.Validate(project);
         ContextDemoProject.Validate(project);
         VoxClip.Core.Domain.Music.MusicProject.Validate(project);

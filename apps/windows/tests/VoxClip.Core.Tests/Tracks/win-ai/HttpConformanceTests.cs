@@ -8,6 +8,31 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 
 public sealed class HttpConformanceTests
 {
+    [Fact]
+    public async Task PaidDispatchStartsAtTheHttpTransport()
+    {
+        const ConnectorId id = ConnectorId.Anthropic;
+        var calls = 0;
+        using var handler = new StubHttp((_, _, _) =>
+        {
+            calls++;
+            return Task.FromResult(Response(200, Completion(id)));
+        });
+        using var client = new HttpClient(handler);
+        var signal = new AgentSkillDraft.Dispatch();
+        var request = Request(id) with { SkillDraftDispatch = signal };
+        var ct = TestContext.Current.CancellationToken;
+        var refused = new LlmConnector(id, Catalog(), client, new MemoryKeys(null), new Redactor());
+        await Assert.ThrowsAsync<LlmException>(() => refused.SendAsync(request, "fixture", ct));
+        Assert.False(signal.WasSent);
+        Assert.Equal(0, calls);
+
+        var started = new LlmConnector(id, Catalog(), client, new MemoryKeys(), new Redactor());
+        await started.SendAsync(request, "fixture", ct);
+        Assert.True(signal.WasSent);
+        Assert.Equal(1, calls);
+    }
+
     [Theory]
     [InlineData(ConnectorId.OpenAI, "gpt")]
     [InlineData(ConnectorId.Xai, "grok")]

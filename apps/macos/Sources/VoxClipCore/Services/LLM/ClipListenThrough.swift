@@ -77,12 +77,12 @@ struct ClipListenThrough: Decodable, Sendable {
     }
 
     func check(_ parts: [String], feature: LLMFeature, runner: LLMRunner, connector: any LLMConnector,
-               model: String, timeout: Duration, language: String?) async throws -> ClipListenThroughVerdict? {
+               model: String, timeout: Duration, language: String?, notesBlock: String = "") async throws -> ClipListenThroughVerdict? {
         if let skipped = await Self.skipped(on: connector) { return skipped }
         let limit = min(timeLimit, timeout)
         guard limit > .zero else { return .init(notChecked: .unavailable) }
         let instruction = parts.enumerated().map { "Part \($0.offset + 1): \($0.element)" }.joined(separator: "\n")
-        let request = LLMRequest(feature: feature, system: system, instruction: instruction, schemaName: schemaName,
+        let request = LLMRequest(feature: feature, system: system, cachedBlock: notesBlock.isEmpty ? nil : notesBlock, instruction: instruction, schemaName: schemaName,
                                  schema: schema, maxOutputTokens: maxOutputTokens, timeout: limit, language: language, tag: "clip-listen-through")
         do {
             let reply = try await Self.send(request, runner: runner, connector: connector, model: model)

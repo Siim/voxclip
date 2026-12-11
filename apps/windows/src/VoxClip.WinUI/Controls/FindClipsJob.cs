@@ -400,7 +400,8 @@ internal sealed class FindClipsJob
             }
             var request = new ClipFinderRequest(state.Transcript.Words, state.Corrections, state.CutWordIds, selectedPreset,
                 instruction, state.Transcript.Language, chosen.Id, chosenModel,
-                Recordings: selectedPreset == ClipPreset.BestTakes && state.ProjectClock is { } clock ? RecordingProposalContext.Create(clock) : null);
+                Recordings: selectedPreset == ClipPreset.BestTakes && state.ProjectClock is { } clock ? RecordingProposalContext.Create(clock) : null)
+                { Notes = new RecordingNotes.RequestContext(model.Project) };
             var result = await ConnectorPreflight.FindAsync(App.Services.ClipFinder, request, authorize, search.Token);
             if (!Current()) return;
             if (result is null)

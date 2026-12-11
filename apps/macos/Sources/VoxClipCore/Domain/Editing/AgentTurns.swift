@@ -104,7 +104,7 @@ public enum AgentTurns {
         let turnIndex = try index(of: live.turnID, in: thread)
         let turn = thread.turns[turnIndex]
         guard live.state == .preview, turn.isPending else { throw Refusal.notPending }
-        thread.turns[turnIndex].events.append(.init(kind: .keep, undoName: "Keep effect: \(live.path)", target: live.title, at: time))
+        thread.turns[turnIndex].events += live.patchPaths.map { .init(kind: .keep, undoName: "Keep effect: \($0)", target: live.title, at: time) }
         resolveKeptClipChanges(&thread.turns[turnIndex])
         return try finish(project, thread)
     }
@@ -133,18 +133,20 @@ public enum AgentTurns {
             var history = try thread(in: next)
             let turnIndex = try index(of: live.turnID, in: history)
             let turn = history.turns[turnIndex]
-            guard let changeIndex = turn.changes.firstIndex(where: { $0.id == live.changeID }),
-                  let patch = turn.changes[changeIndex].patch.first(where: { $0.path == live.path }) else { throw Refusal.unknownChange }
+            guard let changeIndex = turn.changes.firstIndex(where: { $0.id == live.changeID }) else { throw Refusal.unknownChange }
             let original = turn.changes[changeIndex]
+            let paths = Set(live.patchPaths)
+            let patches = original.patch.filter { paths.contains($0.path) }
+            guard !patches.isEmpty else { throw Refusal.unknownChange }
             let changeID: String
-            if original.patch.count == 1 {
+            if original.patch.count == patches.count {
                 changeID = original.id
             } else {
                 let parts = original.id.components(separatedBy: handOrderMarker)
                 changeID = ([parts[0] + ":" + live.path] + parts.dropFirst()).joined(separator: handOrderMarker)
-                history.turns[turnIndex].changes[changeIndex].patch.removeAll { $0.path == live.path }
+                history.turns[turnIndex].changes[changeIndex].patch.removeAll { paths.contains($0.path) }
                 history.turns[turnIndex].changes.insert(.init(id: changeID, label: live.title, undoName: original.undoName,
-                    patch: [patch]), at: changeIndex + 1)
+                    patch: patches), at: changeIndex + 1)
                 next.agentThread = history
             }
             let plan = try planUndo(next, turnId: live.turnID, changeId: changeID)

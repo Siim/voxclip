@@ -12,9 +12,11 @@ import VoxClipCore
             ExportSettings(app: app).tabItem { Label("Export", systemImage: "square.and.arrow.up") }.tag("export")
             VoxConvoAccountsSettings(connection: app.voxConvo).tabItem { Label("Accounts", systemImage: "person.crop.circle") }.tag("accounts")
             ClipsSettings(app: app).tabItem { Label("Clips", systemImage: "film.stack") }.tag("clips")
+            StyleKitSettings(app: app).tabItem { Label("Style kits", systemImage: "paintpalette") }.tag("styleKits")
             if app.voiceLabSettingsVisible {
                 VoiceLabSettings(app: app, session: app.voiceLabSession).tabItem { Label("Voice Lab", systemImage: "waveform.badge.mic") }.tag("voiceLab")
             }
+            SkillsSettings(app: app).tabItem { Label("Skills", systemImage: "book") }.tag("skills")
             AboutSettings(app: app).tabItem { Label("About", systemImage: "info.circle") }.tag("about")
         }
         .frame(minWidth: 600, minHeight: 480)

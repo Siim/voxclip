@@ -85,6 +85,9 @@ public struct LLMRequest: Sendable, Equatable {
     public var language: String?
     public var tag: String
     var allowsCodexModelRedirect = true
+    var exactSingleSend = false
+    var claudeBudgetUSD: Decimal?
+    var skillDraftDispatch: AgentSkillDraft.Dispatch?
     /// Small frames for a connector that takes images (ai.md §19.3). A connector whose catalogue entry has no
     /// `images.supported` sends none; the instruction then carries the frames' text summary alone. Empty by default, and a
     /// request without images is sent exactly as before.

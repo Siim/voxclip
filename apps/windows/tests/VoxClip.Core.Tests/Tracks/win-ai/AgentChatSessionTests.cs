@@ -9,6 +9,7 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 using VoxClip.Tests.Support;
 using Xunit;
 
@@ -45,6 +46,291 @@ public sealed class AgentChatSessionTests
         var start = arrow.Unmap(turned, new(0.2, 0, 0.5, 1)).Vertices()[0];
         Assert.Equal(0.26, start.X, 9);
         Assert.Equal(0.675, start.Y, 9);
+    }
+
+    [Fact]
+    public async Task PreparesAnUnsavedSkillFromAFinishedTurn()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/save-as-skill.json"))!;
+        string Text(string key) => replay[key]!.GetValue<string>();
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(new RawCompletion(null, Reply(Text("reply")), model, new StopKind.Complete(), null, null)),
+            (request, model, _) =>
+            {
+                Assert.Contains(Text("message"), request.Instruction);
+                Assert.DoesNotContain(Text("message"), request.System);
+                return Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("recipe") }, model, new StopKind.Complete(), null, null));
+            },
+            (_, model, _) => Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("invalid") }, model, new StopKind.Complete(), null, null))
+        });
+        var session = SyntheticSession(connector);
+        await session.SendAsync(new(Text("message"), []), Cancellation);
+        var turn = session.Project.AgentThread!.Turns[^1];
+        var data = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var store = new SkillEditorStore(FixtureLoader.SharedRoot, data);
+        var prepared = await AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, Cancellation);
+        Assert.Null(prepared.MaximumUsd);
+        Assert.Equal(Text("recipe"), await prepared.SendAsync(false, Cancellation));
+        Assert.False(Directory.Exists(data));
+        Assert.Equal("trim-quiet-tail", store.Validate(Text("recipe"), creating: true));
+        await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => prepared.SendAsync(false, Cancellation));
+        Assert.Equal(turn, session.Project.AgentThread.Turns[^1]);
+
+        var billed = new ScriptedConnector(new ScriptedConnector.Reply[] { (request, model, _) =>
+        {
+            Assert.True(request.AgentChatKeyApproved && request.ExactSingleSend && request.ClaudeBudgetUsd > 0);
+            return Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("recipe") }, model, new StopKind.Complete(), null, null));
+        } }, authMethod: "api_key");
+        var quote = await AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, billed, Cancellation);
+        Assert.True(quote.MaximumUsd > 0);
+        await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => quote.SendAsync(false, Cancellation));
+        Assert.Empty(billed.Requests);
+        await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => quote.SendAsync(true, Cancellation));
+        Assert.Equal(Text("recipe"), await quote.SendAsync(true, Cancellation, keyApproved: true));
+
+        var codex = new ScriptedConnector(Array.Empty<ScriptedConnector.Reply>(), ConnectorId.Codex, "api_key");
+        var uncapped = await Assert.ThrowsAsync<SkillEditorStore.EditException>(() =>
+            AgentSkillDraft.PrepareAsync(turn with { Connector = "codex" }, FixtureLoader.SharedRoot, codex, Cancellation));
+        Assert.Equal("VoxClip can’t cap this request with a Codex API key.", uncapped.Message);
+        Assert.Empty(codex.Requests);
+
+        foreach (var value in replay["paidConnectors"]!.AsArray())
+        {
+            var wireId = value!.GetValue<string>();
+            var id = Enum.GetValues<ConnectorId>().Single(candidate => LlmCatalog.WireId(candidate) == wireId);
+            var charges = 0;
+            var refused = new AgentSkillDraft.Dispatch(() => Interlocked.Increment(ref charges));
+            var started = new AgentSkillDraft.Dispatch(() => Interlocked.Increment(ref charges));
+            var paid = new ScriptedConnector(new ScriptedConnector.Reply[] { (_, _, _) =>
+            {
+                Assert.False(refused.WasSent);
+                throw new OperationCanceledException();
+            }, (request, model, _) =>
+            {
+                Assert.False(started.WasSent);
+                Assert.Same(started, request.SkillDraftDispatch);
+                request.SkillDraftDispatch!.MarkSent();
+                request.SkillDraftDispatch.MarkSent();
+                Assert.True(started.WasSent);
+                Assert.Equal(1, charges);
+                return Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("recipe") }, model,
+                    new StopKind.Complete(), null, null));
+            } }, id, "api_key");
+            var preparedPaid = await AgentSkillDraft.PrepareAsync(turn with { Connector = wireId }, FixtureLoader.SharedRoot, paid, Cancellation);
+            await Assert.ThrowsAsync<OperationCanceledException>(() => preparedPaid.SendAsync(true, Cancellation, refused, keyApproved: true));
+            Assert.False(refused.WasSent);
+            Assert.Equal(0, charges);
+            Assert.Equal(Text("recipe"), await preparedPaid.SendAsync(true, Cancellation, started, keyApproved: true));
+        }
+    }
+
+    [Fact]
+    public async Task NoteRequestStartsANewTurnWhileWaiting()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-while-waiting.json"))!;
+        var firstMessage = replay["firstMessage"]!.GetValue<string>();
+        var connector = new ScriptedConnector([replay["waitingReply"]!, Reply(replay["skillReply"]!.GetValue<string>())]);
+        var session = SyntheticSession(connector);
+        const string note = "At 0:00 in DJI_0010.MOV: Use the lantern payoff.";
+        await session.SendAsync(new(firstMessage, []), Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        await session.SendAsync(new(note, []), Cancellation, startsNewTurn: true);
+        Assert.Equal([firstMessage, note], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+    }
+
+    [Fact]
+    public async Task CarriesTheSelectedStyleKitInTheRequest()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var connector = new ScriptedConnector([Reply("Here is the opening.", true, replay["tool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        var before = session.Project;
+        await session.SendAsync(request, Cancellation);
+        var instruction = Assert.Single(connector.Requests).Instruction;
+        Assert.Contains(replay["expectedHeading"]!.GetValue<string>(), instruction);
+        Assert.Contains(replay["expectedMusicTaste"]!.GetValue<string>(), instruction);
+        var saved = JsonSerializer.SerializeToNode(session.Project, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal("weekly-tips", saved["styleKit"]?["id"]?.GetValue<string>());
+        Assert.Equal(30, saved["clipStyle"]?["maxLengthSec"]?.GetValue<int>());
+        var target = Assert.Single(session.Project.Edits.Clips, clip => !before.Edits.Clips.Any(original => original.Id == clip.Id));
+        Assert.Equal(replay["expectedTargetCaption"]!.GetValue<string>(), session.Project.ClipStyle!.CaptionPicks[target.Id].StyleId);
+        Assert.Equal(before.Captions, session.Project.Captions);
+        foreach (var clip in before.Edits.Clips)
+            Assert.Equal(before.CaptionsFor(clip.Id), session.Project.CaptionsFor(clip.Id));
+    }
+
+    [Fact]
+    public async Task UnchangedTimelineRecordsKitInOneUndoableChange()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var kit = request.StyleKit!;
+        var connector = new ScriptedConnector([Reply("Kept the cut.", true, replay["unchangedTool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        var before = kit.Applying(session.Project, new HashSet<string>()) with { StyleKit = null };
+        session.UpdateProject(before);
+        await session.SendAsync(request, Cancellation);
+        Assert.Equal(kit, session.Project.StyleKit);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.True(Assert.Single(turn.Steps).Ok);
+        Assert.Single(turn.Changes);
+        Assert.True(before.ClipStyle!.SameAs(session.Project.ClipStyle));
+        Assert.Equal(before.Edits, session.Project.Edits);
+        Assert.Null(AgentTurns.Undo(session.Project, AgentTurns.PlanUndo(session.Project, turn.Id)).StyleKit);
+    }
+
+    [Fact]
+    public async Task LookCardKeepsAndUndoesOnlyTheLookWhenSpeedAlsoChanges()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var connector = new ScriptedConnector([Reply("Softened the light and sped up the tip.", true, replay["lookAndSpeedTool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        Assert.Empty(session.Project.ClipControls);
+        await session.SendAsync(new AgentRequest("Soften the light and speed up the tip.", []), Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var card = Assert.Single(AgentEffectCard.ForTurn(turn, session.Project));
+        var applied = Assert.Single(session.Project.ClipControls);
+        Assert.Equal(1.25, applied.Speed);
+        Assert.Equal("softSkin", applied.ColorGrade?.Preset);
+        var removed = AgentTurns.UndoEffects(session.Project, [card]);
+        Assert.Equal(applied.Speed, removed.ClipControls.FirstOrDefault()?.Speed);
+        Assert.Null(Assert.Single(removed.ClipControls).ColorGrade);
+        var kept = AgentTurns.KeepEffect(session.Project, card);
+        Assert.True(Assert.Single(kept.AgentThread!.Turns).IsPending);
+        var remaining = AgentTurns.Undo(kept, AgentTurns.PlanUndo(kept, turn.Id));
+        Assert.Equal(1, Assert.Single(remaining.ClipControls).Speed);
+        Assert.Equal(applied.ColorGrade, Assert.Single(remaining.ClipControls).ColorGrade);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CatalogueLookCanBeSavedFromAnEffectCard(bool existingLook)
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var tool = replay["catalogueLookTool"]!;
+        var connector = new ScriptedConnector([Reply("Softened the light.", true, tool.DeepClone())]);
+        var session = SyntheticSession(connector);
+        if (existingLook && session.Project.Edits.ActiveClipId is { } clipId)
+            session.UpdateProject(ClipControlsProject.SettingLook(ClipLook.Warm, clipId, session.Project));
+        var before = session.Project.ClipControls;
+        await session.SendAsync(new AgentRequest("Soften the light.", []), Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.True(Assert.Single(turn.Steps).Ok);
+        var card = Assert.Single(AgentEffectCard.ForTurn(turn, session.Project));
+        Assert.Equal("look", StyleKit.EffectPart(card));
+        Assert.NotNull(AgentEffectCard.Actionable(session.Project, card));
+        var saved = request.StyleKit!.Saving(card);
+        Assert.Equal(tool["args"]?["look"]?["id"]?.GetValue<string>(), saved.Look);
+        Assert.Equal(tool["args"]?["look"]?["amount"]?.GetValue<int>(), saved.EffectTemplates?["look"].GetProperty("amount").GetInt32());
+        Assert.Equal(saved.Data(), StyleKit.Read(saved.Data()).Data());
+        Assert.Equal(before, AgentTurns.UndoEffects(session.Project, [card]).ClipControls);
+    }
+
+    [Fact]
+    public void OversizedKitFileIsRefusedOnImportAndReload()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var kit = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!.StyleKit!;
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("D"));
+        var library = new StyleKitLibrary(root);
+        try
+        {
+            library.Save(kit);
+            var file = Path.Combine(root, "import.voxclipkit");
+            var stored = Path.Combine(root, "kits", $"{kit.Id}.json");
+            File.WriteAllBytes(file, kit.Data());
+            Assert.Equal(kit.Name, library.ImportFile(file, TestContext.Current.CancellationToken).Name);
+            foreach (var path in new[] { file, stored })
+            {
+                using var handle = File.OpenWrite(path);
+                handle.SetLength(replay["maxFileBytes"]!.GetValue<long>() + 1);
+            }
+            Assert.Equal("file size", Assert.Throws<StyleKitException>(() => library.ImportFile(file, TestContext.Current.CancellationToken)).Field);
+            Assert.Equal("file size", Assert.Throws<StyleKitException>(() => library.Kit(kit.Id)).Field);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void KitRejectsExplicitNullInsteadOfTreatingItAsOmitted()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var fields = replay["rejectNullFields"]!.AsArray();
+        Assert.Equal(2, fields.Count);
+        foreach (var item in fields)
+        {
+            var field = item!.GetValue<string>();
+            var kit = replay["request"]!["styleKit"]!.DeepClone();
+            if (field == "clipStyle.tone") kit["clipStyle"]!["tone"] = null;
+            else kit[field] = null;
+            Assert.Equal(field, Assert.Throws<StyleKitException>(() => StyleKit.Read(System.Text.Encoding.UTF8.GetBytes(kit.ToJsonString()))).Field);
+        }
+    }
+
+    [Fact]
+    public async Task UntrustedKitNoteStaysInsideRequestData()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = replay["request"].Deserialize<AgentRequest>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var safety = replay["untrustedKitReplay"]!;
+        var length = safety["templateLength"]!.GetValue<int>();
+        var kit = request.StyleKit! with
+        {
+            Name = safety["name"]!.GetValue<string>(), MusicTaste = safety["musicNote"]!.GetValue<string>(),
+            EffectTemplates = new Dictionary<string, JsonElement> { ["title"] = JsonSerializer.SerializeToElement(new { text = new string('z', length) }) }
+        };
+        var connector = new ScriptedConnector([Reply("Listed the clips.", true, safety["tool"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        var before = session.Project.Edits;
+        await session.SendAsync(new AgentRequest(safety["request"]!.GetValue<string>(), [], StyleKit: kit), Cancellation);
+        var sent = Assert.Single(connector.Requests);
+        var heading = safety["heading"]!.GetValue<string>() + "\n";
+        var block = Assert.Single(sent.Instruction.Split("\n\n"), part => part.StartsWith(heading, StringComparison.Ordinal));
+        var message = JsonSerializer.Deserialize<AgentRequest>(block[heading.Length..], new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(kit.Name, message.StyleKit?.Name);
+        Assert.Equal(kit.MusicTaste, message.StyleKit?.MusicTaste);
+        Assert.Null(message.StyleKit?.EffectTemplates);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(block) < length);
+        Assert.Contains(safety["guidance"]!.GetValue<string>(), sent.System);
+        Assert.DoesNotContain("The creator's style kit:", sent.Instruction);
+        Assert.Equal("read_clips", Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Steps).Tool);
+        Assert.Equal(before, session.Project.Edits);
+        Assert.Null(session.Project.StyleKit);
+    }
+
+    [Fact]
+    public void StyleKitLibraryKeepsProjectSnapshotsStable()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var kit = StyleKit.Read(System.Text.Encoding.UTF8.GetBytes(replay["request"]!["styleKit"]!.ToJsonString()));
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var library = new StyleKitLibrary(directory);
+            library.Migrate(kit.ClipStyle);
+            var initial = Assert.IsType<StyleKit>(library.Kit(StyleKit.MigrationId));
+            Assert.Equal(initial.Id, library.DefaultId);
+            Assert.Equal("My style", initial.Name);
+            Assert.True(initial.ClipStyle.SameAs(kit.ClipStyle));
+            var imported = library.Import(kit.Data());
+            var project = SyntheticSession(new ScriptedConnector(Array.Empty<JsonNode?>())).Project;
+            var applied = imported.Applying(project, new HashSet<string>());
+            var latest = library.Update(imported with { Name = replay["newName"]!.GetValue<string>() });
+            Assert.Equal(latest.Name, library.Kit(latest.Id)?.Name);
+            Assert.Equal(imported.Name, applied.StyleKit?.Name);
+            Assert.True(latest.IsNewerThan(applied.StyleKit));
+            var updated = latest.Applying(applied, new HashSet<string>());
+            Assert.Equal(latest, updated.StyleKit);
+            Assert.Equal(kit.ClipStyle.MaxLengthSec, updated.ClipStyle?.MaxLengthSec);
+            var bad = replay["request"]!["styleKit"]!.AsObject();
+            bad["intro"] = replay["invalidIntro"]!.GetValue<string>();
+            Assert.Equal("intro", Assert.Throws<StyleKitException>(() => library.Import(System.Text.Encoding.UTF8.GetBytes(bad.ToJsonString()))).Field);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
     }
 
     [Fact]
@@ -370,6 +656,28 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task NarrowAimRefusesTheWholeClipKitEvenWithAnInScopeEdit()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-proposals.json"))!;
+        var requests = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim.json"))!.AsArray();
+        var kits = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/style-kit-request.json"))!;
+        var request = requests[3].Deserialize<AgentRequest>(JsonSerializerOptions.Web)! with
+        {
+            StyleKit = kits["request"]!["styleKit"].Deserialize<StyleKit>(JsonSerializerOptions.Web),
+        };
+        var connector = new ScriptedConnector([Reply("Checking.", true, fixture["inside"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        await session.SendAsync(request, Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var step = Assert.Single(turn.Steps);
+        Assert.False(step.Ok);
+        Assert.Contains("Outside what the creator pointed at", step.Digest);
+        Assert.Empty(turn.Changes);
+        Assert.Null(session.Project.StyleKit);
+        Assert.False(session.Project.Edits.Corrections.ContainsKey("w11"));
+    }
+
+    [Fact]
     public async Task RangeAimDoesNotDriftAfterAnInScopeCut()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/aim-range.json"))!;
@@ -555,6 +863,48 @@ public sealed class AgentChatSessionTests
         var instruction = connector.Requests[^1].Instruction;
         Assert.Contains($"The creator's skill for this request: {skill.Name}\n{skill.Text}", instruction);
         Assert.DoesNotContain("The user added while you worked:", instruction);
+    }
+
+    [Fact]
+    public async Task CarriesSavedRecordingNotesInTheRequest()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        var wire = JsonNode.Parse(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"))!;
+        wire["schemaVersion"] = 9;
+        wire["notes"] = fixture["notes"]!.DeepClone();
+        wire["media"]!["additionalSources"]![0]!["absolutePath"] = fixture["recordingPath"]!.DeepClone();
+        var project = ProjectSerialization.Deserialize(wire.ToJsonString());
+        var connector = new ScriptedConnector([Reply(fixture["reply"]!.GetValue<string>())]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "scripted");
+        await session.SendAsync(new(fixture["message"]!.GetValue<string>(), []), Cancellation);
+        Assert.Contains(fixture["expectedBlock"]!.GetValue<string>(), Assert.Single(connector.Requests).Instruction);
+    }
+
+    [Fact]
+    public async Task BoundsRecordingNotesNearestTheAim()
+    {
+        var budget = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!["budget"]!;
+        var count = budget["noteCount"]!.GetValue<int>();
+        var aim = budget["aim"]!.GetValue<int>();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var key = project.Media.Source.ContentKey;
+        project = project with { Notes = Enumerable.Range(0, count).Select(index => new RecordingNote(
+            $"note-{index}", key, index / 10.0, $"note-{index} " + new string('z', budget["textLength"]!.GetValue<int>()), false, project.CreatedAt)).ToArray() };
+        var connector = new ScriptedConnector([Reply("Ready.")]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "scripted");
+        await session.SendAsync(new("Find the hook.", [new(AgentContextKind.TimeRange, SourceKey: key, StartSeconds: aim / 10.0, EndSeconds: 2.1)]), Cancellation);
+        var prompt = Assert.Single(connector.Requests).Instruction;
+        var start = prompt.IndexOf("The creator's notes on the recordings:", StringComparison.Ordinal);
+        const string closingTag = "</recording_notes>";
+        var end = prompt.IndexOf(closingTag, start, StringComparison.Ordinal) + closingTag.Length;
+        var block = prompt[start..end];
+        Assert.StartsWith("\n\nTOOL CALLS AND RESULTS THIS TURN (data)\n", prompt[end..]);
+        var rows = block.Split('\n').Where(line => line.StartsWith('{')).Select(line => JsonNode.Parse(line)!).ToArray();
+        Assert.True(block.Length <= budget["maxBlock"]!.GetValue<int>());
+        var text = rows[0]["text"]!.GetValue<string>();
+        Assert.StartsWith($"note-{aim} ", text);
+        Assert.Equal(budget["maxText"]!.GetValue<int>(), text.Length);
+        Assert.Contains($"and {count - rows.Length} more notes", block);
     }
 
     [Fact]

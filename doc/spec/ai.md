@@ -77,6 +77,18 @@ LLMResult {                      // what the runner returns to features
 }
 ```
 
+Agent chat (including Claude mode), Make it postable, and Find clips carry saved recording notes under `The creator's notes on the recordings:`. Notes are rendered only from structured project data, with one JSON object per line; obsolete preformatted input is ignored. The file name (without its path), source-local `m:ss` time or range, and creator text are JSON strings, not prompt sections. Best Takes also quotes recording labels and file names as JSON strings. Saving a note does not make a request. Notes are not transcript lines and do not themselves make cuts.
+
+Each request includes at most 500 characters of text per note and 4,000 characters in the whole notes block. The notes closest to the requested time range or transcript window come first; ties keep project order. If notes do not fit, the block ends with `and N more notes`.
+
+Agent chat prompt v6 puts the notes immediately after the aim, as a separate data block, in both the step loop and the live Claude Code session. A moment, range, or word selection ranks notes by its source time. Make it postable prompt v22 carries the notes alongside the story-join instructions.
+
+Find Clips counts each window's rendered notes before sending. If ranking produces a larger block than the plan allowed for, it repacks the transcript with the larger reserve.
+
+Each note includes its `recordingKey` and `offsetSeconds` on the take clock. Add that offset to a source-local time to find the corresponding point in the combined transcript. An unattached recording has a null offset.
+
+Listen Through carries the same bounded notes section as data in Find Clips and Make it postable. Initial and repair checks rank notes by the proposed clip's bounds, not the wider planner scope.
+
 ### 2.2 Canonical schema subset
 
 Every schema in `shared/prompts/` and the catalog's `testRequest` uses only these keywords: `type` (`object`, `array`, `string`, `integer`, `number`, `boolean`), `properties`, `required`, `additionalProperties: false`, `items`, and `enum` on strings. Every object sets `additionalProperties: false`; `required` is a subset of its properties, allowing optional additive fields such as Rewrite's `audioTags`. Supplied optional fields are structurally validated; absence is valid. Numeric ranges, string lengths, formats, `$ref`, `anyOf`, nullable types and defaults are not allowed.

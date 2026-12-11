@@ -33,15 +33,18 @@ enum ProjectValidation {
         try ProjectMigrations.checkVersion(raw)
         let fields = try map(raw, at: "/")
         let wireVersion = fields["schemaVersion"]
-        // v10 (ADR-R61) adds picture marks to the v8 frame; nothing else changes shape.
+        // v9 (ADR-R59) adds recording notes and v10 (ADR-R61) adds picture marks to the v8 frame; nothing else changes shape.
         let isV10 = wireVersion == .number(10)
-        let isV8 = isV10 || wireVersion == .number(8)
+        let isV9 = isV10 || wireVersion == .number(9)
+        let isV8 = isV9 || wireVersion == .number(8)
         let hasSpokenSources = wireVersion == .number(7) || (isV8 && (try? map(fields["media"], at: "media")["spokenSources"]) != nil)
         let isV6 = isV8 || hasSpokenSources || wireVersion == .number(6)
         let isV5 = isV6 || wireVersion == .number(5)
         let isV4 = isV5 || wireVersion == .number(4)
-        let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : ""), at: "/")
+        let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle styleKit" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : "") + (isV9 ? " notes" : ""), at: "/")
+        if let kit = root["styleKit"] { _ = try StyleKit.read(JSONEncoder().encode(kit)) }
         if let thread = root["agentThread"] { try AgentThreadWire.validate(thread, marks: isV10) }
+        if let notes = root["notes"] { try validateNotes(notes) }
         if let clipStyle = root["clipStyle"] {
             let style = try object(clipStyle, required: "preset captions music maxLengthSec shapes rewording captionPicks", optional: "tone", at: "clipStyle")
             for (key, pick) in try map(style["captionPicks"], at: "clipStyle/captionPicks") {
@@ -380,6 +383,26 @@ enum ProjectValidation {
         _ = try object(recipe["cost"], required: "quoteId usd", at: "\(path)/cost")
     }
 
+    private static func validateNotes(_ value: JSONValue) throws {
+        var ids = Set<String>()
+        for (index, note) in try array(value, at: "notes").enumerated() {
+            let path = "notes/\(index)"
+            let fields = try object(note, required: "id recordingKey seconds text spoken createdAt", optional: "endSeconds", at: path)
+            for key in ["id", "recordingKey", "text"] { try text(fields[key]?.aiString, min: 1, at: "\(path)/\(key)") }
+            if let id = fields["id"]?.aiString, !ids.insert(id).inserted { try fail("duplicate note id", at: path) }
+            guard case .number(let seconds) = fields["seconds"] else { try fail("expected number", at: "\(path)/seconds") }
+            try number(seconds, at: "\(path)/seconds")
+            if let end = fields["endSeconds"] {
+                guard case .number(let time) = end else { try fail("expected number", at: "\(path)/endSeconds") }
+                try number(time, min: seconds, at: "\(path)/endSeconds")
+            }
+            guard case .bool = fields["spoken"] else { try fail("expected boolean", at: "\(path)/spoken") }
+            guard let createdAt = fields["createdAt"]?.aiString, UTCTimestamp.date(from: createdAt) != nil else {
+                try fail("invalid UTC timestamp", at: "\(path)/createdAt")
+            }
+        }
+    }
+
     static func validateDates(_ raw: JSONValue) throws {
         let root = try map(raw, at: "/")
         var dates = [(root["createdAt"], "createdAt"), (root["modifiedAt"], "modifiedAt")]
@@ -490,6 +513,7 @@ enum ProjectValidation {
             }
         }
         try text(project.captions.styleId, pattern: slugPattern, at: "captions/styleId")
+        try project.styleKit?.validate()
         if let clipStyle = project.clipStyle {
             try clipStyle.validate()
             for id in clipStyle.captionPicks.keys { try text(id, pattern: idPattern, at: "clipStyle/captionPicks") }

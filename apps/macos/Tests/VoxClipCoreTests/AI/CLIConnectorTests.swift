@@ -47,7 +47,14 @@ struct CLIConnectorTests {
         // This Claude Code lists no image input, so the live session can only take a mark as text.
         if scenario == "markSteer" { await process.omit(["--input-format"]) }
         let connector = cliTestConnector(id, runner: process, catalog: catalog)
-        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        if let key = replay[ai: "initialAim"][ai: "recordingKey"].aiString {
+            project.notes = try replay[ai: "notes"].aiArray.map { note in
+                RecordingNote(id: try #require(note[ai: "id"].aiString), recordingKey: key,
+                              seconds: try #require(note[ai: "seconds"].aiDouble), text: try #require(note[ai: "text"].aiString),
+                              spoken: false, createdAt: Date(timeIntervalSince1970: 0))
+            }
+        }
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
         if scenario == "markSteer" {
             session.markedFrame = { _ in LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180) }
@@ -623,6 +630,27 @@ struct CLIConnectorTests {
         let generation = try #require(await runner.requests.first { $0.arguments.first == "-p" })
         // ai.md §12.8: the quoted model answers or the send fails; there is no fallback.
         #expect(generation.arguments.contains("haiku") && !generation.arguments.contains("--fallback-model"))
+    }
+
+    @Test(arguments: [true, false])
+    func claudeDraftRequiresTheApprovedBudgetFlag(_ supportsBudget: Bool) async throws {
+        let catalog = try cliTestCatalog()
+        let runner = CLIFakeRunner(id: .claudeCode, catalog: catalog, extraFlags: supportsBudget ? ["--max-budget-usd"] : [])
+        let connector = cliTestConnector(.claudeCode, runner: runner, catalog: catalog)
+        var request = cliTestRequest()
+        request.claudeBudgetUSD = Decimal(string: "0.03")
+        let dispatch = AgentSkillDraft.Dispatch()
+        request.skillDraftDispatch = dispatch
+        if supportsBudget {
+            _ = try await connector.send(request, model: "haiku")
+            let generation = try #require(await runner.requests.first { $0.arguments.first == "-p" })
+            let budget = try #require(generation.arguments.firstIndex(of: "--max-budget-usd"))
+            #expect(generation.arguments.dropFirst(budget + 1).first == "0.03")
+        } else {
+            await #expect(throws: LLMError.self) { _ = try await connector.send(request, model: "haiku") }
+            #expect(await runner.requests.allSatisfy { $0.arguments.first != "-p" })
+        }
+        #expect(dispatch.wasSent == supportsBudget)
     }
 
     @Test func claudeDefaultAndUnsupportedOptionalFlags() async throws {
@@ -1608,11 +1636,11 @@ private actor CLIFakeRunner: ProcessRunner {
     private var probeFailures: [[String]: LLMError] = [:]
     var versionCount: Int { requests.filter { $0.arguments == ["--version"] }.count }
 
-    init(id: ConnectorID, catalog: LLMCatalog,
+    init(id: ConnectorID, catalog: LLMCatalog, extraFlags: [String] = [],
          generation: (@Sendable (ProcessRequest) async throws -> ProcessResult)? = nil) {
         self.id = id
         let help = cliTestProvider(catalog, id)["cli"]?.testObject?["detect"]?.testObject?["help"]?.testObject ?? [:]
-        self.flags = (help["requiredFlags"]?.testStrings ?? []) + (help["optionalFlags"]?.testStrings ?? [])
+        self.flags = (help["requiredFlags"]?.testStrings ?? []) + (help["optionalFlags"]?.testStrings ?? []) + extraFlags
         self.generation = generation ?? { _ in cliTestResult(id == .claudeCode ? cliClaudeSuccess : cliCodexSuccess) }
     }
     func omit(_ flags: Set<String>) { omittedFlags = flags }
@@ -1654,6 +1682,7 @@ private actor CLIFakeRunner: ProcessRunner {
             return cliTestResult(#"{"id":1,"result":{}}"# + "\n" + #"{"id":2,"result":{"data":[{"id":"listed","displayName":"Listed model","isDefault":true,"hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"}]},{"id":"hidden","hidden":true},{"id":"listed","displayName":"duplicate"}]}}"# + "\n")
         }
         generationCount += 1
+        request.skillDraftDispatch?.markSent()
         if let schemaIndex = request.arguments.firstIndex(of: "--output-schema") {
             let schemaPath = request.arguments[schemaIndex + 1]
             schemasWereOutsideCWD = schemasWereOutsideCWD && !schemaPath.hasPrefix(request.workingDirectory.path + "/")

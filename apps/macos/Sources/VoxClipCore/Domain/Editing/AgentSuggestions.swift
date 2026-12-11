@@ -8,7 +8,7 @@ public enum AgentSuggestions {
         public let skill: String?
 
         public func request(using library: SkillLibrary) -> AgentTurn.Request {
-            AgentTurn.Request(text: prompt, skill: library.entries.first { $0.name == skill }?.resolved)
+            AgentTurn.Request(text: prompt, skill: skill.flatMap { library.enabledSkill(named: $0) })
         }
     }
 
