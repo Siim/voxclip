@@ -19,7 +19,8 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
         learnings.Register(learningsProject, this);
         learnings.Changed += Refresh;
         if (session is not null) session.Learnings = learnings.Store;
-        Refresh();
+        // Reopening a project shows its offers at once: the line under the turn and the Learnings badge.
+        learnings.Reload();
     }
 
     internal void DetachLearnings()

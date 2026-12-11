@@ -77,6 +77,23 @@ public sealed class LearningsSettingsTests
     }
 
     [Fact]
+    public void ReopeningAProjectShowsItsOffersAtOnce()
+    {
+        using var fixture = Open();
+        // A fresh app session: the shared model has read nothing yet when the project's chat attaches.
+        var model = new LearningsSettingsModel(fixture.Model.Store, FixtureLoader.SharedRoot);
+        var chat = new AgentChatViewModel(() => fixture.Project, (_, _) => false);
+        try
+        {
+            chat.AttachLearnings(model);
+            Assert.Equal("Learnings 1", model.TabTitle);
+            var line = Assert.IsType<AgentLearningLine>(chat.Turns.Single(item => item.Turn.Id == "t1").Learning);
+            Assert.Equal(fixture.Learning.Id, line.Id);
+        }
+        finally { chat.DetachLearnings(); }
+    }
+
+    [Fact]
     public void TheLearningsTabShowsRowsBadgeAndEvidence()
     {
         using var fixture = Open();

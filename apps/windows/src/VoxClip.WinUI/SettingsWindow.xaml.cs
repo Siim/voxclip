@@ -84,7 +84,7 @@ public sealed partial class SettingsWindow : Window
         App.Services.ModelsChanged += ModelsChanged;
         App.Services.FalCleanup.Changed += FalCleanupChanged;
         App.Learnings.Changed += LearningsChanged;
-        LearningsChanged();
+        App.Learnings.Reload();
         Closed += (_, _) => { lifetime.Cancel(); download?.Cancel(); App.Services.SettingsChanged -= SettingsChanged; App.Services.ModelsChanged -= ModelsChanged; App.Services.FalCleanup.Changed -= FalCleanupChanged; App.Learnings.Changed -= LearningsChanged; };
     }
     [DllImport("user32.dll")]
