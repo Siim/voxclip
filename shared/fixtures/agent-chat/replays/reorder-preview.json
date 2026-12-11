@@ -25,6 +25,20 @@
       "after": [0, 1, 3, 2],
       "start": 0.5,
       "end": 3.5
+    },
+    {
+      "name": "an empty part that moves is not the changed join",
+      "parts": [
+        {"id":"a","startWordId":"w1","endWordId":"w2"},
+        {"id":"b","startWordId":"w3","endWordId":"w4"},
+        {"id":"c","startWordId":"w5","endWordId":"w9"},
+        {"id":"d","startWordId":"w10","endWordId":"w12"},
+        {"id":"e","startWordId":"w13","endWordId":"w15"}
+      ],
+      "cut": ["w3", "w4"],
+      "after": [0, 2, 1, 4, 3],
+      "start": 2.0,
+      "end": 5.0
     }
   ]
 }

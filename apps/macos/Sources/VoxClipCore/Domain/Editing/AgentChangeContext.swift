@@ -29,11 +29,13 @@ public struct AgentChangeContext: Equatable, Sendable {
         if let clipID {
             let order: [AgentPatchPath.Token] = [.key("edits"), .key("clips"), .member(clipID), .key("parts"), .key("@order")]
             for (patch, tokens) in patches where tokens == order {
-                let old = patch.before.aiArray, new = patch.after.aiArray
+                // Seams sit between parts that render, so the changed join is where the parts that render on each side first
+                // differ: a part whose words are all cut doesn't count, even when it moves.
+                let oldRendered = renderedPartIDs(before ?? project, clipID: clipID), newRendered = renderedPartIDs(project, clipID: clipID)
+                let old = patch.before.aiArray.compactMap(\.aiString).filter(oldRendered.contains)
+                let new = patch.after.aiArray.compactMap(\.aiString).filter(newRendered.contains)
                 if let changed = zip(old, new).enumerated().first(where: { $0.element.0 != $0.element.1 })?.offset {
-                    // Seams sit between parts that render, so a part whose words are all cut doesn't count.
-                    let rendered = renderedPartIDs(project, clipID: clipID)
-                    let join = max(0, new.prefix(changed).filter { $0.aiString.map(rendered.contains) == true }.count - 1)
+                    let join = max(0, changed - 1)
                     if seams.indices.contains(join) {
                         let time = Double(seams[join]) / timeline.sampleRate
                         return padded(time, time)

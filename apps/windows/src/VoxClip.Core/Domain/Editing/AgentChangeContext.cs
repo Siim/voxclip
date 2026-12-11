@@ -33,14 +33,16 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
         {
             if (clipId is null || tokens is not [{ Name: "edits" }, { Name: "clips" }, { Member: true } clip, { Name: "parts" }, { Name: "@order" }] ||
                 clip.Name != clipId || patch.Before.ValueKind != JsonValueKind.Array || patch.After.ValueKind != JsonValueKind.Array) continue;
-            var old = patch.Before.EnumerateArray().ToArray();
-            var current = patch.After.EnumerateArray().ToArray();
+            // Seams sit between parts that render, so the changed join is where the parts that render on each side first differ:
+            // a part whose words are all cut doesn't count, even when it moves.
+            var oldRendered = RenderedPartIds(before ?? project, clipId);
+            var newRendered = RenderedPartIds(project, clipId);
+            var old = patch.Before.EnumerateArray().Where(id => id.ValueKind == JsonValueKind.String).Select(id => id.GetString()!).Where(oldRendered.Contains).ToArray();
+            var current = patch.After.EnumerateArray().Where(id => id.ValueKind == JsonValueKind.String).Select(id => id.GetString()!).Where(newRendered.Contains).ToArray();
             for (var index = 0; index < Math.Min(old.Length, current.Length); index++)
             {
-                if (JsonElement.DeepEquals(old[index], current[index])) continue;
-                // Seams sit between parts that render, so a part whose words are all cut doesn't count.
-                var rendered = RenderedPartIds(project, clipId);
-                var join = Math.Max(0, current.Take(index).Count(id => id.ValueKind == JsonValueKind.String && rendered.Contains(id.GetString()!)) - 1);
+                if (old[index] == current[index]) continue;
+                var join = Math.Max(0, index - 1);
                 if (join >= seams.Count) break;
                 var time = seams[join] / timeline.SampleRate;
                 return Padded(time, time);
