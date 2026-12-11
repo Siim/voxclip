@@ -131,8 +131,9 @@ public sealed class AgentChatReviewTests
             if (scope["project"] is JsonObject overlay)
                 foreach (var (key, value) in overlay) wire[key] = value?.DeepClone();
             var project = ProjectSerialization.Deserialize(wire.ToJsonString());
-            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([scope["setup"]]), "fixture");
-            await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
+            JsonNode?[] setup = scope["earlier"] is { } earlier ? [earlier, scope["setup"]] : [scope["setup"]];
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector(setup), "fixture");
+            foreach (var _ in setup) await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
             var turn = session.Project.AgentThread!.Turns.Last();
             var change = turn.Changes.Last();
             var saved = (JsonSerializer.Serialize(session.Project.Edits), JsonSerializer.Serialize(session.Project.ClipEffects),
@@ -150,7 +151,13 @@ public sealed class AgentChatReviewTests
             if (scope["allowed"]!.GetValue<bool>())
             {
                 Assert.True(step.Ok, $"{name}: {step.Digest}");
-                Assert.Equal(2, session.Project.AgentThread.Turns.First().Changes.Last().ReviewVersion);
+                Assert.Equal(2, session.Project.AgentThread.Turns.First(aimed => aimed.Id == turn.Id).Changes.Last().ReviewVersion);
+                if (scope["keepsIds"]?.GetValue<bool>() == true)
+                {
+                    Assert.Equal(before.ClipEffects.Select(effect => effect.GetProperty("id").GetString()),
+                        session.Project.ClipEffects.Select(effect => effect.GetProperty("id").GetString()));
+                    Assert.Equal(before.MotionCues.Select(cue => cue.Id), session.Project.MotionCues.Select(cue => cue.Id));
+                }
                 // The effects and cues outside the aimed change stay as they were.
                 bool Outside(string id) => !change.Patch.Any(patch => patch.Path.Contains($"[id={id}]", StringComparison.Ordinal));
                 var effects = session.Project.ClipEffects.Select(effect => JsonSerializer.Serialize(effect)).ToList();
@@ -165,7 +172,7 @@ public sealed class AgentChatReviewTests
                 Assert.Contains(vector["refusal"]!.GetValue<string>(), step.Digest);
                 Assert.Equal(saved, (JsonSerializer.Serialize(session.Project.Edits), JsonSerializer.Serialize(session.Project.ClipEffects),
                     JsonSerializer.Serialize(session.Project.MotionCues)));
-                Assert.Equal(turn.Changes, session.Project.AgentThread.Turns.First().Changes);
+                Assert.Equal(turn.Changes, session.Project.AgentThread.Turns.First(aimed => aimed.Id == turn.Id).Changes);
             }
         }
     }

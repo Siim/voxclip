@@ -241,10 +241,12 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
     }
 
     /// <summary>The ids a revision of <paramref name="original"/> gives the effects and motion cues it proposes, before the item
-    /// rule runs (doc/spec/agent-chat-proposals.md, Revise). Each takes, by kind and clip in the original's patch order, the id of
-    /// an effect or cue the original change added that the project does not hold yet. Any other keeps its id unless the project
-    /// or <paramref name="applied"/> already uses it for an item the original change did not touch; then it gets an id nothing
-    /// uses. <paramref name="basis"/> is the project without the original change and <paramref name="applied"/> with it.</summary>
+    /// rule runs (doc/spec/agent-chat-proposals.md, Revise). First, one that proposes the id of an item the original change
+    /// touched, or of an effect or cue of the same kind and clip it added that the project does not hold yet, keeps that id.
+    /// Then each other takes, by kind and clip in the original's patch order, an added id still free. Any other keeps its id
+    /// unless it is taken or the project or <paramref name="applied"/> already uses it for an item the original change did not
+    /// touch; then it gets an id nothing uses. <paramref name="basis"/> is the project without the original change and
+    /// <paramref name="applied"/> with it.</summary>
     internal static Func<IReadOnlyList<ClipAutopilotOperation>, Project, IReadOnlyList<ClipAutopilotOperation>> RevisionIds(
         AgentChange original, Project basis, Project applied)
     {
@@ -270,36 +272,52 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
             var heldEffects = project.ClipEffects.Select(EffectId).OfType<string>().ToHashSet(StringComparer.Ordinal);
             var heldCues = project.MotionCues.Select(cue => cue.Id).ToHashSet(StringComparer.Ordinal);
             var used = appliedIds.Concat(heldEffects).Concat(heldCues).ToHashSet(StringComparer.Ordinal);
-            var taken = new HashSet<string>(StringComparer.Ordinal);
-            string Assign(string proposed, string scope, HashSet<string> held)
+            var proposals = operations.Select(operation => operation.Action switch
             {
-                var chosen = proposed;
-                var reused = added.FirstOrDefault(item => item.Scope == scope && !held.Contains(item.Id) && !taken.Contains(item.Id));
-                if (reused.Id is not null) chosen = reused.Id;
-                else if (taken.Contains(proposed) || used.Contains(proposed) && !touched.Contains(proposed))
+                ClipAutopilotAction.Effect { Value: var value } when EffectId(value) is { } id =>
+                    (Id: id, Scope: $"effect {EffectClip(value)}", Held: heldEffects),
+                ClipAutopilotAction.Motion motion => (Id: motion.Cue.Id, Scope: $"motion {motion.Cue.ClipID}", Held: heldCues),
+                _ => ((string Id, string Scope, HashSet<string> Held)?)null,
+            }).ToList();
+            var taken = new HashSet<string>(StringComparer.Ordinal);
+            var chosen = new string?[operations.Count];
+            // First pass: an id the original change touched or added stays with the operation that proposes it.
+            for (var index = 0; index < proposals.Count; index++)
+            {
+                if (proposals[index] is not { } proposal || taken.Contains(proposal.Id)) continue;
+                if (!touched.Contains(proposal.Id) && (proposal.Held.Contains(proposal.Id)
+                    || !added.Any(item => item.Scope == proposal.Scope && item.Id == proposal.Id))) continue;
+                taken.Add(proposal.Id);
+                chosen[index] = proposal.Id;
+            }
+            // Second pass: the others take the added ids left, in the original's patch order, or an id nothing uses.
+            for (var index = 0; index < proposals.Count; index++)
+            {
+                if (chosen[index] is not null || proposals[index] is not { } proposal) continue;
+                var id = proposal.Id;
+                var reused = added.FirstOrDefault(item => item.Scope == proposal.Scope && !proposal.Held.Contains(item.Id) && !taken.Contains(item.Id));
+                if (reused.Id is not null) id = reused.Id;
+                else if (taken.Contains(id) || used.Contains(id) && !touched.Contains(id))
                 {
                     var suffix = 2;
                     while (used.Contains(Suffixed(suffix)) || taken.Contains(Suffixed(suffix))) suffix++;
-                    chosen = Suffixed(suffix);
+                    id = Suffixed(suffix);
                 }
-                taken.Add(chosen);
-                return chosen;
-                string Suffixed(int value) => string.Concat(proposed, "-", value.ToString(CultureInfo.InvariantCulture));
+                taken.Add(id);
+                chosen[index] = id;
+                string Suffixed(int value) => string.Concat(proposal.Id, "-", value.ToString(CultureInfo.InvariantCulture));
             }
-            return operations.Select(operation =>
+            return operations.Select((operation, index) =>
             {
                 switch (operation.Action)
                 {
-                    case ClipAutopilotAction.Effect { Value: var value } when EffectId(value) is { } id:
-                        var chosen = Assign(id, $"effect {EffectClip(value)}", heldEffects);
-                        if (chosen == id) return operation;
+                    case ClipAutopilotAction.Effect { Value: var value } when chosen[index] is { } id && id != EffectId(value):
                         var fields = JsonNode.Parse(value.GetRawText())!.AsObject();
-                        fields["id"] = chosen;
+                        fields["id"] = id;
                         using (var document = JsonDocument.Parse(fields.ToJsonString()))
                             return operation with { Action = new ClipAutopilotAction.Effect(document.RootElement.Clone()) };
-                    case ClipAutopilotAction.Motion motion:
-                        var cueId = Assign(motion.Cue.Id, $"motion {motion.Cue.ClipID}", heldCues);
-                        return cueId == motion.Cue.Id ? operation : operation with { Action = motion with { Cue = motion.Cue with { Id = cueId } } };
+                    case ClipAutopilotAction.Motion motion when chosen[index] is { } cueId && cueId != motion.Cue.Id:
+                        return operation with { Action = motion with { Cue = motion.Cue with { Id = cueId } } };
                     default: return operation;
                 }
             }).ToList();
