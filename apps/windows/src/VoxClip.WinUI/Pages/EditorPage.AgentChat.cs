@@ -63,12 +63,13 @@ public sealed partial class EditorPage
         chat.WriteReviewLevel = level => _ = RunAsync(() => App.Services.SetAsync("llm.reviewLevel", level.ToString().ToLowerInvariant(), lifetime.Token), "Save settings");
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
+        chat.HoldsExternalLease = () => sendingChat;
         chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity,
             announcement.Queue ? AutomationNotificationProcessing.All : AutomationNotificationProcessing.MostRecent);
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
         ViewModel.MakeItWorkerActivityChanged += (_, snapshot) => DispatcherQueue.TryEnqueue(() => chat.UpdateWorkerActivity(snapshot));
         ViewModel.OpenAskClaudeInChat = AskInChat;
-        chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
+        chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, AnswerChatQuestionAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
         ChatHost.Content = chatView;
         UpdateViewerChat(preview?.Position.IsPlaying);
@@ -263,6 +264,31 @@ public sealed partial class EditorPage
             agentChatProvider = key;
         }
         return true;
+    }
+
+    private async Task AnswerChatQuestionAsync(string turnId, string answer)
+    {
+        if (disposed || agentChat is not { } chat) return;
+        if (sendingChat)
+        {
+            if (chat.Session is null) return;
+            UpdateChatContext(chat);
+            await chat.AnswerQuestionAsync(turnId, answer, lifetime.Token);
+            return;
+        }
+        try
+        {
+            await chat.AnswerQuestionWithLeaseAsync(turnId, answer,
+                onLeaseAcquired: () => { sendingChat = true; UpdateChatContext(chat); },
+                onLeaseReleased: () =>
+                {
+                    sendingChat = false;
+                    if (!disposed) { chat.Refresh(); _ = RefreshChatAgentsAsync(); }
+                },
+                lifetime.Token);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception) { if (!disposed) chat.SetNotice("Couldn't finish the chat step. Your project and paid output are intact."); }
     }
 
     private Task RespondToChatAsync(AgentChatApproval approval, bool allow) => RunChatAsync((chat, ct) =>

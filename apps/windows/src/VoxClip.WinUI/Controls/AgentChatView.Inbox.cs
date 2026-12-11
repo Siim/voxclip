@@ -319,15 +319,18 @@ public sealed partial class AgentChatView
         var heading = Line(presented.HeaderText, strong: true);
         AutomationProperties.SetName(heading, presented.SpokenHeader);
         panel.Children.Add(heading);
+        var waitReason = model.QuestionWaitReason(turnId);
+        var disabledReason = model.SendReason ?? waitReason;
         for (var index = 0; index < presented.Answers.Count; index++)
         {
             var option = presented.Answers[index];
             var actionId = turnId is not null ? $"Chat.Question.{turnId}.{index}" : null;
-            panel.Children.Add(ActionRow(option.Label, model.SendReason, () =>
+            panel.Children.Add(ActionRow(option.Label, disabledReason, () =>
             {
-                if (turnId is not null) _ = model.AnswerQuestionAsync(turnId, option.Answer, lifetime);
+                if (turnId is not null) _ = answerQuestion(turnId, option.Answer);
                 else _ = send(new(option.Answer, []), false);
             }, actionId: actionId, accessibleName: option.SpokenName));
         }
+        if (waitReason is not null) panel.Children.Add(DetailLine(waitReason, warning: true));
     }
 }

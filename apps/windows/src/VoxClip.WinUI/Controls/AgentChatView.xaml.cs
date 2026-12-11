@@ -24,6 +24,7 @@ public sealed partial class AgentChatView : UserControl
     private readonly CancellationToken lifetime;
     private readonly Action<AgentLink> follow;
     private readonly Func<AgentRequest, bool, Task> send;
+    private readonly Func<string, string, Task> answerQuestion;
     private readonly Func<string, Task> act;
     private readonly Func<AgentChatApproval, bool, Task> respond;
     private readonly HashSet<string> expanded = [];
@@ -34,13 +35,14 @@ public sealed partial class AgentChatView : UserControl
     internal ObservableCollection<object> ThreadItems { get; } = [];
 
     internal AgentChatView(AgentChatViewModel model, CancellationToken lifetime, Action<AgentLink> follow,
-        Func<AgentRequest, bool, Task> send, Func<string, Task> act, Func<AgentChatApproval, bool, Task> respond,
+        Func<AgentRequest, bool, Task> send, Func<string, string, Task> answerQuestion, Func<string, Task> act, Func<AgentChatApproval, bool, Task> respond,
         Func<IReadOnlyList<(string Label, Func<Task> Action)>> fixes, Action<AgentMode> chooseMode, Func<ConnectorId, Task> chooseAgent)
     {
         this.model = model;
         this.lifetime = lifetime;
         this.follow = follow;
         this.send = send;
+        this.answerQuestion = answerQuestion;
         this.act = act;
         this.respond = respond;
         InitializeComponent();

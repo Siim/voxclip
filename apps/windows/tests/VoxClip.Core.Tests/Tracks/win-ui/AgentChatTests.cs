@@ -3239,5 +3239,83 @@ public sealed class AgentChatTests
         Assert.Contains("timerTickOnly: true", chatView);
         Assert.Contains("ChatChipStrip.ReconcileByKey", chatView);
     }
+
+    [Fact]
+    public async Task AnsweringQuestionAcquiresProjectLlmLeaseAndWaitsWithInlineReasonWhenBusy()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var calls = 0;
+        var resumedLeaseHeld = false;
+        var resumedEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseResumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var qReply = new JsonObject
+        {
+            ["say"] = "Which tone?",
+            ["done"] = false,
+            ["calls"] = new JsonArray(),
+            ["question"] = new JsonObject
+            {
+                ["text"] = "Pick a tone",
+                ["answers"] = new JsonArray("Crisp", "Warm"),
+            },
+        };
+        var okReply = new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
+        EditorViewModel? editorRef = null;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, token) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+                return new RawCompletion(null, qReply, model, new StopKind.Complete(), null, null);
+            resumedLeaseHeld = editorRef?.LlmRuns.IsBusy == true && editorRef.LlmRuns.TryAcquire() is null;
+            resumedEntered.TrySetResult();
+            await releaseResumed.Task.WaitAsync(token);
+            return new RawCompletion(null, okReply, model, new StopKind.Complete(), null, null);
+        });
+
+        var editor = editorRef = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            await chat.SendAsync("Tighten Clip 1", ct);
+            var paused = Assert.Single(chat.OpenQuestions);
+            Assert.Equal(1, calls);
+            Assert.False(editor.LlmRuns.IsBusy);
+
+            // Another AI job acquires the project lease while chat is paused on the question.
+            var otherJob = editor.LlmRuns.TryAcquire();
+            Assert.NotNull(otherJob);
+            var answering = chat.AnswerQuestionAsync(paused.TurnId, "Crisp", ct);
+
+            // Answer must wait (not resume the paused turn) and surface an inline reason.
+            await Task.Delay(50, ct);
+            Assert.Equal(1, calls);
+            Assert.False(answering.IsCompleted);
+            Assert.NotNull(chat.Notice);
+            Assert.Contains("Waiting", chat.Notice!.Text, StringComparison.OrdinalIgnoreCase);
+
+            // Disposing the other job's lease lets the waiting answer acquire LlmRuns and resume.
+            otherJob.Dispose();
+            await resumedEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.True(resumedLeaseHeld);
+            Assert.Equal(2, calls);
+
+            releaseResumed.TrySetResult();
+            await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+            Assert.Empty(chat.OpenQuestions);
+            Assert.False(editor.LlmRuns.IsBusy);
+
+            var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+            var inboxView = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.Inbox.cs"));
+            Assert.DoesNotContain("model.AnswerQuestionAsync(", inboxView);
+            var agentPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.AgentChat.cs"));
+            Assert.Contains("AnswerChatQuestionAsync", agentPage);
+        }
+        finally { releaseResumed.TrySetResult(); }
+    }
 }
 #endif

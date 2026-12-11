@@ -240,6 +240,10 @@ internal sealed partial class AgentChatViewModel
 
     internal void DetachSession()
     {
+        leaseWaitCts?.Cancel();
+        leaseWaitCts?.Dispose();
+        leaseWaitCts = null;
+        waitingLeaseAnswers.Clear();
         if (session is not null)
         {
             session.OnChange = null;

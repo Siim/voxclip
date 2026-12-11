@@ -536,15 +536,99 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal void Stop(string turnId) => session?.Stop(turnId);
 
-    internal Task AnswerQuestionAsync(string turnId, string answer, CancellationToken ct = default)
+    internal const string WaitingForLeaseReason = "Waiting for the current AI job to finish before answering.";
+    internal Func<bool>? HoldsExternalLease { get; set; }
+    private readonly HashSet<string> waitingLeaseAnswers = new(StringComparer.Ordinal);
+    private CancellationTokenSource? leaseWaitCts;
+
+    internal string? QuestionWaitReason(string? turnId) =>
+        turnId is not null && waitingLeaseAnswers.Contains(turnId) ? WaitingForLeaseReason : null;
+
+    internal Task AnswerQuestionAsync(string turnId, string answer, CancellationToken ct = default) =>
+        AnswerQuestionWithLeaseAsync(turnId, answer, null, null, ct);
+
+    internal async Task AnswerQuestionWithLeaseAsync(string turnId, string answer,
+        Action? onLeaseAcquired, Action? onLeaseReleased, CancellationToken ct = default)
     {
-        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(answer)) return Task.CompletedTask;
-        current.ReviewLevel = ReadReviewLevel();
-        localNotice = null;
-        showAimResetNotice = false;
+        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(answer)) return;
         var request = new AgentRequest(answer.Trim(), [], CurrentAim);
-        if (dispatching || current.IsRunning) return current.AnswerAsync(turnId, request, ct);
-        return DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+        if (dispatching || current.IsRunning || HoldsExternalLease?.Invoke() == true)
+        {
+            current.ReviewLevel = ReadReviewLevel();
+            localNotice = null;
+            showAimResetNotice = false;
+            if (dispatching || current.IsRunning) await current.AnswerAsync(turnId, request, ct);
+            else await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+            return;
+        }
+        if (WorkspaceEditor?.LlmRuns is not { } runs)
+        {
+            current.ReviewLevel = ReadReviewLevel();
+            localNotice = null;
+            showAimResetNotice = false;
+            await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+            return;
+        }
+        if (!waitingLeaseAnswers.Add(turnId)) return;
+        IDisposable? lease = null;
+        CancellationTokenSource? linked = null;
+        try
+        {
+            lease = runs.TryAcquire();
+            if (lease is null)
+            {
+                localNotice = new(WaitingForLeaseReason);
+                showAimResetNotice = false;
+                Refresh();
+                leaseWaitCts ??= new();
+                linked = CancellationTokenSource.CreateLinkedTokenSource(ct, leaseWaitCts.Token);
+                lease = await WaitForLeaseAsync(runs, linked.Token);
+            }
+            if (lease is null || !ReferenceEquals(session, current) || SendReason is not null) return;
+            waitingLeaseAnswers.Remove(turnId);
+            if (localNotice?.Text == WaitingForLeaseReason) localNotice = null;
+            showAimResetNotice = false;
+            current.ReviewLevel = ReadReviewLevel();
+            onLeaseAcquired?.Invoke();
+            try
+            {
+                await DispatchAsync(() => current.AnswerAsync(turnId, request, ct));
+            }
+            finally
+            {
+                lease.Dispose();
+                lease = null;
+                onLeaseReleased?.Invoke();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || leaseWaitCts?.IsCancellationRequested == true) { }
+        finally
+        {
+            lease?.Dispose();
+            linked?.Dispose();
+            var removed = waitingLeaseAnswers.Remove(turnId);
+            if (removed && waitingLeaseAnswers.Count == 0 && localNotice?.Text == WaitingForLeaseReason) localNotice = null;
+            if (removed) Refresh();
+        }
+    }
+
+    private static async Task<IDisposable?> WaitForLeaseAsync(ProjectLlmRuns runs, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            if (runs.TryAcquire() is { } lease) return lease;
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnChanged(object? sender, EventArgs args) => changed.TrySetResult();
+            runs.Changed += OnChanged;
+            try
+            {
+                if (runs.TryAcquire() is { } raced) return raced;
+                using var registration = ct.Register(() => changed.TrySetCanceled(ct));
+                await changed.Task;
+            }
+            finally { runs.Changed -= OnChanged; }
+        }
+        return null;
     }
 
     internal Task WaitUntilIdleAsync(CancellationToken ct = default) => session?.WaitUntilIdleAsync(ct) ?? Task.CompletedTask;
