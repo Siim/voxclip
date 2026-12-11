@@ -88,6 +88,9 @@ if aim_review['message'] in prompt:
         for call in aim_review['calls']:
             for cut in call['args'].get('cuts', []):
                 cut['check'] = aim_review['check']
+mark_steer = json.loads(Path(__file__).with_name('harness-mark-steer.json').read_text(encoding='utf-8'))
+if mark_steer['message'] in prompt:
+    replay = mark_steer
 for call in replay['calls']:
     reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
     if replay is not range_aim:

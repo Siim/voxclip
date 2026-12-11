@@ -256,6 +256,7 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
         func has(_ key: CodingKeys) -> Bool { keys.contains(key.rawValue) }
         if has(.wordIds) { wordIds = try values.decode([String].self, forKey: .wordIds) }
         if has(.rect) { rect = try values.decode(Rect.self, forKey: .rect) }
+        if kind == .title || kind == .lowerThird { rect = try values.decodeIfPresent(Rect.self, forKey: .rect) }
         if has(.tracking) { tracking = try values.decode(Tracking.self, forKey: .tracking) }
         if has(.track) { track = try values.decode([TrackSample].self, forKey: .track) }
         if has(.text) { text = try values.decode(String.self, forKey: .text) }
@@ -282,6 +283,7 @@ public struct ClipEffect: Codable, Sendable, Equatable, Identifiable {
         func has(_ key: CodingKeys) -> Bool { keys.contains(key.rawValue) }
         if has(.wordIds) { try values.encode(wordIds ?? [], forKey: .wordIds) }
         if has(.rect) { try values.encode(rect, forKey: .rect) }
+        if kind == .title || kind == .lowerThird { try values.encodeIfPresent(rect, forKey: .rect) }
         if has(.tracking) { try values.encode(tracking ?? ClipEffect.Tracking.none, forKey: .tracking) }
         if has(.track) { try values.encode(track ?? [], forKey: .track) }
         if has(.text) { try values.encode(text, forKey: .text) }
@@ -410,7 +412,7 @@ public enum ClipEffects {
             let ids = effect.wordIds ?? []
             try require(!ids.isEmpty && ids.count <= ClipEffect.maximumWords && Set(ids).count == ids.count && ids.allSatisfy { matches($0, identifier) }, "words")
         }
-        if kind.usesRect { try require(effect.rect?.isValid == true, "rect") }
+        if kind.usesRect || effect.rect != nil { try require(effect.rect?.isValid == true, "rect") }
         if kind.isTracked {
             let track = effect.track ?? []
             try require(track.count <= ClipEffect.maximumTrackSamples, "track length")
@@ -477,6 +479,7 @@ public enum ClipEffects {
         for entry in entries {
             guard case .object(let object) = entry, case .string(let raw) = object["kind"], let kind = ClipEffect.Kind(rawValue: raw),
                   Set(object.keys) == ClipEffect.commonKeys.union(ClipEffect.kindKeys(kind))
+                    .union((kind == .title || kind == .lowerThird) && object["rect"] != nil ? ["rect"] : [])
                     .union(ClipEffect.allowsAnimation(kind) && object["animation"] != nil ? ["animation"] : [])
                     .union(timelineEdits && ClipEffect.allowsFades(kind) ? ["fadeInSeconds", "fadeOutSeconds"].filter { object[$0] != nil } : [])
                     .union(timelineEdits && kind == .sound ? ["mediaOffsetSeconds", "gainPoints"].filter { object[$0] != nil } : []) else {

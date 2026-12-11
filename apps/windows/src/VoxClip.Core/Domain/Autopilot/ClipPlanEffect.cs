@@ -48,10 +48,17 @@ public sealed class ClipPlanEffect
 
     private static string[] ShapeKeys(string kind) => kind switch
     {
-        "zoom" or "punchIn" or "speedForPart" or "blur" => [],
+        "zoom" or "punchIn" or "blur" => ["region"],
+        "motionTitle" or "lowerThird" or "bRoll" => ["fadeIn", "fadeOut", "region"],
+        "speedForPart" => [],
         "soundEffect" => ["fadeIn", "fadeOut", "gainDb", "soundFrom", "volume"],
         _ => ["fadeIn", "fadeOut"],
     };
+
+    private static ClipEffectRect? ReadRegion(JsonNode? value) => value is JsonObject { Count: 4 } rect &&
+        AiJson.Number(rect["x"]) is { } x && AiJson.Number(rect["y"]) is { } y &&
+        AiJson.Number(rect["width"]) is { } width && AiJson.Number(rect["height"]) is { } height && ClipEffects.RectIsValid(Element(rect))
+        ? new(x, y, width, height) : null;
 
     private static string? PayloadKey(string? kind) => kind switch
     {
@@ -81,7 +88,8 @@ public sealed class ClipPlanEffect
     public static ClipPlanEffect? Read(JsonNode? raw)
     {
         if (raw is not JsonObject item || AiJson.String(item["kind"]) is not { } kind ||
-            PayloadKey(kind) is not { } key || item[key] is not { } payload ||
+            // A present payload must hold a value, so a blur's `rect: null` is refused even beside a mark region (the tool schema).
+            PayloadKey(kind) is not { } key || (item.ContainsKey(key) ? item[key] : kind == "blur" ? item["region"] : null) is not { } payload ||
             AiJson.Integer(item["startWord"]) is not { } start || start < 0 ||
             AiJson.Integer(item["endWord"]) is not { } end || end < start || Line(item["reason"], 240) is not { } reason) return null;
         var shape = new JsonObject();
@@ -91,6 +99,7 @@ public sealed class ClipPlanEffect
         {
             if (name == key || name is "kind" or "startWord" or "endWord" or "reason") continue;
             if (!allowed.Contains(name) || value is null) return null;
+            if (name == "region" && ReadRegion(value) is null) return null;
             if (name is "fadeIn" or "fadeOut" && !(AiJson.Number(value) is >= 0 and var fade && fade <= fadeLimit)) return null;
             if (name == "gainDb" && AiJson.Number(value) is not (>= -30 and <= 6)) return null;
             if (name == "soundFrom" && !(AiJson.Number(value) is >= 0 and var offset && double.IsFinite(offset))) return null;
@@ -138,7 +147,8 @@ public sealed class ClipPlanEffect
             !sources.TryGetValue(selection.SourceKey, out var length) || StartWord < scope.Start || EndWord > scope.End ||
             anchor(StartWord) is not { } first || anchor(EndWord) is not { } last ||
             last.End - first.Start is not (>= 0.1 and <= 60) || Enumerable.Range(StartWord, EndWord - StartWord + 1).Any(isCut)) return null;
-        var placement = new ProjectFootage(id, clipId, Kind, first.Start, last.End, selection) { FadeInSeconds = FadeIn, FadeOutSeconds = FadeOut };
+        var placement = new ProjectFootage(id, clipId, Kind, first.Start, last.End, selection)
+            { FadeInSeconds = FadeIn, FadeOutSeconds = FadeOut, Region = ReadRegion(shape["region"]) };
         return placement.Fits(length) ? placement : null;
     }
 
@@ -171,7 +181,8 @@ public sealed class ClipPlanEffect
             var scale = AiJson.Number(payload)!.Value;
             MotionKeyframe Frame(double progress, double amount = 1) => new(progress, amount, 0.5, 0.5);
             MotionKeyframe[] frames = Kind == "zoom" ? [Frame(0), Frame(0.28, scale), Frame(0.7, scale), Frame(1)] : [Frame(0, scale), Frame(1, scale)];
-            return new(id, ClipAutopilotDecision.Zoom, new ClipAutopilotAction.Motion(new(id, clipId, first.Start, last.End, frames)), Reason);
+            return new(id, ClipAutopilotDecision.Zoom, new ClipAutopilotAction.Motion(new(id, clipId, first.Start, last.End, frames)
+                { Region = ReadRegion(shape["region"]) }), Reason);
         }
         if (Kind is "colourLook" or "speedForPart")
         {
@@ -187,7 +198,7 @@ public sealed class ClipPlanEffect
             var blur = new JsonObject
             {
                 ["id"] = id, ["clipId"] = clipId, ["kind"] = Kind, ["start"] = first.Start, ["end"] = last.End,
-                ["rect"] = payload.DeepClone(), ["tracking"] = "none", ["track"] = new JsonArray()
+                ["rect"] = (shape["region"] ?? payload).DeepClone(), ["tracking"] = "none", ["track"] = new JsonArray()
             };
             return new(id, ClipAutopilotDecision.Blur, new ClipAutopilotAction.Effect(Element(blur)), Reason);
         }
@@ -232,6 +243,7 @@ public sealed class ClipPlanEffect
                 "motionTitle" => ("title", "top", "rise"), "lowerThird" => ("lowerThird", "bottom", "rise"), _ => ("sticker", "topRight", "pop")
             };
             overlay["kind"] = kind; overlay["text"] = text; overlay["position"] = position; overlay["animation"] = animation;
+            if (shape["region"] is { } region) overlay["rect"] = region.DeepClone();
             if (kind == "sticker") overlay["scale"] = 1;
         }
         using var stored = JsonDocument.Parse(overlay.ToJsonString());

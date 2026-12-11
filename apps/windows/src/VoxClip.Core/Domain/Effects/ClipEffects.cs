@@ -79,6 +79,11 @@ public static class ClipEffects
             Require(keys is not null);
             var kind = kindValue.GetString()!;
             var fields = Common.Concat(keys!);
+            if (kind is "title" or "lowerThird" && entry.TryGetProperty("rect", out var anchor))
+            {
+                Require(RectIsValid(anchor));
+                fields = fields.Append("rect");
+            }
             if (entry.TryGetProperty("animation", out var animation) && kind is "title" or "lowerThird" or "sticker")
             {
                 Require(animation.ValueKind == JsonValueKind.String && animation.GetString() == (kind == "sticker" ? "pop" : "rise"));
@@ -293,6 +298,14 @@ public static class ClipEffects
             return true;
         }).ToArray();
     }
+
+    /// <summary>The mark aim's region on a motion cue or footage placement: a normalized source box inside the frame.</summary>
+    internal static bool RegionIsValid(JsonElement region) =>
+        region.ValueKind == JsonValueKind.Object &&
+        region.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.Ordinal).SetEquals(["x", "y", "width", "height"]) &&
+        region.EnumerateObject().All(property => property.Value.ValueKind == JsonValueKind.Number &&
+            property.Value.TryGetDouble(out var number) && double.IsFinite(number)) &&
+        RectIsValid(region);
 
     internal static bool RectIsValid(JsonElement rect)
     {

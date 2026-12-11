@@ -1,5 +1,6 @@
 using SkiaSharp;
 using VoxClip.Core.Domain.Captions;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Media.Frames;
@@ -16,7 +17,7 @@ public static class FrameJpeg
 
     /// <summary>The JPEG of <paramref name="frame"/> with its long side at most <paramref name="edge"/>, at <paramref name="quality"/>
     /// (0–100; an export's cover is 90, the Mac's 0.9).</summary>
-    public static unsafe byte[] Encode(PixelBuffer frame, int edge, int quality)
+    public static unsafe byte[] Encode(PixelBuffer frame, int edge, int quality, FrameMark? mark = null)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ArgumentOutOfRangeException.ThrowIfLessThan(edge, 1);
@@ -31,6 +32,22 @@ public static class FrameJpeg
             ?? throw Failed();
         surface.Canvas.Clear(SKColors.Black);
         surface.Canvas.DrawImage(source, new SKRect(0, 0, size.Width, size.Height), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+        if (mark is not null)
+        {
+            using var brush = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
+            foreach (var stroke in mark.Strokes())
+            {
+                using var path = new SKPath();
+                path.MoveTo((float)(stroke[0].X * size.Width), (float)(stroke[0].Y * size.Height));
+                foreach (var point in stroke.Skip(1)) path.LineTo((float)(point.X * size.Width), (float)(point.Y * size.Height));
+                brush.Color = SKColors.Black;
+                brush.StrokeWidth = 4;
+                surface.Canvas.DrawPath(path, brush);
+                brush.Color = new(255, 212, 31);
+                brush.StrokeWidth = 2;
+                surface.Canvas.DrawPath(path, brush);
+            }
+        }
         using var image = surface.Snapshot();
         using var data = image.Encode(SKEncodedImageFormat.Jpeg, quality) ?? throw Failed();
         return data.ToArray();

@@ -4,6 +4,8 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Draw a box, arrow or freehand mark on a paused frame to show chat exactly which part of the picture you mean.
+- A saved mark sends its picture again only while the viewer is paused on that clip's edited picture; otherwise Claude gets the mark's position, so cropped or blurred parts never go out.
 - Recover skill history after an interrupted save without losing the current recipe.
 - Keep Save as skill disabled until the turn’s API key is approved in the current thread, including after reopening or declining.
 - Charge a paid Save as skill request only once the connector starts it.

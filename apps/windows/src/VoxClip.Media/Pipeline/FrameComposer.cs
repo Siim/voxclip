@@ -5,6 +5,7 @@ using SkiaSharp;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.ContextDemo;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
@@ -136,17 +137,38 @@ public sealed class FrameComposer : IFrameComposer
         ContextDemoPicture.Fill(frame, rotation, output, forPreview, ct);
     }
 
-    private void DrawFootage(PixelBuffer output, ComposeSnapshot snapshot, double editedTime, bool forPreview, CancellationToken ct)
+    private void DrawFootage(PixelBuffer output, ComposeSnapshot snapshot, double editedTime, bool forPreview, CancellationToken ct,
+        ClipEffectRect? crop, MotionCropTransform motion)
     {
         if (snapshot.Footage.FirstOrDefault(layer => layer.EditedStart <= editedTime && editedTime < layer.EditedEnd) is not { } layer) return;
         var speed = snapshot.Speed;
         var opacity = MusicMix.FadeFactor(editedTime - layer.EditedStart, layer.EditedEnd - layer.EditedStart,
             layer.Entry.FadeInSeconds ?? 0, layer.Entry.FadeOutSeconds ?? 0);
         if (opacity <= 0) return;
+        ClipEffectRect? placement = null;
+        if (layer.Entry.Region is { } region)
+        {
+            if (crop is not { } window) return;
+            var motionCrop = motion.Crop(1, 1);
+            placement = FrameMark.RenderedRegion(region, snapshot.Clip?.Controls, window,
+                new(motionCrop.X, motionCrop.Y, motionCrop.Width, motionCrop.Height));
+            if (placement is null) return;
+        }
         (PixelBuffer Frame, int Rotation) companion;
         lock (footage) companion = footage[snapshot].Read(layer.Path, layer.SourceTime(editedTime, speed), ct);
         DrawBlended(output, opacity, frame =>
         {
+            if (placement is { } box)
+            {
+                var left = (int)Math.Floor(box.X * frame.Width);
+                var topPixel = (int)Math.Floor(box.Y * frame.Height);
+                var width = Math.Min(frame.Width - left, (int)Math.Ceiling(box.Width * frame.Width));
+                var height = Math.Min(frame.Height - topPixel, (int)Math.Ceiling(box.Height * frame.Height));
+                if (width > 0 && height > 0)
+                    ContextDemoPicture.Fill(companion.Frame, companion.Rotation,
+                        new(frame.Pixels[(topPixel * frame.Stride + left * 4)..], width, height, frame.Stride), forPreview, ct);
+                return;
+            }
             if (layer.Entry.Kind != "videoStack" || frame.Height < 2)
             {
                 ContextDemoPicture.Fill(companion.Frame, companion.Rotation, frame, forPreview, ct);
@@ -243,6 +265,15 @@ public sealed class FrameComposer : IFrameComposer
             var top = (int)Math.Floor(crop.Y);
             var widthCrop = Math.Clamp((int)Math.Round(crop.Width), 1, decoded.Width - left);
             var heightCrop = Math.Clamp((int)Math.Round(crop.Height), 1, decoded.Height - top);
+            if (still.MarkGeometry is { } geometry && storySide is null)
+            {
+                var framed = new ClipEffectRect((double)left / decoded.Width, (double)top / decoded.Height,
+                    (double)widthCrop / decoded.Width, (double)heightCrop / decoded.Height);
+                var motion = MotionFor(snapshot, snapshot.Timeline.SourceTime(editedTime), forPreview, framed);
+                var window = motion.Crop(1, 1);
+                geometry(controls, new((left + widthCrop * window.X) / decoded.Width, (top + heightCrop * window.Y) / decoded.Height,
+                    widthCrop * window.Width / decoded.Width, heightCrop * window.Height / decoded.Height));
+            }
             var scaling = state.Value!;
             var key = (widthCrop, heightCrop, output.Width, output.Height, forPreview);
             if (scaling.Key != key)
@@ -358,10 +389,11 @@ public sealed class FrameComposer : IFrameComposer
             DrawBlended(output, effect.ExplicitFadeOpacityAt(sourceTime), frame => Grade(frame, look, timedGrade), frame => Grade(frame, baseLook, grade));
         else Grade(output, look, timedGrade);
         if (frames is { HasPicture: true }) frames.DrawPicture(output, pictureWidth, pictureHeight, crop, clip!.Effects!.PictureTime(sourceTime), clip.Controls, ct);
-        var motion = clip is { Motion.Count: > 0 } && !(forPreview && clip.ReduceMotionInPreview)
-            ? MotionCueRendering.Transform(clip.Motion, sourceTime) : MotionCropTransform.Identity;
+        ClipEffectRect? window = pictureWidth > 0 && pictureHeight > 0
+            ? new(crop.X / pictureWidth, crop.Y / pictureHeight, crop.Width / pictureWidth, crop.Height / pictureHeight) : null;
+        var motion = MotionFor(snapshot, sourceTime, forPreview, window);
         ClipPicture.Motion(output, motion, forPreview, ct);
-        try { DrawFootage(output, snapshot, editedTime, forPreview, ct); }
+        try { DrawFootage(output, snapshot, editedTime, forPreview, ct, window, motion); }
         catch (Exception exception) { PreviewFrameFailures.Failed(failures, forPreview, PreviewFailureReason.SourceFrame, exception); throw; }
         // Vignette and grain sit on the output frame (looks spec §5.7): after the motion crop and the footage, so neither zooms and
         // both run on across a cutaway; grain stays out of a screen recording, the vignette covers it.
@@ -373,8 +405,6 @@ public sealed class FrameComposer : IFrameComposer
         }
         if (frames is { HasPicture: true })
         {
-            ClipEffectRect? window = pictureWidth > 0 && pictureHeight > 0
-                ? new(crop.X / pictureWidth, crop.Y / pictureHeight, crop.Width / pictureWidth, crop.Height / pictureHeight) : null;
             var motionCrop = motion.Crop(1, 1);
             ClipEffectRect? motionWindow = motion.Scale > 1 ? new(motionCrop.X, motionCrop.Y, motionCrop.Width, motionCrop.Height) : null;
             ClipEffectRect? caption = null;
@@ -398,6 +428,12 @@ public sealed class FrameComposer : IFrameComposer
     /// <summary>The changed-duration crop for this output time: a zoomed span (Match video's 1.12× crop, a cut's 1.06×
     /// punch-in) crops the aspect crop in around its anchor, as Mac FrameCompositor does. Zoom-1 spans and legacy plans keep
     /// the center crop untouched.</summary>
+    private static MotionCropTransform MotionFor(ComposeSnapshot snapshot, double sourceTime, bool forPreview, ClipEffectRect? crop) =>
+        snapshot.Clip is { Motion.Count: > 0 } clip && !(forPreview && clip.ReduceMotionInPreview)
+            ? MotionCueRendering.Transform(clip.Motion, sourceTime,
+                region => crop is { } window ? FrameMark.RenderedRegion(region, clip.Controls, window) : null)
+            : MotionCropTransform.Identity;
+
     internal static RectD VideoCrop(ComposeSnapshot snapshot, RectD crop, int width, int height, double editedTime)
     {
         if (snapshot.VoiceLab is not { Prepared.OutputPlan.RequiresSyntheticRendering: true } input) return crop;

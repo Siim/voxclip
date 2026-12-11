@@ -258,6 +258,7 @@ enum ViewerTag: Equatable {
                 PreviewFailureNotice(message: message) { Task { await model.reloadPreview() } }
             }
         }
+        .overlay { if FrameMarkComposer.showsTool(playing: model.isPlaying, hasPicture: !standIn) { PictureMarkTool(editor: model) } }
         .overlay(alignment: .topLeading) {
             if let look = model.looks.preview, look.clipID == model.renderedActiveClipID, let badge = look.badge {
                 MediaChip(text: badge)

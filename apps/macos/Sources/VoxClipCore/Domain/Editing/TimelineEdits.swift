@@ -754,7 +754,7 @@ private struct TimelineReducer {
         }
         for cue in project.motionCues where cue.clipID == source {
             copy.motionCues.append(.init(id: fresh(cue.id, taken: copy.motionCues.map(\.id)), clipID: clip.id,
-                                        sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd, keyframes: cue.keyframes))
+                                        sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd, keyframes: cue.keyframes, region: cue.region))
         }
         if var track = project.music.first(where: { $0.clipId == source }) {
             track.id = fresh(track.id, taken: copy.music.map(\.id)); track.clipId = clip.id

@@ -57,7 +57,7 @@ internal static class TimelineEditFields
         if (project.SchemaVersion is < 1 or >= Version ||
             !(project.ClipEffects.Any(ClipEffects.UsesTimelineEditFields) ||
               project.Music.Any(track => track is not null && (track.DuckDb is not null || track.Segments is not null)) ||
-              project.Media.Footage?.Any(entry => entry is not null && (entry.FadeInSeconds is not null || entry.FadeOutSeconds is not null)) == true)) return project;
+              project.Media.Footage?.Any(entry => entry is not null && (entry.FadeInSeconds is not null || entry.FadeOutSeconds is not null || entry.Region is not null)) == true)) return project;
         return (project.SchemaVersion < 4 ? ContextDemoProject.UpgradeToV4(project) : project) with { SchemaVersion = Version };
     }
 }

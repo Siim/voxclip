@@ -194,6 +194,49 @@ public sealed class EditingProjectTests
         Assert.True(JsonNode.DeepEquals(media, JsonNode.Parse(ProjectSerialization.Serialize(spoken))!["media"]));
     }
 
+    /// <summary>The v10 step (ADR-R61): picture marks read only at v10 and recording notes from v9, the writer picks the lowest
+    /// version the kept fields need, and an older reader refuses v10 as too new.</summary>
+    [Fact]
+    public void PictureMarksNeedV10AndOlderReadersRefuseIt()
+    {
+        var folder = Path.Combine(FixtureLoader.SharedRoot, "fixtures");
+        var vectors = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "agent-chat", "v10-cases.json")))!;
+        var golden = File.ReadAllText(Path.Combine(folder, vectors["project"]!.GetValue<string>()));
+        int version = vectors["version"]!.GetValue<int>(), previous = vectors["previous"]!.GetValue<int>();
+        // The canonical cases, then a file another producer wrote: a clip aim left with a mark's source time or shape (V9).
+        var sets = new[] { vectors, vectors["noncanonical"]! };
+        foreach (var (set, vector) in sets.SelectMany(set => set["cases"]!.AsArray().Select(vector => (set, vector))))
+        {
+            var source = File.ReadAllText(Path.Combine(folder, set["project"]!.GetValue<string>()));
+            var name = vector!["name"]!.GetValue<string>();
+            var keep = vector["keep"]!.AsArray().Select(item => item!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+            foreach (var schemaVersion in new[] { previous, version })
+            {
+                var document = JsonNode.Parse(source)!;
+                document["schemaVersion"] = schemaVersion;
+                foreach (var (field, pointer) in set["fields"]!.AsObject())
+                {
+                    if (keep.Contains(field)) continue;
+                    var keys = pointer!.GetValue<string>().Split('/')[1..];
+                    var parent = keys[..^1].Aggregate(document, (node, key) => node is JsonArray array ? array[int.Parse(key, System.Globalization.CultureInfo.InvariantCulture)]! : node[key]!);
+                    if (parent is JsonArray items) items.RemoveAt(int.Parse(keys[^1], System.Globalization.CultureInfo.InvariantCulture));
+                    else parent.AsObject().Remove(keys[^1]);
+                }
+                var json = document.ToJsonString();
+                if (vector["writes"]!.GetValue<int>() > schemaVersion)
+                {
+                    Assert.True(Record.Exception(() => ProjectSerialization.Deserialize(json)) is VoxClipException, $"{name} read at v{schemaVersion}");
+                    continue;
+                }
+                var written = ProjectSerialization.Serialize(ProjectSerialization.Deserialize(json));
+                Assert.True(vector["writes"]!.GetValue<int>() == ProjectSerialization.Deserialize(written).SchemaVersion, $"{name} written from v{schemaVersion}");
+                Assert.Equal(written, ProjectSerialization.Serialize(ProjectSerialization.Deserialize(written)));
+            }
+        }
+        Assert.Equal(VoxClipErrorCode.ProjectTooNew,
+            Assert.Throws<VoxClipException>(() => ProjectSerialization.Deserialize(golden, previous)).Code);
+    }
+
     [Fact]
     public void StoryPartsRoundTripInPlayOrder()
     {

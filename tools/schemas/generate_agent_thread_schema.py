@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate the v8 frame's version gate and the agent thread wire (ADR-R55). The thread is optional at v8, which cut
-edges share (generate_cut_edges_schema.py)."""
+edges share (generate_cut_edges_schema.py). A picture-mark aim and the marked region on footage and motion cues need
+v10 (ADR-R61)."""
 import json
 
 from generate_spoken_sources_schema import PATH, populate as populate_spoken_sources
@@ -28,14 +29,14 @@ def nullable(value):
 
 
 def populate(schema):
-    versions = sorted(set(schema['properties']['schemaVersion']['enum']) | {8, 9})
+    versions = sorted(set(schema['properties']['schemaVersion']['enum']) | {8, 9, 10})
     schema['properties']['schemaVersion']['enum'] = versions
     populate_spoken_sources(schema)
     for rule in schema['allOf']:
         voice = rule.get('then', {}).get('properties', {}).get('voiceLab', {})
         if voice.get('$ref') == '#/$defs/voiceLabV3':
             supported = rule['if']['properties']['schemaVersion']['enum']
-            rule['if']['properties']['schemaVersion']['enum'] = sorted(set(supported) | {8, 9})
+            rule['if']['properties']['schemaVersion']['enum'] = sorted(set(supported) | {8, 9, 10})
 
     text = {'type': 'string'}
     boolean = {'type': 'boolean'}
@@ -62,12 +63,21 @@ def populate(schema):
         'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
         'proposedClips': arr(obj({'id': identifier, 'number': positive, 'title': text}, {'wasKept': boolean})),
         'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
+    unit = {'type': 'number', 'minimum': 0, 'maximum': 1}
+    size = {**unit, 'minimum': 0.01}
+    defs['frameMark'] = {'oneOf': [
+        obj({'kind': choice('box'), 'x': unit, 'y': unit, 'w': size, 'h': size}),
+        obj({'kind': choice('arrow'), 'x1': unit, 'y1': unit, 'x2': unit, 'y2': unit}),
+        obj({'kind': choice('scribble'), 'points': arr(obj({'x': unit, 'y': unit}), minItems=2, maxItems=256)}),
+    ]}
     defs['agentAim'] = {'oneOf': [
         obj({'kind': choice('clip')}, {'clipId': identifier}),
         obj({'kind': choice('moment'), 'seconds': {'type': 'number'}}, {'clipId': identifier}),
         obj({'kind': choice('range'), 'start': {'type': 'number'}, 'end': {'type': 'number'}}, {'clipId': identifier}),
         obj({'kind': choice('words'), 'recordingKey': identifier, 'wordIds': arr(identifier, minItems=1, uniqueItems=True)}),
         obj({'kind': choice('change'), 'turnId': identifier, 'changeId': identifier}),
+        obj({'kind': choice('mark'), 'seconds': {'type': 'number'}, 'shape': ref('frameMark')},
+            {'clipId': identifier, 'recordingKey': identifier, 'sourceSeconds': {'type': 'number', 'minimum': 0}}),
     ]}
     defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel', 'laneItem', 'timeRange')}, {
         'clipId': nullable(text), 'part': nullable(positive), 'sourceKey': nullable(text), 'startWordId': nullable(text),
@@ -112,8 +122,19 @@ def populate(schema):
     legacy_rule = {'properties': {'schemaVersion': {'const': 8}}}
     notes_rule = {'if': {'properties': {'schemaVersion': {'maximum': 8}}},
                   'then': {'not': {'required': ['notes']}}}
-    schema['allOf'] = [existing for existing in schema['allOf']
-                       if existing.get('if') not in (legacy_rule, rule['if']) and existing != notes_rule] + [rule, notes_rule]
+    without_region = {'items': {'not': {'required': ['region']}}}
+    mark_rule = {
+        '$comment': 'Picture marks need v10 (ADR-R61).',
+        'if': {'properties': {'schemaVersion': {'maximum': 9}}},
+        'then': {'properties': {
+            'agentThread': {'properties': {'turns': {'items': {'properties': {'request': {'properties': {
+                'aim': {'not': {'required': ['kind'], 'properties': {'kind': {'const': 'mark'}}}}}}}}}}},
+            'media': {'properties': {'footage': without_region}},
+            'motionCues': without_region,
+        }},
+    }
+    schema['allOf'] = [existing for existing in schema['allOf'] if existing.get('if') not in (legacy_rule, rule['if'])
+                       and existing != notes_rule and existing.get('$comment') != mark_rule['$comment']] + [rule, notes_rule, mark_rule]
 
 
 if __name__ == '__main__':

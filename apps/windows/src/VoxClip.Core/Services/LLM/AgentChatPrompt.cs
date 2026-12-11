@@ -23,13 +23,13 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 7 || String(prompt["system"]) is not { } system ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 8 || String(prompt["system"]) is not { } system || String(prompt["mark"]) is not { } mark ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
             throw Invalid("The agent chat prompt is missing or invalid.");
-        System = system;
-        HarnessSystem = system + "\n\n" + (String(prompt["harnessSession"]?["system"]) ?? "");
+        System = system + "\n\n" + mark;
+        HarnessSystem = System + "\n\n" + (String(prompt["harnessSession"]?["system"]) ?? "");
         pendingHeading = String(prompt["harnessSession"]?["pending"]) ?? "Pending turn (data)";
         SchemaName = name;
         headings = request;
@@ -111,6 +111,7 @@ internal sealed class AgentChatPrompt
 [JsonSerializable(typeof(AgentEventKind))]
 [JsonSerializable(typeof(AgentMode))]
 [JsonSerializable(typeof(AgentRequest))]
+[JsonSerializable(typeof(FrameMark))]
 [JsonSerializable(typeof(AgentTurnState))]
 [JsonSerializable(typeof(ClipStyle))]
 [JsonSerializable(typeof(IReadOnlyList<AgentOffer>))]
