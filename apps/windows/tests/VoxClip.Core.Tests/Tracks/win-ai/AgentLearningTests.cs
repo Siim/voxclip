@@ -49,12 +49,26 @@ public sealed class AgentLearningTests
         var skills = vectors["skills"]!.AsArray().Select(skill => skill!.GetValue<string>());
         Assert.True(JsonNode.DeepEquals(vectors["block"], AgentLearning.RequestBlock(vectors["currentTurn"]!.GetValue<string>(), skills, thread)));
 
-        var turns = thread.Turns.ToList();
-        for (var copy = 1; copy <= 6; copy++) turns.AddRange(thread.Turns.Take(3).Select(turn => turn with { Id = $"{turn.Id}-{copy}" }));
-        var recent = AgentLearning.RecentDecisions(thread with { Turns = turns });
-        Assert.Equal(20, recent.Count);
-        Assert.Equal("t3-6", recent[^1]!["turnId"]!.GetValue<string>());
+        // An old edit undone after 20 newer keeps is listed first; Claude mode's automatic keep is no decision.
+        var recent = vectors["recentDecisions"]!;
+        var decided = ReadProject(recent["project"]!.GetValue<string>()).AgentThread!;
+        Assert.True(JsonNode.DeepEquals(recent["expected"], AgentLearning.RecentDecisions(decided)));
         Assert.Empty(AgentLearning.RecentDecisions(null));
+    }
+
+    [Fact]
+    public void OnlyTheCreatorsKeepAndUndoAreDecisions()
+    {
+        var project = ReadProject(Fixture("fixtures/learnings/cases.json")["project"]!.GetValue<string>());
+        var automatic = AgentTurns.Keep(project, "t4", automatic: true);
+        Assert.DoesNotContain(AgentLearning.RecentDecisions(automatic.AgentThread), node => node!["changeId"]!.GetValue<string>() == "t4-c1");
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+        var kept = AgentTurns.Keep(project, "t4", at);
+        Assert.Equal(at, kept.AgentThread!.Turns[^1].Changes[0].DecidedAt);
+        Assert.Equal("t4-c1", AgentLearning.RecentDecisions(kept.AgentThread)[0]!["changeId"]!.GetValue<string>());
+        var undone = AgentTurns.Undo(project, AgentTurns.PlanUndo(project, "t4", "t4-c1"), confirmed: true, at: at);
+        var first = AgentLearning.RecentDecisions(undone.AgentThread)[0]!;
+        Assert.Equal(("t4-c1", "undo"), (first["changeId"]!.GetValue<string>(), first["decision"]!.GetValue<string>()));
     }
 
     [Fact]

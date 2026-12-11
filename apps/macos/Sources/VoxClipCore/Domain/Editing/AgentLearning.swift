@@ -107,21 +107,24 @@ public enum AgentLearning {
         return keys.isEmpty ? "edit" : keys.joined(separator: "/")
     }
 
-    /// The last 20 Keep and Undo decisions in the thread, oldest first.
+    /// The creator's last 20 Keep and Undo decisions, newest first by when they were made. Claude mode's automatic
+    /// keeps carry no decision time, so they aren't listed.
     public static func recentDecisions(_ thread: AgentThread?) -> [JSONValue] {
         let decisions = (thread?.turns ?? []).flatMap { turn in
-            turn.changes.compactMap { change -> JSONValue? in
+            turn.changes.compactMap { change -> (at: Date, value: JSONValue)? in
+                guard let at = change.decidedAt else { return nil }
                 let decision: String
                 switch turn.reviewState(for: change) {
                 case .kept: decision = "keep"
                 case .undone: decision = "undo"
                 default: return nil
                 }
-                return .object(["decision": .string(decision), "kind": .string(kind(change.patch)), "summary": .string(change.label),
-                                "turnId": .string(turn.id), "changeId": .string(change.id)])
+                return (at, .object(["decision": .string(decision), "kind": .string(kind(change.patch)), "summary": .string(change.label),
+                                     "turnId": .string(turn.id), "changeId": .string(change.id)]))
             }
         }
-        return Array(decisions.suffix(maxDecisions))
+        let newest = decisions.enumerated().sorted { $0.element.at != $1.element.at ? $0.element.at > $1.element.at : $0.offset > $1.offset }
+        return newest.prefix(maxDecisions).map(\.element.value)
     }
 
     /// The request-data block: the turn the model may cite as `said`, the skill names it may target, and the decisions.

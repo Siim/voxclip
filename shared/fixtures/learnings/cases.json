@@ -421,17 +421,10 @@
   "decisions": [
     {
       "decision": "keep",
-      "kind": "music/gainDb",
-      "summary": "Music · 12 dB under the voice",
-      "turnId": "t1",
-      "changeId": "t1-c1"
-    },
-    {
-      "decision": "undo",
-      "kind": "music/gainDb",
-      "summary": "Music · louder bed",
-      "turnId": "t2",
-      "changeId": "t2-c1"
+      "kind": "captions/styleId",
+      "summary": "Captions · Vox Bold",
+      "turnId": "t3",
+      "changeId": "t3-c2"
     },
     {
       "decision": "undo",
@@ -441,13 +434,166 @@
       "changeId": "t3-c1"
     },
     {
+      "decision": "undo",
+      "kind": "music/gainDb",
+      "summary": "Music · louder bed",
+      "turnId": "t2",
+      "changeId": "t2-c1"
+    },
+    {
       "decision": "keep",
-      "kind": "captions/styleId",
-      "summary": "Captions · Vox Bold",
-      "turnId": "t3",
-      "changeId": "t3-c2"
+      "kind": "music/gainDb",
+      "summary": "Music · 12 dB under the voice",
+      "turnId": "t1",
+      "changeId": "t1-c1"
     }
   ],
+  "recentDecisions": {
+    "description": "The creator's own Keep and Undo decisions, newest first by when they were made, at most maxDecisions. An old edit undone after 20 newer keeps is listed first; the oldest keep (r1) falls off; Claude mode's automatic keep (turn claude) is not a decision.",
+    "project": "fixtures/learnings/decisions-project.voxclip",
+    "expected": [
+      {
+        "decision": "undo",
+        "kind": "music/gainDb",
+        "summary": "Music · louder bed",
+        "turnId": "old",
+        "changeId": "old-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 20 dB down",
+        "turnId": "r20",
+        "changeId": "r20-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 19 dB down",
+        "turnId": "r19",
+        "changeId": "r19-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 18 dB down",
+        "turnId": "r18",
+        "changeId": "r18-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 17 dB down",
+        "turnId": "r17",
+        "changeId": "r17-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 16 dB down",
+        "turnId": "r16",
+        "changeId": "r16-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 15 dB down",
+        "turnId": "r15",
+        "changeId": "r15-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 14 dB down",
+        "turnId": "r14",
+        "changeId": "r14-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 13 dB down",
+        "turnId": "r13",
+        "changeId": "r13-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 12 dB down",
+        "turnId": "r12",
+        "changeId": "r12-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 11 dB down",
+        "turnId": "r11",
+        "changeId": "r11-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 10 dB down",
+        "turnId": "r10",
+        "changeId": "r10-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 9 dB down",
+        "turnId": "r9",
+        "changeId": "r9-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 8 dB down",
+        "turnId": "r8",
+        "changeId": "r8-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 7 dB down",
+        "turnId": "r7",
+        "changeId": "r7-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 6 dB down",
+        "turnId": "r6",
+        "changeId": "r6-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 5 dB down",
+        "turnId": "r5",
+        "changeId": "r5-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 4 dB down",
+        "turnId": "r4",
+        "changeId": "r4-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 3 dB down",
+        "turnId": "r3",
+        "changeId": "r3-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 2 dB down",
+        "turnId": "r2",
+        "changeId": "r2-c1"
+      }
+    ]
+  },
   "block": {
     "turnId": "t4",
     "skills": [
@@ -458,17 +604,10 @@
     "decisions": [
       {
         "decision": "keep",
-        "kind": "music/gainDb",
-        "summary": "Music · 12 dB under the voice",
-        "turnId": "t1",
-        "changeId": "t1-c1"
-      },
-      {
-        "decision": "undo",
-        "kind": "music/gainDb",
-        "summary": "Music · louder bed",
-        "turnId": "t2",
-        "changeId": "t2-c1"
+        "kind": "captions/styleId",
+        "summary": "Captions · Vox Bold",
+        "turnId": "t3",
+        "changeId": "t3-c2"
       },
       {
         "decision": "undo",
@@ -478,11 +617,18 @@
         "changeId": "t3-c1"
       },
       {
+        "decision": "undo",
+        "kind": "music/gainDb",
+        "summary": "Music · louder bed",
+        "turnId": "t2",
+        "changeId": "t2-c1"
+      },
+      {
         "decision": "keep",
-        "kind": "captions/styleId",
-        "summary": "Captions · Vox Bold",
-        "turnId": "t3",
-        "changeId": "t3-c2"
+        "kind": "music/gainDb",
+        "summary": "Music · 12 dB under the voice",
+        "turnId": "t1",
+        "changeId": "t1-c1"
       }
     ]
   }

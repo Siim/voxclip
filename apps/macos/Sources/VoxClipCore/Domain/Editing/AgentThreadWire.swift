@@ -40,7 +40,7 @@ enum AgentThreadWire {
                 for link in try ProjectValidation.array(links) { _ = try fields(link, "panel label", "target") }
             }
             for item in try ProjectValidation.array(turn["changes"]) {
-                let change = try fields(item, "id label undoName state patch", "check review version")
+                let change = try fields(item, "id label undoName state patch", "check review version decidedAt")
                 try patch(change["patch"])
             }
             for offer in try ProjectValidation.array(turn["offers"]) { _ = try fields(offer, "id kind label quoteUSD state", "assetId target brief words") }

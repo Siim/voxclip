@@ -16,7 +16,9 @@ import VoxClipTestSupport
         let maxDecisions: Int
         let cases: [Case]
         let kinds: [Kind]
+        struct Recent: Decodable { let project: String; let expected: JSONValue }
         let decisions: JSONValue
+        let recentDecisions: Recent
         let block: JSONValue
     }
 
@@ -72,19 +74,24 @@ import VoxClipTestSupport
         #expect(JSONValue.array(AgentLearning.recentDecisions(thread)) == vectors.decisions)
         #expect(AgentLearning.requestBlock(turnId: vectors.currentTurn, skills: vectors.skills, thread: thread) == vectors.block)
 
-        var many = try #require(thread)
-        let decided = many.turns.prefix(3)
-        for copy in 1...6 {
-            many.turns += decided.map { turn in
-                var turn = turn
-                turn.id += "-\(copy)"
-                return turn
-            }
-        }
-        let recent = AgentLearning.recentDecisions(many)
-        #expect(recent.count == 20)
-        #expect(recent.last?[ai: "turnId"] == .string("t3-6"))
+        // An old edit undone after 20 newer keeps is listed first; Claude mode's automatic keep is no decision.
+        let decided = try project(vectors.recentDecisions.project).agentThread
+        #expect(JSONValue.array(AgentLearning.recentDecisions(decided)) == vectors.recentDecisions.expected)
         #expect(AgentLearning.recentDecisions(nil).isEmpty)
+    }
+
+    @Test func onlyTheCreatorsKeepAndUndoAreDecisions() throws {
+        let vectors = try cases()
+        let project = try project(vectors.project)
+        let automatic = try AgentTurns.keep(project, turnId: "t4", at: nil)
+        #expect(!AgentLearning.recentDecisions(automatic.agentThread).contains { $0[ai: "changeId"] == .string("t4-c1") })
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let kept = try AgentTurns.keep(project, turnId: "t4", at: at)
+        #expect(kept.agentThread?.turns.last?.changes.first?.decidedAt == at)
+        #expect(AgentLearning.recentDecisions(kept.agentThread).first?[ai: "changeId"] == .string("t4-c1"))
+        let undone = try AgentTurns.undo(project, plan: AgentTurns.planUndo(project, turnId: "t4", changeId: "t4-c1"), confirmed: true, at: at)
+        let first = AgentLearning.recentDecisions(undone.agentThread).first
+        #expect(first?[ai: "changeId"] == .string("t4-c1") && first?[ai: "decision"] == .string("undo"))
     }
 
     @Test func appliesQuotedPassagesFromTheSharedVectors() throws {

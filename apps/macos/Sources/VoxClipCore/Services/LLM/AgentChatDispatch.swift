@@ -304,7 +304,7 @@ extension AgentChatSession {
             return revisionCheck
         }, reviewIfChecked: mode == .claude ? .applied : .needsYou)
         let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
-        return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision) : revised, clipIDs, changes)
+        return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision, at: nil) : revised, clipIDs, changes)
     }
 
     func digest() async -> JSONValue {

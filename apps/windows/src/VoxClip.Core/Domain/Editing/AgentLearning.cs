@@ -116,21 +116,26 @@ public static partial class AgentLearning
         return keys.Length == 0 ? "edit" : string.Join('/', keys);
     }
 
-    /// <summary>The last 20 Keep and Undo decisions in the thread, oldest first.</summary>
+    /// <summary>
+    /// The creator's last 20 Keep and Undo decisions, newest first by when they were made. Claude mode's automatic keeps carry
+    /// no decision time, so they aren't listed.
+    /// </summary>
     public static JsonArray RecentDecisions(AgentThread? thread)
     {
-        var decisions = new List<JsonNode>();
+        var decisions = new List<(DateTimeOffset At, JsonNode Value)>();
         foreach (var turn in thread?.Turns ?? [])
             foreach (var change in turn.Changes)
             {
                 var decision = turn.ReviewState(change) switch { AgentReviewState.Kept => "keep", AgentReviewState.Undone => "undo", _ => null };
-                if (decision is null) continue;
-                decisions.Add(new JsonObject
+                if (decision is null || change.DecidedAt is not { } at) continue;
+                decisions.Add((at, new JsonObject
                 {
                     ["decision"] = decision, ["kind"] = Kind(change.Patch), ["summary"] = change.Label, ["turnId"] = turn.Id, ["changeId"] = change.Id
-                });
+                }));
             }
-        return new JsonArray([.. decisions.Skip(Math.Max(0, decisions.Count - MaxDecisions))]);
+        var newest = decisions.Select((item, index) => (item.At, item.Value, Index: index))
+            .OrderByDescending(item => item.At).ThenByDescending(item => item.Index);
+        return new JsonArray([.. newest.Take(MaxDecisions).Select(item => item.Value)]);
     }
 
     /// <summary>The request-data block: the turn the model may cite as <c>said</c>, the skill names it may target, and the decisions.</summary>

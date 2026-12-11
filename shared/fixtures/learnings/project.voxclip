@@ -103,7 +103,8 @@
               }
             ],
             "version": 1,
-            "review": "kept"
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:11:30Z"
           }
         ],
         "offers": [],
@@ -145,7 +146,8 @@
               }
             ],
             "version": 1,
-            "review": "undone"
+            "review": "undone",
+            "decidedAt": "2026-11-27T14:13:30Z"
           }
         ],
         "offers": [],
@@ -186,7 +188,8 @@
               }
             ],
             "version": 1,
-            "review": "undone"
+            "review": "undone",
+            "decidedAt": "2026-11-27T14:15:20Z"
           },
           {
             "id": "t3-c2",
@@ -201,7 +204,8 @@
               }
             ],
             "version": 1,
-            "review": "kept"
+            "review": "kept",
+            "decidedAt": "2026-11-27T14:15:40Z"
           }
         ],
         "offers": [],

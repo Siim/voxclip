@@ -336,7 +336,7 @@ public sealed partial class AgentChatSession
         }
         var changes = revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [];
         fields["changes"] = ChangeList(changes);
-        if (Mode == AgentMode.Claude) return (AgentTurns.Keep(revised, revision), turn);
+        if (Mode == AgentMode.Claude) return (AgentTurns.Keep(revised, revision, automatic: true), turn);
         run.Claims.AddRange(AgentChatMatch.Kinds(changes));
         return (revised, turn);
 
