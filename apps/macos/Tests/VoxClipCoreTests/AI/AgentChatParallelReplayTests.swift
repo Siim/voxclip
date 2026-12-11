@@ -1175,6 +1175,124 @@ import VoxClipTestSupport
         #expect(!(session.project.agentThread?.turns ?? []).contains { $0.request.text == "Also lift the music" })
     }
 
+    /// Clip 1 waits on a question while Clips 2 and 3 are held at their first reply: the question's turn and the two
+    /// running ones fill the three slots. A Clip 4 request is held at the same gate once it reaches the connector.
+    private func clipOneAskingWhileTwoOtherClipsRun() async throws
+        -> (session: AgentChatSession, log: CallLog, release: AsyncGate, runs: [Task<String?, Never>], questionTurnID: String, clip4: String) {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let log = CallLog()
+        let entered = [AsyncGate(), AsyncGate()]
+        let release = AsyncGate()
+        let asking = reply("One question first.", question: .object(["text": .string("Should I trim?"),
+                                                                     "answers": .array([.string("Yes"), .string("No")])]))
+        let done = reply("Done.")
+        let connector = ScriptedConnector(script: (0..<6).map { _ in
+            { request, model in
+                log.add(request.instruction)
+                let current = Self.currentMessage(in: request.instruction)
+                if current.contains("Ask about clip one") {
+                    let answered = request.instruction.contains("Yes, trim the pause")
+                    return RawCompletion(object: answered ? done : asking, model: model, stop: .complete)
+                }
+                if current.contains("Tighten clip two") { entered[0].open() }
+                if current.contains("Tighten clip three") { entered[1].open() }
+                if current.contains("Tighten clip") { await release.wait() }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: "Ask about clip one", aim: .clip(fixture.clip1)))
+        let question = try #require(session.openQuestions.first)
+        let runs = [Task { await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2))) },
+                    Task { await session.send(.init(text: "Tighten clip three", aim: .clip(fixture.clip3))) }]
+        for gate in entered { await gate.wait() }
+        return (session, log, release, runs, question.turnID, fixture.clip4)
+    }
+
+    /// The first instruction whose current message is `text`.
+    private func sentIndex(_ log: CallLog, _ text: String) -> Int? {
+        log.all.firstIndex { Self.currentMessage(in: $0).contains(text) }
+    }
+
+    /// The first instruction that carries the answer anywhere.
+    private func answerIndex(_ log: CallLog) -> Int? {
+        log.all.firstIndex { $0.contains("Yes, trim the pause") }
+    }
+
+    @Test func aPausedQuestionKeepsItsSlotSoAFourthClipWaitsUpNext() async throws {
+        let (session, log, release, runs, questionTurnID, clip4) = try await clipOneAskingWhileTwoOtherClipsRun()
+        #expect(await session.send(.init(text: "Tighten clip four", aim: .clip(clip4))) == nil)
+        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip four"])
+        #expect(session.queuedRequests.map(\.placement) == [.upNext])
+        #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
+        #expect(sentIndex(log, "Tighten clip four") == nil)
+
+        release.open()
+        for run in runs { _ = await run.value }
+        await session.waitUntilIdle()
+        #expect(sentIndex(log, "Tighten clip four") != nil)
+        #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
+    }
+
+    @Test func answeringResumesAtOnceInItsOwnSlotWhileTheOtherSlotsAreBusy() async throws {
+        let (session, log, release, runs, questionTurnID, clip4) = try await clipOneAskingWhileTwoOtherClipsRun()
+        _ = await session.send(.init(text: "Tighten clip four", aim: .clip(clip4)))
+        await session.answer(turnID: questionTurnID, answer: .init(text: "Yes, trim the pause"))
+        #expect(session.openQuestions.isEmpty)
+        #expect(!session.queuedRequests.contains { $0.request.text != "Tighten clip four" })
+        let deadline = ContinuousClock.now + .seconds(5)
+        while answerIndex(log) == nil && ContinuousClock.now < deadline { await Task.yield() }
+        let answered = try #require(answerIndex(log))
+        // Clips 2 and 3 are still held: the answer went out before Clip 4 could start.
+        #expect(answered < (sentIndex(log, "Tighten clip four") ?? Int.max))
+
+        release.open()
+        for run in runs { _ = await run.value }
+        await session.waitUntilIdle()
+        let turns = try #require(session.project.agentThread?.turns)
+        #expect(turns.first { $0.id == questionTurnID }?.state == .kept)
+        #expect(turns.first { $0.request.text == "Tighten clip four" }?.state == .kept)
+    }
+
+    @Test func aCancelledAnswerIsIgnoredWhileEverySlotIsBusy() async throws {
+        let (session, log, release, runs, questionTurnID, clip4) = try await clipOneAskingWhileTwoOtherClipsRun()
+        _ = await session.send(.init(text: "Tighten clip four", aim: .clip(clip4)))
+        let answering = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await session.answer(turnID: questionTurnID, answer: .init(text: "Yes, trim the pause"))
+        }
+        await answering.value
+        #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
+        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip four"])
+
+        release.open()
+        for run in runs { _ = await run.value }
+        await session.waitUntilIdle()
+        #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
+        #expect(answerIndex(log) == nil)
+    }
+
+    @Test func stoppingAPausedQuestionFreesItsSlotAndStartsTheNextRequest() async throws {
+        let (session, log, release, runs, questionTurnID, clip4) = try await clipOneAskingWhileTwoOtherClipsRun()
+        _ = await session.send(.init(text: "Tighten clip four", aim: .clip(clip4)))
+        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip four"])
+
+        session.stop(turnID: questionTurnID)
+        #expect(session.openQuestions.isEmpty)
+        #expect(session.queuedRequests.isEmpty)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while sentIndex(log, "Tighten clip four") == nil && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(sentIndex(log, "Tighten clip four") != nil)
+
+        release.open()
+        for run in runs { _ = await run.value }
+        await session.waitUntilIdle()
+        let turns = try #require(session.project.agentThread?.turns)
+        #expect(turns.first { $0.id == questionTurnID }?.state == .stopped)
+        #expect(turns.first { $0.request.text == "Tighten clip four" }?.state == .kept)
+    }
+
     /// Parks the next connector check after `arm()` until `release` opens.
     private final class StatusGate: Sendable {
         private let armed = Mutex(false)

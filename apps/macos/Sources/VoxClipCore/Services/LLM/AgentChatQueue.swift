@@ -187,22 +187,20 @@ public struct AgentChatScheduler {
         queued[index] = Entry(id: existing.id, scope: scope, isResume: existing.isResume)
     }
 
-    /// Pauses a running entry on a question.
-    @discardableResult
-    public mutating func pause(id: String) -> [Entry] {
-        guard let index = running.firstIndex(where: { $0.id == id }) else { return [] }
+    /// Pauses a running entry on a question. It keeps its slot until it is answered or stopped.
+    public mutating func pause(id: String) {
+        guard let index = running.firstIndex(where: { $0.id == id }) else { return }
         let entry = running.remove(at: index)
         paused.append(entry)
-        return schedule()
     }
 
-    /// Queues a paused entry first in line to resume.
-    @discardableResult
-    public mutating func resume(id: String) -> [Entry] {
-        guard let index = paused.firstIndex(where: { $0.id == id }) else { return [] }
+    /// Resumes a paused entry at once in the slot it kept; an answer never queues.
+    public mutating func resume(id: String) -> Entry? {
+        guard let index = paused.firstIndex(where: { $0.id == id }) else { return nil }
         let entry = paused.remove(at: index)
-        queued.insert(Entry(id: entry.id, scope: entry.scope, isResume: true), at: 0)
-        return schedule()
+        let resumed = Entry(id: entry.id, scope: entry.scope, isResume: true)
+        running.append(resumed)
+        return resumed
     }
 
     @discardableResult
@@ -234,7 +232,8 @@ public struct AgentChatScheduler {
         var progressed = true
         while progressed {
             progressed = false
-            guard running.count < maxConcurrent else { break }
+            // A turn paused on a question keeps its slot.
+            guard running.count + paused.count < maxConcurrent else { break }
             if running.contains(where: { $0.scope == .wholeProject }) || paused.contains(where: { $0.scope == .wholeProject }) {
                 break
             }

@@ -164,7 +164,7 @@
       }
     },
     {
-      "name": "question pauses only that turn while others continue and same clip waits",
+      "name": "a question keeps its turn's slot while others continue, and the answer resumes in it at once",
       "actions": [
         {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
         {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}},
@@ -174,26 +174,29 @@
         {"op": "pause", "id": "q1"}
       ],
       "expected": {
-        "running": ["q2", "q3", "q4"],
+        "running": ["q2", "q3"],
         "paused": ["q1"],
-        "queued": [{"id": "q1b", "placement": "upNext"}]
+        "queued": [
+          {"id": "q1b", "placement": "upNext"},
+          {"id": "q4", "placement": "queued"}
+        ]
       },
       "then": [
         {
           "actions": [{"op": "resume", "id": "q1"}],
           "expected": {
-            "running": ["q2", "q3", "q4"],
+            "running": ["q2", "q3", "q1"],
             "paused": [],
             "queued": [
-              {"id": "q1", "placement": "upNext"},
-              {"id": "q1b", "placement": "queued"}
+              {"id": "q1b", "placement": "upNext"},
+              {"id": "q4", "placement": "queued"}
             ]
           }
         },
         {
           "actions": [{"op": "finish", "id": "q2"}],
           "expected": {
-            "running": ["q3", "q4", "q1"],
+            "running": ["q3", "q1", "q4"],
             "paused": [],
             "queued": [{"id": "q1b", "placement": "upNext"}]
           }
@@ -202,6 +205,31 @@
           "actions": [{"op": "finish", "id": "q1"}],
           "expected": {
             "running": ["q3", "q4", "q1b"],
+            "paused": [],
+            "queued": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "stopping a paused question frees its slot for the next request",
+      "actions": [
+        {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}},
+        {"op": "enqueue", "id": "q2", "scope": {"kind": "clip", "clipId": "c2"}},
+        {"op": "enqueue", "id": "q3", "scope": {"kind": "clip", "clipId": "c3"}},
+        {"op": "pause", "id": "q1"},
+        {"op": "enqueue", "id": "q4", "scope": {"kind": "clip", "clipId": "c4"}}
+      ],
+      "expected": {
+        "running": ["q2", "q3"],
+        "paused": ["q1"],
+        "queued": [{"id": "q4", "placement": "upNext"}]
+      },
+      "then": [
+        {
+          "actions": [{"op": "stop", "id": "q1"}],
+          "expected": {
+            "running": ["q2", "q3", "q4"],
             "paused": [],
             "queued": []
           }

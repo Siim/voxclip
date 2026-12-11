@@ -1433,6 +1433,145 @@ public sealed class AgentChatParallelReplayTests
         Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Also lift the music");
     }
 
+    private sealed record FullSlotsRig(AgentChatSession Session, List<string> Instructions, TaskCompletionSource Release,
+        Task<string?>[] Runs, string QuestionTurnId, string Clip4);
+
+    // Clip 1 waits on a question while Clips 2 and 3 are held at their first reply: the question's turn and the two
+    // running ones fill the three slots. A Clip 4 request is held at the same gate once it reaches the connector.
+    private static async Task<FullSlotsRig> ClipOneAskingWhileTwoOtherClipsRunAsync(CancellationToken cancellation)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var instructions = new List<string>();
+        var enteredClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredClip3 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var question = new JsonObject { ["text"] = "Should I trim?", ["answers"] = new JsonArray("Yes", "No") };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            lock (instructions) instructions.Add(request.Instruction);
+            var current = CurrentMessage(request.Instruction);
+            if (current.Contains("Ask about clip one", StringComparison.Ordinal))
+            {
+                var reply = request.Instruction.Contains("Yes, trim the pause", StringComparison.Ordinal)
+                    ? Reply("Done.", true)
+                    : Reply("One question first.", false, question: question.DeepClone());
+                return new RawCompletion(null, reply, model, new StopKind.Complete(), null, null);
+            }
+            if (current.Contains("Tighten clip two", StringComparison.Ordinal)) enteredClip2.TrySetResult();
+            if (current.Contains("Tighten clip three", StringComparison.Ordinal)) enteredClip3.TrySetResult();
+            if (current.Contains("Tighten clip", StringComparison.Ordinal)) await release.Task.WaitAsync(ct);
+            return new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null);
+        });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new("Ask about clip one", [], AgentAim.Clip(fixture["clip1"]!.GetValue<string>())), cancellation);
+        var questionTurnId = Assert.Single(session.OpenQuestions).TurnId;
+        Task<string?>[] runs =
+        [
+            session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(fixture["clip2"]!.GetValue<string>())), cancellation),
+            session.SendAsync(new("Tighten clip three", [], AgentAim.Clip(fixture["clip3"]!.GetValue<string>())), cancellation),
+        ];
+        await Task.WhenAll(enteredClip2.Task, enteredClip3.Task).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        return new(session, instructions, release, runs, questionTurnId, fixture["clip4"]!.GetValue<string>());
+    }
+
+    // The first instruction whose current message is `text`.
+    private static int SentIndex(FullSlotsRig rig, string text)
+    {
+        lock (rig.Instructions) return rig.Instructions.FindIndex(item => CurrentMessage(item).Contains(text, StringComparison.Ordinal));
+    }
+
+    // The first instruction that carries the answer anywhere.
+    private static int AnswerIndex(FullSlotsRig rig)
+    {
+        lock (rig.Instructions) return rig.Instructions.FindIndex(item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
+    }
+
+    private static async Task FinishFullSlotsAsync(FullSlotsRig rig, CancellationToken cancellation)
+    {
+        rig.Release.TrySetResult();
+        await Task.WhenAll(rig.Runs).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await rig.Session.WaitUntilIdleAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+    }
+
+    [Fact]
+    public async Task APausedQuestionKeepsItsSlotSoAFourthClipWaitsUpNext()
+    {
+        var rig = await ClipOneAskingWhileTwoOtherClipsRunAsync(Cancellation);
+        Assert.Null(await rig.Session.SendAsync(new("Tighten clip four", [], AgentAim.Clip(rig.Clip4)), Cancellation)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation));
+        var queued = Assert.Single(rig.Session.QueuedRequests);
+        Assert.Equal("Tighten clip four", queued.Request.Text);
+        Assert.IsType<AgentChatScheduler.QueuePlacement.UpNext>(queued.Placement);
+        Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
+        Assert.Equal(-1, SentIndex(rig, "Tighten clip four"));
+
+        await FinishFullSlotsAsync(rig, Cancellation);
+        Assert.NotEqual(-1, SentIndex(rig, "Tighten clip four"));
+        Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
+    }
+
+    [Fact]
+    public async Task AnsweringResumesAtOnceInItsOwnSlotWhileTheOtherSlotsAreBusy()
+    {
+        var rig = await ClipOneAskingWhileTwoOtherClipsRunAsync(Cancellation);
+        await rig.Session.SendAsync(new("Tighten clip four", [], AgentAim.Clip(rig.Clip4)), Cancellation)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.AnswerAsync(rig.QuestionTurnId, new("Yes, trim the pause", [], null), Cancellation)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Empty(rig.Session.OpenQuestions);
+        Assert.DoesNotContain(rig.Session.QueuedRequests, item => item.Request.Text != "Tighten clip four");
+        await WaitUntilAsync(() => AnswerIndex(rig) >= 0, Cancellation);
+        var answered = AnswerIndex(rig);
+        Assert.NotEqual(-1, answered);
+        // Clips 2 and 3 are still held: the answer went out before Clip 4 could start.
+        var clip4 = SentIndex(rig, "Tighten clip four");
+        Assert.True(clip4 == -1 || answered < clip4, $"answer at {answered}, Clip 4 at {clip4}");
+
+        await FinishFullSlotsAsync(rig, Cancellation);
+        var turns = rig.Session.Project.AgentThread!.Turns;
+        Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Id == rig.QuestionTurnId).State);
+        Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Request.Text == "Tighten clip four").State);
+    }
+
+    [Fact]
+    public async Task ACancelledAnswerIsIgnoredWhileEverySlotIsBusy()
+    {
+        var rig = await ClipOneAskingWhileTwoOtherClipsRunAsync(Cancellation);
+        await rig.Session.SendAsync(new("Tighten clip four", [], AgentAim.Clip(rig.Clip4)), Cancellation)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await rig.Session.AnswerAsync(rig.QuestionTurnId, new("Yes, trim the pause", [], null), cancelled.Token)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
+        Assert.Equal(["Tighten clip four"], rig.Session.QueuedRequests.Select(item => item.Request.Text).ToArray());
+
+        await FinishFullSlotsAsync(rig, Cancellation);
+        Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
+        Assert.Equal(-1, AnswerIndex(rig));
+    }
+
+    [Fact]
+    public async Task StoppingAPausedQuestionFreesItsSlotAndStartsTheNextRequest()
+    {
+        var rig = await ClipOneAskingWhileTwoOtherClipsRunAsync(Cancellation);
+        await rig.Session.SendAsync(new("Tighten clip four", [], AgentAim.Clip(rig.Clip4)), Cancellation)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(["Tighten clip four"], rig.Session.QueuedRequests.Select(item => item.Request.Text).ToArray());
+
+        rig.Session.Stop(rig.QuestionTurnId);
+        Assert.Empty(rig.Session.OpenQuestions);
+        Assert.Empty(rig.Session.QueuedRequests);
+        await WaitUntilAsync(() => SentIndex(rig, "Tighten clip four") >= 0, Cancellation);
+        Assert.NotEqual(-1, SentIndex(rig, "Tighten clip four"));
+
+        await FinishFullSlotsAsync(rig, Cancellation);
+        var turns = rig.Session.Project.AgentThread!.Turns;
+        Assert.Equal(AgentTurnState.Stopped, turns.Single(turn => turn.Id == rig.QuestionTurnId).State);
+        Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Request.Text == "Tighten clip four").State);
+    }
+
     // Parks the next connector check after Arm() until Release completes.
     private sealed class StatusGate
     {

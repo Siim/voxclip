@@ -533,15 +533,16 @@ import Foundation
         paused.run.turn = current
         paused.pendingQuestion = nil
         paused.pendingSteering.append(answer)
-        resumingRuns[paused.run.requestID] = paused
-        let started = scheduler.resume(id: paused.run.requestID)
-        launch(started)
+        // The paused turn kept its slot, so the answer resumes at once and never queues.
+        guard let resumed = scheduler.resume(id: paused.run.requestID) else { return }
+        resumingRuns[resumed.id] = paused
+        launch([resumed])
         refreshStatusAndNotify()
-        if shouldWait && started.contains(where: { $0.id == paused.run.requestID }) {
-            await waitForEntry(requestID: paused.run.requestID, scope: paused.run.scope)
+        if shouldWait {
+            await waitForEntry(requestID: resumed.id, scope: resumed.scope)
         } else if Task.isCancelled {
             // As with a parallel send: its launched task can't run before this main-actor code returns.
-            stopEntry(id: paused.run.requestID)
+            stopEntry(id: resumed.id)
         }
     }
 
@@ -902,10 +903,9 @@ import Foundation
                 live.pendingQuestion = question
                 pausedRuns[live.run.requestID] = live
                 lastTerminalStatus = .question(question)
-                let nextEntries = scheduler.pause(id: live.run.requestID)
+                // It keeps its slot while the question is open, so nothing else starts here.
+                scheduler.pause(id: live.run.requestID)
                 refreshStatusAndNotify()
-                launch(nextEntries)
-                if !nextEntries.isEmpty { refreshStatusAndNotify() }
             } else {
                 if resumable && !saveFailed { resumableRun = live }
                 let undelivered = live.pendingSteering

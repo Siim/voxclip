@@ -69,7 +69,7 @@ import VoxClipTestSupport
                             #expect(result.removed == wanted, "\(testCase.name) (\(stepLabel)): remove \(action.id)")
                         }
                     case "pause":
-                        _ = scheduler.pause(id: action.id)
+                        scheduler.pause(id: action.id)
                     case "resume":
                         _ = scheduler.resume(id: action.id)
                     case "close":

@@ -207,26 +207,25 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         queued[index] = queued[index] with { Scope = scope };
     }
 
-    /// Pauses a running entry on a question.
-    public IReadOnlyList<Entry> Pause(string id)
+    /// Pauses a running entry on a question. It keeps its slot until it is answered or stopped.
+    public void Pause(string id)
     {
         var index = running.FindIndex(entry => entry.Id == id);
-        if (index < 0) return [];
+        if (index < 0) return;
         var entry = running[index];
         running.RemoveAt(index);
         paused.Add(entry);
-        return Schedule();
     }
 
-    /// Queues a paused entry first in line to resume.
-    public IReadOnlyList<Entry> Resume(string id)
+    /// Resumes a paused entry at once in the slot it kept; an answer never queues.
+    public Entry? Resume(string id)
     {
         var index = paused.FindIndex(entry => entry.Id == id);
-        if (index < 0) return [];
+        if (index < 0) return null;
         var entry = paused[index] with { IsResume = true };
         paused.RemoveAt(index);
-        queued.Insert(0, entry);
-        return Schedule();
+        running.Add(entry);
+        return entry;
     }
 
     public IReadOnlyList<Entry> Finish(string id)
@@ -258,7 +257,8 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         while (progressed)
         {
             progressed = false;
-            if (running.Count >= maxConcurrent) break;
+            // A turn paused on a question keeps its slot.
+            if (running.Count + paused.Count >= maxConcurrent) break;
             if (running.Any(entry => entry.Scope is AgentChatScope.WholeProject) || paused.Any(entry => entry.Scope is AgentChatScope.WholeProject))
                 break;
             var seenClips = new HashSet<string>(StringComparer.Ordinal);

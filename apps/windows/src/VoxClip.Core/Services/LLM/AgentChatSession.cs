@@ -589,31 +589,28 @@ public sealed partial class AgentChatSession : IDisposable
         // A cancelled caller leaves the question open and sends nothing.
         if (ct.IsCancellationRequested) return;
         bool shouldWait;
-        IReadOnlyList<AgentChatScheduler.Entry> started;
-        string ownRequestId;
-        AgentChatScope ownScope;
+        AgentChatScheduler.Entry resumed;
         lock (gate)
         {
             if (ct.IsCancellationRequested) return;
             if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is not { } paused ||
                 project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is not { } current)
                 return;
+            // The paused turn kept its slot, so the answer resumes at once and never queues.
+            if (scheduler.Resume(paused.Run.RequestId) is not { } entry) return;
+            resumed = entry;
             shouldWait = !IsRunningLocked;
-            ownRequestId = paused.Run.RequestId;
-            ownScope = paused.Run.Scope;
             pausedRuns.Remove(paused.Run.RequestId);
             paused.Run.Turn = current;
             paused.PendingQuestion = null;
             paused.Run.PendingSteering.Add(answer);
             resumingRuns[paused.Run.RequestId] = paused;
-            started = scheduler.Resume(paused.Run.RequestId);
         }
         // Its run is tied to the caller's cancellation the same way an ordinary send is.
-        BindCancellation(ownRequestId, ct);
-        Launch(started);
+        BindCancellation(resumed.Id, ct);
+        Launch([resumed]);
         RefreshStatusAndNotify();
-        if (shouldWait && started.Any(item => item.Id == ownRequestId))
-            await WaitForEntryAsync(ownRequestId, ownScope, ct);
+        if (shouldWait) await WaitForEntryAsync(resumed.Id, resumed.Scope, ct);
     }
 
     public async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
@@ -1426,8 +1423,8 @@ public sealed partial class AgentChatSession : IDisposable
                     live.PendingQuestion = pausedOnQuestion;
                     pausedRuns[live.Run.RequestId] = live;
                     lastTerminalStatus = outcome;
-                    nextEntries = scheduler.Pause(live.Run.RequestId);
-                    shouldLaunchNext = nextEntries.Count > 0;
+                    // It keeps its slot while the question is open, so nothing else starts here.
+                    scheduler.Pause(live.Run.RequestId);
                 }
                 else
                 {
