@@ -136,7 +136,7 @@ public sealed partial class EditorPage
             layout.Children.Add(ContextLine("Before", context.Before));
             layout.Children.Add(ContextLine("After", context.After));
         }
-        var check = hasAlternates ? (activeAlt?.Check ?? row.Change.Check) : row.Change.Check;
+        var check = chat.CardCheckReason(row);
         if (check is not null)
             layout.Children.Add(new TextBlock { Text = $"Review: {check}", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Ui.ThemeBrush(this, "VcStatusWarningBrush") });
 

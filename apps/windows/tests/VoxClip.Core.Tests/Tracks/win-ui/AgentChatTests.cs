@@ -3075,6 +3075,60 @@ public sealed class AgentChatTests
         Assert.Contains("ChangeCardHost.PreviewKeyDown += ChangeCardPreviewKeyDown;", integration);
     }
 
+    /// <summary>#114 A6: each version shows only its own check reason; a clean alternate never inherits the applied
+    /// version's warning.</summary>
+    [Fact]
+    public void CleanAlternateShowsNoWarningFromFlaggedAppliedVersion()
+    {
+        var basis = Basis();
+        var clipId = basis.Edits.Clips[0].Id;
+        var words = basis.Transcript!.Words.Where(word => word.Kind == WordKind.Word).ToArray();
+        Assert.True(words.Length >= 4);
+
+        var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
+        var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var projectC = basis with { Edits = basis.Edits with { CutWordIds = [words[2].Id] } };
+        var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
+        var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
+        var patchC = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectC, "c", "C", "Cut")).Patch;
+
+        var change = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
+            Check: "Ends mid-breath.", Review: AgentReviewState.NeedsYou, Version: 1, ClipId: clipId,
+            Alternates: [
+                new("A", "Flagged A", patchA, Check: "Ends mid-breath."),
+                new("B", "Clean B", patchB, Check: null),
+                new("C", "Own check C", patchC, Check: "Slightly rushed."),
+            ],
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Three hooks", []),
+            "fixture", "fixture", "Three hooks", [], AgentTurnState.Pending, [change], [], []);
+        var proposed = AgentTurns.Record(turn, projectA, "fixture");
+
+        var editor = new EditorViewModel(proposed);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+
+        var row = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(row);
+        Assert.Equal("Ends mid-breath.", chat.CardCheckReason(row));
+
+        chat.SelectChangeAlternate(row, "B");
+        Assert.Null(chat.CardCheckReason(row));
+
+        chat.SelectChangeAlternate(row, "C");
+        Assert.Equal("Slightly rushed.", chat.CardCheckReason(row));
+
+        // Single-version row still displays its own check reason.
+        chat.SelectChangeAlternate(row, "A");
+        chat.KeepChangeCard(row);
+        var single = Assert.Single(chat.ReviewRows);
+        Assert.Equal("Ends mid-breath.", chat.CardCheckReason(single));
+
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("chat.CardCheckReason(row)", editCard);
+    }
+
     [Fact]
     public void AgentToolDefinitionsInlineEffectSchemasAndIncludeBlurGuidance()
     {

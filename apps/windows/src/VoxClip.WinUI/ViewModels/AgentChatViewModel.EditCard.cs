@@ -63,6 +63,9 @@ internal sealed partial class AgentChatViewModel
         return $"Generate to hear · {prefix}${offer.QuoteUSD}";
     }
 
+    internal string? CardCheckReason(ReviewRow row) =>
+        row.Change.HasAlternates ? ActiveAlternate(row)?.Check : row.Change.Check;
+
     internal string KeepCardTitle(ReviewRow row) => ActiveAlternate(row) is { } alt ? $"Keep {alt.Id}  K" : "Keep  K";
     internal string KeepCardSpoken(ReviewRow row) => ActiveAlternate(row) is { } alt ? $"Keep {alt.Id}, K" : "Keep, K";
     internal static string VersionSpoken(AgentChangeAlternate alt, int total) => $"Version {alt.Id} of {total}, {alt.Label}";
