@@ -266,7 +266,7 @@ public static class AgentTurns
         var turn = thread.Turns[turnIndex];
         var change = turn.Changes.FirstOrDefault(item => item.Id == changeId && item.State == AgentChangeState.Applied)
             ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
-        var alternate = change.Alternates?.FirstOrDefault(item => item.Id == alternateId)
+        var alternate = change.Alternates?.FirstOrDefault(item => item.Id == alternateId && item.Patch.Count > 0)
             ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
         if (alternate.Id == change.ChosenAlternate) return project;
         var prepared = PrepareUndo(project, turnId, changeId);
@@ -297,7 +297,8 @@ public static class AgentTurns
         if (changeIndex < 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
         var change = changes[changeIndex];
         var alternates = change.Alternates;
-        var chosen = alternates?.FirstOrDefault(item => item.Id == alternateId)
+        // An empty version would keep as nothing; the readers refuse one, so this only guards a project built in memory (#114 V2).
+        var chosen = alternates?.FirstOrDefault(item => item.Id == alternateId && item.Patch.Count > 0)
             ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
 
         var next = project;

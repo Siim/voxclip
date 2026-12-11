@@ -49,8 +49,9 @@ internal static class AgentThreadWire
                     change.Alternates.Select(alt => alt.Id).SequenceEqual(expectedIds, StringComparer.Ordinal) &&
                     change.ChosenAlternate is not null && expectedIds.Contains(change.ChosenAlternate, StringComparer.Ordinal),
                     "Invalid change alternates.");
+                // Every version changes the project (#114 V2): an empty one would preview and keep as nothing.
                 foreach (var alt in change.Alternates)
-                    Require(alt.Patch is not null && alt.Patch.All(item => item is not null && AgentPatchPath.IsValid(item)) &&
+                    Require(alt.Patch is { Count: > 0 } && alt.Patch.All(item => item is not null && AgentPatchPath.IsValid(item)) &&
                         alt.Patch.Select(item => item.Path).Distinct(StringComparer.Ordinal).Count() == alt.Patch.Count,
                         "Invalid alternate checkpoint patch.");
             }

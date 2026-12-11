@@ -163,7 +163,8 @@ public enum AgentTurns {
         let turnIndex = try index(of: turnId, in: thread)
         let turn = thread.turns[turnIndex]
         guard let change = turn.changes.first(where: { $0.id == changeId && $0.state == .applied }),
-              let alternate = change.alternates?.first(where: { $0.id == alternateId }) else { throw Refusal.unknownChange }
+              let alternate = change.alternates?.first(where: { $0.id == alternateId }), !alternate.patch.isEmpty
+        else { throw Refusal.unknownChange }
         if alternate.id == change.chosenAlternate { return project }
         let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
         guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
@@ -189,7 +190,8 @@ public enum AgentTurns {
             throw Refusal.unknownChange
         }
         let change = turn.changes[changeIndex]
-        guard let alternates = change.alternates, let chosen = alternates.first(where: { $0.id == alternateId }) else {
+        // An empty version would keep as nothing; the readers refuse one, so this only guards a project built in memory (#114 V2).
+        guard let alternates = change.alternates, let chosen = alternates.first(where: { $0.id == alternateId }), !chosen.patch.isEmpty else {
             throw Refusal.unknownChange
         }
         var next = project

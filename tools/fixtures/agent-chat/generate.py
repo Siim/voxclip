@@ -139,6 +139,9 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         dict(name="versions out of order", remove=[],
              set={"/agentThread/turns/0/changes/0/alternates/0/id": "B", "/agentThread/turns/0/changes/0/alternates/1/id": "A"}),
         dict(name="a skipped version letter", remove=[], set={"/agentThread/turns/0/changes/0/alternates/1/id": "C"}),
+        # Every stored version changes the project (#114 V2): an empty one would preview and keep as nothing.
+        dict(name="an empty version", remove=[], set={"/agentThread/turns/0/changes/0/alternates/1/patch": []}),
+        dict(name="an empty chosen version", remove=[], set={"/agentThread/turns/0/changes/0/alternates/0/patch": []}),
     ]),
 ))
 

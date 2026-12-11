@@ -95,8 +95,9 @@ enum AgentThreadWire {
                             alternates.allSatisfy { !$0.label.isEmpty && $0.check.map(AgentChange.isValidCheck) != false },
                             "Invalid change alternates")
                 for alt in alternates {
-                    try require(Set(alt.patch.map(\.path)).count == alt.patch.count && alt.patch.allSatisfy(AgentPatchPath.isValid),
-                                "Invalid alternate checkpoint patch")
+                    // Every version changes the project (#114 V2): an empty one would preview and keep as nothing.
+                    try require(!alt.patch.isEmpty && Set(alt.patch.map(\.path)).count == alt.patch.count &&
+                                alt.patch.allSatisfy(AgentPatchPath.isValid), "Invalid alternate checkpoint patch")
                 }
             }
             try require(turn.request.context.allSatisfy { context in

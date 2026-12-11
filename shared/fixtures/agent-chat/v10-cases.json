@@ -152,6 +152,20 @@
         "set": {
           "/agentThread/turns/0/changes/0/alternates/1/id": "C"
         }
+      },
+      {
+        "name": "an empty version",
+        "remove": [],
+        "set": {
+          "/agentThread/turns/0/changes/0/alternates/1/patch": []
+        }
+      },
+      {
+        "name": "an empty chosen version",
+        "remove": [],
+        "set": {
+          "/agentThread/turns/0/changes/0/alternates/0/patch": []
+        }
       }
     ]
   }

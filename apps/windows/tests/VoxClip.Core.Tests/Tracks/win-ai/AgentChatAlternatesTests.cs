@@ -406,4 +406,22 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal(AgentOfferKind.GenerateMusic, offer.Kind);
         Assert.Equal(section["expectedQuoteUSD"]!.GetValue<string>(), offer.QuoteUSD);
     }
+
+    /// <summary>#114 V2: the readers refuse a stored version with nothing in it; preview and choose refuse one too, changing
+    /// nothing.</summary>
+    [Fact]
+    public void AnEmptyVersionIsNeitherPreviewedNorChosen()
+    {
+        var golden = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/v10-project.voxclip"));
+        var thread = golden.AgentThread!;
+        var turn = thread.Turns[0];
+        var change = turn.Changes[0];
+        Assert.Equal("A", change.ChosenAlternate);
+        var empty = change with { Alternates = [change.Alternates![0], change.Alternates[1] with { Patch = [] }] };
+        var project = golden with { AgentThread = thread with { Turns = [turn with { Changes = [empty, .. turn.Changes.Skip(1)] }] } };
+        Assert.Equal(AgentTurnError.UnknownChange,
+            Assert.Throws<AgentTurnException>(() => AgentTurns.PreviewAlternate(project, turn.Id, change.Id, "B")).Error);
+        Assert.Equal(AgentTurnError.UnknownChange,
+            Assert.Throws<AgentTurnException>(() => AgentTurns.ChooseAlternate(project, turn.Id, change.Id, "B")).Error);
+    }
 }

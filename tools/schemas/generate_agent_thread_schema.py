@@ -86,7 +86,8 @@ def populate(schema):
         'startSeconds': nullable({'type': 'number'}), 'endSeconds': nullable({'type': 'number'}),
     })
     defs['agentChangeAlternate'] = obj(
-        {'id': choice('A', 'B', 'C'), 'label': text, 'patch': patch},
+        # Every version changes the project (#114 V2): an empty one would preview and keep as nothing.
+        {'id': choice('A', 'B', 'C'), 'label': text, 'patch': arr(ref('agentPatch'), minItems=1)},
         {'check': {'type': 'string', 'minLength': 1, 'maxLength': 140}},
     )
     # A version set is modelled whole: A, B, then C in that order, and a chosen version from the set. JSON Schema can't

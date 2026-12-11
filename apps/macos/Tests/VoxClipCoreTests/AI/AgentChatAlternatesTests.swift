@@ -448,4 +448,19 @@ import VoxClipTestSupport
         let steps = session.project.agentThread?.turns.last?.steps ?? []
         #expect(steps.contains { !$0.ok && $0.digest.contains(refusal) })
     }
+
+    /// #114 V2: the readers refuse a stored version with nothing in it; preview and choose refuse one too, changing nothing.
+    @Test func anEmptyVersionIsNeitherPreviewedNorChosen() throws {
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/agent-chat/v10-project.voxclip"))
+        let turn = try #require(project.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        #expect(change.chosenAlternate == "A")
+        project.agentThread?.turns[0].changes[0].alternates?[1].patch = []
+        #expect(throws: AgentTurns.Refusal.unknownChange) {
+            try AgentTurns.previewAlternate(project, turnId: turn.id, changeId: change.id, alternateId: "B")
+        }
+        #expect(throws: AgentTurns.Refusal.unknownChange) {
+            try AgentTurns.chooseAlternate(project, turnId: turn.id, changeId: change.id, alternateId: "B")
+        }
+    }
 }
