@@ -24,7 +24,13 @@ public sealed record LearningEvidence(LearningEvidenceKind Kind, string TurnId, 
 public sealed record Learning(string Id, string Rule, string Skill, IReadOnlyList<LearningEvidence> Evidence, string ProjectId,
     string TurnId, string Connector, string Model, DateTimeOffset CreatedAt, LearningState State = LearningState.Offered, string? Reason = null,
     string? Request = null, JsonObject? Reply = null, int? Version = null, string? Passage = null, DateTimeOffset? ApprovedAt = null,
-    string? Recipe = null);
+    string? Recipe = null, LearningPending? Pending = null);
+
+/// <summary>
+/// Written just before Approve saves the skill: the skill and the SHA-256 of the exact text being saved. If VoxClip stops before
+/// the offer is marked, recovery finds this text in the skill and finishes the approval; it never guesses.
+/// </summary>
+public sealed record LearningPending(string Skill, string Sha256);
 
 /// <summary>The <c>learn</c> field of the agent's final step, and the decisions the model bases it on.</summary>
 public static partial class AgentLearning

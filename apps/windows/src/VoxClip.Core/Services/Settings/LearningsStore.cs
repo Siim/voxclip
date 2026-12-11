@@ -117,8 +117,14 @@ public sealed class LearningsStore(string data)
         return Update(id, learning => Drop(Open(learning) with { Skill = skill }));
     }
 
-    /// <summary>Decline also ends an approval in flight: its reply is discarded.</summary>
-    public Learning Decline(string id) => Update(id, learning => Open(learning) with { State = LearningState.Declined, Reason = null, Request = null, Reply = null });
+    /// <summary>Decline also ends an approval in flight: its reply is discarded. An approval already saved into the skill is recovered first, so it can't be declined.</summary>
+    public Learning Decline(string id, SkillEditorStore? skills = null) => Serialized(() =>
+    {
+        if (skills is not null) Recover(skills);
+        return MarkDeclined(id);
+    });
+
+    private Learning MarkDeclined(string id) => Update(id, learning => Open(learning) with { State = LearningState.Declined, Reason = null, Request = null, Reply = null });
 
     /// <summary>Undo for Decline: the rule is offered again.</summary>
     public Learning Restore(string id) => Update(id, learning =>
@@ -129,7 +135,13 @@ public sealed class LearningsStore(string data)
     /// quotes (<paramref name="recipe"/>, its SHA-256), which must still be the skill's text. A request for the same recipe that already
     /// has a reply, or may still get one, is kept, so a retry reuses what was paid for. If this write fails, nothing may be sent.
     /// </summary>
-    public Learning Begin(string id, string rule, string skill, string recipe, SkillEditorStore skills) => Update(id, learning =>
+    public Learning Begin(string id, string rule, string skill, string recipe, SkillEditorStore skills) => Serialized(() =>
+    {
+        Recover(skills);
+        return Bind(id, rule, skill, recipe, skills);
+    });
+
+    private Learning Bind(string id, string rule, string skill, string recipe, SkillEditorStore skills) => Update(id, learning =>
     {
         Open(learning);
         if (learning.State == LearningState.Declined) throw new SkillEditorStore.EditException(DeclinedReason);
@@ -165,19 +177,22 @@ public sealed class LearningsStore(string data)
     };
 
     /// <summary>
-    /// Works the stored reply into the skill through the skill editor, so history, rotation and Reset to shipped still apply.
-    /// Only the request the offer is waiting on is saved; any other is discarded. If the skill already holds this reply (saved
-    /// before the offer could be marked), it isn't saved twice. A reply that can't be applied leaves the skill unchanged and
-    /// marks the rule Not saved with the reason; a failed save also keeps the reply for a retry.
+    /// Works the stored reply into the skill through the skill editor, so history, rotation and Reset to shipped still apply. Only
+    /// the request the offer is waiting on is saved; any other is discarded. The reply is applied to the skill's current text, which
+    /// must still be the recipe the request quoted. Before the skill is written, the offer records a pending mark with the SHA-256 of
+    /// the text being saved, so an approval cut off after that write is finished by recovery and never saved twice. A reply that
+    /// can't be applied leaves the skill unchanged and marks the rule Not saved with the reason; a failed save, or a skill that
+    /// changed while Claude worked, keeps the reply.
     /// </summary>
     public Learning Approve(string id, string request, SkillEditorStore skills, DateTimeOffset? at = null) =>
-        Serialized(() => Commit(id, request, skills, at));
+        Serialized(() => Commit(id, request, skills, at ?? DateTimeOffset.UtcNow));
 
-    private Learning Commit(string id, string request, SkillEditorStore skills, DateTimeOffset? at)
+    private Learning Commit(string id, string request, SkillEditorStore skills, DateTimeOffset at)
     {
-        var learning = Current(Load().FirstOrDefault(item => item.Id == id) ??
+        var learning = Current(Recover(skills, at).FirstOrDefault(item => item.Id == id) ??
             throw new SkillEditorStore.EditException("This rule is no longer in your learnings."), request);
         string? reason = null;
+        string? text = null;
         var keep = false;
         try
         {
@@ -189,37 +204,61 @@ public sealed class LearningsStore(string data)
                 keep = true;
                 throw new SkillEditorStore.EditException(SkillChanged);
             }
-            if (!AlreadySaved(reply, entry, skills))
-            {
-                var text = SkillPassages.Apply(reply, entry.Markdown);
-                keep = true;
-                skills.Save(text, editing: learning.Skill);
-            }
+            text = SkillPassages.Apply(reply, entry.Markdown);
         }
         catch (SkillPassages.FailureException failure) { reason = failure.Message; }
         catch (SkillEditorStore.EditException error) { reason = error.Message; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { reason = "VoxClip couldn’t save the skill."; }
-        var version = reason is null && skills.History(learning.Skill).FirstOrDefault() is { } newest ? newest.Number + 1 : (int?)null;
-        return Update(id, item =>
+        if (text is not null)
         {
-            var current = Current(item, request) with { State = reason is null ? LearningState.Approved : LearningState.NotSaved, Reason = reason };
-            if (reason is null)
-                current = current with
-                {
-                    Version = version, Passage = SkillPassages.Added(current.Reply),
-                    ApprovedAt = DateTimeOffset.FromUnixTimeSeconds((at ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds())
-                };
-            return reason is null || !keep ? current with { Request = null, Reply = null } : current;
+            // If this write fails, nothing is saved and the reply stays for a retry.
+            Replace(id, item => Current(item, request) with { Pending = new LearningPending(item.Skill, SkillPassages.Hash(text)) });
+            keep = true;
+            try { skills.Save(text, editing: learning.Skill); }
+            catch (SkillEditorStore.EditException error) { reason = error.Message; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { reason = "VoxClip couldn’t save the skill."; }
+        }
+        var version = reason is null ? Version(learning.Skill, skills) : null;
+        return Replace(id, item =>
+        {
+            var current = Current(item, request) with { Pending = null };
+            if (reason is null) return Finish(current, version, at);
+            current = current with { State = LearningState.NotSaved, Reason = reason };
+            return keep ? current : current with { Request = null, Reply = null };
         });
     }
 
-    /// <summary>The newest version is the recipe this reply was applied to, and the current recipe is the result.</summary>
-    private static bool AlreadySaved(JsonObject reply, SkillLibrary.Entry entry, SkillEditorStore skills)
+    /// <summary>
+    /// Settles approvals cut off between saving the skill and marking the offer. An approving offer whose pending mark matches its
+    /// skill's current text is Approved with that version. Any other mark is dropped: the skill was never written, or has changed
+    /// since, and nothing is claimed. Runs when the store loads and before Approve or Decline.
+    /// </summary>
+    public IReadOnlyList<Learning> Recover(SkillEditorStore skills, DateTimeOffset? at = null) => Serialized(() =>
     {
-        if (!entry.IsOverride || skills.History(entry.Name).FirstOrDefault() is not { } previous) return false;
-        try { return SkillPassages.Apply(reply, previous.Markdown) == entry.Markdown; }
-        catch (SkillPassages.FailureException) { return false; }
-    }
+        var learnings = Load().ToList();
+        if (!learnings.Any(learning => learning.Pending is not null)) return (IReadOnlyList<Learning>)learnings;
+        var library = skills.Library();
+        for (var index = 0; index < learnings.Count; index++)
+        {
+            if (learnings[index].Pending is not { } pending) continue;
+            learnings[index] = learnings[index] with { Pending = null };
+            if (learnings[index].State != LearningState.Approving ||
+                library.Entries.FirstOrDefault(entry => entry.Name == pending.Skill) is not { } entry || SkillPassages.Hash(entry.Markdown) != pending.Sha256)
+                continue;
+            learnings[index] = Finish(learnings[index], Version(pending.Skill, skills), at ?? DateTimeOffset.UtcNow);
+        }
+        Write(learnings);
+        return learnings;
+    });
+
+    /// <summary>The version the skill's current text is: one past its newest history entry.</summary>
+    private static int? Version(string skill, SkillEditorStore skills) => skills.History(skill).FirstOrDefault() is { } newest ? newest.Number + 1 : null;
+
+    private static Learning Finish(Learning learning, int? version, DateTimeOffset at) => learning with
+    {
+        State = LearningState.Approved, Reason = null, Version = version, Passage = SkillPassages.Added(learning.Reply),
+        ApprovedAt = DateTimeOffset.FromUnixTimeSeconds(at.ToUnixTimeSeconds()), Request = null, Reply = null
+    };
 
     private static Learning Open(Learning learning) =>
         learning.State == LearningState.Approved ? throw new SkillEditorStore.EditException(AlreadyApproved) : learning;
@@ -237,7 +276,8 @@ public sealed class LearningsStore(string data)
             item["reply"] is JsonObject reply ? (JsonObject)reply.DeepClone() : null,
             item["version"] is JsonValue number && number.TryGetValue<int>(out var version) ? version : null, Text(item["passage"]),
             Text(item["approvedAt"]) is { } approved ? DateTimeOffset.Parse(approved, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal) : null,
-            Text(item["recipe"]));
+            Text(item["recipe"]),
+            item["pending"] is JsonObject pending ? new LearningPending(Required(pending["skill"]), Required(pending["sha256"])) : null);
     }
 
     private static JsonObject Write(Learning learning)
@@ -253,6 +293,7 @@ public sealed class LearningsStore(string data)
         if (learning.Reason is { } reason) json["reason"] = reason;
         if (learning.Request is { } request) json["request"] = request;
         if (learning.Recipe is { } recipe) json["recipe"] = recipe;
+        if (learning.Pending is { } pending) json["pending"] = new JsonObject { ["skill"] = pending.Skill, ["sha256"] = pending.Sha256 };
         if (learning.Reply is { } reply) json["reply"] = reply.DeepClone();
         if (learning.Version is { } version) json["version"] = version;
         if (learning.Passage is { } passage) json["passage"] = passage;

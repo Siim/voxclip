@@ -135,8 +135,16 @@ public struct LearningsStore: Sendable {
         }
     }
 
-    /// Decline also ends an approval in flight: its reply is discarded.
-    public func decline(_ id: String) throws -> Learning {
+    /// Decline also ends an approval in flight: its reply is discarded. An approval already saved into the skill is
+    /// recovered first, so it can't be declined.
+    public func decline(_ id: String, skills: SkillEditorStore? = nil) throws -> Learning {
+        try serialized {
+            if let skills { try recover(skills: skills) }
+            return try markDeclined(id)
+        }
+    }
+
+    private func markDeclined(_ id: String) throws -> Learning {
         try update(id) { learning in
             try Self.open(learning)
             learning.state = .declined
@@ -158,6 +166,13 @@ public struct LearningsStore: Sendable {
     /// already has a reply, or may still get one, is kept, so a retry reuses what was paid for. If this write fails,
     /// nothing may be sent.
     public func begin(_ id: String, rule: String, skill: String, recipe: String, skills: SkillEditorStore) throws -> Learning {
+        try serialized {
+            try recover(skills: skills)
+            return try bind(id, rule: rule, skill: skill, recipe: recipe, skills: skills)
+        }
+    }
+
+    private func bind(_ id: String, rule: String, skill: String, recipe: String, skills: SkillEditorStore) throws -> Learning {
         try update(id) { learning in
             try Self.open(learning)
             guard learning.state != .declined else { throw SkillEditorStore.EditError(message: Self.declined) }
@@ -210,20 +225,23 @@ public struct LearningsStore: Sendable {
     }
 
     /// Works the stored reply into the skill through the skill editor, so history, rotation and Reset to shipped still
-    /// apply. Only the request the offer is waiting on is saved; any other is discarded. If the skill already holds
-    /// this reply (saved before the offer could be marked), it isn't saved twice. A reply that can't be applied leaves
-    /// the skill unchanged and marks the rule Not saved with the reason; a failed save also keeps the reply for a retry.
+    /// apply. Only the request the offer is waiting on is saved; any other is discarded. The reply is applied to the
+    /// skill's current text, which must still be the recipe the request quoted. Before the skill is written, the offer
+    /// records a pending mark with the SHA-256 of the text being saved, so an approval cut off after that write is
+    /// finished by recovery and never saved twice. A reply that can't be applied leaves the skill unchanged and marks
+    /// the rule Not saved with the reason; a failed save, or a skill that changed while Claude worked, keeps the reply.
     public func approve(_ id: String, request: String, skills: SkillEditorStore, at now: Date = Date()) throws -> Learning {
         try serialized { try commit(id, request: request, skills: skills, at: now) }
     }
 
     private func commit(_ id: String, request: String, skills: SkillEditorStore, at now: Date) throws -> Learning {
-        guard let learning = try load().first(where: { $0.id == id }) else {
+        guard let learning = try recover(skills: skills, at: now).first(where: { $0.id == id }) else {
             throw SkillEditorStore.EditError(message: "This rule is no longer in your learnings.")
         }
         try Self.current(learning, request)
         var reason: String?
         var keep = false
+        var text: String?
         do {
             guard let reply = learning.reply else { throw SkillPassages.Failure.invalid }
             guard let entry = skills.library().entries.first(where: { $0.name == learning.skill }) else {
@@ -233,36 +251,74 @@ public struct LearningsStore: Sendable {
                 keep = true
                 throw SkillEditorStore.EditError(message: Self.skillChanged)
             }
-            if !(try Self.alreadySaved(reply, entry: entry, skills: skills)) {
-                let text = try SkillPassages.apply(reply, to: entry.markdown)
-                keep = true
-                try skills.save(text, editing: learning.skill)
-            }
+            text = try SkillPassages.apply(reply, to: entry.markdown)
         } catch let failure as SkillPassages.Failure {
             reason = failure.reason
         } catch {
             reason = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn’t save the skill."
         }
-        let version = reason == nil ? (try? skills.history(learning.skill).first?.number).flatMap { $0 }.map { $0 + 1 } : nil
-        return try update(id) { learning in
-            try Self.current(learning, request)
-            learning.state = reason == nil ? .approved : .notSaved
-            learning.reason = reason
-            if reason == nil {
-                learning.version = version
-                learning.passage = learning.reply.flatMap(SkillPassages.added)
-                learning.approvedAt = now
+        if let text {
+            // If this write fails, nothing is saved and the reply stays for a retry.
+            _ = try replace(id) { learning in
+                try Self.current(learning, request)
+                learning.pending = .init(skill: learning.skill, sha256: SkillPassages.hash(text))
             }
-            if reason == nil || !keep {
-                learning.request = nil
-                learning.reply = nil
+            keep = true
+            do { try skills.save(text, editing: learning.skill) } catch {
+                reason = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn’t save the skill."
+            }
+        }
+        let version = reason == nil ? Self.version(learning.skill, skills: skills) : nil
+        return try replace(id) { learning in
+            try Self.current(learning, request)
+            learning.pending = nil
+            if reason == nil {
+                Self.finish(&learning, version: version, at: now)
+            } else {
+                learning.state = .notSaved
+                learning.reason = reason
+                if !keep {
+                    learning.request = nil
+                    learning.reply = nil
+                }
             }
         }
     }
 
-    /// The newest version is the recipe this reply was applied to, and the current recipe is the result.
-    private static func alreadySaved(_ reply: JSONValue, entry: SkillLibrary.Entry, skills: SkillEditorStore) throws -> Bool {
-        guard entry.isOverride, let previous = try skills.history(entry.name).first else { return false }
-        return (try? SkillPassages.apply(reply, to: previous.markdown)) == entry.markdown
+    /// Settles approvals cut off between saving the skill and marking the offer. An approving offer whose pending mark
+    /// matches its skill's current text is Approved with that version. Any other mark is dropped: the skill was never
+    /// written, or has changed since, and nothing is claimed. Runs when the store loads and before Approve or Decline.
+    @discardableResult
+    public func recover(skills: SkillEditorStore, at now: Date = Date()) throws -> [Learning] {
+        try serialized {
+            var learnings = try load()
+            guard learnings.contains(where: { $0.pending != nil }) else { return learnings }
+            let library = skills.library()
+            for index in learnings.indices {
+                guard let pending = learnings[index].pending else { continue }
+                learnings[index].pending = nil
+                guard learnings[index].state == .approving,
+                      let entry = library.entries.first(where: { $0.name == pending.skill }),
+                      SkillPassages.hash(entry.markdown) == pending.sha256 else { continue }
+                Self.finish(&learnings[index], version: Self.version(pending.skill, skills: skills), at: now)
+            }
+            try write(learnings)
+            return learnings
+        }
+    }
+
+    /// The version the skill's current text is: one past its newest history entry.
+    private static func version(_ skill: String, skills: SkillEditorStore) -> Int? {
+        (try? skills.history(skill).first?.number).flatMap { $0 }.map { $0 + 1 }
+    }
+
+    private static func finish(_ learning: inout Learning, version: Int?, at now: Date) {
+        learning.state = .approved
+        learning.reason = nil
+        learning.version = version
+        learning.passage = learning.reply.flatMap(SkillPassages.added)
+        learning.approvedAt = now
+        learning.request = nil
+        learning.reply = nil
     }
 }

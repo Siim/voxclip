@@ -1,5 +1,5 @@
 {
-  "description": "#113 Approve: each write is compare-and-set on the offer's state. An approval belongs to one request, bound to the rule and skill the creator approved, and its reply is stored on the offer before the skill is saved. Each case starts from `learning` with `from` applied (`recipe: \"quoted\"` records the hash of the skill's recipe as the request's quoted recipe and `\"other\"` the hash of other text; `reply: true` stores `edit` as the reply; `saved: true` first saves `edit` into the skill, as a save that happened before the offer could be marked), runs `op` on LearningsStore (`begin` quotes the current recipe unless `recipe` is \"other\"), and expects the stored state, the request (\"new\", \"kept\" or null), whether a reply is stored, the number of skill versions, an error message, the Not saved reason, or a discarded reply.",
+  "description": "#113 Approve: each write is compare-and-set on the offer's state. An approval belongs to one request, bound to the rule and skill the creator approved, and its reply is stored on the offer before the skill is saved. Each case starts from `learning` with `from` applied (`manual` first saves the skill with that replacement, as the creator's own edit; `recipe: \"quoted\"` records the hash of the skill's recipe as the request's quoted recipe and `\"other\"` the hash of other text; `reply: true` stores `edit` as the reply, and an object stores that reply; `pending: true` records the pending mark for `edit` applied to the quoted recipe; `saved: true` first saves `edit` into the skill, as a save that happened before the offer could be marked), runs `op` on LearningsStore (`recover` is the recovery run when the store loads; `begin` quotes the current recipe unless `recipe` is \"other\"), and expects the stored state, the request (\"new\", \"kept\" or null), whether a reply or pending mark is stored, the number of skill versions, an error message, the Not saved reason, or a discarded reply.",
   "learning": {
     "id": "learn-cas",
     "rule": "Keep music at least 12 dB under my voice.",
@@ -30,7 +30,8 @@
     "recipe": "The skill changed. Approve again to redo it against the new text."
   },
   "reasons": {
-    "skillChanged": "The skill changed while Claude worked. Approve again to redo it against the new text."
+    "skillChanged": "The skill changed while Claude worked. Approve again to redo it against the new text.",
+    "noMatch": "Claude quoted a passage that isn’t in the skill."
   },
   "cases": [
     {
@@ -236,6 +237,115 @@
       }
     },
     {
+      "name": "a reply that can't change the current text is Not saved, never matched against history",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "manual": {
+          "old": "Leave music out when silence makes the point better.",
+          "new": "Leave music out when silence makes the point."
+        },
+        "recipe": "quoted",
+        "reply": {
+          "replace": [
+            {
+              "old": "Leave music out when silence makes the point better.",
+              "new": "Leave music out when silence makes the point."
+            }
+          ],
+          "append": null
+        }
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "notSaved",
+        "request": null,
+        "reply": false,
+        "versions": 1,
+        "reason": "noMatch"
+      }
+    },
+    {
+      "name": "an approval cut off before the skill was saved saves it on retry",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "reply": false,
+        "pending": false,
+        "versions": 1
+      }
+    },
+    {
+      "name": "approve after the skill was saved finds the approval and sends nothing more",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true,
+        "saved": true
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "reply": false,
+        "pending": false,
+        "versions": 1,
+        "discarded": true
+      }
+    },
+    {
+      "name": "loading finishes an approval cut off after the skill was saved",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true,
+        "saved": true
+      },
+      "op": "recover",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "reply": false,
+        "pending": false,
+        "versions": 1,
+        "passage": "Keep music at least 12 dB under my voice.",
+        "version": 2
+      }
+    },
+    {
+      "name": "loading drops a pending mark the skill doesn't have",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true
+      },
+      "op": "recover",
+      "expect": {
+        "state": "approving",
+        "request": "kept",
+        "reply": true,
+        "pending": false,
+        "versions": 0
+      }
+    },
+    {
       "name": "approve for an older request is discarded",
       "from": {
         "state": "approving",
@@ -390,6 +500,25 @@
         "state": "declined",
         "request": null,
         "reply": false
+      }
+    },
+    {
+      "name": "Decline after the skill was saved finds the approval instead",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "quoted",
+        "pending": true,
+        "saved": true
+      },
+      "op": "decline",
+      "expect": {
+        "state": "approved",
+        "request": null,
+        "error": "approved",
+        "pending": false,
+        "versions": 1
       }
     },
     {

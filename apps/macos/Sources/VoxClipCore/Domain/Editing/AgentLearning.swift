@@ -36,6 +36,16 @@ public struct Learning: Codable, Sendable, Equatable, Identifiable {
     public var recipe: String?
     /// Claude's reply to `request`, stored before the skill is saved so a retry never pays twice.
     public var reply: JSONValue?
+    /// Written just before Approve saves the skill: the skill and the SHA-256 of the exact text being saved. If VoxClip stops
+    /// before the offer is marked, recovery finds this text in the skill and finishes the approval; it never guesses.
+    public struct Pending: Codable, Sendable, Equatable {
+        public var skill: String
+        public var sha256: String
+
+        public init(skill: String, sha256: String) { self.skill = skill; self.sha256 = sha256 }
+    }
+
+    public var pending: Pending?
     /// Once approved: the skill version it created, the passage it added and when (frame 7's "← learned, approved <day>").
     public var version: Int?
     public var passage: String?

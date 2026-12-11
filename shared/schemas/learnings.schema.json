@@ -35,6 +35,13 @@
           "properties": { "replace": { "type": "array" }, "append": { "type": ["string", "null"] } },
           "description": "Claude's reply to `request`, stored before the skill is saved so a retry never pays twice."
         },
+        "pending": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["skill", "sha256"],
+          "properties": { "skill": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
+          "description": "Written just before Approve saves the skill: the skill and the SHA-256 of the exact text being saved. Recovery finishes the approval only when the skill still has that text."
+        },
         "version": { "type": "integer", "minimum": 1, "description": "Once approved: the skill version the approval created." },
         "passage": { "type": "string", "minLength": 1, "description": "Once approved: the passage it added, marked in the skill editor." },
         "approvedAt": { "type": "string", "format": "date-time", "description": "Once approved: when, for \"← learned, approved <day>\"." }

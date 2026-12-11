@@ -322,8 +322,15 @@ public sealed class AgentLearningTests
                 var learning = vector["learning"]!.DeepClone().AsObject();
                 var from = item["from"]!.AsObject();
                 foreach (var field in new[] { "state", "request", "reason" }) if (from[field] is { } value) learning[field] = value.DeepClone();
-                if (from["reply"]?.GetValue<bool>() == true) learning["reply"] = vector["edit"]!.DeepClone();
-                var quoted = skills.Library().Entries.Single(entry => entry.Name == learning["skill"]!.GetValue<string>()).Markdown;
+                if (from["reply"] is JsonObject custom) learning["reply"] = custom.DeepClone();
+                else if (from["reply"]?.GetValue<bool>() == true) learning["reply"] = vector["edit"]!.DeepClone();
+                var skill = learning["skill"]!.GetValue<string>();
+                if (from["manual"] is JsonObject manual)
+                    skills.Save(skills.Library().Entries.Single(entry => entry.Name == skill).Markdown
+                        .Replace(manual["old"]!.GetValue<string>(), manual["new"]!.GetValue<string>(), StringComparison.Ordinal), editing: skill);
+                var quoted = skills.Library().Entries.Single(entry => entry.Name == skill).Markdown;
+                if (from["pending"]?.GetValue<bool>() == true)
+                    learning["pending"] = new JsonObject { ["skill"] = skill, ["sha256"] = SkillPassages.Hash(SkillPassages.Apply(vector["edit"]!.DeepClone(), quoted)) };
                 if (from["recipe"]?.GetValue<string>() is { } recipeKind) learning["recipe"] = recipeKind == "other" ? other : SkillPassages.Hash(quoted);
                 Directory.CreateDirectory(data);
                 File.WriteAllText(store.FilePath, new JsonObject { ["schema"] = LearningsStore.Schema, ["learnings"] = new JsonArray(learning) }.ToJsonString());
@@ -347,7 +354,8 @@ public sealed class AgentLearningTests
                         "notSaved" => store.NotSaved(before.Id, Arg("request")!, "VoxClip couldn’t reach the connector."),
                         "reword" => store.Reword(before.Id, Arg("rule")!),
                         "retarget" => store.Retarget(before.Id, Arg("skill")!, skills.Library()),
-                        "decline" => store.Decline(before.Id),
+                        "decline" => store.Decline(before.Id, skills),
+                        "recover" => store.Recover(skills).Single(),
                         "restore" => store.Restore(before.Id),
                         var op => throw new InvalidOperationException($"Unknown op {op}")
                     };
@@ -366,6 +374,7 @@ public sealed class AgentLearningTests
                 Assert.True(expect["error"]?.GetValue<string>() is not { } key ? thrown is null : thrown == errors[key]!.GetValue<string>(), name);
                 Assert.True(discarded == (expect["discarded"]?.GetValue<bool>() ?? false), name);
                 if (expect["reply"]?.GetValue<bool>() is { } reply) Assert.True(after.Reply is not null == reply, name);
+                if (expect["pending"]?.GetValue<bool>() is { } pending) Assert.True(after.Pending is not null == pending, name);
                 if (expect["reason"]?.GetValue<string>() is { } reason) Assert.True(after.Reason == reasons[reason]!.GetValue<string>(), name);
                 if (expect["versions"]?.GetValue<int>() is { } versions) Assert.True(skills.History(before.Skill).Count == versions, name);
                 if (expect["passage"]?.GetValue<string>() is { } passage)

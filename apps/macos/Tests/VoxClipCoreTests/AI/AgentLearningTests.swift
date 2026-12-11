@@ -200,7 +200,8 @@ import VoxClipTestSupport
     }
 
     private struct Transitions: Decodable {
-        struct From: Decodable { let state: Learning.State; let request: String?; let reason: String?; let reply: Bool?; let recipe: String?; let saved: Bool? }
+        struct From: Decodable { let state: Learning.State; let request: String?; let reason: String?; let reply: JSONValue?; let recipe: String?; let pending: Bool?; let manual: Manual?; let saved: Bool? }
+        struct Manual: Decodable { let old: String; let new: String }
         struct Expect: Decodable {
             let state: Learning.State
             let request: String?
@@ -211,6 +212,7 @@ import VoxClipTestSupport
             let passage: String?
             let version: Int?
             let reason: String?
+            let pending: Bool?
         }
         struct Case: Decodable {
             let name: String
@@ -245,9 +247,16 @@ import VoxClipTestSupport
             base["state"] = .string(item.from.state.rawValue)
             base["request"] = item.from.request.map(JSONValue.string)
             base["reason"] = item.from.reason.map(JSONValue.string)
-            base["reply"] = item.from.reply == true ? vector.edit : nil
-            let quoted = try #require(skills.library().entries.first { $0.name == base["skill"]?.aiString }?.markdown)
+            base["reply"] = item.from.reply.map { $0 == .bool(true) ? vector.edit : $0 }
+            let skill = try #require(base["skill"]?.aiString)
+            if let manual = item.from.manual {
+                let shipped = try #require(skills.library().entries.first { $0.name == skill }?.markdown)
+                _ = try skills.save(shipped.replacingOccurrences(of: manual.old, with: manual.new), editing: skill)
+            }
+            let quoted = try #require(skills.library().entries.first { $0.name == skill }?.markdown)
             base["recipe"] = item.from.recipe.map { .string($0 == "other" ? other : SkillPassages.hash(quoted)) }
+            base["pending"] = item.from.pending == true
+                ? .object(["skill": .string(skill), "sha256": .string(SkillPassages.hash(try SkillPassages.apply(vector.edit, to: quoted)))]) : nil
             try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
             let file = JSONValue.object(["schema": .string(LearningsStore.schema), "learnings": .array([.object(base)])])
             try JSONEncoder().encode(file).write(to: store.file)
@@ -268,7 +277,8 @@ import VoxClipTestSupport
                 case "notSaved": _ = try store.notSaved(id, request: item.request ?? "", reason: "VoxClip couldn’t reach the connector.")
                 case "reword": _ = try store.reword(id, rule: item.rule ?? "")
                 case "retarget": _ = try store.retarget(id, skill: item.skill ?? "", library: skills.library())
-                case "decline": _ = try store.decline(id)
+                case "decline": _ = try store.decline(id, skills: skills)
+                case "recover": _ = try store.recover(skills: skills)
                 case "restore": _ = try store.restore(id)
                 default: Issue.record("Unknown op \(item.op)")
                 }
@@ -287,6 +297,7 @@ import VoxClipTestSupport
             #expect(thrown == item.expect.error.flatMap { vector.errors[$0] }, "\(item.name)")
             #expect(discarded == (item.expect.discarded ?? false), "\(item.name)")
             if let reply = item.expect.reply { #expect((after.reply != nil) == reply, "\(item.name)") }
+            if let pending = item.expect.pending { #expect((after.pending != nil) == pending, "\(item.name)") }
             if let reason = item.expect.reason { #expect(after.reason == vector.reasons[reason], "\(item.name)") }
             if let versions = item.expect.versions { #expect(try skills.history(before.skill).count == versions, "\(item.name)") }
             if let passage = item.expect.passage {
