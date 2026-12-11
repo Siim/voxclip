@@ -298,17 +298,22 @@ internal sealed partial class AgentChatViewModel
         ChangePreviewEnded?.Invoke();
     }
 
-    internal bool HandleChangeKey(string key, object? focusedElement = null, bool isRepeat = false)
+    internal bool HandleChangeKey(string key, object? focusedElement = null, bool isRepeat = false, bool focusInCard = false)
     {
         if (InputState.IsTextFocus(focusedElement) || OpenChange is not { } row) return false;
-        if (isRepeat && key is not ("up" or "down")) return true;
+        if (key == "tab")
+        {
+            if (!focusInCard || !row.Change.HasAlternates) return false;
+            return isRepeat || CycleChangeAlternate(row);
+        }
+        if (isRepeat && key is not ("up" or "down"))
+            return key is "k" or "r" or "x" or "\\" or "escape";
         switch (key)
         {
             case "k": KeepChangeCard(row); break;
             case "r": ReviseChangeCard(row); break;
             case "x": UndoChangeCard(row); break;
             case "\\": CompareChangeCard(row); break;
-            case "tab": return CycleChangeAlternate(row);
             case "up": StepChangeCard(-1); break;
             case "down": StepChangeCard(1); break;
             case "escape": CloseChangeCard(); break;

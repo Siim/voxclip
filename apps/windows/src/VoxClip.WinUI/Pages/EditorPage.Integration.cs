@@ -48,6 +48,7 @@ public sealed partial class EditorPage
         Transcript.ChangeFocused += ordinal => rewrite?.FocusChange(ordinal);
         Timeline.PreferredPanelHeightChanged += (_, _) => SizeStageLayout();
         ChangeCardHost.SizeChanged += (_, _) => SizeStageLayout();
+        ChangeCardHost.PreviewKeyDown += ChangeCardPreviewKeyDown;
         Timeline.TrackSize = Math.Clamp(App.Services.Get("ui.timelineTrackSize", 1), 0, 2);
         Timeline.TrackSizeChanged += (_, size) => _ = RunAsync(() => App.Services.SetAsync("ui.timelineTrackSize", size, lifetime.Token), "Timeline");
         Timeline.SetPanelCommands(ToggleShellTimeline, ToggleTimelineMaximized);

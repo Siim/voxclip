@@ -221,13 +221,21 @@ public sealed partial class EditorPage
         return line;
     }
 
+    private void ChangeCardPreviewKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (!ready || args.Handled || args.Key != VirtualKey.Tab || ViewModel.NotesMode is not null || Timeline.ItemBarHasFocus()) return;
+        if (ChangeCardKey(args)) args.Handled = true;
+    }
+
     private bool ChangeCardKey(KeyRoutedEventArgs args)
     {
         if (agentChat is not { OpenChange: not null } chat || InputState.Down(VirtualKey.Control) || InputState.Down(VirtualKey.Shift) ||
             InputState.Down(VirtualKey.Menu) || InputState.Down(VirtualKey.LeftWindows) || InputState.Down(VirtualKey.RightWindows)) return false;
         var key = args.Key switch { VirtualKey.K => "k", VirtualKey.R => "r", VirtualKey.X => "x", Backslash => "\\",
             VirtualKey.Tab => "tab", VirtualKey.Up => "up", VirtualKey.Down => "down", VirtualKey.Escape => "escape", _ => null };
-        return key is not null && chat.HandleChangeKey(key, FocusManager.GetFocusedElement(XamlRoot), args.KeyStatus.WasKeyDown);
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+        var focusInCard = focused is DependencyObject element && InputState.DescendsFrom(element, ChangeCardHost);
+        return key is not null && chat.HandleChangeKey(key, focused, args.KeyStatus.WasKeyDown, focusInCard);
     }
 
     private async Task PlayChangePreviewAsync(AgentProposalChange entry)

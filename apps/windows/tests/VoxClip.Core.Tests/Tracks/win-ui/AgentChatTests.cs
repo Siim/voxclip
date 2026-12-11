@@ -2833,7 +2833,8 @@ public sealed class AgentChatTests
         chat.OpenReviewRow(row);
         Assert.Equal(AgentTurns.WaitForTurn, chat.VersionWaitReason(row));
         Assert.Equal(AgentTurns.WaitForTurn, chat.KeepCardReason(row));
-        Assert.True(chat.HandleChangeKey("tab"));
+        Assert.False(chat.HandleChangeKey("tab"));
+        Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
         Assert.Equal("A", chat.ActiveAlternateId(row));
 
         await session.SendAsync(new(section["answer"]!.GetValue<string>(), []), cancellation);
@@ -2884,8 +2885,10 @@ public sealed class AgentChatTests
         Assert.Equal("Keep A  K", chat.KeepCardTitle(row));
         Assert.Equal("Keep A, K", chat.KeepCardSpoken(row));
 
-        // Tab cycles A -> B without mutating the saved project, exposing B's temporary preview.
-        Assert.True(chat.HandleChangeKey("tab"));
+        // Tab cycles A -> B only while focus is inside the card, without mutating the saved project.
+        Assert.False(chat.HandleChangeKey("tab"));
+        Assert.Equal("A", chat.ActiveAlternateId(row));
+        Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
         Assert.Equal("B", chat.ActiveAlternateId(row));
         Assert.Equal("Keep B  K", chat.KeepCardTitle(row));
         Assert.Equal("Keep B, K", chat.KeepCardSpoken(row));
@@ -2933,7 +2936,8 @@ public sealed class AgentChatTests
         Assert.True(chat.HandleChangeKey("k"));
         var doneRow = Assert.Single(chat.ReviewRows);
         chat.OpenReviewRow(doneRow);
-        Assert.False(chat.HandleChangeKey("tab"));
+        Assert.False(chat.HandleChangeKey("tab", focusInCard: true));
+        Assert.False(chat.HandleChangeKey("tab", focusInCard: true, isRepeat: true));
         Assert.True(chat.HandleChangeKey("x"));
         Assert.Equal(basis.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
 
@@ -3007,6 +3011,68 @@ public sealed class AgentChatTests
         editor.Undo();
         Assert.Equal(projectA.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
         Assert.Equal("2 other versions", chat.ReviewRowDetails(Assert.Single(chat.ReviewRows)).Marker);
+    }
+
+    /// <summary>#114 A1: Tab cycles versions only while focus is inside a versioned card; outside the card or on a
+    /// single-version card, including held Tab, it stays ordinary focus traversal.</summary>
+    [Fact]
+    public void TabCyclesVersionsOnlyWhileFocusIsInsideAVersionedCard()
+    {
+        var basis = Basis();
+        var clipId = basis.Edits.Clips[0].Id;
+        var words = basis.Transcript!.Words.Where(word => word.Kind == WordKind.Word).ToArray();
+        Assert.True(words.Length >= 3);
+
+        var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
+        var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
+        var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
+
+        var multiChange = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
+            Review: AgentReviewState.NeedsYou, Version: 1, ClipId: clipId,
+            Alternates: [new("A", "Hook A", patchA), new("B", "Hook B", patchB)],
+            ChosenAlternate: "A");
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Two hooks", []),
+            "fixture", "fixture", "Two hooks", [], AgentTurnState.Pending, [multiChange], [], []);
+        var proposed = AgentTurns.Record(turn, projectA, "fixture");
+
+        var editor = new EditorViewModel(proposed);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+
+        var row = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(row);
+
+        // Outside the card: plain Tab and held Tab must not cycle or swallow focus traversal.
+        var playButton = new Microsoft.UI.Xaml.DependencyObject();
+        Assert.False(chat.HandleChangeKey("tab", focusedElement: playButton));
+        Assert.Equal("A", chat.ActiveAlternateId(row));
+        Assert.False(chat.HandleChangeKey("tab", focusedElement: playButton, isRepeat: true));
+        Assert.Equal("A", chat.ActiveAlternateId(row));
+
+        // Inside the versioned card: plain Tab cycles A -> B, held Tab stays absorbed on B.
+        Assert.True(chat.HandleChangeKey("tab", focusedElement: playButton, focusInCard: true));
+        Assert.Equal("B", chat.ActiveAlternateId(row));
+        Assert.True(chat.HandleChangeKey("tab", focusedElement: playButton, isRepeat: true, focusInCard: true));
+        Assert.Equal("B", chat.ActiveAlternateId(row));
+
+        // On a single-version card, plain and held Tab never return handled, even with focus inside the card.
+        chat.KeepChangeCard(row);
+        var single = Assert.Single(chat.ReviewRows);
+        chat.OpenReviewRow(single);
+        Assert.False(chat.HandleChangeKey("tab", isRepeat: true, focusInCard: true));
+        Assert.False(chat.HandleChangeKey("tab", focusInCard: true));
+        Assert.False(chat.HandleChangeKey("tab", isRepeat: true));
+        Assert.False(chat.HandleChangeKey("tab"));
+
+        // Verify WinUI page checks ChangeCardHost ancestry, excludes Shift, and intercepts Tab on ChangeCardHost.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("InputState.DescendsFrom(element, ChangeCardHost)", editCard);
+        Assert.Contains("InputState.Down(VirtualKey.Shift)", editCard);
+        Assert.Contains("ChangeCardPreviewKeyDown", editCard);
+        var integration = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.Integration.cs"));
+        Assert.Contains("ChangeCardHost.PreviewKeyDown += ChangeCardPreviewKeyDown;", integration);
     }
 
     [Fact]
