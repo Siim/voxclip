@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -58,7 +59,7 @@ public static partial class AgentLearning
         "said" => LearningEvidenceKind.Said, "undid" => LearningEvidenceKind.Undid, "kept" => LearningEvidenceKind.Kept, _ => null
     };
 
-    /// <summary>The trimmed rule, or null when it is blank, longer than 200 characters, or spans lines.</summary>
+    /// <summary>The trimmed rule, or null when it is blank, longer than 200 characters, spans lines, or is more than one sentence.</summary>
     public static string? Rule(string text)
     {
         var rule = text.Trim();
@@ -67,26 +68,47 @@ public static partial class AgentLearning
             ? null : rule;
     }
 
-    private const string SentenceMarks = ".!?…";
-    private const string ClosingMarks = "\"'”’)]»";
+    /// <summary>The sentence-break tables, shared with macOS through shared/fixtures/learnings/cases.json.</summary>
+    internal const string Terminators = ".!?…。！？‼⁇";
+    internal const string FullWidthTerminators = "。！？";
+    internal const string ClosingMarks = "\"'”’)]»」』）】〕〉》";
+    internal static readonly string[] Abbreviations = ["Dr", "Mr", "Mrs", "Ms", "St", "vs", "etc", "e.g", "i.e", "approx", "No"];
 
     /// <summary>
-    /// At most one sentence-ending mark, and only at the end (closing quotes or brackets may follow it). A full stop between two
-    /// digits is a decimal point, so "1.5 dB" is fine.
+    /// One sentence: no break before the end. A break is a terminator, with any further terminators, closing quotes or brackets and
+    /// combining marks after it, followed by whitespace and more text. A full-width terminator followed by any more text is a break
+    /// too. A full stop right after a listed abbreviation ("Dr.", "e.g.") isn't a break, and "1.5 dB" has none. Reads runes, as
+    /// macOS reads Unicode scalars, so a mark can't hide a full stop.
     /// </summary>
     internal static bool IsOneSentence(string rule)
     {
-        var end = rule.Length;
-        while (end > 0 && ClosingMarks.Contains(rule[end - 1])) end--;
-        bool Digit(int index) => index >= 0 && index < rule.Length && char.IsAsciiDigit(rule[index]);
-        for (var index = 0; index < rule.Length; index++)
+        var runes = rule.EnumerateRunes().ToArray();
+        var index = 0;
+        while (index < runes.Length)
         {
-            if (!SentenceMarks.Contains(rule[index])) continue;
-            if (rule[index] == '.' && Digit(index - 1) && Digit(index + 1)) continue;
-            if (index != end - 1) return false;
+            var mark = runes[index++];
+            if (!Terminators.Contains(mark.ToString(), StringComparison.Ordinal) || mark.Value == '.' && Abbreviation(runes, index - 1)) continue;
+            var fullWidth = FullWidthTerminators.Contains(mark.ToString(), StringComparison.Ordinal);
+            while (index < runes.Length && (Terminators.Contains(runes[index].ToString(), StringComparison.Ordinal) ||
+                ClosingMarks.Contains(runes[index].ToString(), StringComparison.Ordinal) || IsCombining(runes[index])))
+                fullWidth |= FullWidthTerminators.Contains(runes[index++].ToString(), StringComparison.Ordinal);
+            if (index < runes.Length && (fullWidth || Rune.IsWhiteSpace(runes[index]))) return false;
         }
         return true;
     }
+
+    /// <summary>The letters and full stops just before <paramref name="end"/> spell a listed abbreviation, as listed or with a capital first letter.</summary>
+    private static bool Abbreviation(Rune[] runes, int end)
+    {
+        var start = end;
+        while (start > 0 && (runes[start - 1].Value == '.' || Rune.IsLetter(runes[start - 1]))) start--;
+        if (start == end) return false;
+        var word = string.Concat(runes[start..end].Select(rune => rune.ToString()));
+        return Abbreviations.Any(entry => entry == word || char.ToUpperInvariant(entry[0]) + entry[1..] == word);
+    }
+
+    private static bool IsCombining(Rune rune) => Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or
+        UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
 
     /// <summary>Validates an offer against the skill names and the project's turns. Anything invalid is dropped (null).</summary>
     public static Offer? Read(JsonNode? value, IReadOnlySet<string> skills, IReadOnlyList<AgentTurn> turns)

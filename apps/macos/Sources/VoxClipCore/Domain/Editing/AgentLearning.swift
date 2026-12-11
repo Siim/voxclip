@@ -73,21 +73,55 @@ public enum AgentLearning {
         return rule
     }
 
-    private static let sentenceMarks: Set<Character> = [".", "!", "?", "…"]
-    private static let closingMarks: Set<Character> = ["\"", "'", "”", "’", ")", "]", "»"]
+    /// The sentence-break tables, shared with Windows through shared/fixtures/learnings/cases.json.
+    static let terminators = Array(".!?…。！？‼⁇".unicodeScalars)
+    static let fullWidthTerminators = Array("。！？".unicodeScalars)
+    static let closingMarks = Array("\"'”’)]»」』）】〕〉》".unicodeScalars)
+    static let abbreviations = ["Dr", "Mr", "Mrs", "Ms", "St", "vs", "etc", "e.g", "i.e", "approx", "No"]
 
-    /// At most one sentence-ending mark, and only at the end (closing quotes or brackets may follow it). A full stop
-    /// between two digits is a decimal point, so "1.5 dB" is fine.
+    /// One sentence: no break before the end. A break is a terminator, with any further terminators, closing quotes or
+    /// brackets and combining marks after it, followed by whitespace and more text. A full-width terminator followed by
+    /// any more text is a break too. A full stop right after a listed abbreviation ("Dr.", "e.g.") isn't a break, and
+    /// "1.5 dB" has none. Reads Unicode scalars, as Windows reads runes, so a mark can't hide a full stop.
     static func isOneSentence(_ rule: String) -> Bool {
-        let characters = Array(rule)
-        var end = characters.count
-        while end > 0, closingMarks.contains(characters[end - 1]) { end -= 1 }
-        func digit(_ index: Int) -> Bool { characters.indices.contains(index) && characters[index].isASCII && characters[index].isNumber }
-        for index in characters.indices where sentenceMarks.contains(characters[index]) {
-            if characters[index] == ".", digit(index - 1), digit(index + 1) { continue }
-            if index != end - 1 { return false }
+        let scalars = Array(rule.unicodeScalars)
+        var index = 0
+        while index < scalars.count {
+            let mark = scalars[index]
+            index += 1
+            guard terminators.contains(mark), !(mark == "." && abbreviation(before: index - 1, in: scalars)) else { continue }
+            var fullWidth = fullWidthTerminators.contains(mark)
+            while index < scalars.count,
+                  terminators.contains(scalars[index]) || closingMarks.contains(scalars[index]) || isCombining(scalars[index]) {
+                fullWidth = fullWidth || fullWidthTerminators.contains(scalars[index])
+                index += 1
+            }
+            if index < scalars.count, fullWidth || scalars[index].properties.isWhitespace { return false }
         }
         return true
+    }
+
+    /// The letters and full stops just before `end` spell a listed abbreviation, as listed or with a capital first letter.
+    private static func abbreviation(before end: Int, in scalars: [Unicode.Scalar]) -> Bool {
+        var start = end
+        while start > 0, scalars[start - 1] == "." || isLetter(scalars[start - 1]) { start -= 1 }
+        guard start < end else { return false }
+        let word = String(String.UnicodeScalarView(scalars[start..<end]))
+        return abbreviations.contains { $0 == word || $0.prefix(1).uppercased() + $0.dropFirst() == word }
+    }
+
+    private static func isLetter(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter: true
+        default: false
+        }
+    }
+
+    private static func isCombining(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark: true
+        default: false
+        }
     }
 
     public static func offer(_ value: JSONValue, skills: Set<String>, thread: AgentThread?) -> Offer? {

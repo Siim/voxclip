@@ -24,6 +24,11 @@ public sealed class AgentLearningTests
         var vectors = Fixture("fixtures/learnings/cases.json");
         Assert.Equal(AgentLearning.MaxRuleCharacters, vectors["maxRuleCharacters"]!.GetValue<int>());
         Assert.Equal(AgentLearning.MaxEvidence, vectors["maxEvidence"]!.GetValue<int>());
+        var sentence = vectors["sentence"]!;
+        Assert.Equal(AgentLearning.Terminators, sentence["terminators"]!.GetValue<string>());
+        Assert.Equal(AgentLearning.FullWidthTerminators, sentence["fullWidth"]!.GetValue<string>());
+        Assert.Equal(AgentLearning.ClosingMarks, sentence["closing"]!.GetValue<string>());
+        Assert.Equal(AgentLearning.Abbreviations, sentence["abbreviations"]!.AsArray().Select(item => item!.GetValue<string>()));
         var turns = ReadProject(vectors["project"]!.GetValue<string>()).AgentThread!.Turns;
         var skills = vectors["skills"]!.AsArray().Select(skill => skill!.GetValue<string>()).ToHashSet();
         foreach (var vector in vectors["cases"]!.AsArray())

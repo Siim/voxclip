@@ -14,6 +14,8 @@ import VoxClipTestSupport
         let maxRuleCharacters: Int
         let maxEvidence: Int
         let maxDecisions: Int
+        struct Sentence: Decodable { let terminators: String; let fullWidth: String; let closing: String; let abbreviations: [String] }
+        let sentence: Sentence
         let cases: [Case]
         let kinds: [Kind]
         struct Recent: Decodable { let project: String; let expected: JSONValue }
@@ -55,6 +57,10 @@ import VoxClipTestSupport
         let vectors = try cases()
         #expect(AgentLearning.maxRuleCharacters == vectors.maxRuleCharacters)
         #expect(AgentLearning.maxEvidence == vectors.maxEvidence)
+        #expect(String(String.UnicodeScalarView(AgentLearning.terminators)) == vectors.sentence.terminators)
+        #expect(String(String.UnicodeScalarView(AgentLearning.fullWidthTerminators)) == vectors.sentence.fullWidth)
+        #expect(String(String.UnicodeScalarView(AgentLearning.closingMarks)) == vectors.sentence.closing)
+        #expect(AgentLearning.abbreviations == vectors.sentence.abbreviations)
         let thread = try project(vectors.project).agentThread
         for vector in vectors.cases {
             let offer = AgentLearning.offer(vector.learn, skills: Set(vectors.skills), thread: thread)

@@ -9,6 +9,24 @@
   "maxRuleCharacters": 200,
   "maxEvidence": 5,
   "maxDecisions": 20,
+  "sentence": {
+    "terminators": ".!?…。！？‼⁇",
+    "fullWidth": "。！？",
+    "closing": "\"'”’)]»」』）】〕〉》",
+    "abbreviations": [
+      "Dr",
+      "Mr",
+      "Mrs",
+      "Ms",
+      "St",
+      "vs",
+      "etc",
+      "e.g",
+      "i.e",
+      "approx",
+      "No"
+    ]
+  },
   "cases": [
     {
       "name": "from the creator's words",
@@ -420,9 +438,154 @@
       "expected": null
     },
     {
-      "name": "an ellipsis is more than one mark",
+      "name": "an ellipsis between two sentences",
+      "learn": {
+        "rule": "Keep music low... Duck it under every line.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "a trailing ellipsis ends one sentence",
       "learn": {
         "rule": "Keep music low...",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": {
+        "rule": "Keep music low...",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "summary": "From now on keep the music at least 12 dB under my voice."
+          }
+        ]
+      }
+    },
+    {
+      "name": "an abbreviation's full stop isn't a break",
+      "learn": {
+        "rule": "Use Dr. Lee's lower third.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": {
+        "rule": "Use Dr. Lee's lower third.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "summary": "From now on keep the music at least 12 dB under my voice."
+          }
+        ]
+      }
+    },
+    {
+      "name": "e.g. inside a rule",
+      "learn": {
+        "rule": "Use a heavy face, e.g. Roboto Black.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": {
+        "rule": "Use a heavy face, e.g. Roboto Black.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "summary": "From now on keep the music at least 12 dB under my voice."
+          }
+        ]
+      }
+    },
+    {
+      "name": "a lowercase word that matches an abbreviation in another case",
+      "learn": {
+        "rule": "Say no. Use blue.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "a full-width full stop between two sentences",
+      "learn": {
+        "rule": "字幕を大きくする。青は使わない。",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "one sentence with a full-width full stop",
+      "learn": {
+        "rule": "字幕を大きくする。",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": {
+        "rule": "字幕を大きくする。",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "summary": "From now on keep the music at least 12 dB under my voice."
+          }
+        ]
+      }
+    },
+    {
+      "name": "a variation selector after a full stop",
+      "learn": {
+        "rule": "Use blue.\ufe0f Avoid green.",
         "skill": "music-bed",
         "evidence": [
           {
