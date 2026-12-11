@@ -4,6 +4,7 @@
   "reasons": {
     "noMatch": "Claude quoted a passage that isn’t in the skill.",
     "ambiguous": "Claude quoted a passage that appears more than once in the skill.",
+    "overlap": "Claude quoted passages that overlap in the skill.",
     "header": "Claude tried to change the skill’s header.",
     "unchanged": "The skill text didn’t change.",
     "invalid": "Claude’s reply couldn’t be read as a skill edit."
@@ -299,6 +300,75 @@
         "append": null
       },
       "expected": "---\rname: music-bed\rdescription: Support the voice with music.\rcategory: Sound\r---\rChoose a calm bed.\rDuck music by 6 dB under the voice.\r"
+    },
+    {
+      "name": "a quote that appears twice in the original stays ambiguous after an earlier replacement",
+      "recipe": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nKeep music low in intros.\nKeep music low in endings.\n",
+      "edit": {
+        "replace": [
+          {
+            "old": "Keep music low in intros.",
+            "new": "Duck music in intros."
+          },
+          {
+            "old": "Keep music low",
+            "new": "Keep music quiet"
+          }
+        ],
+        "append": null
+      },
+      "error": "ambiguous"
+    },
+    {
+      "name": "overlapping quotes are refused",
+      "edit": {
+        "replace": [
+          {
+            "old": "Choose a bed that fits the pace.",
+            "new": "Choose a calm bed."
+          },
+          {
+            "old": "fits the pace.\nDuck",
+            "new": "suits the pace.\nDuck"
+          }
+        ],
+        "append": null
+      },
+      "error": "overlap"
+    },
+    {
+      "name": "a quote of an earlier passage's new text is not in the original",
+      "edit": {
+        "replace": [
+          {
+            "old": "Choose a bed that fits the pace.",
+            "new": "Choose a calm bed."
+          },
+          {
+            "old": "Choose a calm bed.",
+            "new": "Choose a warm bed."
+          }
+        ],
+        "append": null
+      },
+      "error": "noMatch"
+    },
+    {
+      "name": "passages quoted out of order apply to the original",
+      "edit": {
+        "replace": [
+          {
+            "old": "Leave music out when silence makes the point.",
+            "new": "Drop music when silence makes the point."
+          },
+          {
+            "old": "Choose a bed that fits the pace.",
+            "new": "Choose a calm bed."
+          }
+        ],
+        "append": null
+      },
+      "expected": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nChoose a calm bed.\nDuck music by 6 dB under the voice.\nDrop music when silence makes the point.\n"
     }
   ]
 }

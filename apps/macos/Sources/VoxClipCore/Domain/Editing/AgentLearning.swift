@@ -135,12 +135,13 @@ public enum SkillPassages {
     public static let notSavedPrefix = "Not saved."
 
     public enum Failure: String, Error, CaseIterable, Sendable {
-        case noMatch, ambiguous, header, unchanged, invalid
+        case noMatch, ambiguous, overlap, header, unchanged, invalid
 
         public var reason: String {
             switch self {
             case .noMatch: "Claude quoted a passage that isn’t in the skill."
             case .ambiguous: "Claude quoted a passage that appears more than once in the skill."
+            case .overlap: "Claude quoted passages that overlap in the skill."
             case .header: "Claude tried to change the skill’s header."
             case .unchanged: "The skill text didn’t change."
             case .invalid: "Claude’s reply couldn’t be read as a skill edit."
@@ -163,15 +164,26 @@ public enum SkillPassages {
                   let old = pair["old"]?.aiString, let new = pair["new"]?.aiString else { throw .invalid }
             passages.append((old, new))
         }
-        var result = text
+        // Every quote is checked against the recipe Claude was given before anything is replaced.
+        let header = headerEnd(text)
+        var found: [(range: Range<String.Index>, new: String)] = []
         for passage in passages {
-            guard !passage.old.isEmpty, let range = result.range(of: passage.old, options: .literal) else { throw .noMatch }
-            if result.range(of: passage.old, options: .literal, range: result.index(after: range.lowerBound)..<result.endIndex) != nil {
+            guard !passage.old.isEmpty, let range = text.range(of: passage.old, options: .literal) else { throw .noMatch }
+            if text.range(of: passage.old, options: .literal, range: text.index(after: range.lowerBound)..<text.endIndex) != nil {
                 throw .ambiguous
             }
-            if range.lowerBound < headerEnd(result) { throw .header }
-            result.replaceSubrange(range, with: passage.new)
+            if range.lowerBound < header { throw .header }
+            if found.contains(where: { $0.range.overlaps(range) }) { throw .overlap }
+            found.append((range, passage.new))
         }
+        var result = ""
+        var cursor = text.startIndex
+        for passage in found.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+            result += text[cursor..<passage.range.lowerBound]
+            result += passage.new
+            cursor = passage.range.upperBound
+        }
+        result += text[cursor...]
         if let line = append?.trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty {
             if !result.isEmpty && !result.hasSuffix("\n") { result += "\n" }
             result += line + "\n"

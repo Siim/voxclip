@@ -153,7 +153,7 @@ public static class SkillPassages
     public const int MaxPassages = 8;
     public const string NotSavedPrefix = "Not saved.";
 
-    public enum Failure { NoMatch, Ambiguous, Header, Unchanged, Invalid }
+    public enum Failure { NoMatch, Ambiguous, Overlap, Header, Unchanged, Invalid }
 
     public sealed class FailureException(Failure failure) : Exception(Reason(failure))
     {
@@ -164,13 +164,14 @@ public static class SkillPassages
 
     public static string Wire(Failure failure) => failure switch
     {
-        Failure.NoMatch => "noMatch", Failure.Ambiguous => "ambiguous", Failure.Header => "header", Failure.Unchanged => "unchanged", _ => "invalid"
+        Failure.NoMatch => "noMatch", Failure.Ambiguous => "ambiguous", Failure.Overlap => "overlap", Failure.Header => "header", Failure.Unchanged => "unchanged", _ => "invalid"
     };
 
     public static string Reason(Failure failure) => failure switch
     {
         Failure.NoMatch => "Claude quoted a passage that isn’t in the skill.",
         Failure.Ambiguous => "Claude quoted a passage that appears more than once in the skill.",
+        Failure.Overlap => "Claude quoted passages that overlap in the skill.",
         Failure.Header => "Claude tried to change the skill’s header.",
         Failure.Unchanged => "The skill text didn’t change.",
         _ => "Claude’s reply couldn’t be read as a skill edit."
@@ -191,15 +192,27 @@ public static class SkillPassages
                 pair["new"] is not JsonValue newValue || !newValue.TryGetValue<string>(out var replacement)) throw new FailureException(Failure.Invalid);
             passages.Add((old, replacement));
         }
-        var result = text;
+        // Every quote is checked against the recipe Claude was given before anything is replaced.
+        var header = HeaderEnd(text);
+        var found = new List<(int Start, int End, string New)>();
         foreach (var (old, replacement) in passages)
         {
-            var start = old.Length == 0 ? -1 : result.IndexOf(old, StringComparison.Ordinal);
+            var start = old.Length == 0 ? -1 : text.IndexOf(old, StringComparison.Ordinal);
             if (start < 0) throw new FailureException(Failure.NoMatch);
-            if (result.IndexOf(old, start + 1, StringComparison.Ordinal) >= 0) throw new FailureException(Failure.Ambiguous);
-            if (start < HeaderEnd(result)) throw new FailureException(Failure.Header);
-            result = string.Concat(result.AsSpan(0, start), replacement, result.AsSpan(start + old.Length));
+            if (text.IndexOf(old, start + 1, StringComparison.Ordinal) >= 0) throw new FailureException(Failure.Ambiguous);
+            if (start < header) throw new FailureException(Failure.Header);
+            var end = start + old.Length;
+            if (found.Any(other => start < other.End && other.Start < end)) throw new FailureException(Failure.Overlap);
+            found.Add((start, end, replacement));
         }
+        var builder = new System.Text.StringBuilder();
+        var cursor = 0;
+        foreach (var passage in found.OrderBy(passage => passage.Start))
+        {
+            builder.Append(text, cursor, passage.Start - cursor).Append(passage.New);
+            cursor = passage.End;
+        }
+        var result = builder.Append(text, cursor, text.Length - cursor).ToString();
         if (append?.Trim() is { Length: > 0 } sentence)
         {
             if (result.Length > 0 && !result.EndsWith('\n')) result += "\n";
