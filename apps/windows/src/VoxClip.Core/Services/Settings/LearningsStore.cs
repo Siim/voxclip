@@ -95,6 +95,10 @@ public sealed class LearningsStore(string data)
 
     public const string Changed = "The rule changed. Approve it again.";
     public const string DeclinedReason = "This rule was declined.";
+    /// <summary>The skill's text changed after the price was shown: nothing is sent.</summary>
+    public const string RecipeChanged = "The skill changed. Approve again to redo it against the new text.";
+    /// <summary>The skill's text changed while Claude worked: the reply is kept, and nothing is saved.</summary>
+    public const string SkillChanged = "The skill changed while Claude worked. Approve again to redo it against the new text.";
 
     /// <summary>A reply or failure for a request the creator has since reworded, retargeted, declined or finished. It is discarded.</summary>
     public sealed class SupersededException() : Exception("This Approve request was superseded.");
@@ -121,19 +125,23 @@ public sealed class LearningsStore(string data)
         learning.State == LearningState.Declined ? learning with { State = LearningState.Offered } : learning);
 
     /// <summary>
-    /// Approve, before anything is dispatched: binds a request to the wording the creator approved. A request that already
+    /// Approve, before anything is dispatched: binds a request to the wording and skill the creator approved and to the recipe it
+    /// quotes (<paramref name="recipe"/>, its SHA-256), which must still be the skill's text. A request for the same recipe that already
     /// has a reply, or may still get one, is kept, so a retry reuses what was paid for. If this write fails, nothing may be sent.
     /// </summary>
-    public Learning Begin(string id, string rule, string skill) => Update(id, learning =>
+    public Learning Begin(string id, string rule, string skill, string recipe, SkillEditorStore skills) => Update(id, learning =>
     {
         Open(learning);
         if (learning.State == LearningState.Declined) throw new SkillEditorStore.EditException(DeclinedReason);
         if (learning.Rule != rule || learning.Skill != skill) throw new SkillEditorStore.EditException(Changed);
-        var keep = learning.Request is not null && learning.State is LearningState.Approving or LearningState.NotSaved;
+        if (skills.Library().Entries.FirstOrDefault(entry => entry.Name == skill) is not { } entry || SkillPassages.Hash(entry.Markdown) != recipe)
+            throw new SkillEditorStore.EditException(RecipeChanged);
+        var keep = learning.Request is not null && learning.State is LearningState.Approving or LearningState.NotSaved && learning.Recipe == recipe;
         return learning with
         {
             State = LearningState.Approving, Reason = null,
-            Request = keep ? learning.Request : Guid.NewGuid().ToString(), Reply = keep ? learning.Reply : null
+            Request = keep ? learning.Request : Guid.NewGuid().ToString(), Reply = keep ? learning.Reply : null,
+            Recipe = keep ? learning.Recipe : recipe
         };
     });
 
@@ -176,6 +184,11 @@ public sealed class LearningsStore(string data)
             var reply = learning.Reply ?? throw new SkillPassages.FailureException(SkillPassages.Failure.Invalid);
             var entry = skills.Library().Entries.FirstOrDefault(item => item.Name == learning.Skill)
                 ?? throw new SkillEditorStore.EditException("This skill is no longer in your library.");
+            if (SkillPassages.Hash(entry.Markdown) != learning.Recipe)
+            {
+                keep = true;
+                throw new SkillEditorStore.EditException(SkillChanged);
+            }
             if (!AlreadySaved(reply, entry, skills))
             {
                 var text = SkillPassages.Apply(reply, entry.Markdown);
@@ -223,7 +236,8 @@ public sealed class LearningsStore(string data)
             AgentLearning.ReadState(Text(item["state"])) ?? throw new FormatException(), Text(item["reason"]), Text(item["request"]),
             item["reply"] is JsonObject reply ? (JsonObject)reply.DeepClone() : null,
             item["version"] is JsonValue number && number.TryGetValue<int>(out var version) ? version : null, Text(item["passage"]),
-            Text(item["approvedAt"]) is { } approved ? DateTimeOffset.Parse(approved, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal) : null);
+            Text(item["approvedAt"]) is { } approved ? DateTimeOffset.Parse(approved, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal) : null,
+            Text(item["recipe"]));
     }
 
     private static JsonObject Write(Learning learning)
@@ -238,6 +252,7 @@ public sealed class LearningsStore(string data)
         };
         if (learning.Reason is { } reason) json["reason"] = reason;
         if (learning.Request is { } request) json["request"] = request;
+        if (learning.Recipe is { } recipe) json["recipe"] = recipe;
         if (learning.Reply is { } reply) json["reply"] = reply.DeepClone();
         if (learning.Version is { } version) json["version"] = version;
         if (learning.Passage is { } passage) json["passage"] = passage;

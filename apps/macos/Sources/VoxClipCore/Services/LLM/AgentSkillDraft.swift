@@ -28,6 +28,8 @@ public enum AgentSkillDraft {
 
     public struct Prepared: Sendable {
         public let maximumUSD: Decimal?
+        /// For a learning: the SHA-256 of the recipe this request quotes (`SkillPassages.hash`).
+        public internal(set) var recipe: String?
         let connector: any LLMConnector
         let model: String
         let request: LLMRequest
@@ -92,8 +94,10 @@ public enum AgentSkillDraft {
             throw SkillEditorStore.EditError(message: "This skill is no longer in your library.")
         }
         let evidence = JSONValue.object(["recipe": .string(recipe), "rule": .string(learning.rule)])
-        return try await prepare(evidence, prompt: "learn-into-skill", tag: "learn-into-skill-v1", tooLong: "This skill is too long to edit here.",
-                                 wire: learning.connector, model: learning.model, shared: shared, connector: connector)
+        var prepared = try await prepare(evidence, prompt: "learn-into-skill", tag: "learn-into-skill-v1", tooLong: "This skill is too long to edit here.",
+                                         wire: learning.connector, model: learning.model, shared: shared, connector: connector)
+        prepared.recipe = SkillPassages.hash(recipe)
+        return prepared
     }
 
     private static func prepare(_ evidenceValue: JSONValue, prompt name: String, tag: String, tooLong: String, wire: String, model: String,

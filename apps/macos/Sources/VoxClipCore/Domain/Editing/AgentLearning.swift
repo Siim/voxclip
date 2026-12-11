@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A rule Claude offered for one of the creator's skills (#113). Stored in `<data dir>/learnings.json`, never in a project.
@@ -31,6 +32,8 @@ public struct Learning: Codable, Sendable, Equatable, Identifiable {
     public var reason: String?
     /// The Approve request this offer is waiting on. A reply to any other request is discarded.
     public var request: String?
+    /// The SHA-256 of the recipe `request` quoted. The reply is saved only into that recipe.
+    public var recipe: String?
     /// Claude's reply to `request`, stored before the skill is saved so a retry never pays twice.
     public var reply: JSONValue?
     /// Once approved: the skill version it created, the passage it added and when (frame 7's "← learned, approved <day>").
@@ -241,6 +244,11 @@ public enum SkillPassages {
             case .invalid: "Claude’s reply couldn’t be read as a skill edit."
             }
         }
+    }
+
+    /// The lowercase hex SHA-256 of the text's UTF-8, which binds an Approve request to the recipe it quoted.
+    public static func hash(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The passage an edit adds: its appended line, or else its last replacement's new text.

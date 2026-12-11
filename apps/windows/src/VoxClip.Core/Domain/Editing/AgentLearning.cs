@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -22,7 +23,8 @@ public sealed record LearningEvidence(LearningEvidenceKind Kind, string TurnId, 
 /// </summary>
 public sealed record Learning(string Id, string Rule, string Skill, IReadOnlyList<LearningEvidence> Evidence, string ProjectId,
     string TurnId, string Connector, string Model, DateTimeOffset CreatedAt, LearningState State = LearningState.Offered, string? Reason = null,
-    string? Request = null, JsonObject? Reply = null, int? Version = null, string? Passage = null, DateTimeOffset? ApprovedAt = null);
+    string? Request = null, JsonObject? Reply = null, int? Version = null, string? Passage = null, DateTimeOffset? ApprovedAt = null,
+    string? Recipe = null);
 
 /// <summary>The <c>learn</c> field of the agent's final step, and the decisions the model bases it on.</summary>
 public static partial class AgentLearning
@@ -293,5 +295,8 @@ public static class SkillPassages
     }
 
     /// <summary>Where the <c>---</c> header ends, including its closing line; 0 when the text has no header.</summary>
+    /// <summary>The lowercase hex SHA-256 of the text's UTF-8, which binds an Approve request to the recipe it quoted.</summary>
+    public static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
     internal static int HeaderEnd(string text) => SkillLibrary.Header(text).End;
 }

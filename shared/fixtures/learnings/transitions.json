@@ -1,5 +1,5 @@
 {
-  "description": "#113 Approve: each write is compare-and-set on the offer's state. An approval belongs to one request, bound to the rule and skill the creator approved, and its reply is stored on the offer before the skill is saved. Each case starts from `learning` with `from` applied (`reply: true` stores `edit` as the reply; `saved: true` first saves `edit` into the skill, as a save that happened before the offer could be marked), runs `op` on LearningsStore, and expects the stored state, the request (\"new\", \"kept\" or null), whether a reply is stored, the number of skill versions, an error message, or a discarded reply.",
+  "description": "#113 Approve: each write is compare-and-set on the offer's state. An approval belongs to one request, bound to the rule and skill the creator approved, and its reply is stored on the offer before the skill is saved. Each case starts from `learning` with `from` applied (`recipe: \"quoted\"` records the hash of the skill's recipe as the request's quoted recipe and `\"other\"` the hash of other text; `reply: true` stores `edit` as the reply; `saved: true` first saves `edit` into the skill, as a save that happened before the offer could be marked), runs `op` on LearningsStore (`begin` quotes the current recipe unless `recipe` is \"other\"), and expects the stored state, the request (\"new\", \"kept\" or null), whether a reply is stored, the number of skill versions, an error message, the Not saved reason, or a discarded reply.",
   "learning": {
     "id": "learn-cas",
     "rule": "Keep music at least 12 dB under my voice.",
@@ -26,7 +26,11 @@
   "errors": {
     "changed": "The rule changed. Approve it again.",
     "approved": "This rule is already in the skill.",
-    "declined": "This rule was declined."
+    "declined": "This rule was declined.",
+    "recipe": "The skill changed. Approve again to redo it against the new text."
+  },
+  "reasons": {
+    "skillChanged": "The skill changed while Claude worked. Approve again to redo it against the new text."
   },
   "cases": [
     {
@@ -58,7 +62,8 @@
         "state": "notSaved",
         "request": "r1",
         "reply": true,
-        "reason": "VoxClip couldn’t save the skill."
+        "reason": "VoxClip couldn’t save the skill.",
+        "recipe": "quoted"
       },
       "op": "begin",
       "expect": {
@@ -71,7 +76,8 @@
       "name": "begin keeps a request still waiting on its reply",
       "from": {
         "state": "approving",
-        "request": "r1"
+        "request": "r1",
+        "recipe": "quoted"
       },
       "op": "begin",
       "expect": {
@@ -130,6 +136,35 @@
       }
     },
     {
+      "name": "begin for a recipe that changed after the quote dispatches nothing",
+      "from": {
+        "state": "offered"
+      },
+      "op": "begin",
+      "recipe": "other",
+      "expect": {
+        "state": "offered",
+        "request": null,
+        "error": "recipe"
+      }
+    },
+    {
+      "name": "begin after the skill changed under a stored reply starts a fresh request",
+      "from": {
+        "state": "notSaved",
+        "request": "r1",
+        "reply": true,
+        "recipe": "other",
+        "reason": "The skill changed while Claude worked. Approve again to redo it against the new text."
+      },
+      "op": "begin",
+      "expect": {
+        "state": "approving",
+        "request": "new",
+        "reply": false
+      }
+    },
+    {
       "name": "a reply to the current request is stored before the skill is saved",
       "from": {
         "state": "approving",
@@ -149,7 +184,8 @@
       "from": {
         "state": "approving",
         "request": "r1",
-        "reply": true
+        "reply": true,
+        "recipe": "quoted"
       },
       "op": "approve",
       "request": "r1",
@@ -163,22 +199,40 @@
       }
     },
     {
-      "name": "a stored reply the skill already has finishes without a second version",
+      "name": "a reply whose text the skill already has isn't saved against the changed skill",
       "from": {
         "state": "approving",
         "request": "r1",
         "reply": true,
-        "saved": true
+        "saved": true,
+        "recipe": "quoted"
       },
       "op": "approve",
       "request": "r1",
       "expect": {
-        "state": "approved",
-        "request": null,
-        "reply": false,
+        "state": "notSaved",
+        "request": "kept",
+        "reply": true,
         "versions": 1,
-        "passage": "Keep music at least 12 dB under my voice.",
-        "version": 2
+        "reason": "skillChanged"
+      }
+    },
+    {
+      "name": "a reply for a skill that changed while Claude worked is Not saved and kept",
+      "from": {
+        "state": "approving",
+        "request": "r1",
+        "reply": true,
+        "recipe": "other"
+      },
+      "op": "approve",
+      "request": "r1",
+      "expect": {
+        "state": "notSaved",
+        "request": "kept",
+        "reply": true,
+        "versions": 0,
+        "reason": "skillChanged"
       }
     },
     {
@@ -385,5 +439,9 @@
         "request": null
       }
     }
-  ]
+  ],
+  "recipeHash": {
+    "text": "Use Roboto Black for every caption.\n",
+    "sha256": "b25fa8b51eb90cdaf6c526da79e94a56c38b9ebbe979c021bdb8fc39b500e729"
+  }
 }

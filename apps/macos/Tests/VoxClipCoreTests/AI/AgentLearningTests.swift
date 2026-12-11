@@ -200,7 +200,7 @@ import VoxClipTestSupport
     }
 
     private struct Transitions: Decodable {
-        struct From: Decodable { let state: Learning.State; let request: String?; let reason: String?; let reply: Bool?; let saved: Bool? }
+        struct From: Decodable { let state: Learning.State; let request: String?; let reason: String?; let reply: Bool?; let recipe: String?; let saved: Bool? }
         struct Expect: Decodable {
             let state: Learning.State
             let request: String?
@@ -210,6 +210,7 @@ import VoxClipTestSupport
             let versions: Int?
             let passage: String?
             let version: Int?
+            let reason: String?
         }
         struct Case: Decodable {
             let name: String
@@ -218,18 +219,24 @@ import VoxClipTestSupport
             let rule: String?
             let skill: String?
             let request: String?
+            let recipe: String?
             let expect: Expect
         }
+        struct Hash: Decodable { let text: String; let sha256: String }
         let learning: JSONValue
         let edit: JSONValue
         let errors: [String: String]
+        let reasons: [String: String]
         let cases: [Case]
+        let recipeHash: Hash
     }
 
     @Test func approvalWritesAreCompareAndSetFromTheSharedVector() throws {
         let vector = try FixtureLoader.decode(Transitions.self, at: "fixtures/learnings/transitions.json")
         let shared = try SharedResources.locate()
         guard case .object(var base) = vector.learning, let id = base["id"]?.aiString else { Issue.record("No learning"); return }
+        #expect(SkillPassages.hash(vector.recipeHash.text) == vector.recipeHash.sha256)
+        let other = SkillPassages.hash("Another recipe.\n")
         for item in vector.cases {
             let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: data) }
@@ -239,6 +246,8 @@ import VoxClipTestSupport
             base["request"] = item.from.request.map(JSONValue.string)
             base["reason"] = item.from.reason.map(JSONValue.string)
             base["reply"] = item.from.reply == true ? vector.edit : nil
+            let quoted = try #require(skills.library().entries.first { $0.name == base["skill"]?.aiString }?.markdown)
+            base["recipe"] = item.from.recipe.map { .string($0 == "other" ? other : SkillPassages.hash(quoted)) }
             try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
             let file = JSONValue.object(["schema": .string(LearningsStore.schema), "learnings": .array([.object(base)])])
             try JSONEncoder().encode(file).write(to: store.file)
@@ -251,7 +260,9 @@ import VoxClipTestSupport
             var discarded = false
             do {
                 switch item.op {
-                case "begin": _ = try store.begin(id, rule: item.rule ?? before.rule, skill: item.skill ?? before.skill)
+                case "begin":
+                    _ = try store.begin(id, rule: item.rule ?? before.rule, skill: item.skill ?? before.skill,
+                                        recipe: item.recipe == "other" ? other : SkillPassages.hash(quoted), skills: skills)
                 case "record": _ = try store.record(id, request: item.request ?? "", reply: vector.edit)
                 case "approve": _ = try store.approve(id, request: item.request ?? "", skills: skills)
                 case "notSaved": _ = try store.notSaved(id, request: item.request ?? "", reason: "VoxClip couldn’t reach the connector.")
@@ -276,6 +287,7 @@ import VoxClipTestSupport
             #expect(thrown == item.expect.error.flatMap { vector.errors[$0] }, "\(item.name)")
             #expect(discarded == (item.expect.discarded ?? false), "\(item.name)")
             if let reply = item.expect.reply { #expect((after.reply != nil) == reply, "\(item.name)") }
+            if let reason = item.expect.reason { #expect(after.reason == vector.reasons[reason], "\(item.name)") }
             if let versions = item.expect.versions { #expect(try skills.history(before.skill).count == versions, "\(item.name)") }
             if let passage = item.expect.passage {
                 #expect(after.passage == passage && after.version == item.expect.version && after.approvedAt != nil, "\(item.name)")
@@ -293,7 +305,8 @@ import VoxClipTestSupport
         let offer = try #require(AgentLearning.Offer(rule: "Keep music at least 12 dB under my voice.", skill: "music-bed",
                                                      evidence: [.init(kind: .said, turnId: "t1", summary: "Keep the music low.")]))
         let id = try first.add(offer, projectId: "p", turnId: "t1", connector: "claude-code", model: "default", at: Date()).id
-        let request = try #require(try first.begin(id, rule: offer.rule, skill: offer.skill).request)
+        let recipe = SkillPassages.hash(try #require(skills.library().entries.first { $0.name == offer.skill }?.markdown))
+        let request = try #require(try first.begin(id, rule: offer.rule, skill: offer.skill, recipe: recipe, skills: skills).request)
         _ = try first.record(id, request: request, reply: vector.edit)
         let done = DispatchSemaphore(value: 0)
         let outcome = OSAllocatedUnfairLock<String?>(initialState: nil)
@@ -386,7 +399,9 @@ import VoxClipTestSupport
             return try store.add(offer, projectId: "p", turnId: "t1", connector: "claude-code", model: "fixture", at: Date())
         }
         func begin(_ learning: Learning) throws -> String {
-            try #require(try store.begin(learning.id, rule: learning.rule, skill: learning.skill).request)
+            let recipe = try #require(skills.library().entries.first { $0.name == learning.skill }?.markdown)
+            return try #require(try store.begin(learning.id, rule: learning.rule, skill: learning.skill, recipe: SkillPassages.hash(recipe),
+                                                skills: skills).request)
         }
         func settle(_ learning: Learning, _ edit: JSONValue) throws -> Learning {
             let request = try begin(learning)

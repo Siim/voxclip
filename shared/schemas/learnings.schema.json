@@ -28,6 +28,7 @@
         "state": { "enum": ["offered", "approving", "approved", "declined", "notSaved"] },
         "reason": { "type": "string", "minLength": 1, "description": "Why the last Approve was not saved." },
         "request": { "type": "string", "minLength": 1, "description": "The Approve request the offer is waiting on, written before anything is dispatched. A reply to any other request is discarded." },
+        "recipe": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "The SHA-256 of the recipe `request` quoted. The reply is saved only into that recipe." },
         "reply": {
           "type": "object",
           "required": ["replace", "append"],

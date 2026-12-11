@@ -255,7 +255,9 @@ public sealed class AgentLearningTests
         SkillPassages.Failure.Header => "header", SkillPassages.Failure.Unchanged => "unchanged", _ => "invalid"
     };
 
-    private static string Begin(LearningsStore store, Learning learning) => store.Begin(learning.Id, learning.Rule, learning.Skill).Request!;
+    private static string Begin(LearningsStore store, Learning learning) => store.Begin(learning.Id, learning.Rule, learning.Skill,
+        SkillPassages.Hash(new SkillEditorStore(FixtureLoader.SharedRoot, store.Data).Library().Entries.Single(entry => entry.Name == learning.Skill).Markdown),
+        new SkillEditorStore(FixtureLoader.SharedRoot, store.Data)).Request!;
 
     private static Learning Settle(LearningsStore store, SkillEditorStore skills, Learning learning, JsonObject edit)
     {
@@ -306,6 +308,9 @@ public sealed class AgentLearningTests
     {
         var vector = Fixture("fixtures/learnings/transitions.json");
         var errors = vector["errors"]!.AsObject();
+        var reasons = vector["reasons"]!.AsObject();
+        Assert.Equal(vector["recipeHash"]!["sha256"]!.GetValue<string>(), SkillPassages.Hash(vector["recipeHash"]!["text"]!.GetValue<string>()));
+        var other = SkillPassages.Hash("Another recipe.\n");
         foreach (var item in vector["cases"]!.AsArray().Select(node => node!.AsObject()))
         {
             var name = item["name"]!.GetValue<string>();
@@ -318,6 +323,8 @@ public sealed class AgentLearningTests
                 var from = item["from"]!.AsObject();
                 foreach (var field in new[] { "state", "request", "reason" }) if (from[field] is { } value) learning[field] = value.DeepClone();
                 if (from["reply"]?.GetValue<bool>() == true) learning["reply"] = vector["edit"]!.DeepClone();
+                var quoted = skills.Library().Entries.Single(entry => entry.Name == learning["skill"]!.GetValue<string>()).Markdown;
+                if (from["recipe"]?.GetValue<string>() is { } recipeKind) learning["recipe"] = recipeKind == "other" ? other : SkillPassages.Hash(quoted);
                 Directory.CreateDirectory(data);
                 File.WriteAllText(store.FilePath, new JsonObject { ["schema"] = LearningsStore.Schema, ["learnings"] = new JsonArray(learning) }.ToJsonString());
                 var before = store.Load().Single();
@@ -333,7 +340,8 @@ public sealed class AgentLearningTests
                 {
                     _ = item["op"]!.GetValue<string>() switch
                     {
-                        "begin" => store.Begin(before.Id, Arg("rule") ?? before.Rule, Arg("skill") ?? before.Skill),
+                        "begin" => store.Begin(before.Id, Arg("rule") ?? before.Rule, Arg("skill") ?? before.Skill,
+                            Arg("recipe") == "other" ? other : SkillPassages.Hash(quoted), skills),
                         "record" => store.Record(before.Id, Arg("request")!, vector["edit"]!.DeepClone().AsObject()),
                         "approve" => store.Approve(before.Id, Arg("request")!, skills),
                         "notSaved" => store.NotSaved(before.Id, Arg("request")!, "VoxClip couldn’t reach the connector."),
@@ -358,6 +366,7 @@ public sealed class AgentLearningTests
                 Assert.True(expect["error"]?.GetValue<string>() is not { } key ? thrown is null : thrown == errors[key]!.GetValue<string>(), name);
                 Assert.True(discarded == (expect["discarded"]?.GetValue<bool>() ?? false), name);
                 if (expect["reply"]?.GetValue<bool>() is { } reply) Assert.True(after.Reply is not null == reply, name);
+                if (expect["reason"]?.GetValue<string>() is { } reason) Assert.True(after.Reason == reasons[reason]!.GetValue<string>(), name);
                 if (expect["versions"]?.GetValue<int>() is { } versions) Assert.True(skills.History(before.Skill).Count == versions, name);
                 if (expect["passage"]?.GetValue<string>() is { } passage)
                     Assert.True(after.Passage == passage && after.Version == expect["version"]!.GetValue<int>() && after.ApprovedAt is not null, name);

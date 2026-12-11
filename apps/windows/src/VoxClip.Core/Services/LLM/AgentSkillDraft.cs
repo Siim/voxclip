@@ -31,6 +31,8 @@ public static class AgentSkillDraft
         private readonly string model;
         private readonly LlmRequest request;
         public decimal? MaximumUsd { get; }
+        /// <summary>For a learning: the SHA-256 of the recipe this request quotes (<see cref="SkillPassages.Hash"/>).</summary>
+        public string? Recipe { get; internal set; }
         public ConnectorId ConnectorId => connector.Id;
 
         internal Prepared(ILlmConnector connector, string model, LlmRequest request, decimal? maximumUsd)
@@ -100,8 +102,10 @@ public static class AgentSkillDraft
     {
         var recipe = skills.Library().Entries.FirstOrDefault(entry => entry.Name == learning.Skill)?.Markdown
             ?? throw new SkillEditorStore.EditException("This skill is no longer in your library.");
-        return await PrepareAsync(new JsonObject { ["recipe"] = recipe, ["rule"] = learning.Rule }, "learn-into-skill", "learn-into-skill-v1",
+        var prepared = await PrepareAsync(new JsonObject { ["recipe"] = recipe, ["rule"] = learning.Rule }, "learn-into-skill", "learn-into-skill-v1",
             "This skill is too long to edit here.", learning.Connector, learning.Model, shared, connector, cancellationToken);
+        prepared.Recipe = SkillPassages.Hash(recipe);
+        return prepared;
     }
 
     private static async Task<Prepared> PrepareAsync(JsonObject evidenceValue, string promptName, string tag, string tooLong, string wire, string model,

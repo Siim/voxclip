@@ -105,6 +105,10 @@ public struct LearningsStore: Sendable {
     public static let alreadyApproved = "This rule is already in the skill."
     public static let changed = "The rule changed. Approve it again."
     public static let declined = "This rule was declined."
+    /// The skill's text changed after the price was shown: nothing is sent.
+    public static let recipeChanged = "The skill changed. Approve again to redo it against the new text."
+    /// The skill's text changed while Claude worked: the reply is kept, and nothing is saved.
+    public static let skillChanged = "The skill changed while Claude worked. Approve again to redo it against the new text."
 
     /// A reply or failure for a request the creator has since reworded, retargeted, declined or finished. It is discarded.
     public struct Superseded: Error {}
@@ -149,17 +153,22 @@ public struct LearningsStore: Sendable {
         }
     }
 
-    /// Approve, before anything is dispatched: binds a request to the wording the creator approved. A request that
+    /// Approve, before anything is dispatched: binds a request to the wording and skill the creator approved and to the
+    /// recipe it quotes (`recipe`, its SHA-256), which must still be the skill's text. A request for the same recipe that
     /// already has a reply, or may still get one, is kept, so a retry reuses what was paid for. If this write fails,
     /// nothing may be sent.
-    public func begin(_ id: String, rule: String, skill: String) throws -> Learning {
+    public func begin(_ id: String, rule: String, skill: String, recipe: String, skills: SkillEditorStore) throws -> Learning {
         try update(id) { learning in
             try Self.open(learning)
             guard learning.state != .declined else { throw SkillEditorStore.EditError(message: Self.declined) }
             guard learning.rule == rule, learning.skill == skill else { throw SkillEditorStore.EditError(message: Self.changed) }
-            if learning.request == nil || ![.approving, .notSaved].contains(learning.state) {
+            guard let entry = skills.library().entries.first(where: { $0.name == skill }), SkillPassages.hash(entry.markdown) == recipe else {
+                throw SkillEditorStore.EditError(message: Self.recipeChanged)
+            }
+            if learning.request == nil || ![.approving, .notSaved].contains(learning.state) || learning.recipe != recipe {
                 learning.request = UUID().uuidString.lowercased()
                 learning.reply = nil
+                learning.recipe = recipe
             }
             learning.state = .approving
             learning.reason = nil
@@ -219,6 +228,10 @@ public struct LearningsStore: Sendable {
             guard let reply = learning.reply else { throw SkillPassages.Failure.invalid }
             guard let entry = skills.library().entries.first(where: { $0.name == learning.skill }) else {
                 throw SkillEditorStore.EditError(message: "This skill is no longer in your library.")
+            }
+            guard SkillPassages.hash(entry.markdown) == learning.recipe else {
+                keep = true
+                throw SkillEditorStore.EditError(message: Self.skillChanged)
             }
             if !(try Self.alreadySaved(reply, entry: entry, skills: skills)) {
                 let text = try SkillPassages.apply(reply, to: entry.markdown)
