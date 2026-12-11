@@ -266,32 +266,43 @@ public enum SkillPassages {
                   let old = pair["old"]?.aiString, let new = pair["new"]?.aiString else { throw .invalid }
             passages.append((old, new))
         }
-        // Every quote is checked against the recipe Claude was given before anything is replaced.
-        let header = headerEnd(text)
-        var found: [(range: Range<String.Index>, new: String)] = []
+        // Every quote is checked against the recipe Claude was given before anything is replaced. Offsets are UTF-16 code
+        // units and matches are ordinal, as on Windows, so a duplicate inside one grapheme is still found.
+        let units = Array(text.utf16)
+        let header = headerEnd(text).utf16Offset(in: text)
+        var found: [(range: Range<Int>, new: String)] = []
         for passage in passages {
-            guard !passage.old.isEmpty, let range = text.range(of: passage.old, options: .literal) else { throw .noMatch }
-            if text.range(of: passage.old, options: .literal, range: text.index(after: range.lowerBound)..<text.endIndex) != nil {
-                throw .ambiguous
-            }
-            if range.lowerBound < header { throw .header }
+            let old = Array(passage.old.utf16)
+            guard let start = find(old, in: units) else { throw .noMatch }
+            if find(old, in: units, from: start + 1) != nil { throw .ambiguous }
+            let range = start..<start + old.count
+            if start < header { throw .header }
             if found.contains(where: { $0.range.overlaps(range) }) { throw .overlap }
             found.append((range, passage.new))
         }
-        var result = ""
-        var cursor = text.startIndex
+        var edited: [UInt16] = []
+        var cursor = 0
         for passage in found.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
-            result += text[cursor..<passage.range.lowerBound]
-            result += passage.new
+            edited += units[cursor..<passage.range.lowerBound]
+            edited += passage.new.utf16
             cursor = passage.range.upperBound
         }
-        result += text[cursor...]
+        edited += units[cursor...]
+        var result = String(decoding: edited, as: UTF16.self)
         if let line = append?.trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty {
             if !result.isEmpty && !result.hasSuffix("\n") { result += "\n" }
             result += line + "\n"
         }
         guard result != text else { throw .unchanged }
         return result
+    }
+
+    /// The UTF-16 offset of the first exact (ordinal) match of `needle` at or after `from`, as .NET's ordinal IndexOf.
+    static func find(_ needle: [UInt16], in units: [UInt16], from: Int = 0) -> Int? {
+        guard let first = needle.first, from >= 0, units.count - needle.count >= from else { return nil }
+        return (from...(units.count - needle.count)).first { start in
+            units[start] == first && units[start..<start + needle.count].elementsEqual(needle)
+        }
     }
 
     /// Where the `---` header ends, including its closing line; the start when the text has no header.

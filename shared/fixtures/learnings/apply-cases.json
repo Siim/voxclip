@@ -132,6 +132,20 @@
       "error": "ambiguous"
     },
     {
+      "name": "a quote that appears twice inside one grapheme is ambiguous",
+      "recipe": "---\nname: music-bed\ndescription: Support the voice with music.\ncategory: Sound\n---\nWrite a\u0301\u0301 with both accents.\n",
+      "edit": {
+        "replace": [
+          {
+            "old": "\u0301",
+            "new": ""
+          }
+        ],
+        "append": null
+      },
+      "error": "ambiguous"
+    },
+    {
       "name": "a passage in the header",
       "edit": {
         "replace": [
