@@ -244,6 +244,44 @@ public sealed class LearningsSettingsTests
         Assert.Equal(LearningState.Offered, fixture.Model.Learnings.Single().State);
     }
 
+    /// <summary>VoxClip stopped after saving the skill but before marking the offer: the skill has the rule and the offer a pending mark.</summary>
+    private static SkillEditorStore CutOffAfterTheSkillWasSaved(Fixture fixture)
+    {
+        var edit = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!["approve"]!["edit"]!.AsObject();
+        var store = new LearningsStore(fixture.Root);
+        var skills = new SkillEditorStore(FixtureLoader.SharedRoot, fixture.Root);
+        var recipe = skills.Library().Entries.Single(entry => entry.Name == "music-bed").Markdown;
+        var saved = SkillPassages.Apply(edit.DeepClone(), recipe);
+        var request = store.Begin(fixture.Learning.Id, fixture.Learning.Rule, "music-bed", SkillPassages.Hash(recipe), skills).Request!;
+        store.Record(fixture.Learning.Id, request, (JsonObject)edit.DeepClone());
+        store.Update(fixture.Learning.Id, learning => learning with { Pending = new LearningPending("music-bed", SkillPassages.Hash(saved)) });
+        skills.Save(saved, editing: "music-bed");
+        return skills;
+    }
+
+    /// <summary>N7: Decline on the row loaded before the cut-off finds the approval, so the rule can't be declined while it's in the skill.</summary>
+    [Fact]
+    public void DeclineAfterTheSkillWasSavedFindsTheApproval()
+    {
+        using var fixture = Open();
+        var skills = CutOffAfterTheSkillWasSaved(fixture);
+        fixture.Model.Decline(fixture.Learning.Id);
+        Assert.Equal(LearningState.Approved, fixture.Model.Learnings.Single().State);
+        Assert.Equal("This rule is already in the skill.", fixture.Model.RowErrors.GetValueOrDefault(fixture.Learning.Id));
+        Assert.Single(skills.History("music-bed"));
+    }
+
+    /// <summary>N7: reopening Learnings finishes an approval cut off after the skill was saved.</summary>
+    [Fact]
+    public void ReopeningFinishesAnApprovalCutOffAfterTheSkillWasSaved()
+    {
+        using var fixture = Open();
+        CutOffAfterTheSkillWasSaved(fixture);
+        fixture.Model.Reload();
+        Assert.Equal(LearningState.Approved, fixture.Model.Learnings.Single().State);
+        Assert.Null(fixture.Model.Learnings.Single().Pending);
+    }
+
     [Fact]
     public async Task DeclineWhileTheConnectorWaitsEndsDeclined()
     {

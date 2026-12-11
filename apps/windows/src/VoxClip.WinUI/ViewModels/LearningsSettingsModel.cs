@@ -60,11 +60,12 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     internal static string LineLabel(string skill, string rule) => $"Learned for {skill}: {rule}";
     internal static string LineLabel(Learning learning) => LineLabel(learning.Skill, learning.Rule);
 
+    /// <summary>Reads the learnings, first finishing any approval cut off after its skill was saved.</summary>
     internal void Reload()
     {
         try
         {
-            Learnings = store.Load();
+            Learnings = Skills is { } skills && Recovered(skills) is { } recovered ? recovered : store.Load();
             LoadError = null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -73,6 +74,14 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             LoadError = LearningsStore.ReadFailure;
         }
         Changed?.Invoke();
+    }
+
+    private SkillEditorStore? Skills => sharedRoot is null ? null : new SkillEditorStore(sharedRoot, store.Data);
+
+    private IReadOnlyList<Learning>? Recovered(SkillEditorStore skills)
+    {
+        try { return store.Recover(skills); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
     }
 
     internal void Register(string project, ILearningsChat chat) => chats[project] = new(chat);
@@ -105,7 +114,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     {
         if (Busy == id) approval?.Cancel();
         held.Remove(id);
-        Change(id, () => store.Decline(id));
+        Change(id, () => store.Decline(id, Skills));
         if (fromChat) declinedHere.Add(id);
         if (Quote?.Id == id) Quote = null;
         Changed?.Invoke();
