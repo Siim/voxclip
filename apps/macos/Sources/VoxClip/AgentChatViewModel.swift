@@ -805,8 +805,8 @@ import VoxClipMedia
 
     func cancelUndo() { undoConfirmation = nil }
     func applyUndo(_ plan: AgentTurns.UndoPlan) {
-        if plan.requiresConfirmation,
-           let refreshed = try? AgentTurns.planUndo(editor.project, turnId: plan.turnId, changeId: plan.changeId),
+        // Every confirm checks the conflict again, whatever the shown plan said, and reopens with the new values.
+        if let refreshed = try? AgentTurns.planUndo(editor.project, turnId: plan.turnId, changeId: plan.changeId),
            refreshed != plan {
             undoConfirmation = refreshed
             return

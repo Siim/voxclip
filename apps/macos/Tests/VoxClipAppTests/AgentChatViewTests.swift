@@ -1499,6 +1499,38 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.pendingCount == (keep ? 0 : 1))
     }
 
+    @Test func everyUndoConfirmChecksTheConflictAgain() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let word = try #require(basis.transcript?.words[3].id)
+        var proposed = basis
+        proposed.edits.corrections[word] = "agent"
+        let change = try #require(try AgentTurns.change(from: basis, to: proposed, id: "t1-c1", label: "Correct a word", undoName: "Correct"))
+        proposed.schemaVersion = max(proposed.schemaVersion, 8)
+        proposed.agentThread = AgentThread(id: "thread", turns: [AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            request: .init(text: "Fix the word."), connector: "fixture", model: "fixture", state: .kept, changes: [change])])
+        editor.replace(proposed, name: "Fixture correction")
+        func correct(_ text: String) {
+            var project = editor.project
+            project.edits.corrections[word] = text
+            editor.replace(project, name: "Correct word")
+        }
+        let chat = editor.agentChat
+        correct("manual A")
+        chat.undo("t1", change: "t1-c1")
+        let shown = try #require(chat.undoConfirmation)
+        #expect(shown.requiresConfirmation)
+        correct("agent")
+        chat.applyUndo(shown)
+        let clear = try #require(chat.undoConfirmation)
+        #expect(!clear.requiresConfirmation)
+        correct("manual B")
+        chat.applyUndo(clear)
+        #expect(editor.project.edits.corrections[word] == "manual B")
+        #expect(chat.undoConfirmation?.requiresConfirmation == true)
+    }
+
     @Test func deletedOverlayChangePlaysWhereTheOverlayWas() throws {
         let shared = try SharedResources.locate().root
         let vector = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.appendingPathComponent("fixtures/agent-chat/deleted-item-preview.json")))
