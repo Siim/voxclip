@@ -2685,6 +2685,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         return (editor, try #require(chat.reviewRows.first { $0.change.id == row.change.id }))
     }
 
+    #if DEBUG
     /// #114 W1: the card's keys go through the same hold as its buttons. During a parked Revise, X and K change nothing and
     /// each says why once.
     @Test func heldRowShortcutsChangeNothing() async throws {
@@ -2708,6 +2709,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         #expect(editor.announcements.filter { $0 == AgentTurns.waitForTurn }.count == 1)
     }
+    #endif
 
     /// #114 W3: the proposal bar's Keep waits while the turn it would keep has a held row, with the same reason, and keeps
     /// nothing.
@@ -2723,6 +2725,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project == before)
     }
 
+    #if DEBUG
     /// #114 W4: a three-version card with wrapping labels, in the narrowest Stage with the timeline at its floor while a card
     /// is open, keeps its action row inside the space it is given; its body scrolls instead, and the canvas keeps room.
     @Test func aTallCardKeepsItsActionsInsideTheMinimumStage() async throws {
@@ -2796,6 +2799,7 @@ private struct ChatTestKeys: ProviderKeyStore {
             #expect(host.bounds.insetBy(dx: -0.5, dy: -0.5).contains(action.frame), "\(action.frame) outside \(host.bounds)")
         }
     }
+    #endif
 
     /// #114 S8: a Rewrite purchase that settles after its offer was declined is recorded by the offer's ID, and the asset
     /// is kept.
