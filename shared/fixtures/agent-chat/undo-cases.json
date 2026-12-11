@@ -9,6 +9,16 @@
     "expected": {"edits": {"cutWordIds": ["w9", "w10"]}}
   },
   {
+    "name": "single cut undo preserves another change and a hand cut",
+    "turns": [
+      {"id": "t1", "changes": [{"id": "cut-1", "set": {"edits": {"cutWordIds": ["w1", "w9"]}}}]},
+      {"id": "t2", "changes": [{"id": "cut-2", "set": {"edits": {"cutWordIds": ["w1", "w2", "w9"]}}}],
+        "hand": {"set": {"edits": {"cutWordIds": ["w1", "w2", "w3", "w9"]}}, "target": "word 3"}}
+    ],
+    "turnId": "t1", "changeId": "cut-1", "dependants": [], "states": ["undone", "pending"],
+    "expected": {"edits": {"cutWordIds": ["w2", "w3", "w9"]}}
+  },
+  {
     "name": "overlap cascades while different changes of a later turn stay applied",
     "turns": [
       {"id": "t1", "changes": [{"id": "captions", "set": {"captions": {"styleId": "off"}}}]},
@@ -42,6 +52,14 @@
     "turns": [{"id": "t1", "changes": [{"id": "captions", "set": {"captions": {"styleId": "off"}}}]}],
     "unlogged": {"captions": {"styleId": "vox-bold"}},
     "turnId": "t1", "changeId": "captions", "dependants": [], "conflicts": ["/captions/styleId"], "states": ["undone"],
+    "expected": {}
+  },
+  {
+    "name": "a later correction invalidates the displayed confirmation",
+    "turns": [{"id":"t1","changes":[{"id":"correction","set":{"edits":{"corrections":{"w1":"agent correction"}}}}]}],
+    "unlogged": {"edits":{"corrections":{"w1":"manual A"}}},
+    "changedAfterPlan": {"edits":{"corrections":{"w1":"manual B"}}},
+    "turnId":"t1", "changeId":"correction", "dependants":[], "conflicts":["/edits/corrections/w1"], "states":["undone"],
     "expected": {}
   },
   {

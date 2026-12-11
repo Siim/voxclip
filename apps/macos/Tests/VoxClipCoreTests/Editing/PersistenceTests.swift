@@ -117,6 +117,49 @@ private actor SettingsDebounceClock {
         #expect(saved == fixture)
     }
 
+    @Test func changeRowClipsWriteAndReadOnlySchemaVersion10() throws {
+        struct Case: Decodable {
+            let name: String, clipId: Bool, previousLabel: Bool
+            let notes: Bool?, written: Int?, schemaVersion: Int?, opens: Bool?, tooNew: Bool?
+        }
+        struct Vector: Decodable { let project: String, note: RecordingNote, writer: [Case], reader: [Case] }
+        let vector = try ProjectJSON.decoder().decode(Vector.self, from: FixtureLoader.data("fixtures/agent-chat/change-clip-versions.json"))
+        let golden = try FixtureLoader.data(vector.project)
+        let opened = try ProjectJSON.decode(golden)
+        #expect(opened.schemaVersion == 10)
+        #expect(opened.agentThread?.turns[0].changes[0].clipId == "clip-main")
+        for item in vector.writer {
+            var project = opened
+            project.agentThread?.turns[0].changes[0].clipId = item.clipId ? "clip-main" : nil
+            project.agentThread?.turns[0].changes[0].previousLabel = item.previousLabel ? "Captions on" : nil
+            project.notes = item.notes == true ? [vector.note] : []
+            let saved = try ProjectJSON.decode(JSONProjectStore.encodeForSave(project))
+            #expect(saved.schemaVersion == item.written, "\(item.name)")
+            #expect(saved.agentThread == project.agentThread, "\(item.name)")
+        }
+        let original = try #require(JSONSerialization.jsonObject(with: golden) as? [String: Any])
+        for item in vector.reader {
+            var raw = original
+            var thread = try #require(raw["agentThread"] as? [String: Any])
+            var turns = try #require(thread["turns"] as? [[String: Any]])
+            var changes = try #require(turns[0]["changes"] as? [[String: Any]])
+            changes[0]["clipId"] = item.clipId ? "clip-main" : nil
+            changes[0]["previousLabel"] = item.previousLabel ? "Captions on" : nil
+            turns[0]["changes"] = changes
+            thread["turns"] = turns
+            raw["agentThread"] = thread
+            raw["schemaVersion"] = item.schemaVersion
+            let data = try JSONSerialization.data(withJSONObject: raw)
+            if item.tooNew == true {
+                #expect(throws: VoxClipError.projectTooNew, "\(item.name)") { try ProjectJSON.decode(data) }
+            } else if item.opens == true {
+                #expect((try? ProjectJSON.decode(data)) != nil, "\(item.name)")
+            } else {
+                #expect(throws: VoxClipError.self, "\(item.name)") { try ProjectJSON.decode(data) }
+            }
+        }
+    }
+
     @Test func savingAfterDeletingTheOnlyNoteUsesTheCurrentBaseline() async throws {
         struct Replay: Decodable { let notes: [RecordingNote] }
         let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")

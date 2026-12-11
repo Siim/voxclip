@@ -72,7 +72,15 @@ public sealed partial class EditorPage
             Timeline.SetWorkingClips(chat.ActiveWorkerClipIds);
             RefreshProposalBar();
         };
-        chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
+        chat.ReviewRequested += (entry, play) =>
+        {
+            if (chat.OpenChange is not null && !TimelineShown) ToggleShellTimeline();
+            _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
+        };
+        chat.ChangeComposerRequested += () => RevealChat();
+        chat.ChangePreviewEnded += () => RefreshComparisonPreview(stopEarlier: true);
+        chat.ChangePreviewRequested += entry => _ = RunAsync(() => PlayChangePreviewAsync(entry), "Preview");
+        Timeline.ReviewMarkerRequested += entry => chat.OpenTimelineChangeCard(entry.Change.Id);
         chat.ClipPlayRequested += id => _ = RunAsync(() => PlayChatClipAsync(id), "Preview");
         chat.EffectPlayRequested += card => _ = RunAsync(() => PlayChatEffectAsync(card), "Preview");
         chat.EffectAdjustRevealRequested += card => _ = RunAsync(() => RevealChatEffectAsync(card), "Preview");

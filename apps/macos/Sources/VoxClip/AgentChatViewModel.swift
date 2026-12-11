@@ -41,6 +41,8 @@ import VoxClipMedia
     private(set) var undoConfirmation: AgentTurns.UndoPlan?
     var proposalCursor: ProposalCursor?
     var proposalFocus: ProposalFocus?
+    var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
+    var reviewDoneOpen = false
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
     private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
@@ -968,6 +970,7 @@ import VoxClipMedia
 
     func undoReason(_ id: String, change: String? = nil) -> String? {
         if isRunning { return "Stop the running turn to undo a change." }
+        if let reason = reviewEditReason { return reason }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }
         catch { return reason(for: error) }
     }
@@ -980,7 +983,7 @@ import VoxClipMedia
     }
 
     func undo(_ id: String, change changeID: String? = nil) {
-        guard !isRunning else { return }
+        guard reviewEditReason == nil else { return }
         do {
             let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
             if plan.requiresConfirmation { undoConfirmation = plan }
@@ -1003,6 +1006,12 @@ import VoxClipMedia
 
     func cancelUndo() { undoConfirmation = nil }
     func applyUndo(_ plan: AgentTurns.UndoPlan) {
+        // Every confirm checks the conflict again, whatever the shown plan said, and reopens with the new values.
+        if let refreshed = try? AgentTurns.planUndo(editor.project, turnId: plan.turnId, changeId: plan.changeId),
+           refreshed != plan {
+            undoConfirmation = refreshed
+            return
+        }
         undoConfirmation = nil
         let turn = turns.first { $0.id == plan.turnId }
         let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"

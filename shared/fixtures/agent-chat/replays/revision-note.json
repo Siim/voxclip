@@ -1,0 +1,7 @@
+{
+  "about": "A revision saves onto the live project (issue 110). On the review-decisions project, add music with the setup reply, then aim the message at that change. While the revision prepares its track, save the note on the project's own recording; the revision then saves and the note is still there. {trackId} is the track find_music returned.",
+  "setup": {"say": "Added music.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Add calm music.", "music": {"trackId": "{trackId}"}}}]},
+  "message": "Fit this music again.",
+  "reply": {"say": "Fitted the music again.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Fit the music again.", "music": {"trackId": "{trackId}"}}}]},
+  "note": {"id": "note-during-revision", "seconds": 2.5, "text": "Synthetic note saved while the music was preparing.", "spoken": false, "createdAt": "2026-12-01T12:00:00.000Z"}
+}

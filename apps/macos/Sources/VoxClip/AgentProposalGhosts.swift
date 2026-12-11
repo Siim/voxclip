@@ -79,6 +79,7 @@ struct AgentProposalGhost: Equatable {
     let change: String
     let agent: String
     let undone: Bool
+    var focused = false
 
     var label: String? { undone ? "undone" : nil }
     var accessibilityLabel: String { "\(change), \(undone ? "undone" : "pending"), from \(agent)" }
@@ -107,8 +108,14 @@ struct TimelineAgentGhostDrawing: Equatable {
         context.setLineWidth(1)
         context.setLineDash(phase: 0, lengths: [4, 3])
         for ghost in ghosts {
+            context.setLineWidth(ghost.focused ? 2 : 1)
             for rect in ghost.rects(viewport: viewport, header: header, height: rowHeight, width: width) {
                 let path = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
+                if ghost.focused {
+                    context.setFillColor(tint.withAlphaComponent(0.16).cgColor)
+                    context.addPath(path)
+                    context.fillPath()
+                }
                 if let label = ghost.label {
                     context.setFillColor(DesignValues.nsColor("bg.window").cgColor)
                     context.addPath(path)
@@ -143,12 +150,15 @@ extension EditorModel {
     }
 
     func timelineAgentGhosts(in content: TimelineContent, matching cursor: ProposalCursor? = nil) -> [AgentProposalGhost] {
-        let pending = agentChat.turns.filter { $0.isPending && (cursor == nil || $0.id == cursor?.turnID) }
+        let selected = agentChat.changeCard?.cursor
+        let pending = agentChat.turns.filter { ($0.isPending || $0.id == selected?.turnID) && (cursor == nil || $0.id == cursor?.turnID) }
         guard !pending.isEmpty else { return [] }
         let scope = content.scope
         return pending.flatMap { turn in
             turn.changes.flatMap { change -> [AgentProposalGhost] in
                 guard cursor == nil || change.id == cursor?.changeID else { return [] }
+                let focused = selected == ProposalCursor(turnID: turn.id, changeID: change.id)
+                guard turn.isPending || focused else { return [] }
                 let undone = change.state == .undone
                 let staged = undone ? (try? AgentTurns.redo(project, turnId: turn.id, changeId: change.id)) : nil
                 let display = staged ?? project
@@ -161,7 +171,8 @@ extension EditorModel {
                 func ghost(_ lane: TimelineItemLane, row: Int = 0, ranges: [TimeRange]) -> AgentProposalGhost? {
                     guard !ranges.isEmpty else { return nil }
                     return AgentProposalGhost(lane: lane, row: row, ranges: ranges, changeID: change.id, change: change.label,
-                                              agent: turn.displayAgent, undone: undone)
+                                              agent: turn.displayAgent, undone: undone,
+                                              focused: focused)
                 }
                 var ghosts = items.compactMap { item -> AgentProposalGhost? in
                     guard change.touchesItem(item.item.id, scope: scope, project: display) else { return nil }

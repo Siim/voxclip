@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
@@ -766,6 +767,62 @@ public sealed class AgentChatSessionTests
             Assert.Contains("Outside what the creator pointed at", turn.Steps[0].Digest);
             Assert.Equal(["w2"], session.Project.Edits.CutWordIds);
             Assert.Empty(session.Project.Music);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task NoteSavedWhileARevisionPreparesItsTrackSurvives()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/revision-note.json"))!;
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var directory = Directory.CreateTempSubdirectory("voxclip-revision-music-");
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(directory.FullName, "Calm Piano.wav"), [], Cancellation);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var preparing = 0;
+            var music = new HarnessMusicLibrary(folder: directory.FullName, materialize: async (track, projectId, ct) =>
+            {
+                // The setup prepares the track at once; the revision waits until the note is saved.
+                if (Interlocked.Increment(ref preparing) > 1)
+                {
+                    entered.TrySetResult();
+                    await release.Task.WaitAsync(ct);
+                }
+                return new ProjectMusic(track.Id, null, new($"{projectId}/music-calm.wav", new('a', 64), 15),
+                    track.Source, track.Title, null, track.License, null, null, null, -18, true, 0, 0, 0);
+            });
+            var search = await HarnessTools.Call(HarnessTool.FindMusic, JsonElement.Parse("""{"mood":"calm piano","lengthSeconds":10}"""),
+                project, FixtureLoader.SharedRoot, musicLibrary: music, ct: Cancellation);
+            var trackId = Assert.Single(search.Fields["tracks"]!.AsArray())!["id"]!.GetValue<string>();
+            JsonNode Scripted(string key) => JsonNode.Parse(vector[key]!.ToJsonString().Replace("{trackId}", trackId, StringComparison.Ordinal))!;
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([Scripted("setup"), Scripted("reply")]),
+                "fixture", music: music);
+            await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), Cancellation);
+            var turn = session.Project.AgentThread!.Turns.Last();
+            var change = turn.Changes.Last();
+            Assert.NotEmpty(session.Project.Music);
+            var fields = vector["note"]!;
+            var note = new RecordingNote(fields["id"]!.GetValue<string>(), project.Media.Source.ContentKey, fields["seconds"]!.GetValue<double>(),
+                fields["text"]!.GetValue<string>(), false, DateTimeOffset.Parse(fields["createdAt"]!.GetValue<string>(), CultureInfo.InvariantCulture));
+            var sending = session.SendAsync(new(vector["message"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, change.Id)), Cancellation);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+                session.UpdateProject(session.Project with { Notes = [.. session.Project.Notes ?? [], note] });
+            }
+            finally
+            {
+                release.TrySetResult();
+                await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            }
+            var step = session.Project.AgentThread!.Turns.Last().Steps.Last();
+            Assert.True(step.Ok, step.Digest);
+            Assert.Equal([note.Id], (session.Project.Notes ?? []).Select(item => item.Id));
+            Assert.Equal(2, session.Project.AgentThread.Turns.First().Changes.Last().ReviewVersion);
         }
         finally { directory.Delete(recursive: true); }
     }

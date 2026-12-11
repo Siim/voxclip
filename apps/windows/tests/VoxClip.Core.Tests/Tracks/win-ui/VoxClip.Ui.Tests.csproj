@@ -23,6 +23,8 @@
     <Compile Include="ViewModelTests.cs" />
     <Compile Include="RecordingNotesModeTests.cs" />
     <Compile Include="AgentChatTests.cs" />
+    <Compile Include="TextFocusStubs.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Controls/InputState.TextFocus.cs" Link="App/InputState.TextFocus.cs" />
     <Compile Include="SkillsSettingsTests.cs" />
     <Compile Include="../../../../src/VoxClip.WinUI/Controls/ChatChipStrip.cs" Link="App/ChatChipStrip.cs" />
     <Compile Include="AgentChatReferenceTaskTests.cs" />
@@ -111,6 +113,7 @@
     <Compile Include="EditorLayoutTests.cs" />
     <Compile Include="ColumnBoundsGateTests.cs" />
     <Compile Include="TimelineTests.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Controls/TimelineReviewGesture.cs" Link="App/TimelineReviewGesture.cs" />
     <Compile Include="TimelinePrecisionTests.cs" />
     <Compile Include="TimelineStoryMatrixTests.cs" />
     <Compile Include="UpdateRestartTests.cs" />

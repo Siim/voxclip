@@ -442,6 +442,8 @@ attribute VoxClip.Core.Domain.Editing.AgentAim :: property TurnId @ System.Text.
 attribute VoxClip.Core.Domain.Editing.AgentAim :: property WordIds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentAimKind @ System.Text.Json.Serialization.JsonConverterAttribute("VoxClip.Core.Domain.Editing.AgentEnumConverter`1[VoxClip.Core.Domain.Editing.AgentAimKind]")
 attribute VoxClip.Core.Domain.Editing.AgentChange :: property Check @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentChange :: property ClipId @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentChange :: property PreviousLabel @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentChange :: property Review @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentChange :: property ReviewVersion @ System.Text.Json.Serialization.JsonIgnoreAttribute()
 attribute VoxClip.Core.Domain.Editing.AgentChange :: property Version @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -930,6 +932,7 @@ literal "/cancel"
 literal "/candidates"
 literal "/chunks"
 literal "/clipControls"
+literal "/clipEffects"
 literal "/clipID"
 literal "/clipId"
 literal "/clips"
@@ -962,6 +965,8 @@ literal "/match"
 literal "/mcp"
 literal "/microPause"
 literal "/model"
+literal "/motionCues"
+literal "/music"
 literal "/notInTake"
 literal "/offsetSeconds"
 literal "/origin"
@@ -6909,16 +6914,18 @@ member VoxClip.Core.Domain.Editing.AgentChange :: method internal IsValidCheck(s
 member VoxClip.Core.Domain.Editing.AgentChange :: method private .ctor(VoxClip.Core.Domain.Editing.AgentChange)
 member VoxClip.Core.Domain.Editing.AgentChange :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.AgentChange :: method private get_EqualityContract()
-member VoxClip.Core.Domain.Editing.AgentChange :: method public .ctor(string,string,string,VoxClip.Core.Domain.Editing.AgentChangeState,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>,string,System.Nullable`1<VoxClip.Core.Domain.Editing.AgentReviewState>,System.Nullable`1<int>)
-member VoxClip.Core.Domain.Editing.AgentChange :: method public Deconstruct(string&,string&,string&,VoxClip.Core.Domain.Editing.AgentChangeState&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>&,string&,System.Nullable`1<VoxClip.Core.Domain.Editing.AgentReviewState>&,System.Nullable`1<int>&)
+member VoxClip.Core.Domain.Editing.AgentChange :: method public .ctor(string,string,string,VoxClip.Core.Domain.Editing.AgentChangeState,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>,string,System.Nullable`1<VoxClip.Core.Domain.Editing.AgentReviewState>,System.Nullable`1<int>,string,string)
+member VoxClip.Core.Domain.Editing.AgentChange :: method public Deconstruct(string&,string&,string&,VoxClip.Core.Domain.Editing.AgentChangeState&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>&,string&,System.Nullable`1<VoxClip.Core.Domain.Editing.AgentReviewState>&,System.Nullable`1<int>&,string&,string&)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public Equals(VoxClip.Core.Domain.Editing.AgentChange)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public GetHashCode()
 member VoxClip.Core.Domain.Editing.AgentChange :: method public ToString()
 member VoxClip.Core.Domain.Editing.AgentChange :: method public get_Check()
+member VoxClip.Core.Domain.Editing.AgentChange :: method public get_ClipId()
 member VoxClip.Core.Domain.Editing.AgentChange :: method public get_Id()
 member VoxClip.Core.Domain.Editing.AgentChange :: method public get_Label()
 member VoxClip.Core.Domain.Editing.AgentChange :: method public get_Patch()
+member VoxClip.Core.Domain.Editing.AgentChange :: method public get_PreviousLabel()
 member VoxClip.Core.Domain.Editing.AgentChange :: method public get_Review()
 member VoxClip.Core.Domain.Editing.AgentChange :: method public get_ReviewVersion()
 member VoxClip.Core.Domain.Editing.AgentChange :: method public get_State()
@@ -6927,13 +6934,61 @@ member VoxClip.Core.Domain.Editing.AgentChange :: method public get_Version()
 member VoxClip.Core.Domain.Editing.AgentChange :: method public op_Equality(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Editing.AgentChange)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public op_Inequality(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Editing.AgentChange)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public set_Check(string)
+member VoxClip.Core.Domain.Editing.AgentChange :: method public set_ClipId(string)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public set_Id(string)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public set_Label(string)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public set_Patch(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>)
+member VoxClip.Core.Domain.Editing.AgentChange :: method public set_PreviousLabel(string)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public set_Review(System.Nullable`1<VoxClip.Core.Domain.Editing.AgentReviewState>)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public set_State(VoxClip.Core.Domain.Editing.AgentChangeState)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public set_UndoName(string)
 member VoxClip.Core.Domain.Editing.AgentChange :: method public set_Version(System.Nullable`1<int>)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: field public PreviewPadding
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal Display(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal Items(VoxClip.Core.Domain.Editing.AgentChange)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal RenderedPartIds(VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal RevisionIds(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal RevisionStaysOnChange(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private .ctor(VoxClip.Core.Domain.Editing.AgentChangeContext)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private Ids(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private Text(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public .ctor(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChangeContext+Segment>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChangeContext+Segment>,System.Nullable`1<System.ValueTuple`2<double,double>>)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public Build(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public Deconstruct(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChangeContext+Segment>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChangeContext+Segment>&,System.Nullable`1<System.ValueTuple`2<double,double>>&)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public Equals(VoxClip.Core.Domain.Editing.AgentChangeContext)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public PreviewSpan(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.VoiceLab.RenderTimeline,string,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public ToString()
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public get_After()
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public get_Before()
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public get_SourceSpan()
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public op_Equality(VoxClip.Core.Domain.Editing.AgentChangeContext,VoxClip.Core.Domain.Editing.AgentChangeContext)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public op_Inequality(VoxClip.Core.Domain.Editing.AgentChangeContext,VoxClip.Core.Domain.Editing.AgentChangeContext)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public set_After(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChangeContext+Segment>)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public set_Before(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentChangeContext+Segment>)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public set_SourceSpan(System.Nullable`1<System.ValueTuple`2<double,double>>)
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Mark :: field public Added
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Mark :: field public Removed
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Mark :: field public Unchanged
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Mark :: field public value__
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method private .ctor(VoxClip.Core.Domain.Editing.AgentChangeContext+Segment)
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public .ctor(string,VoxClip.Core.Domain.Editing.AgentChangeContext+Mark)
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public Deconstruct(string&,VoxClip.Core.Domain.Editing.AgentChangeContext+Mark&)
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public Equals(VoxClip.Core.Domain.Editing.AgentChangeContext+Segment)
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public ToString()
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public get_Mark()
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public get_Text()
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public op_Equality(VoxClip.Core.Domain.Editing.AgentChangeContext+Segment,VoxClip.Core.Domain.Editing.AgentChangeContext+Segment)
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public op_Inequality(VoxClip.Core.Domain.Editing.AgentChangeContext+Segment,VoxClip.Core.Domain.Editing.AgentChangeContext+Segment)
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public set_Mark(VoxClip.Core.Domain.Editing.AgentChangeContext+Mark)
+member VoxClip.Core.Domain.Editing.AgentChangeContext+Segment :: method public set_Text(string)
 member VoxClip.Core.Domain.Editing.AgentChangeState :: field public Applied
 member VoxClip.Core.Domain.Editing.AgentChangeState :: field public Undone
 member VoxClip.Core.Domain.Editing.AgentChangeState :: field public value__
@@ -7218,14 +7273,15 @@ member VoxClip.Core.Domain.Editing.AgentPatchPath :: field internal VoiceUses
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: field private Null
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: field private Order
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Apply(VoxClip.Core.Domain.Editing.AgentPatch,System.Text.Json.Nodes.JsonObject,bool,bool,bool)
+member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal CutDelta(VoxClip.Core.Domain.Editing.AgentPatch)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Diff(System.Text.Json.Nodes.JsonNode,bool,System.Text.Json.Nodes.JsonNode,bool,string,System.Collections.Generic.List`1<VoxClip.Core.Domain.Editing.AgentPatch>)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Escape(string)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal HandFields(VoxClip.Core.Domain.Editing.AgentPatch,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>,bool)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal IsValid(VoxClip.Core.Domain.Editing.AgentPatch)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Overlaps(VoxClip.Core.Domain.Editing.AgentPatch,VoxClip.Core.Domain.Editing.AgentPatch)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Tokens(string)
+member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal ValueAt(string,System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private .cctor()
-member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private CutDelta(VoxClip.Core.Domain.Editing.AgentPatch)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private DefaultControls(string)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private Element(System.Text.Json.Nodes.JsonNode)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method private Id(System.Text.Json.JsonElement,string)
@@ -7474,6 +7530,7 @@ member VoxClip.Core.Domain.Editing.AgentTurnError :: field public ConfirmationRe
 member VoxClip.Core.Domain.Editing.AgentTurnError :: field public Conflict
 member VoxClip.Core.Domain.Editing.AgentTurnError :: field public InvalidPatch
 member VoxClip.Core.Domain.Editing.AgentTurnError :: field public NotPending
+member VoxClip.Core.Domain.Editing.AgentTurnError :: field public OutsideAim
 member VoxClip.Core.Domain.Editing.AgentTurnError :: field public StalePlan
 member VoxClip.Core.Domain.Editing.AgentTurnError :: field public ThreadFull
 member VoxClip.Core.Domain.Editing.AgentTurnError :: field public Unavailable
@@ -7496,6 +7553,7 @@ member VoxClip.Core.Domain.Editing.AgentTurnState :: field public Stopped
 member VoxClip.Core.Domain.Editing.AgentTurnState :: field public Undone
 member VoxClip.Core.Domain.Editing.AgentTurnState :: field public value__
 member VoxClip.Core.Domain.Editing.AgentTurns :: field private HandOrderMarker
+member VoxClip.Core.Domain.Editing.AgentTurns :: field public OlderRevisionReason
 member VoxClip.Core.Domain.Editing.AgentTurns :: field public PrunedReason
 member VoxClip.Core.Domain.Editing.AgentTurns :: method internal EffectKeepName(string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method internal ResolveKeptClipChanges(VoxClip.Core.Domain.Editing.AgentTurn)
@@ -7525,7 +7583,8 @@ member VoxClip.Core.Domain.Editing.AgentTurns :: method public Record(VoxClip.Co
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public RecoveringAfterRelaunch(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Redo(VoxClip.Core.Domain.Shared.Project,string,string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public RetainCheckpoints(VoxClip.Core.Domain.Editing.AgentThread)
-member VoxClip.Core.Domain.Editing.AgentTurns :: method public Revise(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,string,string,string,System.Func`2<VoxClip.Core.Domain.Shared.Project,string>,VoxClip.Core.Domain.Editing.AgentReviewState)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method public Revise(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,string,string,string,System.Func`2<VoxClip.Core.Domain.Shared.Project,string>,VoxClip.Core.Domain.Editing.AgentReviewState,string)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method public RevisionClipId(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Undo(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan,bool)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public UndoEffects(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentEffectCard>)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public UndoHandEdit(VoxClip.Core.Domain.Shared.Project,string,int,VoxClip.Core.Domain.Editing.AgentEvent)
@@ -7570,9 +7629,11 @@ member VoxClip.Core.Domain.Editing.AgentTurns+UndoAction :: method public set_De
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoAction :: method public set_Index(int)
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoAction :: method public set_Patch(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>)
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoAction :: method public set_Turn(int)
-member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method internal .ctor(string,string,VoxClip.Core.Domain.Editing.AgentTurns+Dependency[],string[],string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>)
+member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: field private liveValues
+member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method internal .ctor(string,string,VoxClip.Core.Domain.Editing.AgentTurns+Dependency[],string[],string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Nullable`1<System.Text.Json.JsonElement>>)
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method internal get_Checkpoint()
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method internal get_ProjectId()
+member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method public ConflictValue(string)
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method public Matches(VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan)
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method public get_ChangeId()
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method public get_ConflictingPaths()
@@ -20206,6 +20267,7 @@ member VoxClip.Core.Services.Captions.CaptionDataLoader :: method internal Creat
 member VoxClip.Core.Services.Captions.CaptionDataLoader :: method internal Load(string)
 member VoxClip.Core.Services.Captions.CaptionDataLoader :: method internal get_Current()
 member VoxClip.Core.Services.Captions.CaptionDataLoader :: method private .cctor()
+member VoxClip.Core.Services.LLM.AgentAimBounds :: field internal ChangeRefusal
 member VoxClip.Core.Services.LLM.AgentAimBounds :: method internal Require(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Services.LLM.AgentAimBounds+Range,VoxClip.Core.Domain.Shared.Project,System.Text.Json.JsonElement,string,bool)
 member VoxClip.Core.Services.LLM.AgentAimBounds :: method internal ResolveRange(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentAimBounds :: method private Fits(System.Text.Json.JsonProperty,System.Collections.Generic.HashSet`1<int>,System.Collections.Generic.Dictionary`2<int,VoxClip.Core.Domain.Editing.Pause>)
@@ -20443,7 +20505,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private AimContext(V
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private AppendCheck(VoxClip.Core.Services.LLM.AgentChatSession+Run,string)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private AppendPartReviewChanges(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,System.Collections.Generic.IReadOnlyDictionary`2<string,string>,VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private AppendReviewChange(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,VoxClip.Core.Domain.Editing.AgentTurn)
-member VoxClip.Core.Services.LLM.AgentChatSession :: method private Apply(VoxClip.Core.Services.Project.HarnessProposal,VoxClip.Core.Services.Project.HarnessResult,System.Text.Json.Nodes.JsonObject,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentTurn,string,VoxClip.Core.Services.LLM.AgentChatSession+Run)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private Apply(VoxClip.Core.Services.Project.HarnessProposal,VoxClip.Core.Services.Project.HarnessResult,System.Text.Json.Nodes.JsonObject,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentTurn,string,VoxClip.Core.Services.LLM.AgentChatSession+Run,string,System.Func`3<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private BeginActivityStep(VoxClip.Core.Services.LLM.AgentChatReply+Call)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ChangeList(System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Editing.AgentChange>)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private ClipTarget(System.Text.Json.Nodes.JsonObject)
@@ -23081,7 +23143,7 @@ member VoxClip.Core.Services.Project.HarnessProposal :: method public HasPinnedR
 member VoxClip.Core.Services.Project.HarnessProposal :: method public Matches(VoxClip.Core.Services.Project.HarnessProposal)
 member VoxClip.Core.Services.Project.HarnessProposal :: method public RecordingKeyAt(int)
 member VoxClip.Core.Services.Project.HarnessProposal :: method public Remaining(int,VoxClip.Core.Domain.Shared.Project)
-member VoxClip.Core.Services.Project.HarnessProposal :: method public Review(VoxClip.Core.Domain.Shared.Project,string,int,VoxClip.Core.Domain.Transcript.Transcript,bool,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.ProjectMusic>,VoxClip.Core.Domain.Clips.StyleKit,System.Action`2<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Shared.Project>)
+member VoxClip.Core.Services.Project.HarnessProposal :: method public Review(VoxClip.Core.Domain.Shared.Project,string,int,VoxClip.Core.Domain.Transcript.Transcript,bool,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.ProjectMusic>,VoxClip.Core.Domain.Clips.StyleKit,System.Action`2<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Shared.Project>,System.Func`3<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>>)
 member VoxClip.Core.Services.Project.HarnessProposal :: method public TimelineAt(int)
 member VoxClip.Core.Services.Project.HarnessProposal :: method public ToJson()
 member VoxClip.Core.Services.Project.HarnessProposal :: method public ValidateRevision(VoxClip.Core.Domain.Shared.Project)
@@ -23189,7 +23251,7 @@ member VoxClip.Core.Services.Project.HarnessTools :: method private Integer(Syst
 member VoxClip.Core.Services.Project.HarnessTools :: method private Recordings(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.ProjectClock)
 member VoxClip.Core.Services.Project.HarnessTools :: method private ResolveSourceAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.HarnessTools :: method private Transcript(VoxClip.Core.Domain.Shared.Project,long,int)
-member VoxClip.Core.Services.Project.HarnessTools :: method public Call(VoxClip.Core.Services.Project.HarnessTool,System.Text.Json.JsonElement,VoxClip.Core.Domain.Shared.Project,string,string,string,System.Func`4<string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessFrame>>,VoxClip.Core.Services.Project.HarnessMusicLibrary,System.Func`4<VoxClip.Core.Domain.Shared.Project,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Text.Json.JsonElement>,System.Nullable`1<System.Decimal>,bool,System.Threading.CancellationToken,VoxClip.Core.Domain.Clips.StyleKit)
+member VoxClip.Core.Services.Project.HarnessTools :: method public Call(VoxClip.Core.Services.Project.HarnessTool,System.Text.Json.JsonElement,VoxClip.Core.Domain.Shared.Project,string,string,string,System.Func`4<string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessFrame>>,VoxClip.Core.Services.Project.HarnessMusicLibrary,System.Func`4<VoxClip.Core.Domain.Shared.Project,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Text.Json.JsonElement>,System.Nullable`1<System.Decimal>,bool,System.Threading.CancellationToken,VoxClip.Core.Domain.Clips.StyleKit,System.Func`3<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>>)
 member VoxClip.Core.Services.Project.HarnessTools+Recording :: method private .ctor(VoxClip.Core.Services.Project.HarnessTools+Recording)
 member VoxClip.Core.Services.Project.HarnessTools+Recording :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.Project.HarnessTools+Recording :: method private get_EqualityContract()
@@ -23304,8 +23366,8 @@ member VoxClip.Core.Services.Project.ProjectValidation :: method private Object(
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Pattern(string,string,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Position(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Problem(string,string)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private RejectAgentFields(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private RejectDuplicateKeys(System.Text.Json.JsonElement)
-member VoxClip.Core.Services.Project.ProjectValidation :: method private RejectMarkAims(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private RenderRecipe(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Require(bool)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Require(bool,string)
@@ -25203,6 +25265,9 @@ type VoxClip.Core.Domain.ContextDemo.MotionKeyframe
 type VoxClip.Core.Domain.Editing.AgentAim
 type VoxClip.Core.Domain.Editing.AgentAimKind
 type VoxClip.Core.Domain.Editing.AgentChange
+type VoxClip.Core.Domain.Editing.AgentChangeContext
+type VoxClip.Core.Domain.Editing.AgentChangeContext+Mark
+type VoxClip.Core.Domain.Editing.AgentChangeContext+Segment
 type VoxClip.Core.Domain.Editing.AgentChangeState
 type VoxClip.Core.Domain.Editing.AgentCheck
 type VoxClip.Core.Domain.Editing.AgentClipReference

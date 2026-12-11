@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the v8 frame's version gate and the agent thread wire (ADR-R55). The thread is optional at v8, which cut
-edges share (generate_cut_edges_schema.py). A picture-mark aim and the marked region on footage and motion cues need
-v10 (ADR-R61)."""
+edges share (generate_cut_edges_schema.py). Notes need v9 (ADR-R59). One v10 step carries a change row's clipId and
+previousLabel (ADR-R60), a picture-mark aim, and the marked region on footage and motion cues (ADR-R61)."""
 import json
 
 from generate_spoken_sources_schema import PATH, populate as populate_spoken_sources
@@ -89,6 +89,8 @@ def populate(schema):
         'check': {'type': 'string', 'minLength': 1, 'maxLength': 140},
         'review': choice('needsYou', 'applied', 'kept', 'undone', 'revising'),
         'version': positive,
+        'previousLabel': {**nullable(text), 'description': 'Schema v10 and later (ADR-R60).'},
+        'clipId': {**nullable(identifier), 'description': 'Schema v10 and later (ADR-R60).'},
     })
     defs['agentPatch'] = obj({'path': path, 'before': {}, 'after': {}}, {
         'beforeMissing': nullable({'const': True}), 'afterMissing': nullable({'const': True}),
@@ -123,18 +125,22 @@ def populate(schema):
     notes_rule = {'if': {'properties': {'schemaVersion': {'maximum': 8}}},
                   'then': {'not': {'required': ['notes']}}}
     without_region = {'items': {'not': {'required': ['region']}}}
-    mark_rule = {
-        '$comment': 'Picture marks need v10 (ADR-R61).',
+    change_fields = {'not': {'anyOf': [{'required': ['clipId']}, {'required': ['previousLabel']}]}}
+    agent_fields_rule = {
+        '$comment': 'Change-row clips (ADR-R60) and picture marks (ADR-R61) need v10.',
         'if': {'properties': {'schemaVersion': {'maximum': 9}}},
         'then': {'properties': {
-            'agentThread': {'properties': {'turns': {'items': {'properties': {'request': {'properties': {
-                'aim': {'not': {'required': ['kind'], 'properties': {'kind': {'const': 'mark'}}}}}}}}}}},
+            'agentThread': {'properties': {'turns': {'items': {'properties': {
+                'request': {'properties': {
+                    'aim': {'not': {'required': ['kind'], 'properties': {'kind': {'const': 'mark'}}}}}},
+                'changes': {'items': change_fields}}}}}},
             'media': {'properties': {'footage': without_region}},
             'motionCues': without_region,
         }},
     }
-    schema['allOf'] = [existing for existing in schema['allOf'] if existing.get('if') not in (legacy_rule, rule['if'])
-                       and existing != notes_rule and existing.get('$comment') != mark_rule['$comment']] + [rule, notes_rule, mark_rule]
+    schema['allOf'] = [existing for existing in schema['allOf']
+                       if existing.get('if') not in (legacy_rule, rule['if'], agent_fields_rule['if']) and existing != notes_rule] + [
+        rule, notes_rule, agent_fields_rule]
 
 
 if __name__ == '__main__':

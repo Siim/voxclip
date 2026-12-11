@@ -24,6 +24,79 @@ namespace VoxClip.Core.Tests;
 public sealed class AgentChatTests
 {
     [Fact]
+    public async Task KeptClaudeRevisionShowsItsVersion()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["replies"]!.AsArray().Concat([replay["aimedRevisionReply"]])), "fixture", defaultMode: AgentMode.Claude);
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
+        var original = session.Project.AgentThread!.Turns.Last();
+        var selected = original.Changes.Last();
+        await session.SendAsync(new("Reconsider this word.", [], Aim: AgentAim.Change(original.Id, selected.Id)), cancellation);
+        project = AgentTurns.KeepChange(session.Project, original.Id, selected.Id);
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var row = Assert.Single(chat.ReviewRows, row => row.Change.Id == selected.Id);
+        Assert.Equal(2, row.Change.ReviewVersion);
+        Assert.Equal("Kept · v2", chat.ReviewRowDetails(row).Marker);
+    }
+
+    [Fact]
+    public void DeletedOverlayChangePlaysWhereTheOverlayWas()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/deleted-item-preview.json"))!;
+        var source = ProjectSerialization.Deserialize(FixtureLoader.ReadText(vector["project"]!.GetValue<string>()));
+        var prior = VoxClip.Core.Domain.ContextDemo.ContextDemoProject.UpgradeToV4(source) with
+            { ClipEffects = [JsonSerializer.SerializeToElement(vector["effect"])] };
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(prior, prior with { ClipEffects = [] }, "t1-c1", "Remove title", "Remove title"));
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Remove the title.", []), "fixture", "fixture",
+            "Removed the title.", [], AgentTurnState.Pending, [change], [], []);
+        var project = prior with { SchemaVersion = 8, ClipEffects = [], AgentThread = new("thread", AgentMode.Propose, [turn]) };
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var at = vector["at"]!.GetValue<double>();
+        var within = vector["within"]!.GetValue<double>();
+        foreach (var before in new[] { true, false })
+        {
+            chat.SetBefore(before);
+            Assert.Equal(before, chat.ComparingBefore);
+            var timeline = RenderCallerInputs.Timeline(before ? prior : project, null);
+            var (start, end) = chat.ChangePreviewSpan(new(turn, change), timeline, null);
+            var mapped = timeline.MapTime(at);
+            Assert.True(start <= mapped && mapped <= end && start >= mapped - within, $"{before} {start}-{end}");
+        }
+    }
+
+    [Fact]
+    public void OlderChangeRowWithoutOneOwningClipDisablesReviseWithAReason()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/change-owner-cases.json"))!;
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        foreach (var item in vector["cases"]!.AsArray())
+        {
+            var wire = replay["project"]!.DeepClone();
+            var clips = wire["edits"]!["clips"]!.AsArray();
+            clips.Add(vector["clip"]!.DeepClone());
+            foreach (var removed in item!["remove"]?.AsArray().Select(id => id!.GetValue<string>()) ?? [])
+                clips.Remove(clips.Single(clip => clip!["id"]!.GetValue<string>() == removed));
+            wire["edits"]!["cutWordIds"] = item["cut"]!.DeepClone();
+            var turn = vector["turn"]!.DeepClone();
+            turn["changes"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "t1-c1", ["label"] = "Cut a word.", ["undoName"] = "Cut", ["state"] = "applied",
+                ["patch"] = new JsonArray(new JsonObject { ["path"] = "/edits/cutWordIds", ["before"] = new JsonArray(), ["after"] = item["cut"]!.DeepClone() }),
+            });
+            wire["agentThread"] = new JsonObject { ["id"] = "thread", ["mode"] = "propose", ["turns"] = new JsonArray(turn) };
+            wire["schemaVersion"] = 8;
+            var project = ProjectSerialization.Deserialize(wire.ToJsonString());
+            var chat = new AgentChatViewModel(() => project, (_, _) => false) { ShowChanges = true };
+            var row = Assert.Single(chat.ReviewRows, row => row.Change.Id == "t1-c1");
+            var expected = item["owner"] is null ? vector["reason"]!.GetValue<string>() : null;
+            Assert.True(expected == chat.ReviseCardReason(row), item["name"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
     public async Task MarkedFrameGoesOnlyToTheChosenConnector()
     {
         var project = Basis();
@@ -359,7 +432,8 @@ public sealed class AgentChatTests
         var thread = fixture.AgentThread!;
         var turn = Assert.Single(thread.Turns);
         var safe = Assert.Single(turn.Changes);
-        var flagged = safe with { Id = "flagged", Check = "Listen for a rough join.", Review = AgentReviewState.NeedsYou };
+        // A current row names its clip; an older row in this clipless project could not be revised (OlderRevisionReason).
+        var flagged = safe with { Id = "flagged", Check = "Listen for a rough join.", Review = AgentReviewState.NeedsYou, ClipId = "clip-flagged" };
         project = fixture with { AgentThread = thread with { Turns = [turn with { Changes = [safe, flagged] }] } };
         Assert.True(chat.ShowChanges);
         var row = Assert.Single(chat.ReviewRows, row => row.State == AgentReviewState.NeedsYou);
@@ -367,8 +441,47 @@ public sealed class AgentChatTests
         chat.ReviewRequested += (entry, _) => revealed = entry;
         chat.OpenReviewRow(row);
         Assert.Equal(flagged.Id, revealed?.Change.Id);
+        Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("down"));
+        Assert.Equal(safe.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("up"));
+        Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
+        var composer = new Microsoft.UI.Xaml.Controls.TextBox();
+        var composerFocus = new Microsoft.UI.Xaml.DependencyObject { Parent = composer };
+        Assert.False(chat.HandleChangeKey("r", focusedElement: composerFocus));
+        Assert.True(chat.HandleChangeKey("r"));
+        Assert.Equal(AgentAim.Change(turn.Id, flagged.Id), chat.CurrentAim);
+        var saved = project;
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.True(chat.ComparingBefore);
+        Assert.Same(saved, project);
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.False(chat.ComparingBefore);
+        Assert.True(chat.HandleChangeKey("escape"));
+        Assert.Null(chat.OpenChange);
+        chat.OpenChangeCard(row.Entry, AgentChatViewModel.ChangeCardSource.Turn);
+        Assert.True(chat.HandleChangeKey("up"));
+        Assert.Equal(safe.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("down"));
+        Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
         chat.KeepSafeReviewRows();
         Assert.Equal([AgentReviewState.Kept, AgentReviewState.NeedsYou], chat.ReviewRows.Select(row => row.State));
+        Assert.True(chat.HandleChangeKey("k"));
+        Assert.Null(chat.OpenChange);
+        Assert.Equal([AgentReviewState.Kept, AgentReviewState.Kept], chat.ReviewRows.Select(row => row.State));
+    }
+
+    [Fact]
+    public void TimelineMarkerInvokesTheChangeCardCommand()
+    {
+        var basis = TimelineBasis("full");
+        var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
+        var (_, chat) = OpenReview(basis, proposed);
+        var row = Assert.Single(chat.ReviewRows);
+        chat.OpenTimelineChangeCard("missing");
+        Assert.Null(chat.OpenChange);
+        chat.OpenTimelineChangeCard(row.Change.Id);
+        Assert.Equal(row.Change.Id, chat.OpenChange?.Change.Id);
     }
 
     [Fact]
@@ -378,18 +491,20 @@ public sealed class AgentChatTests
         var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
         var (editor, chat) = OpenReview(basis, proposed);
         Assert.True(editor.Apply(new EditOperation.Correct("w3", "first hand edit")));
-        var displayed = chat.UndoAction("turn", "change");
-        Assert.True(displayed.Confirmed);
-        var plan = Assert.IsType<AgentTurns.UndoPlan>(displayed.Plan);
+        var row = Assert.Single(chat.ReviewRows);
+        chat.OpenChangeCard(row.Entry, AgentChatViewModel.ChangeCardSource.Timeline);
+        Assert.Equal(row.Change.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("x"));
+        var displayed = Assert.IsType<AgentTurns.UndoPlan>(chat.ChangeUndoConfirmation);
+        Assert.True(displayed.RequiresConfirmation);
         Assert.True(editor.Apply(new EditOperation.Correct("w3", "second hand edit")));
 
-        chat.UndoReviewed(plan);
+        chat.ResolveChangeUndo(true);
 
         Assert.Equal("second hand edit", editor.Project.Edits.Corrections["w3"]);
-        Assert.Equal("The affected changes have changed. Review them again before undoing.", chat.Notice?.Text);
-        var inbox = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.Inbox.cs"));
-        Assert.Contains("reviewUndoConfirmation = undo", inbox);
-        Assert.Contains("model.UndoReviewed(plan)", inbox);
+        var refreshed = Assert.IsType<AgentTurns.UndoPlan>(chat.ChangeUndoConfirmation);
+        Assert.True(refreshed.RequiresConfirmation);
+        Assert.False(refreshed.Matches(displayed));
     }
 
     [Theory]

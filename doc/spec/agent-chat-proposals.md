@@ -1,6 +1,6 @@
 # Agent chat proposals
 
-An agent change row can store a one-line model `check` reason (at most 140 characters), a `review` state and a positive `version`. The review metadata is optional in the v8 project wire and is omitted when absent. For older rows, the review state follows the original apply, Keep and Undo decisions, and the version is 1. Review metadata does not change or replace the row's undo patch.
+An agent change row can store a one-line model `check` reason (at most 140 characters), a `review` state and a positive `version`. The review metadata is optional in the v8 project wire and is omitted when absent. For older rows, the review state follows the original apply, Keep and Undo decisions, and the version is 1. Review metadata does not change or replace the row's undo patch. A row's `clipId` and a revised row's `previousLabel` are written only in project schema v10 ([ADR-R60](../adr/R60-change-rows-name-their-clip.md)); older builds refuse such a file as made with a newer VoxClip.
 
 In agent chat, `propose_timeline` accepts `check` on parts, new clips, word cuts, pause cuts, effects (including text overlays), and music. A part arrangement applies as one edit, but each changed part with a check has its own review row. Unchecked parts stay together in the arrangement row and do not inherit another part's reason. Only the edit that produced a patch inherits its reason. In Claude mode a reason remains attached for later review and does not hold up the run.
 
@@ -16,17 +16,35 @@ Keeping safe changes is one edit to the thread. It keeps only applied changes wi
 
 Keeping a row that adds a clip also keeps that clip in the editor. Its pending badge clears while the turn's other review rows remain open.
 
-An inline Undo confirmation applies only to the changes it showed. If that undo plan has changed, the creator reviews it again before any edits are taken back.
+Undo treats each cut word or pause as a separate member: later edits to other members are left in place and do not require confirmation. An inline Undo confirmation applies only to the changes and current values it showed. If the plan or a displayed value changes, Undo leaves the project alone and shows the updated confirmation.
 
 Each proposal in a chat reply checks for edits made outside the reply before it applies. Once the editor saves a proposal, the next proposal compares against that saved project, including any cut edges seated during the save.
 
 A proposal that revises a pending turn increments the replacement row's version. A checked range is compared with the checkpoint the replacement undoes to, even if the range has not changed since the pending turn. A story part's check also applies when it changes order relative to surviving parts, even if the part itself is unchanged. If the revised edit carries a check, the replacement waits for review in Propose mode and keeps the reason for later in Claude mode.
+
+A proposal aimed at a change starts from that change's exact temporary inverse, leaving the other rows in place. It replaces only the aimed row, retaining its ID and recording the prior label for the version tooltip. A revision may touch only the original change's items: what it added, removed or modified. Items are clips, effects and overlays, motion cues including zooms and punch-ins, and music and sound, each by ID, and cut words and pauses by ID. A revision adds no new item, except cut words inside the original cut's span and replacements. Before the rule runs, an effect or motion cue of the revision that proposes the ID of an item the original change touched, or of one of the same kind on the same clip that it added, keeps that ID, so a change that moved an earlier turn's title and added a second one revises both in place. Each other new effect or cue then takes the ID of an effect or cue of the same kind on the same clip that the original change added and no item has taken, in the change's order. Any other gets an ID that no item outside the change uses, so revising one title of a proposal never replaces another title. Items then match by ID. Each new item left, such as another music track for the dropped track, stands in, one to one and in order, for an item of the same kind on the same clip that the original change added and the revision drops. A new item with no dropped partner is refused, so one title revised into two is refused. Each revised item overlaps its own original span, and a replacement the span of the item it stands in for: an effect or cue its span before or after the change, a clip some part of its source before or after the change. A clip the revision names keeps its place in the clip list. The same rule applies in the step loop and in live sessions. The revision is applied to the live project after the tool returns, so a note or hand edit saved while a track was preparing stays. If the inverse would take back another edit, or the proposal goes outside the aim, the proposal is refused without saving it. The prior label and target clip are optional fields on the row, written only in project v10.
 
 Opening a speech-change row seeks to its cut, correction or pause on the current timeline and reveals the affected words in the transcript. A cut on the Edited axis seeks to the join, not the clip's start or the current playhead.
 
 A Changes row shows the edited time of its affected speech or timed timeline item, including zoom and overlay effects. If a row affects speech in multiple story parts, it starts at the earliest affected point in playback order, not source order. A row without a time anchor shows “All”.
 
 VoiceOver and Narrator read the row's time, change label, review state, distinct end marker and check reason. When the marker repeats the state, they read it only once.
+
+A kept revision keeps its version in the Changes row, for example “Kept · v2”, in either review mode.
+
+## One change card
+
+Open a Needs you or Changes row, a timeline mark, or a change line in a chat turn to see one card above the timeline. A timeline mark can also be focused and invoked from the keyboard or screen reader. The card shows the edited time, the before and after text or values, and the check reason when there is one. Removed words are marked in the before line and announced by VoiceOver and Narrator. The timeline highlights the selected change.
+
+A plain click released inside a timeline mark opens its card. Item handles and drags still edit the timeline, even where they overlap a mark. On a selected audio item, a press becomes a range selection only once it moves past the drag threshold, so a plain click anywhere in the mark away from the handles opens the card.
+
+**Before / After** compares only that change. Before uses a temporary copy with the exact change undone; After uses the working project. Core picks the playback span for both apps. Core gets both projects: the version that plays and the project before the change, from its checkpoint. An item the change deleted takes its span from the project before the change, so both versions play around where it was. A reorder plays through the first join whose order changed, in both versions, with about 1.5 seconds of context on each side. That join is where the parts that render on each side first differ, so a part whose words are all cut does not count, even when it moves. If the card opens while another clip is active, the change's own clip opens first, so a title deleted from one clip plays in that clip. Neither selection saves anything. If the change cannot be restored by itself, the comparison is unavailable.
+
+**Keep** only keeps the selected change. When it was waiting for review, the next Needs you change opens, or the card closes if none remain. **Revise** focuses the composer with the change as its aim. The row says “Revising…” while the request runs, then shows the new version on success; hover over it to see the prior label. **Undo** applies the stored inverse without asking the agent. If later changes overlap, the confirmation appears inside the card and names what else would be undone.
+
+In a read-only project, Keep, Revise and Undo remain visible but disabled with the same read-only reason. A change row saved before rows named their clip revises the one clip whose parts contain every word and pause it cuts, even when only one clip is left. When no clip or several do, Revise stays visible but disabled with “This older change can't be revised. Undo it and ask again.”
+
+With the card open and focus outside text entry, use **K** to keep, **R** to revise, **X** to undo, **\** to switch preview, **↑** and **↓** to step within the list, and **Esc** to close. The composer keeps normal text and navigation keys while it has focus. In Changes, stepping follows Needs you, Safe · Applied, then Done if it is expanded. The turn-level shortcuts stay the same.
 
 ## Request aim
 

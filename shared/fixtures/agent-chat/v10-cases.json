@@ -6,6 +6,7 @@
     "markAim": "/agentThread/turns/0/request/aim",
     "footageRegion": "/media/footage/0/region",
     "motionCueRegion": "/motionCues/0/region",
+    "changeClip": "/agentThread/turns/0/changes/0/clipId",
     "notes": "/notes"
   },
   "cases": [
@@ -15,6 +16,7 @@
         "markAim",
         "footageRegion",
         "motionCueRegion",
+        "changeClip",
         "notes"
       ],
       "writes": 10
@@ -52,6 +54,13 @@
       "name": "a marked zoom region",
       "keep": [
         "motionCueRegion"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a change row's clip",
+      "keep": [
+        "changeClip"
       ],
       "writes": 10
     },

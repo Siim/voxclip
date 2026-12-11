@@ -33,7 +33,8 @@ enum ProjectValidation {
         try ProjectMigrations.checkVersion(raw)
         let fields = try map(raw, at: "/")
         let wireVersion = fields["schemaVersion"]
-        // v9 (ADR-R59) adds recording notes and v10 (ADR-R61) adds picture marks to the v8 frame; nothing else changes shape.
+        // v9 (ADR-R59) adds recording notes and v10 (ADR-R60, ADR-R61) adds change-row clips and picture marks to the v8
+        // frame; nothing else changes shape.
         let isV10 = wireVersion == .number(10)
         let isV9 = isV10 || wireVersion == .number(9)
         let isV8 = isV9 || wireVersion == .number(8)
@@ -43,7 +44,7 @@ enum ProjectValidation {
         let isV4 = isV5 || wireVersion == .number(4)
         let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle styleKit" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : "") + (isV9 ? " notes" : ""), at: "/")
         if let kit = root["styleKit"] { _ = try StyleKit.read(JSONEncoder().encode(kit)) }
-        if let thread = root["agentThread"] { try AgentThreadWire.validate(thread, marks: isV10) }
+        if let thread = root["agentThread"] { try AgentThreadWire.validate(thread, agentFields: isV10) }
         if let notes = root["notes"] { try validateNotes(notes) }
         if let clipStyle = root["clipStyle"] {
             let style = try object(clipStyle, required: "preset captions music maxLengthSec shapes rewording captionPicks", optional: "tone", at: "clipStyle")

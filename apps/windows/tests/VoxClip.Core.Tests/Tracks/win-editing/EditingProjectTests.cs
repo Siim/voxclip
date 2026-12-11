@@ -66,6 +66,47 @@ public sealed class EditingProjectTests
     }
 
     [Fact]
+    public void ChangeRowClipsWriteAndReadOnlySchemaVersion10()
+    {
+        var vector = JsonNode.Parse(File.ReadAllText(Path.Join(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "change-clip-versions.json")))!;
+        var golden = File.ReadAllText(Path.Join(FixtureLoader.SharedRoot, vector["project"]!.GetValue<string>()));
+        var opened = ProjectSerialization.Deserialize(golden);
+        Assert.Equal(10, opened.SchemaVersion);
+        Assert.Equal("clip-main", opened.AgentThread!.Turns[0].Changes[0].ClipId);
+        JsonObject Variant(JsonNode item, int version)
+        {
+            var raw = JsonNode.Parse(golden)!.AsObject();
+            var change = raw["agentThread"]!["turns"]![0]!["changes"]![0]!.AsObject();
+            change.Remove("clipId");
+            change.Remove("previousLabel");
+            if (item["clipId"]!.GetValue<bool>()) change["clipId"] = "clip-main";
+            if (item["previousLabel"]!.GetValue<bool>()) change["previousLabel"] = "Captions on";
+            raw["schemaVersion"] = version;
+            return raw;
+        }
+        foreach (var item in vector["writer"]!.AsArray())
+        {
+            var name = item!["name"]!.GetValue<string>();
+            var raw = Variant(item, 10);
+            if (item["notes"]!.GetValue<bool>()) raw["notes"] = new JsonArray(vector["note"]!.DeepClone());
+            var project = ProjectSerialization.Deserialize(raw.ToJsonString());
+            var saved = ProjectSerialization.Deserialize(ProjectSerialization.SerializeForSave(project));
+            Assert.True(item["written"]!.GetValue<int>() == saved.SchemaVersion, $"{name}: {saved.SchemaVersion}");
+            Assert.Equal(project.AgentThread!.Turns[0].Changes[0].ClipId, saved.AgentThread!.Turns[0].Changes[0].ClipId);
+            Assert.Equal(project.AgentThread.Turns[0].Changes[0].PreviousLabel, saved.AgentThread.Turns[0].Changes[0].PreviousLabel);
+        }
+        foreach (var item in vector["reader"]!.AsArray())
+        {
+            var name = item!["name"]!.GetValue<string>();
+            var json = Variant(item, item["schemaVersion"]!.GetValue<int>()).ToJsonString();
+            var exception = Record.Exception(() => ProjectSerialization.Deserialize(json));
+            Assert.True(item["opens"]!.GetValue<bool>() == exception is null, $"{name}: {exception?.Message}");
+            if (item["tooNew"]?.GetValue<bool>() == true)
+                Assert.Equal(VoxClipErrorCode.ProjectTooNew, Assert.IsType<VoxClipException>(exception).Code);
+        }
+    }
+
+    [Fact]
     public async Task SavingAfterDeletingTheOnlyNoteUsesTheCurrentBaseline()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;

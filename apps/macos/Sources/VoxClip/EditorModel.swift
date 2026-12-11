@@ -188,6 +188,7 @@ struct EditorRenderSnapshot {
         active?.decline()
     }
     var agentPreviewChoice = AgentPreviewMode.proposed
+    var changePreviewCursor: ProposalCursor?
     var agentPreviewNote: String?
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
     /// The viewer shows the After state: After is chosen and no Before composition is still installed.
@@ -2010,6 +2011,47 @@ struct EditorRenderSnapshot {
                 if isCurrentSeek(intent) { previewError = message }
             }
         }
+    }
+
+    func playChangePreview(_ cursor: ProposalCursor, change: AgentChange) {
+        let before = changePreviewCursor != cursor || agentPreviewChoice != .before
+        preview.pause()
+        isPlaying = false
+        previewStop = nil
+        changePreviewCursor = cursor
+        agentPreviewChoice = before ? .before : .proposed
+        schedulePreviewUpdate(mediaChanged: false)
+        seekIntent &+= 1
+        let intent = seekIntent
+        let update = updateTask
+        Task { [weak self] in
+            await update?.value
+            guard let self, isCurrentSeek(intent), changePreviewCursor == cursor,
+                  agentPreviewChoice == (before ? .before : .proposed),
+                  let timeline = before ? beforePreviewTimeline : renderTimeline else { return }
+            let span = changePreviewSpan(cursor, change: change, before: before, on: timeline)
+            let start = span.lowerBound, end = span.upperBound
+            guard end > start else { return }
+            seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
+        }
+    }
+
+    /// Core's Before/After span, given the version that plays and the project before the change (its checkpoint), so a deleted
+    /// item plays where it was.
+    func changePreviewSpan(_ cursor: ProposalCursor, change: AgentChange, before: Bool, on timeline: RenderTimeline) -> ClosedRange<Double> {
+        let checkpoint = try? AgentTurns.undo(project, plan: AgentTurns.planUndo(project, turnId: cursor.turnID, changeId: change.id))
+        return AgentChangeContext.previewSpan(change, in: before ? checkpoint ?? project : project, before: checkpoint, on: timeline,
+                                              clipID: project.edits.activeClipId)
+    }
+
+    func endChangePreview() {
+        guard changePreviewCursor != nil else { return }
+        seekIntent &+= 1
+        preview.pause()
+        isPlaying = false
+        previewStop = nil
+        resetAgentPreviewMode()
+        schedulePreviewUpdate(mediaChanged: false)
     }
 
     func playEffectRange(clipID: String?, start sourceStart: Double, end sourceEnd: Double) {

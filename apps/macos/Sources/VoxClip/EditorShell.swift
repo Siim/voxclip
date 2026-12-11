@@ -517,6 +517,7 @@ struct EditorShellState: Equatable {
     var rightVisible: Bool
     var rightOverlay: Bool
     var timelineVisible: Bool
+    var changeCardVisible: Bool
     var variant: WorkspaceVariant
     var canvasTab: WorkspaceCanvasTab
     var homeQuery: String
@@ -531,6 +532,7 @@ struct EditorShellState: Equatable {
         rightVisible = shell.stageColumnShown
         rightOverlay = shell.stageOverlayShown
         timelineVisible = shell.timelineShown
+        changeCardVisible = shell.editor?.agentChat.changeCard != nil
         homeQuery = shell.homeQuery
     }
 }
@@ -678,7 +680,7 @@ struct EditorShellState: Equatable {
         projectsRail?.isHidden = state.projectsRailThickness == 0
         projectsRailWidth?.constant = state.projectsRailThickness
         editorWork?.apply(rightVisible: state.rightVisible, timelineVisible: state.timelineVisible, rightOverlay: state.rightOverlay,
-                          variant: state.variant, canvasTab: state.canvasTab)
+                          variant: state.variant, canvasTab: state.canvasTab, changeCardVisible: state.changeCardVisible)
         if homeSearch.stringValue != state.homeQuery { homeSearch.stringValue = state.homeQuery }
         placeChrome()
     }
@@ -906,6 +908,10 @@ struct EditorShellState: Equatable {
     /// is the user's: the layout can be ahead of the panes until SwiftUI applies it.
     private var rightShown = true
     private var timelineShown = true
+    private var changeCardVisible = false
+    private var displayedTimelineHeight: CGFloat {
+        max(CGFloat(shell.layout.timelineHeight), changeCardVisible ? 230 : 0)
+    }
     private var observations: [ShellObservation] = []
     private lazy var commandLauncher = CommandPaletteLauncher(shell: shell)
     private var explorerToggle: NSView?
@@ -1044,14 +1050,16 @@ struct EditorShellState: Equatable {
     /// the right column collapsed only the panel can, so neither its toggle nor a drag of its
     /// edge can hide it then (notes.md §1).
     func apply(rightVisible: Bool, timelineVisible: Bool, rightOverlay: Bool = false,
-               variant: WorkspaceVariant = .chatCentre, canvasTab: WorkspaceCanvasTab = .viewer) {
+               variant: WorkspaceVariant = .chatCentre, canvasTab: WorkspaceCanvasTab = .viewer, changeCardVisible: Bool = false) {
+        self.changeCardVisible = changeCardVisible
         applyArrangement(variant, canvasTab: canvasTab, timelineVisible: timelineVisible)
         rightShown = rightVisible
         Self.setCollapsed(rightItem, !rightVisible)
         timelineShown = timelineVisible && !variant.timelineInCanvas
         Self.setCollapsed(timelineItem, !timelineShown)
         showRightOverlay(rightOverlay && !rightVisible)
-        stageStack.setBottom(timelineContent, height: timelineInStage ? CGFloat(shell.layout.timelineHeight) : 0)
+        stageStack.setBottom(timelineContent, height: timelineInStage ? displayedTimelineHeight : 0)
+        schedulePlacement()
         timelineToggle.describe((timelineVisible ? EditorIconAction.hideTimeline : .showTimeline).name)
         placeTabRow(explorerToggle: explorerToggle)
         renderChatToolbar()
@@ -1232,7 +1240,7 @@ struct EditorShellState: Equatable {
     }
     /// What the dividers should be placed for now: the layout's sizes and the space they share.
     private var placement: [CGFloat] {
-        [CGFloat(shell.layout.rightWidth), CGFloat(shell.layout.timelineHeight), columns.divider.bounds.width, divider.bounds.height,
+        [CGFloat(shell.layout.rightWidth), displayedTimelineHeight, columns.divider.bounds.width, divider.bounds.height,
          rightItem.isCollapsed ? 0 : 1, timelineItem.isCollapsed ? 0 : 1]
     }
     private func schedulePlacement() {
@@ -1251,8 +1259,8 @@ struct EditorShellState: Equatable {
             let position = variant.stageBeforeChat ? stage : columns.divider.bounds.width - stage - columns.divider.dividerThickness
             columns.divider.setPosition(position, ofDividerAt: 0)
         }
-        if !timelineItem.isCollapsed, abs(timelineItem.viewController.view.frame.height - CGFloat(layout.timelineHeight)) > 0.5 {
-            divider.setPosition(divider.bounds.height - CGFloat(layout.timelineHeight) - divider.dividerThickness, ofDividerAt: 0)
+        if !timelineItem.isCollapsed, abs(timelineItem.viewController.view.frame.height - displayedTimelineHeight) > 0.5 {
+            divider.setPosition(divider.bounds.height - displayedTimelineHeight - divider.dividerThickness, ofDividerAt: 0)
         }
         placedFor = placement
     }

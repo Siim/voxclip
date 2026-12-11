@@ -1,0 +1,93 @@
+{
+  "about": "What a revision may touch (issue 110). Run each case on the review-decisions project: send the setup reply's proposal, then aim the case's message at the change it made and reply with the case's reply. A revision touches only the original change's items (clips, effects, motion cues and music by id, cut words by id), adds none except cut words inside the original cut, and each clip, effect or cue overlaps its own span before or after the original change. Before the rule runs, each new effect or cue of the revision takes the id of an effect or cue of the same kind on the same clip that the original change added, in its patch order, and any other gets an id no item outside the change uses. Items then match by id; each new item left stands in, one to one and in order, for an item of the same kind on the same clip that the original change added and the revision drops, and must overlap that item's span. Refused revisions fail with the refusal and save nothing. {createdClip} is the clip the setup made. A case's earlier reply runs as a turn of its own before the setup turn. A case with keepsIds keeps every effect and cue id the setup left. A case's project replaces those top-level fields of the project before the setup.",
+  "refusal": "Outside what the creator pointed at",
+  "cases": [
+    {
+      "name": "one title becomes two",
+      "setup": {"say": "Named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name this moment.", "effects": [{"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The paper desk", "reason": "Name this moment."}]}}]},
+      "message": "Split this title into two.",
+      "reply": {"say": "Split the title.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Split the title.", "effects": [{"kind": "motionTitle", "startWord": 0, "endWord": 1, "text": "The paper", "reason": "Split the title."}, {"kind": "motionTitle", "startWord": 12, "endWord": 13, "text": "desk", "reason": "Split the title."}]}}]},
+      "allowed": false
+    },
+    {
+      "name": "clip moved to other words",
+      "setup": {"say": "Made a shorter stretch.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"newClip": {"kind": "stretch", "title": "Short stretch"}, "reason": "Make a shorter clip.", "parts": [{"startWord": 0, "endWord": 5}]}}]},
+      "message": "Use the later words for this clip.",
+      "reply": {"say": "Moved the stretch.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "{createdClip}", "reason": "Use the later words.", "parts": [{"startWord": 9, "endWord": 14}]}}]},
+      "allowed": false
+    },
+    {
+      "name": "zoom moved far away",
+      "setup": {"say": "Zoomed in on the opening.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Lean in.", "effects": [{"kind": "zoom", "startWord": 0, "endWord": 1, "scale": 1.2, "reason": "Lean in."}]}}]},
+      "message": "Put this zoom at the end instead.",
+      "reply": {"say": "Moved the zoom.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Lean in at the end.", "effects": [{"kind": "zoom", "startWord": 12, "endWord": 13, "scale": 1.2, "reason": "Lean in at the end."}]}}]},
+      "allowed": false
+    },
+    {
+      "name": "shorter cut of the same phrase",
+      "setup": {"say": "Cut a phrase.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Drop a phrase.", "cuts": [{"startWord": 3, "endWord": 6, "kind": "other", "reason": "Drop a phrase."}]}}]},
+      "message": "Cut a little less of this phrase.",
+      "reply": {"say": "Cut less.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Drop less.", "cuts": [{"startWord": 4, "endWord": 5, "kind": "other", "reason": "Drop less."}]}}]},
+      "allowed": true
+    },
+    {
+      "name": "title nudged by one second",
+      "setup": {"say": "Named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name this moment.", "effects": [{"kind": "motionTitle", "startWord": 6, "endWord": 9, "text": "The paper desk", "reason": "Name this moment."}]}}]},
+      "message": "Start this title a second later.",
+      "reply": {"say": "Nudged the title.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Start later.", "effects": [{"kind": "motionTitle", "startWord": 8, "endWord": 11, "text": "The paper desk", "reason": "Start later."}]}}]},
+      "allowed": true
+    },
+    {
+      "name": "music track swapped",
+      "project": {"edits": {"pauseThresholdSeconds": 0.8, "pauseKeepSeconds": 0.15, "cutWordIds": [], "cutPauseIds": [], "corrections": {}, "clips": [{"id": "clip-main", "startWordId": "w1", "endWordId": "w15", "title": "Synthetic clip", "origin": "manual", "aiResultId": null, "aiClipIndex": null, "selected": true}, {"id": "clip-side", "startWordId": "w1", "endWordId": "w5", "title": "Synthetic side clip", "origin": "manual", "aiResultId": null, "aiClipIndex": null, "selected": false}], "activeClipId": "clip-main"}, "music": [{"id": "music-calm", "clipId": "clip-side", "asset": {"file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/music-calm.mp3", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "durationSeconds": 222}, "source": "library", "title": "Synthetic calm track", "creator": "Synthetic artist", "license": "by", "attribution": "\"Synthetic calm track\" by Synthetic artist is licensed under CC BY 3.0.", "sourceUrl": "https://example.com/track/music-calm", "prompt": null, "gainDb": -4, "ducking": true, "fadeInSeconds": 0.5, "fadeOutSeconds": 1.5, "startOffsetSeconds": 0}, {"id": "music-bright", "clipId": null, "asset": {"file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/music-bright.mp3", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "durationSeconds": 222}, "source": "library", "title": "Synthetic bright track", "creator": "Synthetic artist", "license": "by", "attribution": "\"Synthetic bright track\" by Synthetic artist is licensed under CC BY 3.0.", "sourceUrl": "https://example.com/track/music-bright", "prompt": null, "gainDb": -4, "ducking": true, "fadeInSeconds": 0.5, "fadeOutSeconds": 1.5, "startOffsetSeconds": 0}]},
+      "setup": {"say": "Added calm music.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Add calm music.", "music": {"trackId": "music-calm"}}}]},
+      "message": "Use the brighter track for this music.",
+      "reply": {"say": "Swapped the track.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Use the brighter track.", "music": {"trackId": "music-bright"}}}]},
+      "allowed": true
+    },
+    {
+      "name": "second effect replaced near its span",
+      "setup": {"say": "Leaned in and named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Lean in and name this moment.", "effects": [{"kind": "zoom", "startWord": 0, "endWord": 1, "scale": 1.2, "reason": "Lean in."}, {"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The paper desk", "reason": "Name this moment."}]}}]},
+      "message": "Keep only the title and start it a moment later.",
+      "reply": {"say": "Moved the title.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Start the title later.", "effects": [{"kind": "motionTitle", "startWord": 7, "endWord": 8, "text": "The paper desk", "reason": "Start the title later."}]}}]},
+      "allowed": true
+    },
+    {
+      "name": "second effect replaced far away",
+      "setup": {"say": "Leaned in and named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Lean in and name this moment.", "effects": [{"kind": "zoom", "startWord": 0, "endWord": 1, "scale": 1.2, "reason": "Lean in."}, {"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The paper desk", "reason": "Name this moment."}]}}]},
+      "message": "Keep only the title and put it at the end.",
+      "reply": {"say": "Moved the title to the end.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Title at the end.", "effects": [{"kind": "motionTitle", "startWord": 12, "endWord": 13, "text": "The paper desk", "reason": "Title at the end."}]}}]},
+      "allowed": false
+    },
+    {
+      "name": "one title replaced by two nearby titles",
+      "setup": {"say": "Named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name this moment.", "effects": [{"kind": "motionTitle", "startWord": 6, "endWord": 9, "text": "The paper desk", "reason": "Name this moment."}]}}]},
+      "message": "Make this title two shorter titles.",
+      "reply": {"say": "Made two titles.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Two shorter titles.", "effects": [{"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The paper", "reason": "Two shorter titles."}, {"kind": "motionTitle", "startWord": 9, "endWord": 10, "text": "desk", "reason": "Two shorter titles."}]}}]},
+      "allowed": false
+    },
+    {
+      "name": "second of two titles moved by one word",
+      "setup": {"say": "Named two moments.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name two moments.", "effects": [{"kind": "motionTitle", "startWord": 2, "endWord": 3, "text": "The paper", "reason": "Name the first moment."}, {"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The desk", "reason": "Name the second moment.", "check": "Read whether the second title lands on the desk."}]}}]},
+      "message": "Start this title one word later.",
+      "reply": {"say": "Moved the second title.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Start the second title later.", "effects": [{"kind": "motionTitle", "startWord": 7, "endWord": 8, "text": "The desk", "reason": "Start the second title later."}]}}]},
+      "allowed": true
+    },
+    {
+      "name": "second of two titles moved far away",
+      "setup": {"say": "Named two moments.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name two moments.", "effects": [{"kind": "motionTitle", "startWord": 2, "endWord": 3, "text": "The paper", "reason": "Name the first moment."}, {"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The desk", "reason": "Name the second moment.", "check": "Read whether the second title lands on the desk."}]}}]},
+      "message": "Put this title at the end.",
+      "reply": {"say": "Moved the second title to the end.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Second title at the end.", "effects": [{"kind": "motionTitle", "startWord": 12, "endWord": 13, "text": "The desk", "reason": "Second title at the end."}]}}]},
+      "allowed": false
+    },
+    {
+      "name": "earlier title moved again beside a new title, both moved by one word",
+      "earlier": {"say": "Named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name this moment.", "effects": [{"kind": "motionTitle", "startWord": 2, "endWord": 3, "text": "The paper", "reason": "Name the first moment."}]}}]},
+      "setup": {"say": "Moved the title and named a second moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name two moments.", "effects": [{"kind": "motionTitle", "startWord": 3, "endWord": 4, "text": "The paper", "reason": "Start the first title later."}, {"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The desk", "reason": "Name the second moment."}]}}]},
+      "message": "Start both titles one word later.",
+      "reply": {"say": "Moved both titles.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Start both titles later.", "effects": [{"kind": "motionTitle", "startWord": 4, "endWord": 5, "text": "The paper", "reason": "Start the first title later."}, {"kind": "motionTitle", "startWord": 7, "endWord": 8, "text": "The desk", "reason": "Start the second title later."}]}}]},
+      "allowed": true,
+      "keepsIds": true
+    }
+  ]
+}

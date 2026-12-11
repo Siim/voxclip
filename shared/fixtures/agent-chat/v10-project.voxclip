@@ -336,7 +336,8 @@
                 "before": "vox-highlight",
                 "after": "vox-bold"
               }
-            ]
+            ],
+            "clipId": "clip-main"
           }
         ],
         "offers": [],

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from copy import deepcopy
 import json
+import re
 import math
 from pathlib import Path
 import sys
@@ -64,7 +65,7 @@ take_cases = {case["id"]: case["recordings"] for case in
 thread = json.loads((ROOT / "agent-chat/pending-turn.voxclip").read_text())["agentThread"]
 track = json.loads((ROOT / "music/music-project.voxclip").read_text())["music"][0]
 
-# The v10 step (ADR-R61): a project holding every field older builds refuse, plus v9 recording notes (ADR-R59). Each case
+# The v10 step (ADR-R60, ADR-R61): a project holding every field older builds refuse, plus v9 recording notes (ADR-R59). Each case
 # keeps some of them; the rest are removed by JSON pointer. The writer picks the lowest version the kept fields need: 10 with
 # any v10 field, 9 with notes alone and the v8 frame otherwise. A file at an older version reads only when that is enough.
 v10 = deepcopy(json.loads((ROOT / "recordings/two-recordings.voxclip").read_text()))
@@ -81,6 +82,7 @@ v10["agentThread"] = deepcopy(thread)
 v10["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="mark", clipId="clip-main", seconds=0.3, shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25),
     recordingKey=v10_key, sourceSeconds=0.3)
+v10["agentThread"]["turns"][0]["changes"][0]["clipId"] = "clip-main"
 v10["notes"] = [dict(id="note-mark", recordingKey=v10_key, seconds=0.3, text="Try the marked corner closer.", spoken=False,
                      createdAt="2026-10-25T09:14:00Z")]
 write(ROOT / "agent-chat/v10-project.voxclip", v10)
@@ -88,11 +90,12 @@ noncanonical = deepcopy(v10)
 del noncanonical["notes"]
 del noncanonical["media"]["footage"][0]["region"]
 del noncanonical["motionCues"][0]["region"]
+del noncanonical["agentThread"]["turns"][0]["changes"][0]["clipId"]
 noncanonical["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="clip", clipId="clip-main", shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25), sourceSeconds=0.3)
 write(ROOT / "agent-chat/v10-noncanonical.json", noncanonical)
 v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/media/footage/0/region",
-                  motionCueRegion="/motionCues/0/region", notes="/notes")
+                  motionCueRegion="/motionCues/0/region", changeClip="/agentThread/turns/0/changes/0/clipId", notes="/notes")
 write(ROOT / "agent-chat/v10-cases.json", dict(
     project="agent-chat/v10-project.voxclip", version=10, previous=9, fields=v10_fields,
     cases=[dict(name=name, keep=keep, writes=10 if set(keep) - {"notes"} else 9 if keep else 8) for name, keep in [
@@ -102,6 +105,7 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         ("recording notes alone", ["notes"]),
         ("a marked B-roll region", ["footageRegion"]),
         ("a marked zoom region", ["motionCueRegion"]),
+        ("a change row's clip", ["changeClip"]),
         ("no v10 field", []),
     ]],
     # A file another producer wrote: a clip aim left with a mark's source time or shape, and no other v10 field. Either one
@@ -411,6 +415,10 @@ write(replays / "review-decisions.json", dict(
     reason=review_reason,
     replies=[review_step],
     questionReplies=[dict(review_step, question=dict(text="Music under the whole clip?", answers=["Yes", "No"]))],
+    aimedRevisionReply=step("Adjusted the opening.", call(
+        "propose_timeline", clipId="clip-main", reason="Reconsider this word.", cuts=[
+            dict(startWord=2, endWord=2, kind="other", reason="Reconsider this word.", check="Listen to the new join."),
+        ])),
     revisionReply=step("Adjusted the opening.", call(
         "propose_timeline", clipId="clip-main", reason="Try the adjacent word instead.", cuts=[
             dict(startWord=3, endWord=3, kind="other", reason="Try a later join.", check="Listen to the new join."),
@@ -586,4 +594,41 @@ write(replays / "story-join.json", dict(
         call("check", clipId=join_clip, targets=[]))],
     warning="Not enough footage for a dissolve at 0:00; used ",
     audioWarning="Not enough quiet audio for a J cut at 0:00; used ",
+))
+
+# Schema v10 (ADR-R60): a change row's clipId and previousLabel are written only at v10; older readers refuse v10.
+def canonical_times(value):
+    """Timestamps as a save writes them (whole seconds gain .000), so the golden needs no non-canonical exception."""
+    if isinstance(value, dict):
+        return {key: canonical_times(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [canonical_times(item) for item in value]
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", value):
+        return value[:-1] + ".000Z"
+    return value
+
+
+change_clip = canonical_times(project_from(three[:1], clip=True, turn="kept"))
+change_clip["schemaVersion"] = 10
+change_clip["agentThread"]["turns"][0]["changes"][0].update(previousLabel="Captions on", clipId="clip-main", version=2)
+write(ROOT / "agent-chat/change-clip-v10.voxclip", change_clip)
+write(ROOT / "agent-chat/change-clip-versions.json", dict(
+    project="fixtures/agent-chat/change-clip-v10.voxclip",
+    note=dict(id="note-change", recordingKey=change_clip["media"]["source"]["contentKey"], seconds=1, text="Synthetic note.",
+              spoken=False, createdAt="2026-12-01T12:00:00.000Z"),
+    writer=[
+        dict(name="a change row names its clip", clipId=True, previousLabel=False, notes=False, written=10),
+        dict(name="a revised row keeps its previous label", clipId=False, previousLabel=True, notes=False, written=10),
+        dict(name="clip rows with notes", clipId=True, previousLabel=True, notes=True, written=10),
+        dict(name="notes without clip rows", clipId=False, previousLabel=False, notes=True, written=9),
+        dict(name="no clip rows or notes", clipId=False, previousLabel=False, notes=False, written=8),
+    ],
+    reader=[
+        dict(name="v10 reads a row's clip", schemaVersion=10, clipId=True, previousLabel=True, opens=True),
+        dict(name="v10 without clip rows", schemaVersion=10, clipId=False, previousLabel=False, opens=True),
+        dict(name="v9 refuses a row's clip", schemaVersion=9, clipId=True, previousLabel=False, opens=False),
+        dict(name="v8 refuses a row's clip", schemaVersion=8, clipId=True, previousLabel=False, opens=False),
+        dict(name="v8 refuses a previous label", schemaVersion=8, clipId=False, previousLabel=True, opens=False),
+        dict(name="v11 is from a newer VoxClip", schemaVersion=11, clipId=True, previousLabel=True, opens=False, tooNew=True),
+    ],
 ))

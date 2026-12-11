@@ -1,0 +1,7 @@
+{
+  "about": "Before/After for a deleted item (issue 110). Add effect to the Full Take of project, then delete it in one change. The preview span, for both versions, lies around at (source seconds, mapped to the edited timeline): the deleted item's span comes from the project before the change.",
+  "project": "fixtures/projects/five-questions.voxclip",
+  "effect": {"id": "fx-title-30", "clipId": null, "kind": "title", "start": 30, "end": 32, "text": "Synthetic title", "position": "top"},
+  "at": 30,
+  "within": 2
+}

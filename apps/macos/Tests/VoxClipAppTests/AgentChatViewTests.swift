@@ -14,6 +14,33 @@ private struct ChatTestKeys: ProviderKeyStore {
 }
 
 @MainActor final class AgentChatViewTests {
+    @Test func keptClaudeRevisionShowsItsVersion() async throws {
+        struct Replay: Decodable {
+            let project: JSONValue
+            let request: String
+            let replies: [JSONValue]
+            let aimedRevisionReply: JSONValue
+        }
+        let shared = try SharedResources.locate()
+        let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: shared.root
+            .appendingPathComponent("fixtures/agent-chat/replays/review-decisions.json")))
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: shared,
+            connector: ScriptedConnector(replies: replay.replies + [replay.aimedRevisionReply]), model: "fixture", defaultMode: .claude)
+        await session.send(.init(text: replay.request))
+        let original = try #require(session.project.agentThread?.turns.last)
+        let selected = try #require(original.changes.last)
+        await session.send(.init(text: "Reconsider this word.", aim: .change(original.id, change: selected.id)))
+        let kept = try AgentTurns.keepChange(session.project, turnId: original.id, changeId: selected.id)
+        let editor = try open()
+        defer { editor.close() }
+        editor.replace(kept, name: "Fixture kept revision")
+        let chat = editor.agentChat
+        let row = try #require(chat.reviewRows.first { $0.change.id == selected.id })
+        #expect(row.change.reviewVersion == 2)
+        #expect(chat.reviewMarker(row) == "Kept · v2")
+    }
+
     @Test func pictureMarkPausesMovesResizesAndClearsInComposer() throws {
         let editor = try open()
         defer { editor.close() }
@@ -261,6 +288,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         flagged.id = "flagged"
         flagged.check = "Listen for a rough join."
         flagged.review = .needsYou
+        // A current row names its clip; an older row in this clipless project could not be revised (olderRevisionReason).
+        flagged.clipId = "clip-flagged"
         thread.turns[0].changes.append(flagged)
         var project = editor.project
         project.schemaVersion = 8
@@ -272,8 +301,71 @@ private struct ChatTestKeys: ProviderKeyStore {
         let row = try #require(chat.reviewRows.first { $0.change.id == "flagged" })
         chat.openReviewRow(row)
         #expect(chat.proposalCursor?.changeID == flagged.id)
+        #expect(chat.openChange?.change.id == flagged.id)
+        #expect(chat.handleChangeKey("down"))
+        #expect(chat.openChange?.change.id == chat.safeReviewRows.first?.change.id)
+        #expect(chat.handleChangeKey("up"))
+        #expect(chat.openChange?.change.id == flagged.id)
+        #expect(!chat.handleChangeKey("r", editingText: true))
+        #expect(chat.handleChangeKey("r"))
+        #expect(chat.aim == .change(row.turnID, change: row.change.id))
+        #expect(chat.handleChangeKey("escape"))
+        #expect(chat.openChange == nil)
+        chat.openChangeCard(turnID: row.turnID, changeID: row.change.id, from: .turn)
+        #expect(chat.handleChangeKey("up"))
+        #expect(chat.openChange?.change.id == thread.turns[0].changes[0].id)
+        #expect(chat.handleChangeKey("down"))
+        #expect(chat.openChange?.change.id == flagged.id)
         chat.keepSafeReviewRows()
         #expect(chat.reviewRows.map(\.state) == [.kept, .needsYou])
+        #expect(chat.handleChangeKey("k"))
+        #expect(chat.openChange == nil)
+        #expect(chat.reviewRows.map(\.state) == [.kept, .kept])
+    }
+
+    @Test func readOnlyChangeDisablesUndoAndReviseWithTheKeepReason() throws {
+        let editor = try open(withThreeTakes: true)
+        defer { editor.close() }
+        let url = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/pending-turn.voxclip")
+        let fixture = try ProjectJSON.decode(Data(contentsOf: url))
+        var project = editor.project
+        project.schemaVersion = 8
+        project.agentThread = fixture.agentThread
+        editor.replace(project, name: "Fixture review row")
+        let chat = editor.agentChat
+        let row = try #require(chat.reviewRows.first)
+        chat.openReviewRow(row)
+        #expect(chat.undoReason(row.turnID, change: row.change.id) == nil)
+        editor.mediaResolved = false
+        let reason = try #require(chat.keepCardReason(row))
+        #expect(reason == "This project can't be edited.")
+        #expect(chat.undoReason(row.turnID, change: row.change.id) == reason)
+        #expect(chat.reviseCardReason(row) == reason)
+    }
+
+    @Test func olderChangeRowWithoutOneOwningClipDisablesReviseWithAReason() throws {
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat")
+        let vector = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: fixtures.appendingPathComponent("change-owner-cases.json")))
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: fixtures.appendingPathComponent("replays/review-decisions.json")))
+        let editor = try open()
+        defer { editor.close() }
+        for item in vector[ai: "cases"].aiArray {
+            var wire = try #require(replay[ai: "project"].aiObject)
+            var edits = try #require(wire["edits"]?.aiObject)
+            let removed = Set(item[ai: "remove"].aiArray.compactMap(\.aiString))
+            edits["clips"] = .array(((edits["clips"]?.aiArray ?? []) + [vector[ai: "clip"]]).filter { !removed.contains($0[ai: "id"].aiString ?? "") })
+            edits["cutWordIds"] = item[ai: "cut"]
+            wire["edits"] = .object(edits)
+            var turn = try #require(vector[ai: "turn"].aiObject)
+            turn["changes"] = .array([.object(["id": .string("t1-c1"), "label": .string("Cut a word."), "undoName": .string("Cut"),
+                "state": .string("applied"), "patch": .array([.object(["path": .string("/edits/cutWordIds"), "before": .array([]), "after": item[ai: "cut"]])])])])
+            wire["agentThread"] = .object(["id": .string("thread"), "mode": .string("propose"), "turns": .array([.object(turn)])])
+            wire["schemaVersion"] = .number(8)
+            editor.replace(try ProjectJSON.decode(JSONEncoder().encode(JSONValue.object(wire))), name: "Fixture older row")
+            let row = try #require(editor.agentChat.reviewRows.first { $0.change.id == "t1-c1" })
+            let expected: String? = item[ai: "owner"].aiString == nil ? vector[ai: "reason"].aiString : nil
+            #expect(editor.agentChat.reviseCardReason(row) == expected, "\(item[ai: "name"].aiString ?? "")")
+        }
     }
 
     @Test func openingAWordCutSeeksTheJoinAndRevealsItsWord() async throws {
@@ -290,7 +382,11 @@ private struct ChatTestKeys: ProviderKeyStore {
         after.edits.cutWordIds.append(word.id)
         let change = try #require(try AgentTurns.change(from: before, to: after, id: "cut-word",
                                                         label: "Cut an aside", undoName: "Cut word"))
-        editor.replace(after, name: "Chat proposal", fromAgentChat: true)
+        let request = AgentTurn.Request(text: "Cut an aside", context: [])
+        let turn = AgentTurn(id: "fixture", kind: .agent, createdAt: Date(), request: request,
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        let proposed = try AgentTurns.record(turn, in: after, threadId: "fixture")
+        editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
         editor.showsCuts = false
         let timeline = try #require(editor.renderTimeline)
         try #require(await TestDeadline.until { editor.preview.installedTimeline == timeline })
@@ -298,13 +394,23 @@ private struct ChatTestKeys: ProviderKeyStore {
         try #require(join > 0 && join < word.start)
         let scroll = editor.scopeScrollRevision
 
-        editor.agentChat.openReviewRow(.init(turnID: "fixture", change: change, state: .applied))
+        let chat = editor.agentChat
+        chat.openTimelineChange(change.id)
+        #expect(chat.openChange?.change.id == change.id)
 
         #expect(editor.agentChat.proposalFocus?.time == join)
         #expect(await TestDeadline.until(timeout: .seconds(2)) { abs(editor.preview.editedTime - join) < 0.001 })
         #expect(editor.selectedWordIDs == [word.id])
         #expect(editor.scopeScrollRevision > scroll)
         #expect(editor.outlineScrollWordID == word.id)
+        #expect(chat.handleChangeKey("\\"))
+        #expect(editor.agentPreviewMode == .before)
+        #expect(try editor.agentBeforeSnapshot().project.edits.cutWordIds == before.edits.cutWordIds)
+        #expect(chat.handleChangeKey("\\"))
+        #expect(editor.agentPreviewMode == .proposed)
+        #expect(editor.project.edits.cutWordIds == after.edits.cutWordIds)
+        #expect(chat.handleChangeKey("x"))
+        #expect(editor.project.edits.cutWordIds == before.edits.cutWordIds)
     }
 
     @Test func changesRowsAnnounceStateSeparatelyFromTheMarker() {
@@ -1641,6 +1747,104 @@ private struct ChatTestKeys: ProviderKeyStore {
         try #require(await TestDeadline.until { editor.preview.installedTimeline == resolved })
         #expect(editor.agentPreviewMode == .proposed)
         #expect(chat.pendingCount == (keep ? 0 : 1))
+    }
+
+    @Test func everyUndoConfirmChecksTheConflictAgain() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let word = try #require(basis.transcript?.words[3].id)
+        var proposed = basis
+        proposed.edits.corrections[word] = "agent"
+        let change = try #require(try AgentTurns.change(from: basis, to: proposed, id: "t1-c1", label: "Correct a word", undoName: "Correct"))
+        proposed.schemaVersion = max(proposed.schemaVersion, 8)
+        proposed.agentThread = AgentThread(id: "thread", turns: [AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            request: .init(text: "Fix the word."), connector: "fixture", model: "fixture", state: .kept, changes: [change])])
+        editor.replace(proposed, name: "Fixture correction")
+        func correct(_ text: String) {
+            var project = editor.project
+            project.edits.corrections[word] = text
+            editor.replace(project, name: "Correct word")
+        }
+        let chat = editor.agentChat
+        correct("manual A")
+        chat.undo("t1", change: "t1-c1")
+        let shown = try #require(chat.undoConfirmation)
+        #expect(shown.requiresConfirmation)
+        correct("agent")
+        chat.applyUndo(shown)
+        let clear = try #require(chat.undoConfirmation)
+        #expect(!clear.requiresConfirmation)
+        correct("manual B")
+        chat.applyUndo(clear)
+        #expect(editor.project.edits.corrections[word] == "manual B")
+        #expect(chat.undoConfirmation?.requiresConfirmation == true)
+    }
+
+    @Test func deletedOverlayChangePlaysWhereTheOverlayWas() throws {
+        let shared = try SharedResources.locate().root
+        let vector = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.appendingPathComponent("fixtures/agent-chat/deleted-item-preview.json")))
+        let path = try #require(vector[ai: "project"].aiString)
+        var prior = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(path))))
+        prior.clipEffects = [try JSONDecoder().decode(ClipEffect.self, from: vector[ai: "effect"].aiEncoded())]
+        var after = prior
+        after.clipEffects = []
+        let change = try #require(try AgentTurns.change(from: prior, to: after, id: "t1-c1", label: "Remove title", undoName: "Remove title"))
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                             request: .init(text: "Remove the title."), connector: "fixture", model: "fixture", summary: "Removed the title.",
+                             steps: [], state: .pending, changes: [change], offers: [], events: [])
+        after.schemaVersion = 8
+        after.agentThread = AgentThread(id: "thread", mode: .propose, turns: [turn])
+        let editor = try open()
+        defer { editor.close() }
+        editor.replace(after, name: "Fixture deleted overlay")
+        let at = try #require(vector[ai: "at"].aiDouble), within = try #require(vector[ai: "within"].aiDouble)
+        for before in [true, false] {
+            let timeline = try RenderCallerInputs.timeline(project: before ? prior : editor.project, clipID: nil)
+            let span = editor.changePreviewSpan(ProposalCursor(turnID: "t1", changeID: "t1-c1"), change: change, before: before, on: timeline)
+            let mapped = timeline.mapTime(at)
+            #expect(span.contains(mapped) && span.lowerBound >= mapped - within, "\(before) \(span)")
+        }
+    }
+
+    /// A title deleted in clip A, opened from Changes while clip B is active, previews in clip A where the title was.
+    @Test func deletedOverlayFromAnotherClipPreviewsInItsOwnClip() throws {
+        let shared = try SharedResources.locate().root
+        let vector = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.appendingPathComponent("fixtures/agent-chat/deleted-item-preview.json")))
+        var prior = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(try #require(vector[ai: "project"].aiString)))))
+        var effect = try JSONDecoder().decode(ClipEffect.self, from: vector[ai: "effect"].aiEncoded())
+        let at = try #require(vector[ai: "at"].aiDouble), within = try #require(vector[ai: "within"].aiDouble)
+        let words = try #require(prior.transcript?.words)
+        let owner = try #require(prior.edits.clips.first { clip in
+            words.firstIndex { $0.id == clip.startWordId }.map { words[$0].start <= at } == true &&
+                words.firstIndex { $0.id == clip.endWordId }.map { words[$0].end >= at } == true
+        })
+        let other = try #require(prior.edits.clips.last { $0.id != owner.id })
+        effect.clipId = owner.id
+        prior.clipEffects = [effect]
+        var after = prior
+        after.clipEffects = []
+        var change = try #require(try AgentTurns.change(from: prior, to: after, id: "t1-c1", label: "Remove title", undoName: "Remove title"))
+        change.clipId = owner.id
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                             request: .init(text: "Remove the title."), connector: "fixture", model: "fixture", summary: "Removed the title.",
+                             steps: [], state: .pending, changes: [change], offers: [], events: [])
+        after.schemaVersion = 10
+        after.agentThread = AgentThread(id: "thread", mode: .propose, turns: [turn])
+        let editor = try open()
+        defer { editor.close() }
+        editor.replace(after, name: "Fixture deleted overlay in another clip")
+        editor.activate(other)
+        try #require(editor.activeClip?.id == other.id)
+
+        editor.agentChat.revealProposal(turnID: turn.id, change: change)
+        #expect(editor.activeClip?.id == owner.id)
+        for before in [true, false] {
+            let timeline = try RenderCallerInputs.timeline(project: before ? prior : editor.project, clipID: owner.id)
+            let span = editor.changePreviewSpan(ProposalCursor(turnID: turn.id, changeID: change.id), change: change, before: before, on: timeline)
+            let mapped = timeline.mapTime(at)
+            #expect(span.contains(mapped) && span.lowerBound >= mapped - within, "\(before) \(span)")
+        }
     }
 
     @Test func changePlaybackStartsBeforeTheAffectedTime() async throws {

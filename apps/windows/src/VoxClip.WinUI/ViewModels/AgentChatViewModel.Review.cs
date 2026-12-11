@@ -6,17 +6,19 @@ namespace VoxClip.App.ViewModels;
 
 internal sealed partial class AgentChatViewModel
 {
-    internal sealed record ReviewRow(AgentProposalChange Entry, AgentReviewState State)
+    internal sealed record ReviewRow(AgentProposalChange Entry, AgentReviewState State, bool Revising = false)
     {
         internal AgentChange Change => Entry.Change;
+        internal AgentReviewState DisplayState => Revising ? AgentReviewState.Revising : State;
+        internal string KeptLabel => Change.ReviewVersion > 1 ? $"Kept · v{Change.ReviewVersion}" : "Kept";
         internal bool IsSafe => State == AgentReviewState.Applied && Change.Check is null;
 
         internal string AccessibilityName(string time, string marker)
         {
-            var status = State switch
+            var status = DisplayState switch
             {
                 AgentReviewState.NeedsYou => "Needs you",
-                AgentReviewState.Kept => "Kept",
+                AgentReviewState.Kept => KeptLabel,
                 AgentReviewState.Undone => "Undone",
                 AgentReviewState.Revising => "Revising…",
                 _ => "Applied",
@@ -27,14 +29,25 @@ internal sealed partial class AgentChatViewModel
 
     internal bool ShowChanges { get; set; }
     internal ReviewRow[] ReviewRows => (project().AgentThread?.Turns ?? [])
-        .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change), turn.ReviewState(change)))).ToArray();
+        .SelectMany(turn => turn.Changes.Select(change => new ReviewRow(new(turn, change), turn.ReviewState(change),
+            RevisingChange == (turn.Id, change.Id)))).ToArray();
+    internal bool ReviewDoneOpen { get; set; }
+    internal ReviewRow[] VisibleReviewRows
+    {
+        get
+        {
+            var rows = ReviewRows;
+            return rows.Where(row => row.State == AgentReviewState.NeedsYou).Concat(rows.Where(row => row.IsSafe))
+                .Concat(rows.Where(row => ReviewDoneOpen && row.State != AgentReviewState.NeedsYou && !row.IsSafe)).ToArray();
+        }
+    }
     internal int NeedsYouCount => ReviewRows.Count(row => row.State == AgentReviewState.NeedsYou) + (Question is null ? 0 : 1);
     internal string? ReviewClipTitle => project().Edits is { ActiveClipId: { } id } edits ? edits.Clips.FirstOrDefault(clip => clip.Id == id)?.Title : null;
     internal Func<AgentReviewLevel> ReadReviewLevel { get; set; } = () => AgentReviewLevel.Balanced;
     internal Action<AgentReviewLevel>? WriteReviewLevel { get; set; }
 
     internal bool IsOpenReviewRow(ReviewRow row) => cursor == (row.Entry.Turn.Id, row.Change.Id);
-    internal void OpenReviewRow(ReviewRow row) => Review(row.Entry, false);
+    internal void OpenReviewRow(ReviewRow row) => OpenChangeCard(row.Entry, ChangeCardSource.Changes);
     internal void KeepSafeReviewRows() => Edit("Keep safe changes", AgentTurns.KeepSafe);
     internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
 
@@ -57,9 +70,9 @@ internal sealed partial class AgentChatViewModel
         }
         var label = time is { } anchor && double.IsFinite(anchor) ? $"{(int)anchor / 60}:{(int)anchor % 60:00}" : "All";
         var cut = row.Entry.CutSeconds(state);
-        var marker = row.State switch
+        var marker = row.DisplayState switch
         {
-            AgentReviewState.Kept => "Kept",
+            AgentReviewState.Kept => row.KeptLabel,
             AgentReviewState.Undone => "Undone",
             AgentReviewState.Revising => "Revising…",
             _ when row.Change.ReviewVersion > 1 => $"v{row.Change.ReviewVersion}",
@@ -93,7 +106,7 @@ internal sealed partial class AgentChatViewModel
         foreach (var id in pending) originalScopes.TryAdd(id, presentedProject is null ? next.Edits.ActiveClipId : presentedProject.Edits.ActiveClipId);
         ReviewChanges = AgentProposalChange.Pending(next).ToArray();
         beforeSource = beforeProject = null;
-        if (pending.Count == 0) { ComparingBefore = false; cursor = null; }
+        if (pending.Count == 0 && changeCard is null) { ComparingBefore = false; cursor = null; }
     }
 
     private bool chatVisible = true;
@@ -151,9 +164,12 @@ internal sealed partial class AgentChatViewModel
         if (ReferenceEquals(current, beforeSource) && beforeProject is not null) return beforeProject;
         var earlier = current;
         var pending = (current.AgentThread?.Turns ?? []).Where(turn => turn.IsPending).ToArray();
-        foreach (var turn in pending.Reverse())
-            if (earlier.AgentThread!.Turns.First(item => item.Id == turn.Id).IsPending)
-                earlier = AgentTurns.Undo(earlier, AgentTurns.PlanUndo(earlier, turn.Id), confirmed: true);
+        if (changePreview is { } selected)
+            earlier = AgentTurns.Undo(earlier, AgentTurns.PlanUndo(earlier, selected.Turn, selected.Change));
+        else
+            foreach (var turn in pending.Reverse())
+                if (earlier.AgentThread!.Turns.First(item => item.Id == turn.Id).IsPending)
+                    earlier = AgentTurns.Undo(earlier, AgentTurns.PlanUndo(earlier, turn.Id), confirmed: true);
         bool Exists(string? id) => earlier.Edits.Clips.Any(clip => clip.Id == id);
         var original = pending.Length > 0 && originalScopes.TryGetValue(pending[0].Id, out var saved) ? saved : earlier.Edits.ActiveClipId;
         var scope = Exists(current.Edits.ActiveClipId) ? current.Edits.ActiveClipId : Exists(original) ? original : null;
@@ -165,6 +181,7 @@ internal sealed partial class AgentChatViewModel
 
     internal void SetBefore(bool before)
     {
+        EndChangePreview();
         ComparingBefore = before && PendingCount > 0;
         try { _ = PreviewProject(); }
         catch (InvalidOperationException)

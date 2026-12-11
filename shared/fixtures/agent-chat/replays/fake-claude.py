@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -88,11 +89,22 @@ if aim_review['message'] in prompt:
         for call in aim_review['calls']:
             for cut in call['args'].get('cuts', []):
                 cut['check'] = aim_review['check']
+scoped_replies = []
+scopes = [json.loads(Path(__file__).with_name(name).read_text(encoding='utf-8'))
+          for name in ('revision-scope.json', 'revision-effect-scope.json', 'revision-created-clip.json')]
+scopes += json.loads(Path(__file__).with_name('revision-items.json').read_text(encoding='utf-8'))['cases']
+for scope in scopes:
+    if scope['message'] in prompt:
+        # The aimed change's paths name the clip the agent made.
+        created = re.search(r'\[id=(harness-[0-9a-f-]+)\]', prompt)
+        scope['reply'] = json.loads(json.dumps(scope['reply']).replace('{createdClip}', created.group(1) if created else ''))
+        replay = scope['reply']
+    scoped_replies.append(scope['reply'])
 mark_steer = json.loads(Path(__file__).with_name('harness-mark-steer.json').read_text(encoding='utf-8'))
 if mark_steer['message'] in prompt:
     replay = mark_steer
 for call in replay['calls']:
     reply = send('tools/call', {'name': call['tool'], 'arguments': call['args']})
-    if replay is not range_aim:
+    if replay is not range_aim and all(replay is not scoped for scoped in scoped_replies):
         assert (not reply.get('isError', False)) == call['ok'], reply
 finish(replay.get('result'))

@@ -1,0 +1,93 @@
+{
+  "project": "fixtures/agent-chat/change-clip-v10.voxclip",
+  "note": {
+    "id": "note-change",
+    "recordingKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "seconds": 1,
+    "text": "Synthetic note.",
+    "spoken": false,
+    "createdAt": "2026-12-01T12:00:00.000Z"
+  },
+  "writer": [
+    {
+      "name": "a change row names its clip",
+      "clipId": true,
+      "previousLabel": false,
+      "notes": false,
+      "written": 10
+    },
+    {
+      "name": "a revised row keeps its previous label",
+      "clipId": false,
+      "previousLabel": true,
+      "notes": false,
+      "written": 10
+    },
+    {
+      "name": "clip rows with notes",
+      "clipId": true,
+      "previousLabel": true,
+      "notes": true,
+      "written": 10
+    },
+    {
+      "name": "notes without clip rows",
+      "clipId": false,
+      "previousLabel": false,
+      "notes": true,
+      "written": 9
+    },
+    {
+      "name": "no clip rows or notes",
+      "clipId": false,
+      "previousLabel": false,
+      "notes": false,
+      "written": 8
+    }
+  ],
+  "reader": [
+    {
+      "name": "v10 reads a row's clip",
+      "schemaVersion": 10,
+      "clipId": true,
+      "previousLabel": true,
+      "opens": true
+    },
+    {
+      "name": "v10 without clip rows",
+      "schemaVersion": 10,
+      "clipId": false,
+      "previousLabel": false,
+      "opens": true
+    },
+    {
+      "name": "v9 refuses a row's clip",
+      "schemaVersion": 9,
+      "clipId": true,
+      "previousLabel": false,
+      "opens": false
+    },
+    {
+      "name": "v8 refuses a row's clip",
+      "schemaVersion": 8,
+      "clipId": true,
+      "previousLabel": false,
+      "opens": false
+    },
+    {
+      "name": "v8 refuses a previous label",
+      "schemaVersion": 8,
+      "clipId": false,
+      "previousLabel": true,
+      "opens": false
+    },
+    {
+      "name": "v11 is from a newer VoxClip",
+      "schemaVersion": 11,
+      "clipId": true,
+      "previousLabel": true,
+      "opens": false,
+      "tooNew": true
+    }
+  ]
+}
