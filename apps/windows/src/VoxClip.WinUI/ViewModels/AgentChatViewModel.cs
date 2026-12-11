@@ -226,6 +226,11 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal bool IsRunning => session?.IsRunning == true || (dispatching && Approval is null && OpenQuestions.Count == 0 && Question is null);
     internal const string RunningEditReason = "Stop the running turn to change this proposal.";
     internal string? EditReason => editReason() ?? (IsRunning ? RunningEditReason : null);
+
+    /// <summary>A card action on one change waits only for a request that could still publish over that change's clips; another
+    /// clip's running turn doesn't block it (#110 under #112). Anything else waits for every running turn.</summary>
+    internal string? CardEditReason(string turnId, string changeId) =>
+        editReason() ?? (IsRunning && (session is not { } current || current.MayPublishOver(turnId, changeId)) ? RunningEditReason : null);
     internal string? SendReason => sendReason() ?? (session?.Status switch
     {
         Status.ApprovalRequired => "Approve this key for the thread to send.",
@@ -918,7 +923,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal ReviewUndo UndoAction(string turnId, string? changeId = null)
     {
         var label = changeId is null ? "Undo" : "✕";
-        if (EditReason is { } idleReason) return new(label, idleReason);
+        if ((changeId is null ? EditReason : CardEditReason(turnId, changeId)) is { } idleReason) return new(label, idleReason);
         try
         {
             var plan = AgentTurns.PlanUndo(project(), turnId, changeId);
@@ -927,9 +932,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         catch (AgentTurnException error) { return new(label, UndoReason(error)); }
     }
 
-    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null)
+    /// <param name="only">The one change this edit touches, which may change while other clips' turns run.</param>
+    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null, (string Turn, string Change)? only = null)
     {
-        if (EditReason is not null) return;
+        if ((only is { } key ? CardEditReason(key.Turn, key.Change) : EditReason) is not null) return;
         try
         {
             var current = project();

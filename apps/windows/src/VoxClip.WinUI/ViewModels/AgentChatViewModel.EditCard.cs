@@ -17,9 +17,13 @@ internal sealed partial class AgentChatViewModel
     internal event Action? ChangePreviewEnded;
     internal event Action<AgentProposalChange>? ChangePreviewRequested;
 
-    private (string Turn, string Change)? RevisingChange => IsRunning &&
-        project().AgentThread?.Turns.LastOrDefault()?.Request.Aim is { Kind: AgentAimKind.Change, TurnId: { } turn, ChangeId: { } change }
-            ? (turn, change) : null;
+    /// <summary>The changes a running Revise targets. With parallel turns that is any running turn, not only the newest (#112).</summary>
+    private HashSet<(string Turn, string Change)> RevisingChanges => IsRunning
+        ? (project().AgentThread?.Turns ?? []).Where(turn => turn.State == AgentTurnState.Running)
+            .Select(turn => turn.Request.Aim).OfType<AgentAim>()
+            .Where(aim => aim is { Kind: AgentAimKind.Change, TurnId: not null, ChangeId: not null })
+            .Select(aim => (aim.TurnId!, aim.ChangeId!)).ToHashSet()
+        : [];
 
     private static (string Turn, string Change) Key(AgentProposalChange entry) => (entry.Turn.Id, entry.Change.Id);
 
@@ -60,7 +64,7 @@ internal sealed partial class AgentChatViewModel
         if (index >= 0 && index + offset >= 0 && index + offset < rows.Length) OpenChangeCard(rows[index + offset].Entry, card.Source);
     }
 
-    internal string? KeepCardReason(ReviewRow row) => EditReason ?? (row.State switch
+    internal string? KeepCardReason(ReviewRow row) => CardEditReason(row.Entry.Turn.Id, row.Change.Id) ?? (row.State switch
     {
         AgentReviewState.Kept => "You already kept this change.", AgentReviewState.Undone => "This change is undone.", _ => null,
     });

@@ -3043,6 +3043,84 @@ public sealed class AgentChatTests
     private static Project FiveQuestions() =>
         ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/five-questions.voxclip"));
 
+    /// <summary>#110's card acts on one change while another clip's turn runs: Keep, Revise and Undo stay on for Clip 1's change, the
+    /// change a running Revise targets waits and reads Revising, and Clip 1's Undo survives the other turns finishing.</summary>
+    [Fact]
+    public async Task ChangeCardActsOnOneChangeWhileAnotherClipsTurnRuns()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2", clip3 = "fq-clip-3";
+        var entered = 0;
+        var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        static RawCompletion Speed(string model, string clipId, string reason, double rate) => new(null, new JsonObject
+        {
+            ["say"] = reason,
+            ["done"] = true,
+            ["calls"] = new JsonArray(new JsonObject
+            {
+                ["tool"] = "propose_timeline",
+                ["args"] = new JsonObject { ["clipId"] = clipId, ["reason"] = reason, ["speed"] = new JsonObject { ["rate"] = rate } },
+            }),
+        }, model, new StopKind.Complete(), null, null);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, cancellation) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Slow it a little", StringComparison.Ordinal) || message.Contains("Warm Clip 3", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref entered) == 2) bothIn.TrySetResult();
+                await release.Task.WaitAsync(cancellation);
+                return Completion(model);
+            }
+            return message.Contains("Speed up Clip 1", StringComparison.Ordinal)
+                ? Speed(model, clip1, "Speed up Clip 1", 1.15) : Speed(model, clip2, "Speed up Clip 2", 1.2);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        try
+        {
+            chat.SetAim(AgentAim.Clip(clip1));
+            await chat.SendAsync("Speed up Clip 1", ct);
+            chat.SetAim(AgentAim.Clip(clip2));
+            await chat.SendAsync("Speed up Clip 2", ct);
+            var t1 = editor.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Speed up Clip 1");
+            var t2 = editor.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == "Speed up Clip 2");
+            var change1 = Assert.Single(t1.Changes);
+            var change2 = Assert.Single(t2.Changes);
+
+            chat.SetAim(AgentAim.Change(t2.Id, change2.Id));
+            var revising = chat.SendAsync("Slow it a little", ct);
+            await WaitUntilAsync(() => chat.WorkingRows.Count >= 1, ct);
+            chat.SetAim(AgentAim.Clip(clip3));
+            await chat.SendAsync("Warm Clip 3", ct);
+            await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+            var row1 = chat.ReviewRows.Single(row => row.Entry.Turn.Id == t1.Id);
+            var row2 = chat.ReviewRows.Single(row => row.Entry.Turn.Id == t2.Id);
+            Assert.Equal(AgentReviewState.Revising, row2.DisplayState);
+            Assert.NotEqual(AgentReviewState.Revising, row1.DisplayState);
+            Assert.Null(chat.KeepCardReason(row1));
+            Assert.Null(chat.ReviseCardReason(row1));
+            Assert.Null(chat.UndoAction(t1.Id, change1.Id).Reason);
+            Assert.Equal(AgentChatViewModel.RunningEditReason, chat.KeepCardReason(row2));
+            Assert.NotNull(chat.UndoAction(t2.Id, change2.Id).Reason);
+
+            chat.UndoChangeCard(row1);
+            var undone = editor.Project.AgentThread!.Turns.Single(turn => turn.Id == t1.Id);
+            Assert.Equal(AgentReviewState.Undone, undone.ReviewState(undone.Changes[0]));
+            release.SetResult();
+            await revising.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => !chat.IsRunning, ct);
+            var after = editor.Project.AgentThread!.Turns.Single(turn => turn.Id == t1.Id);
+            Assert.Equal(AgentReviewState.Undone, after.ReviewState(after.Changes[0]));
+            Assert.NotNull(after.Changes[0].DecidedAt);
+        }
+        finally { release.TrySetResult(); }
+    }
+
     [Fact]
     public async Task ParallelClipsShowWorkingRowsQueuedBubblesWithRemoveAndPerTurnStop()
     {
