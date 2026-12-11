@@ -2535,6 +2535,22 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.count == 1)
     }
 
+    @Test func aReopenedEditorCountsEvictedChatSpend() throws {
+        let connector = ScriptedConnector(id: .anthropic, replies: [])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        editor.app.set("clips.autopilot.capUSD", .number(1))
+        var project = editor.project
+        let bought = AgentTurn(id: "paid", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Paid"),
+                               connector: "anthropic", model: "claude-sonnet-5-5", state: .kept,
+                               events: [.init(kind: .bought, undoName: "Bought: Chat reply · $0.06", target: "Chat reply",
+                                              at: Date(timeIntervalSince1970: 1_795_790_000))])
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: [bought], evictedSpend: "0.12")
+        let reopened = EditorModel(document: VoxClipDocument(project: project, demo: true), app: editor.app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        #expect(reopened.videoSpendBudget.spent == Decimal(string: "0.18")!)
+    }
+
     @Test func steeringAPaidTurnPastTheCapShowsTheCapReasonAndSendsNothing() async throws {
         let entered = ParallelGate()
         let release = ParallelGate()

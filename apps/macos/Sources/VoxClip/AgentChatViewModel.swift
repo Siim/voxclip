@@ -434,8 +434,7 @@ import VoxClipMedia
     var capLeft: Decimal? { editor.videoSpendBudget.remaining }
 
     nonisolated static func purchaseAmount(_ event: AgentTurn.Event) -> Decimal? {
-        guard event.kind == .bought, let separator = event.undoName.lastIndex(of: "$") else { return nil }
-        return Decimal(string: String(event.undoName[event.undoName.index(after: separator)...]), locale: Locale(identifier: "en_US_POSIX"))
+        AgentSpend.purchaseUSD(event)
     }
 
     func setUp(_ connector: ConnectorID) {
