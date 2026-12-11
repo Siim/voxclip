@@ -78,12 +78,22 @@
     {
       "steers": 2,
       "pictures": 2,
-      "capped": false
+      "capped": false,
+      "again": [
+        1
+      ],
+      "againPictures": []
     },
     {
       "steers": 4,
       "pictures": 3,
-      "capped": true
+      "capped": true,
+      "again": [
+        3
+      ],
+      "againPictures": [
+        3
+      ]
     }
   ]
 }

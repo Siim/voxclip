@@ -498,7 +498,10 @@ write(replays / "mark-steers.json", dict(
     maxPictures=3,
     steers=[dict(text=f"And this one ({n}).", context=[], aim=dict(mark_aim, shape=dict(kind="box", x=0.1 * n, y=0.125, w=0.2, h=0.25)))
             for n in range(1, 5)],
-    cases=[dict(steers=2, pictures=2, capped=False), dict(steers=4, pictures=3, capped=True)],
+    # `again`: the steers sent once more, by index, in a later step; `againPictures`: the ones whose picture goes then.
+    # A picture that went out doesn't go twice; one held back by the cap goes when its mark is steered again.
+    cases=[dict(steers=2, pictures=2, capped=False, again=[1], againPictures=[]),
+           dict(steers=4, pictures=3, capped=True, again=[3], againPictures=[3])],
 ))
 write(replays / "mark.json", dict(
     request=dict(text="Blur this.", context=[], aim=mark_aim),

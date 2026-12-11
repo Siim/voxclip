@@ -185,17 +185,18 @@ public sealed class AgentChatSessionTests
         JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
         foreach (var vector in replay["cases"]!.AsArray())
         {
-            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            // Steps 2 and 3 each wait while the test steers: the batch, then the same marks again.
+            TaskCompletionSource[] entered = [new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously)];
+            TaskCompletionSource[] release = [new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously)];
+            ScriptedConnector.Reply Held(int index) => async (_, model, cancellationToken) =>
+            {
+                entered[index].SetResult();
+                await release[index].Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            };
             var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
             {
-                (_, model, _) => Task.FromResult(Completion(ReadStep(), model)),
-                async (_, model, cancellationToken) =>
-                {
-                    entered.SetResult();
-                    await release.Task.WaitAsync(cancellationToken);
-                    return Completion(ReadStep(), model);
-                },
+                (_, model, _) => Task.FromResult(Completion(ReadStep(), model)), Held(0), Held(1),
                 (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked parts."), model)),
             }) { SupportsImages = true };
             var session = SyntheticSession(connector);
@@ -203,12 +204,20 @@ public sealed class AgentChatSessionTests
             var capped = 0;
             session.PicturesCapped = () => capped++;
             var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(steers[0].Aim!.ClipId)), Cancellation);
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-            try { foreach (var steer in steers.Take(vector!["steers"]!.GetValue<int>())) await session.SteerAsync(steer, Cancellation); }
-            finally { release.SetResult(); }
+            try
+            {
+                await entered[0].Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+                foreach (var steer in steers.Take(vector!["steers"]!.GetValue<int>())) await session.SteerAsync(steer, Cancellation);
+                release[0].SetResult();
+                await entered[1].Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+                foreach (var index in vector["again"]!.AsArray()) await session.SteerAsync(steers[index!.GetValue<int>()], Cancellation);
+            }
+            finally { release[0].TrySetResult(); release[1].TrySetResult(); }
             await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-            Assert.Equal(3, connector.Requests.Count);
+            Assert.Equal(4, connector.Requests.Count);
             Assert.Equal(steers.Take(vector["pictures"]!.GetValue<int>()).Select(steer => Label(steer.Aim)), connector.Requests[2].Images.Select(image => image.Label));
+            Assert.Equal(vector["againPictures"]!.AsArray().Select(index => Label(steers[index!.GetValue<int>()].Aim)),
+                connector.Requests[3].Images.Select(image => image.Label));
             Assert.Equal(vector["capped"]!.GetValue<bool>() ? 1 : 0, capped);
         }
     }

@@ -165,7 +165,7 @@ import VoxClipTestSupport
     }
 
     @Test func markedSteersInOneStepEachSendTheirPictureInOrder() async throws {
-        struct Case: Decodable { let steers: Int; let pictures: Int; let capped: Bool }
+        struct Case: Decodable { let steers: Int; let pictures: Int; let capped: Bool; let again: [Int]; let againPictures: [Int] }
         struct Replay: Decodable { let maxPictures: Int; let steers: [AgentTurn.Request]; let cases: [Case] }
         let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark-steers.json"))
         #expect(AgentChatSession.maxMarkPictures == replay.maxPictures)
@@ -176,13 +176,14 @@ import VoxClipTestSupport
         for vector in replay.cases {
             let (entered, started) = AsyncStream<Void>.makeStream()
             let (released, release) = AsyncStream<Void>.makeStream()
+            // Steps 2 and 3 each wait while the test steers: the batch, then the same marks again.
+            let held: ScriptedConnector.Reply = { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            }
             let connector = ScriptedConnector(script: [
-                { _, model in .init(object: readStep, model: model, stop: .complete) },
-                { _, model in
-                    started.yield(())
-                    for await _ in released { break }
-                    return .init(object: readStep, model: model, stop: .complete)
-                },
+                { _, model in .init(object: readStep, model: model, stop: .complete) }, held, held,
                 { _, model in .init(object: doneStep, model: model, stop: .complete) }
             ])
             await connector.setImageSupport(true)
@@ -191,13 +192,18 @@ import VoxClipTestSupport
             var capped = 0
             session.onPicturesCapped = { capped += 1 }
             let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.steers[0].aim?.clipId))) }
-            for await _ in entered { break }
+            var waits = entered.makeAsyncIterator()
+            _ = await waits.next()
             for steer in replay.steers.prefix(vector.steers) { await session.steer(steer) }
+            release.yield(())
+            _ = await waits.next()
+            for index in vector.again { await session.steer(replay.steers[index]) }
             release.yield(())
             await sending.value
             let requests = await connector.requests
-            #expect(requests.count == 3, "Chat stopped at \(session.status)")
-            #expect(requests.last?.images.map(\.label) == replay.steers.prefix(vector.pictures).map { label($0.aim) })
+            #expect(requests.count == 4, "Chat stopped at \(session.status)")
+            #expect(requests.dropFirst(2).first?.images.map(\.label) == replay.steers.prefix(vector.pictures).map { label($0.aim) })
+            #expect(requests.last?.images.map(\.label) == vector.againPictures.map { label(replay.steers[$0].aim) })
             #expect((capped == 1) == vector.capped && capped <= 1)
         }
     }

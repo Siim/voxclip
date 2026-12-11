@@ -703,7 +703,7 @@ public sealed partial class AgentChatSession
     public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
 
     /// <summary>Each marked picture travels with the message that carried the mark: the first message or a steer, at any step,
-    /// in order, at most <see cref="MaxMarkPictures"/> per request. Each goes once per run. Without an image, the step's prompt
+    /// in order, at most <see cref="MaxMarkPictures"/> per request. Each picture goes once per run. Without an image, the step's prompt
     /// still carries the mark's time and coordinates; marks past the cap go that way and the composer says so.</summary>
     private async Task<IReadOnlyList<(AgentAim Aim, LlmImage Image)>> NewMarkImagesAsync(Run run, CancellationToken ct)
     {
@@ -712,10 +712,11 @@ public sealed partial class AgentChatSession
             if (!run.SentMarks.Any(aim.IsSameMark) && !marks.Any(aim.IsSameMark)) marks.Add(aim);
         run.OutgoingMarks.Clear();
         if (marks.Count == 0) return [];
-        run.SentMarks.AddRange(marks);
         var images = new List<(AgentAim Aim, LlmImage Image)>();
         foreach (var aim in marks.Take(MaxMarkPictures))
             if (Sendable(aim).Kind == AgentAimKind.Mark && await MarkImageAsync(aim, ct) is { } image) images.Add((aim, image));
+        // Only a mark whose picture goes out counts as sent: one past the cap sends its picture when it is steered again.
+        run.SentMarks.AddRange(images.Select(picture => picture.Aim));
         if (marks.Count > MaxMarkPictures) PicturesCapped?.Invoke();
         return images;
     }

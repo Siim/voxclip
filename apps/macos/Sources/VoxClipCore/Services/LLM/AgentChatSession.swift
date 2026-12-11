@@ -670,7 +670,7 @@ import Foundation
     public var reviewLevel: AgentReviewLevel = .balanced
 
     /// Each marked picture travels with the message that carried the mark: the first message or a steer, at any step, in
-    /// order, at most `maxMarkPictures` per request. Each goes once per run. Without an image, the step's prompt still
+    /// order, at most `maxMarkPictures` per request. Each picture goes once per run. Without an image, the step's prompt still
     /// carries the mark's time and coordinates; marks past the cap go that way and the composer says so.
     private func newMarkImages(_ run: inout Run) async -> [(aim: AgentAim, image: LLMImage)] {
         var marks: [AgentAim] = []
@@ -679,11 +679,12 @@ import Foundation
         }
         run.outgoingMarks = []
         guard !marks.isEmpty else { return [] }
-        run.sentMarks += marks
         var images: [(aim: AgentAim, image: LLMImage)] = []
         for aim in marks.prefix(Self.maxMarkPictures) where sendable(aim).kind == .mark {
             if let image = await markImage(aim) { images.append((aim, image)) }
         }
+        // Only a mark whose picture goes out counts as sent: one past the cap sends its picture when it is steered again.
+        run.sentMarks += images.map(\.aim)
         if marks.count > Self.maxMarkPictures { onPicturesCapped?() }
         return images
     }
