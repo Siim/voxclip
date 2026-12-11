@@ -407,6 +407,49 @@ import Testing
         #expect(notices.withLock { $0 } == vector.plannerNotices)
     }
 
+    @Test func offBaseOverrideIsNeverInheritedByItsChild() async throws {
+        struct Vector: Decodable {
+            struct InheritedOff: Decodable {
+                let creator: [String: String]
+                let preferences: [String: SkillLibrary.Preference]
+                let creatorLooks: String
+                let looksHeader: String
+                let postTextHeader: String
+                let postTextBody: String
+                let notices: [String]
+            }
+            let looks: String
+            let postText: String
+            let inheritedOff: InheritedOff
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/request.json")
+        let off = vector.inheritedOff
+        let shared = try Self.shared()
+        let root = FileManager.default.temporaryDirectory.appending(path: "voxclip-inherited-off-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (name, recipe) in off.creator {
+            let folder = root.appending(path: "skills/\(name)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try recipe.write(to: folder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        }
+        try JSONEncoder().encode(off.preferences).write(to: root.appending(path: "skills/preferences.json"))
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: shared, skills: .load(shared: shared.root, data: root))
+        let stub = AutopilotStub(replies: [try Self.sendable(Self.reply("valid-clip")).aiCompact()])
+        let notices = Mutex<[String]>([])
+        _ = try await service.plan(ClipAutopilotRequest(transcript: try Self.transcript(), mode: .clip(0...29)), connector: stub, model: "fixture-style",
+                                   progress: { event in
+            if case .skillNotice(let notice) = event { notices.withLock { $0.append(notice.text) } }
+        })
+        let block = try #require(await stub.requests.first?.cachedBlock)
+        #expect(!block.contains(off.creatorLooks))
+        #expect(!block.contains(vector.postText))
+        #expect(block.components(separatedBy: off.looksHeader).count - 1 == 1)
+        let header = try #require(block.range(of: off.postTextHeader))
+        let body = try #require(block.range(of: off.postTextBody, range: header.upperBound..<block.endIndex))
+        #expect(block[header.upperBound..<body.lowerBound].contains(vector.looks))
+        #expect(notices.withLock { $0 } == off.notices)
+    }
+
     @Test func tasteLivesInBoundRequests() async throws {
         struct Vector: Decodable {
             let choice: String

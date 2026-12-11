@@ -151,6 +151,7 @@ public sealed partial class SkillLibrary
         IReadOnlyDictionary<string, Preference>? preferences)
     {
         var sources = new Dictionary<string, Source>(StringComparer.Ordinal);
+        var shippedSources = new Dictionary<string, Source>(StringComparer.Ordinal);
         var files = new Dictionary<string, (string Folder, string Markdown)>(StringComparer.Ordinal);
         var shippedNames = new HashSet<string>(StringComparer.Ordinal);
         var creatorNames = new HashSet<string>(StringComparer.Ordinal);
@@ -160,18 +161,20 @@ public sealed partial class SkillLibrary
             {
                 var source = Parse(folder, markdown);
                 sources[source.Name] = source;
+                if (ReferenceEquals(names, shippedNames)) shippedSources[source.Name] = source;
                 files[source.Name] = (folder, markdown);
                 names.Add(source.Name);
             }
         }
 
         var resolved = new Dictionary<string, Resolution>(StringComparer.Ordinal);
-        Resolution Resolve(string name, List<string> path)
+        Resolution Resolve(Source source, bool local, List<string> path)
         {
-            if (resolved.TryGetValue(name, out var cached)) return cached;
+            var name = source.Name;
+            var key = (local ? "creator/" : "shipped/") + name;
+            if (resolved.TryGetValue(key, out var cached)) return cached;
             if (path.IndexOf(name) is var cycleStart && cycleStart >= 0)
                 return new(null, "Skill inheritance contains a cycle.", path.Skip(cycleStart).ToHashSet(StringComparer.Ordinal));
-            var source = sources[name];
             if (!source.Valid) return new(null, "This skill has an invalid header.");
             var parts = new List<string>();
             path.Add(name);
@@ -179,8 +182,7 @@ public sealed partial class SkillLibrary
             {
                 foreach (var basis in source.Bases)
                 {
-                    if (!sources.ContainsKey(basis)) return new(null, $"Base skill is missing: {basis}.");
-                    var inherited = Resolve(basis, path);
+                    if (Inherit(basis, path) is not { } inherited) return new(null, $"Base skill is missing: {basis}.");
                     if (inherited.Text is not { } text)
                         return inherited.Cycle?.Contains(name) == true ? inherited : new(null, $"Base skill is unavailable: {basis}.");
                     parts.Add(text);
@@ -188,12 +190,28 @@ public sealed partial class SkillLibrary
             }
             finally { path.RemoveAt(path.Count - 1); }
             parts.Add(source.Body);
-            return resolved[name] = new(string.Join("\n\n---\n\n", parts), null);
+            return resolved[key] = new(string.Join("\n\n---\n\n", parts), null);
+        }
+
+        // A base resolves through its effective entry: the creator's recipe while it is on and valid, otherwise the shipped
+        // recipe of that name. Off or invalid creator text is never inherited.
+        Resolution? Inherit(string name, List<string> path)
+        {
+            if (creatorNames.Contains(name) && sources.TryGetValue(name, out var own))
+            {
+                if (preferences?.GetValueOrDefault(name)?.Enabled ?? true)
+                {
+                    var result = Resolve(own, true, path);
+                    if (result.Text is not null || !shippedSources.ContainsKey(name)) return result;
+                }
+                else if (!shippedSources.ContainsKey(name)) return new(null, $"Base skill is unavailable: {name}.");
+            }
+            return shippedSources.TryGetValue(name, out var basis) ? Resolve(basis, false, path) : null;
         }
 
         return sources.Values.OrderBy(source => source.Name, StringComparer.Ordinal).Select(source =>
         {
-            var result = Resolve(source.Name, []);
+            var result = Resolve(source, creatorNames.Contains(source.Name), []);
             var file = files[source.Name];
             var preference = preferences?.GetValueOrDefault(source.Name) ?? new();
             return new Entry(source.Name, source.Description, source.Category, source.Runs,

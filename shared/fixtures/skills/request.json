@@ -39,5 +39,24 @@
     "override": "---\nname: story-clip\ndescription: My story cut.\ncategory: Clips\nruns: Claude mode\n---\nLand the reveal before the setup.",
     "overrideText": "Land the reveal before the setup.",
     "notice": "Your my-claude skill is too long for this model, so VoxClip used your story-clip."
+  },
+  "inheritedOff": {
+    "creator": {
+      "looks": "---\nname: looks\ndescription: My look.\ncategory: Picture and captions\nruns: Look choices\n---\nPush the saturation on every face.",
+      "post-text": "---\nname: post-text\ndescription: My post text.\ncategory: Posting\nruns: Make it postable\nextends: looks\n---\nWrite one plain line."
+    },
+    "preferences": {
+      "looks": {
+        "enabled": false,
+        "starred": false
+      }
+    },
+    "creatorLooks": "Push the saturation on every face.",
+    "looksHeader": "The creator's skill for this request: looks\n",
+    "postTextHeader": "The creator's skill for this request: post-text\n",
+    "postTextBody": "Write one plain line.",
+    "notices": [
+      "Using the shipped skill looks because your skill is unavailable."
+    ]
   }
 }

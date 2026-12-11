@@ -615,6 +615,29 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
+    public async Task OffBaseOverrideIsNeverInheritedByItsChild()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var off = vector["inheritedOff"]!;
+        using var data = new RecipeData(off["creator"]!.AsObject().ToDictionary(pair => pair.Key, pair => (string)pair.Value!));
+        data.WritePreferences(off["preferences"]!.ToJsonString());
+        var notices = new List<string>();
+        var stub = Stub(Sendable(Reply("valid-clip")).ToJsonString());
+        await data.Service().PlanAsync(new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture-style",
+            progress: update => { if (update is ClipAutopilotProgress.SkillNotice notice) notices.Add(notice.Notice.Text); }, ct: TestContext.Current.CancellationToken);
+        var block = stub.Requests.First().CachedBlock ?? "";
+        Assert.DoesNotContain((string)off["creatorLooks"]!, block, StringComparison.Ordinal);
+        Assert.DoesNotContain((string)vector["postText"]!, block, StringComparison.Ordinal);
+        Assert.Equal(2, block.Split((string)off["looksHeader"]!, StringSplitOptions.None).Length);
+        var header = block.IndexOf((string)off["postTextHeader"]!, StringComparison.Ordinal);
+        Assert.True(header >= 0);
+        var body = block.IndexOf((string)off["postTextBody"]!, header, StringComparison.Ordinal);
+        Assert.True(body > header);
+        Assert.Contains((string)vector["looks"]!, block[header..body], StringComparison.Ordinal);
+        Assert.Equal(off["notices"]!.AsArray().Select(value => (string)value!), notices);
+    }
+
+    [Fact]
     public async Task TasteLivesInBoundRequests()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
@@ -1617,6 +1640,8 @@ public sealed class ClipAutopilotTests
         }
 
         internal ClipAutopilotService Service() => ClipAutopilotTests.Service(locations, shared);
+        internal void WritePreferences(string json) =>
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(directory.FullName, "data", "skills")).FullName, "preferences.json"), json);
         public void Dispose() => directory.Delete(recursive: true);
     }
 

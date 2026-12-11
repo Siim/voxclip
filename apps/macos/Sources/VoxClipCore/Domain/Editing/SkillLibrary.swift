@@ -185,6 +185,7 @@ public struct SkillLibrary: Sendable {
     private static func resolveEntries(shipped: [String: String], creator: [String: String],
                                        preferences: [String: Preference]) -> [Entry] {
         var sources: [String: Source] = [:]
+        var shippedSources: [String: Source] = [:]
         var files: [String: (folder: String, markdown: String)] = [:]
         var shippedNames: Set<String> = []
         var creatorNames: Set<String> = []
@@ -194,7 +195,7 @@ public struct SkillLibrary: Sendable {
                 sources[source.name] = source
                 files[source.name] = (folder, markdown)
                 if local { creatorNames.insert(source.name) }
-                else { shippedNames.insert(source.name) }
+                else { shippedNames.insert(source.name); shippedSources[source.name] = source }
             }
         }
         let sourceFiles = files
@@ -202,16 +203,16 @@ public struct SkillLibrary: Sendable {
         let localNames = creatorNames
 
         var resolved: [String: String] = [:]
-        func resolve(_ source: Source, path: [String]) -> Resolution {
-            if let text = resolved[source.name] { return .resolved(text) }
+        func resolve(_ source: Source, local: Bool, path: [String]) -> Resolution {
+            let key = (local ? "creator/" : "shipped/") + source.name
+            if let text = resolved[key] { return .resolved(text) }
             if let start = path.firstIndex(of: source.name) {
                 return .invalid("Skill inheritance contains a cycle.", cycle: Set(path[start...]))
             }
             guard source.valid else { return .invalid("This skill has an invalid header.") }
             var parts: [String] = []
             for name in source.bases {
-                guard let basis = sources[name] else { return .invalid("Base skill is missing: \(name).") }
-                let inherited = resolve(basis, path: path + [source.name])
+                guard let inherited = inherit(name, path: path + [source.name]) else { return .invalid("Base skill is missing: \(name).") }
                 switch inherited {
                 case .resolved(let text): parts.append(text)
                 case .invalid(_, let cycle):
@@ -219,14 +220,28 @@ public struct SkillLibrary: Sendable {
                 }
             }
             let text = (parts + [source.body]).joined(separator: "\n\n---\n\n")
-            resolved[source.name] = text
+            resolved[key] = text
             return .resolved(text)
+        }
+        // A base resolves through its effective entry: the creator's recipe while it is on and valid, otherwise the shipped
+        // recipe of that name. Off or invalid creator text is never inherited.
+        func inherit(_ name: String, path: [String]) -> Resolution? {
+            if localNames.contains(name), let own = sources[name] {
+                if preferences[name]?.enabled ?? true {
+                    let result = resolve(own, local: true, path: path)
+                    if case .resolved = result { return result }
+                    if shippedSources[name] == nil { return result }
+                } else if shippedSources[name] == nil {
+                    return .invalid("Base skill is unavailable: \(name).")
+                }
+            }
+            return shippedSources[name].map { resolve($0, local: false, path: path) }
         }
 
         return sources.values.sorted(by: { $0.name < $1.name }).map { source in
             let skill: ResolvedSkill?
             let reason: String?
-            switch resolve(source, path: []) {
+            switch resolve(source, local: localNames.contains(source.name), path: []) {
             case .resolved(let text): (skill, reason) = (ResolvedSkill(name: source.name, text: text), nil)
             case .invalid(let message, _): (skill, reason) = (nil, message)
             }
