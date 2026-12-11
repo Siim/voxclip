@@ -184,10 +184,11 @@ public struct AgentChangeContext: Equatable, Sendable {
     }
 
     /// The ids a revision of `original` gives the effects and motion cues it proposes, before the item rule runs
-    /// (doc/spec/agent-chat-proposals.md, Revise). Each takes, by kind and clip in the original's patch order, the id of an
-    /// effect or cue the original change added that the project does not hold yet. Any other keeps its id unless the project
-    /// or `applied` already uses it for an item the original change did not touch; then it gets an id nothing uses.
-    /// `basis` is the project without the original change and `applied` with it.
+    /// (doc/spec/agent-chat-proposals.md, Revise). First, one that proposes the id of an item the original change touched, or
+    /// of an effect or cue of the same kind and clip it added that the project does not hold yet, keeps that id. Then each
+    /// other takes, by kind and clip in the original's patch order, an added id still free. Any other keeps its id unless it
+    /// is taken or the project or `applied` already uses it for an item the original change did not touch; then it gets an
+    /// id nothing uses. `basis` is the project without the original change and `applied` with it.
     static func revisionIDs(_ original: AgentChange, basis: Project, applied: Project)
         -> @Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation] {
         let originalItems = items(original)
@@ -210,27 +211,46 @@ public struct AgentChangeContext: Equatable, Sendable {
         let appliedIDs = Set(applied.clipEffects.map(\.id) + applied.motionCues.map(\.id))
         return { operations, project in
             let used = appliedIDs.union(project.clipEffects.map(\.id)).union(project.motionCues.map(\.id))
-            var taken = Set<String>()
-            func id(_ proposed: String, scope: String, held: Set<String>) -> String {
-                var chosen = proposed
-                if let reused = added.first(where: { $0.scope == scope && !held.contains($0.id) && !taken.contains($0.id) }) {
-                    chosen = reused.id
-                } else if taken.contains(proposed) || used.contains(proposed) && !touched.contains(proposed) {
-                    var suffix = 2
-                    while used.contains("\(proposed)-\(suffix)") || taken.contains("\(proposed)-\(suffix)") { suffix += 1 }
-                    chosen = "\(proposed)-\(suffix)"
+            let heldEffects = Set(project.clipEffects.map(\.id)), heldCues = Set(project.motionCues.map(\.id))
+            let proposals = operations.map { operation -> (id: String, scope: String, held: Set<String>)? in
+                switch operation.action {
+                case .effect(let effect): (effect.id, "effect \(effect.clipId ?? "")", heldEffects)
+                case .motion(let cue): (cue.id, "motion \(cue.clipID)", heldCues)
+                default: nil
                 }
-                taken.insert(chosen)
-                return chosen
             }
-            return operations.map { operation in
+            var taken = Set<String>(), chosen = [String?](repeating: nil, count: operations.count)
+            // First pass: an id the original change touched or added stays with the operation that proposes it.
+            for (index, proposal) in proposals.enumerated() {
+                guard let proposal, !taken.contains(proposal.id), touched.contains(proposal.id)
+                    || !proposal.held.contains(proposal.id) && added.contains(where: { $0.scope == proposal.scope && $0.id == proposal.id })
+                else { continue }
+                taken.insert(proposal.id)
+                chosen[index] = proposal.id
+            }
+            // Second pass: the others take the added ids left, in the original's patch order, or an id nothing uses.
+            for (index, proposal) in proposals.enumerated() where chosen[index] == nil {
+                guard let proposal else { continue }
+                var id = proposal.id
+                if let reused = added.first(where: { $0.scope == proposal.scope && !proposal.held.contains($0.id) && !taken.contains($0.id) }) {
+                    id = reused.id
+                } else if taken.contains(id) || used.contains(id) && !touched.contains(id) {
+                    var suffix = 2
+                    while used.contains("\(proposal.id)-\(suffix)") || taken.contains("\(proposal.id)-\(suffix)") { suffix += 1 }
+                    id = "\(proposal.id)-\(suffix)"
+                }
+                taken.insert(id)
+                chosen[index] = id
+            }
+            return zip(operations, chosen).map { operation, chosen in
+                guard let chosen else { return operation }
                 switch operation.action {
                 case .effect(var effect):
-                    effect.id = id(effect.id, scope: "effect \(effect.clipId ?? "")", held: Set(project.clipEffects.map(\.id)))
+                    effect.id = chosen
                     return .init(id: operation.id, decision: operation.decision, action: .effect(effect), reason: operation.reason)
                 case .motion(let cue):
-                    let renamed = MotionCue(id: id(cue.id, scope: "motion \(cue.clipID)", held: Set(project.motionCues.map(\.id))),
-                                            clipID: cue.clipID, sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd, keyframes: cue.keyframes)
+                    let renamed = MotionCue(id: chosen, clipID: cue.clipID, sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd,
+                                            keyframes: cue.keyframes)
                     return .init(id: operation.id, decision: operation.decision, action: .motion(renamed), reason: operation.reason)
                 default: return operation
                 }

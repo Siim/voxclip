@@ -226,9 +226,10 @@ import VoxClipTestSupport
             var wire = replay.project.aiObject ?? [:]
             for (key, value) in scope[ai: "project"].aiObject ?? [:] { wire[key] = value }
             let project = try ProjectJSON.decode(JSONEncoder().encode(JSONValue.object(wire)))
-            let connector = ScriptedConnector(replies: [scope[ai: "setup"]])
+            let setup = (scope[ai: "earlier"] == .null ? [] : [scope[ai: "earlier"]]) + [scope[ai: "setup"]]
+            let connector = ScriptedConnector(replies: setup)
             let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
-            await session.send(.init(text: replay.request))
+            for _ in setup { await session.send(.init(text: replay.request)) }
             let turn = try #require(session.project.agentThread?.turns.last, "\(name)")
             let change = try #require(turn.changes.last, "\(name)")
             let saved = session.project
@@ -247,7 +248,11 @@ import VoxClipTestSupport
             let step = try #require(revision.project.agentThread?.turns.last?.steps.last, "\(name)")
             if scope[ai: "allowed"] == .bool(true) {
                 #expect(step.ok, "\(name): \(step.digest)")
-                #expect(revision.project.agentThread?.turns.first?.changes.last?.reviewVersion == 2, "\(name)")
+                #expect(revision.project.agentThread?.turns.first { $0.id == turn.id }?.changes.last?.reviewVersion == 2, "\(name)")
+                if scope[ai: "keepsIds"] == .bool(true) {
+                    #expect(revision.project.clipEffects.map(\.id) == saved.clipEffects.map(\.id), "\(name)")
+                    #expect(revision.project.motionCues.map(\.id) == saved.motionCues.map(\.id), "\(name)")
+                }
                 // The effects and cues outside the aimed change stay as they were.
                 func outside(_ id: String) -> Bool { !change.patch.contains { $0.path.contains("[id=\(id)]") } }
                 #expect(saved.clipEffects.filter { outside($0.id) }.allSatisfy(revision.project.clipEffects.contains), "\(name)")
@@ -256,7 +261,7 @@ import VoxClipTestSupport
                 #expect(!step.ok && step.digest.contains(refusal), "\(name): \(step.digest)")
                 #expect(revision.project.edits == saved.edits && revision.project.clipEffects == saved.clipEffects, "\(name)")
                 #expect(revision.project.motionCues == saved.motionCues, "\(name)")
-                #expect(revision.project.agentThread?.turns.first?.changes == turn.changes, "\(name)")
+                #expect(revision.project.agentThread?.turns.first { $0.id == turn.id }?.changes == turn.changes, "\(name)")
             }
         }
     }
