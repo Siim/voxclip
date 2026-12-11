@@ -162,11 +162,11 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     internal const string UnsavedLearnings = "VoxClip couldn’t save your learnings. Nothing was sent.";
 
     /// <summary>Binds a new request to the wording about to be sent. Nothing is dispatched when this fails.</summary>
-    private string? Begin(string id, string rule, string skill)
+    private string? Begin(string id, string rule, string skill, string recipe, SkillEditorStore skills)
     {
         try
         {
-            var request = store.Begin(id, rule, skill).Request;
+            var request = store.Begin(id, rule, skill, recipe, skills).Request;
             rowErrors.Remove(id);
             return request;
         }
@@ -217,7 +217,8 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         if (learning.Request is { } paid && (learning.Reply is not null || held.TryGetValue(learning.Id, out var kept) && kept.Request == paid))
         {
             // Claude already answered this request: finish the save, with no second request.
-            if (Begin(learning.Id, learning.Rule, learning.Skill) == paid)
+            var recipe = skills.Library().Entries.FirstOrDefault(entry => entry.Name == learning.Skill) is { } entry ? SkillPassages.Hash(entry.Markdown) : "";
+            if (Begin(learning.Id, learning.Rule, learning.Skill, recipe, skills) == paid)
             {
                 if (learning.Reply is null && held.TryGetValue(learning.Id, out var reply)) Complete(learning.Id, paid, reply.Reply, skills);
                 else Finish(learning.Id, paid, skills);
@@ -246,7 +247,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
                 Quote = (learning.Id, learning.Rule, learning.Skill, prepared);
                 return;
             }
-            if (Begin(learning.Id, learning.Rule, learning.Skill) is not { } request) return;
+            if (Begin(learning.Id, learning.Rule, learning.Skill, prepared.Recipe ?? "", skills) is not { } request) return;
             try
             {
                 var edit = await prepared.SendEditAsync(false, cancellation.Token);
@@ -291,7 +292,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         Quote = null;
         using (hold)
         {
-            if (Begin(learning.Id, quote.Rule, quote.Skill) is not { } request)
+            if (Begin(learning.Id, quote.Rule, quote.Skill, quote.Prepared.Recipe ?? "", skills) is not { } request)
             {
                 Changed?.Invoke();
                 return;

@@ -222,6 +222,28 @@ public sealed class LearningsSettingsTests
         Assert.Equal((reworded, LearningState.Approved), (fixture.Model.Learnings.Single().Rule, fixture.Model.Learnings.Single().State));
     }
 
+    /// <summary>N3: the price is for the recipe it quoted. If the skill changes before the creator confirms, nothing is sent.</summary>
+    [Fact]
+    public async Task ASkillChangedAfterThePriceSendsNothing()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!;
+        using var fixture = Open(usesApiKey: true);
+        var billed = new ScriptedConnector(new ScriptedConnector.Reply[] { (_, model, _) => Task.FromResult(Edit(replay["approve"]!["edit"]!, model)) },
+            authMethod: "api_key");
+        fixture.Model.Connector = _ => billed;
+        fixture.Model.Register(fixture.Project.Id, new PricedChat());
+        await fixture.Model.ApproveAsync(fixture.Learning, Cancellation);
+        Assert.Equal(fixture.Learning.Id, fixture.Model.Quote?.Id);
+        // The creator edits the skill in Settings → Skills while the price is shown.
+        var skills = new SkillEditorStore(FixtureLoader.SharedRoot, fixture.Root);
+        var recipe = skills.Library().Entries.Single(entry => entry.Name == "music-bed").Markdown;
+        skills.Save(recipe + "Fade the bed out under the last line.\n", editing: "music-bed");
+        await fixture.Model.ConfirmQuoteAsync(Cancellation);
+        Assert.Empty(billed.Requests);
+        Assert.Equal(LearningsStore.RecipeChanged, fixture.Model.RowErrors.GetValueOrDefault(fixture.Learning.Id));
+        Assert.Equal(LearningState.Offered, fixture.Model.Learnings.Single().State);
+    }
+
     [Fact]
     public async Task DeclineWhileTheConnectorWaitsEndsDeclined()
     {
