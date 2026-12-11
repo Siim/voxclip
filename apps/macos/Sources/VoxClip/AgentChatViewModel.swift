@@ -489,7 +489,10 @@ import VoxClipMedia
         let request = AgentTurn.Request(text: text, context: context, aim: currentAim, skill: skill, styleKit: styleKit)
         let quote = spendQuote ?? provider.map { requestSpendQuote(for: $0) }
         if steer { await session.steer(request) }
-        else { await session.send(request, spendQuote: quote) }
+        else if let refusal = await session.send(request, spendQuote: quote) {
+            notice = refusal
+            editor.announce(refusal)
+        }
     }
 
     func submitDraft(steer: Bool = false) async {

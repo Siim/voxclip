@@ -2100,6 +2100,42 @@ private struct ChatTestKeys: ProviderKeyStore {
         return editor
     }
 
+    @Test func queuedSendIntoAFullChatShowsTheReasonInline() async throws {
+        let release = ParallelGate()
+        let okReply = reply([])
+        let connector = ScriptedConnector(script: (0..<2).map { _ in
+            { request, model in
+                if Self.currentPromptMessage(request.instruction).contains("Start on Clip 1") { await release.wait() }
+                return .init(object: okReply, model: model, stop: .complete)
+            }
+        })
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...199).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "default", state: .pending)
+        })
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        defer { editor.close(); release.open() }
+        let chat = editor.agentChat
+
+        chat.aim = .clip("fq-clip-1")
+        let running = Task { await chat.send("Start on Clip 1") }
+        try #require(await TestDeadline.until { chat.workingRows.count >= 1 })
+        await chat.send("Follow-up on Clip 1")
+
+        #expect(chat.notice == "This chat is full. Start a new chat or remove queued requests.")
+        #expect(chat.queuedBubbles.isEmpty)
+        release.open()
+        await running.value
+    }
+
     @Test func parallelClipsShowWorkingRowsQueuedBubblesWithRemoveAndPerTurnStop() async throws {
         let entered = Mutex(0)
         let bothIn = ParallelGate()
