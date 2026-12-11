@@ -281,29 +281,46 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                 syncedSessionProjectRevision = current.ProjectRevision;
             }
         }
-        var refused = current.TakeRefusedRequests();
-        foreach (var item in refused) RestoreRefused(item);
+        var refusalNotices = current.TakeRefusedRequests().Select(RestoreRefused).ToArray();
         Refresh();
         ReleaseChatLeaseIfIdle();
         AnnounceActivityStep();
         AnnounceSessionChange(current);
-        foreach (var item in refused) Announced?.Invoke(this, new(item.Reason, "chat.message"));
+        foreach (var notice in refusalNotices) Announced?.Invoke(this, new(notice, "chat.message"));
     }
 
     // A request Core refused after it was sent: its reason goes on the composer line, never in a status another turn can
-    // hide, and its text comes back into an empty draft so nothing the creator typed is lost.
+    // hide. The whole request (text, attachments, aim, skill or kit) comes back only into an empty composer; otherwise
+    // the notice quotes its text so the creator can copy it, and the two drafts are never mixed.
     private int refusalsRestored;
 
-    private void RestoreRefused(AgentChatSession.RefusedRequest refused)
+    // True when the composer holds nothing: no text, attachments, aim chip, skill or style kit.
+    internal bool ComposerIsEmpty => string.IsNullOrWhiteSpace(Draft) && attachments.Count == 0 && Aim is null &&
+        ChosenSkill is null && ChosenStyleKit is null;
+
+    private string RestoreRefused(AgentChatSession.RefusedRequest refused)
     {
         refusalsRestored++;
-        if (string.IsNullOrWhiteSpace(Draft))
+        var request = refused.Request;
+        string notice;
+        if (ComposerIsEmpty)
         {
-            Draft = refused.Request.Text;
-            if (attachments.Count == 0) attachments.AddRange(refused.Request.Context);
+            var generated = request.Skill is { } skill ? $"/{skill.Name}"
+                : request.StyleKit is { } kit ? $"Apply @{kit.MentionName()}." : null;
+            Draft = request.Text == generated ? "" : request.Text;
+            attachments.AddRange(request.Context);
+            Aim = request.Aim;
+            ChosenSkill = request.Skill;
+            ChosenStyleKit = request.StyleKit;
+            notice = refused.Reason;
         }
-        localNotice = new(refused.Reason);
+        else
+        {
+            notice = $"{refused.Reason} Your request: “{request.Text}”";
+        }
+        localNotice = new(notice);
         showAimResetNotice = false;
+        return notice;
     }
 
     internal void Refresh()

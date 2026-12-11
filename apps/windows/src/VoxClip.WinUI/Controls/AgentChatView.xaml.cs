@@ -234,7 +234,10 @@ public sealed partial class AgentChatView : UserControl
                 RenderReviewQuestion(panel, question, false);
                 break;
             case AgentChatNotice notice:
-                panel.Children.Add(Line(notice.Text));
+                var noticeLine = Line(notice.Text);
+                // A refused request's notice can quote its text; the creator can select and copy it.
+                noticeLine.IsTextSelectionEnabled = true;
+                panel.Children.Add(noticeLine);
                 if (notice.Action is { } action) panel.Children.Add(ActionRow(action, null, () => _ = act(action)));
                 break;
         }

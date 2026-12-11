@@ -731,7 +731,7 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public async Task AFullChatRefusalDuringPreflightStaysOnTheComposerAndRestoresTheDraft()
+    public async Task AFullChatRefusalDuringPreflightStaysOnTheComposerWithItsText()
     {
         var ct = TestContext.Current.CancellationToken;
         var basis = FiveQuestions();
@@ -753,6 +753,7 @@ public sealed class AgentChatTests
         var announcements = new List<string>();
         chat.Announced += (_, line) => announcements.Add(line.Text);
         chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        const string Refusal = "This chat is full. Start a new chat or remove queued requests. Your request: “Tighten Clip 2”";
 
         chat.SetAim(AgentAim.Clip("fq-clip-1"));
         var sending = chat.SendAsync("Start on Clip 1", ct);
@@ -765,17 +766,94 @@ public sealed class AgentChatTests
             chat.Draft = "Tighten Clip 2";
             await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             for (var attempt = 0; attempt < 500 && chat.Notice is null; attempt++) await Task.Delay(10, ct);
-            Assert.Equal("This chat is full. Start a new chat or remove queued requests.", chat.Notice?.Text);
-            Assert.Equal("This chat is full. Start a new chat or remove queued requests.", announcements[^1]);
-            Assert.Equal("Tighten Clip 2", chat.Draft);
+            // The Clip 2 aim chip is still on the composer, so the request isn't restored: the notice quotes it instead.
+            Assert.Equal(Refusal, chat.Notice?.Text);
+            Assert.Equal(Refusal, announcements[^1]);
+            Assert.Equal("", chat.Draft);
         }
         finally { release.TrySetResult(); }
         await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
         await chat.WaitUntilIdleAsync(ct);
         // Clip 1's finish doesn't overwrite the refusal.
-        Assert.Equal("This chat is full. Start a new chat or remove queued requests.", chat.Notice?.Text);
+        Assert.Equal(Refusal, chat.Notice?.Text);
         lock (calls) Assert.DoesNotContain(calls, call => call.Contains("Tighten Clip 2", StringComparison.Ordinal));
         Assert.DoesNotContain(project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten Clip 2");
+    }
+
+    // A chat whose 200 rows are all pending, on a CLI billed to a key: a request's preflight asks for spending approval,
+    // can't save the request to wait, and refuses it. Connector checks wait at the gate once it is armed.
+    private static (AgentChatViewModel Chat, List<string> Calls, Action Arm, TaskCompletionSource Release) FullChatOnAKey()
+    {
+        var basis = FiveQuestions();
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
+        var earlier = Enumerable.Range(1, 200).Select(index => new AgentTurn($"t{index}", AgentTurnKind.Agent, at, new($"Earlier request {index}", []),
+            "claude-code", "fixture", "", [], AgentTurnState.Pending, [], [], [])).ToArray();
+        var project = basis with { AgentThread = new AgentThread($"agent-{basis.Id}", AgentMode.Propose, earlier) };
+        var calls = new List<string>();
+        var armed = 0;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            lock (calls) calls.Add(request.Instruction);
+            return Task.FromResult(Completion(model));
+        })
+        {
+            AuthMethod = "api_key",
+            StatusProbe = async (_, ct) =>
+            {
+                if (Volatile.Read(ref armed) == 1) await release.Task.WaitAsync(ct);
+                return new ConnectorStatus.Ready();
+            }
+        };
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+        return (chat, calls, () => Volatile.Write(ref armed, 1), release);
+    }
+
+    [Fact]
+    public async Task ARefusalIntoAnEmptyComposerRestoresTheWholeRequest()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (chat, calls, _, _) = FullChatOnAKey();
+        var captions = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+        chat.Draft = "Tighten the open clip";
+        chat.Attach(captions);
+        var aim = chat.CurrentAim;
+        await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        for (var attempt = 0; attempt < 500 && chat.Notice is null; attempt++) await Task.Delay(10, ct);
+
+        Assert.Equal(AgentChatSession.ChatFullReason, chat.Notice?.Text);
+        Assert.Equal("Tighten the open clip", chat.Draft);
+        Assert.Equal([captions], chat.Attachments);
+        Assert.Equal(aim, chat.Aim);
+        lock (calls) Assert.Empty(calls);
+    }
+
+    [Fact]
+    public async Task ARefusalNeverMixesItsPayloadIntoAnotherDraft()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (chat, calls, arm, release) = FullChatOnAKey();
+        var captions = new AgentContext(AgentContextKind.Panel, Panel: "captions");
+        var music = new AgentContext(AgentContextKind.Panel, Panel: "music");
+        chat.Draft = "Tighten the open clip";
+        chat.Attach(captions);
+        arm();
+        var sending = chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct);
+        try
+        {
+            // While the request is still checking its connector, the creator attaches something else to the empty composer.
+            chat.Attach(music);
+        }
+        finally { release.TrySetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        for (var attempt = 0; attempt < 500 && chat.Notice is null; attempt++) await Task.Delay(10, ct);
+
+        Assert.Equal("", chat.Draft);
+        Assert.Equal([music], chat.Attachments);
+        Assert.StartsWith(AgentChatSession.ChatFullReason, chat.Notice?.Text);
+        Assert.Contains("Tighten the open clip", chat.Notice?.Text);
+        lock (calls) Assert.Empty(calls);
     }
 
     [Fact]
