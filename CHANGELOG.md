@@ -4,7 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
-- Keep chatting while Claude works: queue follow-ups that survive reopening with inline Resume or × to cancel, and run up to three different clips in parallel, each with its own Working row and Stop, or Stop all. Paid purchases in each turn stay inside the video's spend cap, a chat too full to keep a request says why on the composer with your text restored, and Change… after Undo reuses a paid voice instead of charging twice.
+- Keep chatting while Claude works: queue follow-ups that survive reopening with inline Resume or × to cancel, and run up to three different clips in parallel, each with its own Working row and Stop, or Stop all. Paid purchases in each turn stay inside the video's spend cap, a chat too full to keep a request says why on the composer with your text restored, and Change… after Undo reuses a paid voice instead of charging twice. A change's card still keeps, revises or undoes it while Claude works on other clips.
 - Find Clips with a local model on the Mac gets its long transcripts ready to send about twice as fast.
 - Keeping or undoing one change from its card counts as your decision when Claude offers a rule for a skill; Claude mode's own keeps don't.
 - Claude can offer a rule for one of your skills when you state a preference or keep undoing the same change; review, reword, approve or decline it in Settings → Learnings, and the skill editor marks each approved rule "← learned, approved <day>".
