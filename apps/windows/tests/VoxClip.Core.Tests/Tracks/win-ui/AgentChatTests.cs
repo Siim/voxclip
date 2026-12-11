@@ -3069,7 +3069,7 @@ public sealed class AgentChatTests
             Assert.Contains(editor.Project.ClipControls, item => item.ClipId == clip2);
 
             releaseFirstBuild.TrySetResult();
-            Assert.True(await installTask.WaitAsync(TimeSpan.FromSeconds(5), ct));
+            Assert.Equal(EditorViewModel.PreviewInstall.Installed, await installTask.WaitAsync(TimeSpan.FromSeconds(5), ct));
             // Clip 2's save changed none of Clip 1's render inputs, so the first build installs.
             Assert.Equal(1, buildCount);
             Assert.Equal(clip1, installedClipId);
@@ -3588,35 +3588,44 @@ public sealed class AgentChatTests
                 return Task.FromResult(captured.Edits.ActiveClipId);
             },
             (_, clipId) => { installs++; installed = clipId; return Task.CompletedTask; }).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        Assert.True(ok);
+        Assert.Equal(EditorViewModel.PreviewInstall.Installed, ok);
         Assert.Equal(1, builds);
         Assert.Equal(1, installs);
         Assert.Equal(clip1, installed);
         Assert.False(editor.PreviewUpdateNeeded);
     }
 
-    // When every build goes stale (in the Before comparison any change does), the loop rebuilds at most 3 times in a row,
-    // then installs the latest complete build and builds once more.
+    // When every build goes stale (in the Before comparison any change does) and another clip keeps saving, the run
+    // rebuilds at most 3 times in a row, installs the latest complete build and returns, so the page releases the preview
+    // lock and queued preview work such as Reload Preview runs before the one extra build.
     [Fact]
-    public async Task BuildsStaleOnEveryAttemptInstallAfterThreeRetries()
+    public async Task BuildsStaleOnEveryAttemptInstallAfterThreeRetriesAndReturn()
     {
         var ct = TestContext.Current.CancellationToken;
         const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
         var editor = new EditorViewModel(FiveQuestions());
         Assert.True(editor.SetScope(clip1));
         int builds = 0, installs = 0;
-        var ok = await editor.RunPreviewInstallLoopAsync(
+        var result = await editor.RunPreviewInstallLoopAsync(
             () => false,
             captured =>
             {
-                if (++builds <= 6) SaveSpeed(editor, clip2, 1 + builds / 100.0);
+                SaveSpeed(editor, clip2, 1 + ++builds / 100.0);
                 return Task.FromResult(captured.Edits.ActiveClipId);
             },
             (_, _) => { installs++; return Task.CompletedTask; },
             anyChangeIsStale: () => true).WaitAsync(TimeSpan.FromSeconds(5), ct);
-        Assert.True(ok);
-        Assert.Equal(7, builds);
-        Assert.Equal(2, installs);
+        Assert.Equal(EditorViewModel.PreviewInstall.InstalledStale, result);
+        Assert.Equal(EditorViewModel.PreviewInputRetryLimit + 1, builds);
+        Assert.Equal(1, installs);
+
+        // The page schedules that extra build as its own operation once it has released the preview lock.
+        var page = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml.cs"));
+        var update = page[page.IndexOf("private async Task UpdatePreviewAsync()", StringComparison.Ordinal)..];
+        update = update[..update.IndexOf("private Task SeekSourceAsync", StringComparison.Ordinal)];
+        var release = update.IndexOf("previewChanges.Release();", StringComparison.Ordinal);
+        var rebuild = update.IndexOf("SchedulePreviewRebuild();", StringComparison.Ordinal);
+        Assert.True(release >= 0 && rebuild > release, "UpdatePreviewAsync releases previewChanges before it schedules the extra build");
     }
 
     // Every chat start takes the project AI lease or waits for it inline, including a start the budget triggers. Clip 1 is

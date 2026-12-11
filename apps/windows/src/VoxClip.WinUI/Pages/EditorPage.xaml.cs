@@ -653,10 +653,11 @@ public sealed partial class EditorPage : Page
     private async Task UpdatePreviewAsync()
     {
         if (media is null || ViewModel.IsReadOnly || ViewModel.IsRelinking) return;
+        var rebuild = false;
         await previewChanges.WaitAsync(lifetime.Token);
         try
         {
-            await ViewModel.RunPreviewInstallLoopAsync(
+            rebuild = EditorViewModel.PreviewInstall.InstalledStale == await ViewModel.RunPreviewInstallLoopAsync(
                 () => disposed || ViewModel.IsRelinking || lifetime.IsCancellationRequested,
                 async capturedProject =>
                 {
@@ -718,7 +719,12 @@ public sealed partial class EditorPage : Page
             PreviewFailed(exception);
         }
         finally { UpdateRecordingPlayback(); previewChanges.Release(); }
+        if (rebuild) SchedulePreviewRebuild();
     }
+    // The bounded run installed a build that was already stale: build once more as its own operation, after preview work
+    // such as Reload Preview that queued behind the lock this run just released.
+    private void SchedulePreviewRebuild() =>
+        DispatcherQueue.TryEnqueue(() => { if (!disposed) _ = RunAsync(UpdatePreviewAsync, "Preview"); });
     private Task SeekSourceAsync(double source)
     {
         ViewModel.CancelShowCutsSeek();

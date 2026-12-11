@@ -428,14 +428,19 @@ public sealed partial class EditorViewModel : ObservableObject
     internal long PreviewRequestRevision { get; private set; }
 
     /// <summary>Preview builds discarded in a row because the open clip's render inputs changed while they built. At the
-    /// limit the loop installs the latest complete build and builds once more (Mac <c>previewInputRetryLimit</c>).</summary>
+    /// limit the run installs the latest complete build and returns; the page builds once more as its own operation
+    /// (Mac <c>previewInputRetryLimit</c>).</summary>
     internal const int PreviewInputRetryLimit = 3;
+
+    /// <summary>How a preview install run ended: cancelled or taken over by a newer request, installed, or installed a
+    /// build that was already stale after the retry limit, so one more build is due.</summary>
+    internal enum PreviewInstall { Cancelled, Installed, InstalledStale }
 
     /// <summary>Builds and installs the open clip's preview. A build goes stale only when the open clip's render inputs
     /// changed while it built (another clip's save leaves them as they were), or on any change when
     /// <paramref name="anyChangeIsStale"/> says so (the Before comparison, which also depends on the pending turns).
     /// A newer preview request takes over.</summary>
-    internal async Task<bool> RunPreviewInstallLoopAsync<TSnapshot>(
+    internal async Task<PreviewInstall> RunPreviewInstallLoopAsync<TSnapshot>(
         Func<bool> cancelled,
         Func<Project, Task<TSnapshot>> buildSnapshot,
         Func<Project, TSnapshot, Task> installSnapshot,
@@ -447,22 +452,23 @@ public sealed partial class EditorViewModel : ObservableObject
             var capturedProject = project;
             var capturedRevision = PreviewRequestRevision;
             var snapshot = await buildSnapshot(capturedProject);
-            if (cancelled()) return false;
+            if (cancelled()) return PreviewInstall.Cancelled;
             if (!ReferenceEquals(capturedProject, project))
             {
-                if (capturedRevision != PreviewRequestRevision) return false;
+                if (capturedRevision != PreviewRequestRevision) return PreviewInstall.Cancelled;
                 if (anyChangeIsStale?.Invoke() == true || !PreviewMatchesCurrentClip(capturedProject))
                 {
                     if (retries < PreviewInputRetryLimit) { retries++; continue; }
+                    // Bounded: install the latest complete build and return, so the caller releases the preview lock
+                    // before the one extra build.
                     await installSnapshot(capturedProject, snapshot);
-                    retries = 0;
-                    continue;
+                    return PreviewInstall.InstalledStale;
                 }
             }
             await installSnapshot(capturedProject, snapshot);
-            return true;
+            return PreviewInstall.Installed;
         }
-        return false;
+        return PreviewInstall.Cancelled;
     }
     public bool SetScope(string? clipId)
     {
