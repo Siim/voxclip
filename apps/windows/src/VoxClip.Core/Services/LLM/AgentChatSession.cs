@@ -128,6 +128,7 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly AgentChatPrompt prompt;
     private readonly (decimal Minimum, decimal Maximum)? estimatedUSD;
+    private bool? detectedCliUsesKey;
     private readonly HashSet<string> keyApprovedThreads = [];
 
     private readonly AgentChatScheduler scheduler;
@@ -214,6 +215,8 @@ public sealed partial class AgentChatSession : IDisposable
         this.stepBudget = Math.Max(1, stepBudget);
         this.defaultMode = defaultMode;
         this.estimatedUSD = estimatedUSD;
+        detectedCliUsesKey = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex
+            ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : null;
         LiveContext = context ?? new();
         this.projectPath = projectPath;
         this.cache = cache;
@@ -226,6 +229,17 @@ public sealed partial class AgentChatSession : IDisposable
         RestorePersistedQueuedTurns();
     }
 
+    private decimal ResolveQuoteLocked(AgentRequest request, decimal? explicitQuote = null)
+    {
+        if (explicitQuote is { } quote) return Math.Max(0m, quote);
+        var usesKey = detectedCliUsesKey ?? (connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex
+            ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : null);
+        var fallback = AgentChatPricing.SpendQuoteUsd(connector.Id, model, sharedRoot, estimatedUSD, usesKey);
+        if (spendQuote is { } custom)
+            return Math.Max(0m, Math.Max(custom(request), usesKey == true ? fallback : 0m));
+        return fallback;
+    }
+
     private void RestorePersistedQueuedTurns()
     {
         var queuedTurns = (project.AgentThread?.Turns ?? []).Where(turn => turn.State == AgentTurnState.Queued).ToArray();
@@ -233,7 +247,7 @@ public sealed partial class AgentChatSession : IDisposable
         foreach (var turn in queuedTurns)
         {
             var scope = AgentChatScope.Resolve(turn.Request, project, OpenClipIdLocked);
-            var quote = Math.Max(0m, spendQuote?.Invoke(turn.Request) ?? 0m);
+            var quote = ResolveQuoteLocked(turn.Request);
             pendingRequests[turn.Id] = (turn.Request, quote, turn.Id);
             scheduler.EnqueueWithoutScheduling(new(turn.Id, scope, quote));
         }
@@ -294,7 +308,7 @@ public sealed partial class AgentChatSession : IDisposable
             }
             else
             {
-                var quote = Math.Max(0m, spendQuoteUsd ?? this.spendQuote?.Invoke(stamped) ?? 0m);
+                var quote = ResolveQuoteLocked(stamped, spendQuoteUsd);
                 var requestId = AllocateRequestIdLocked();
                 ownRequestId = requestId;
                 ownScope = scope;
@@ -390,7 +404,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (pendingRequests.TryGetValue(item.Id, out var pending))
                 {
                     var scope = AgentChatScope.Resolve(pending.Request, project, OpenClipIdLocked);
-                    var quote = Math.Max(0m, spendQuote?.Invoke(pending.Request) ?? pending.SpendQuoteUsd);
+                    var quote = Math.Max(pending.SpendQuoteUsd, ResolveQuoteLocked(pending.Request));
                     pendingRequests[item.Id] = (pending.Request, quote, pending.TurnId);
                     scheduler.UpdateQueuedEntry(item.Id, scope, quote);
                 }
@@ -553,8 +567,22 @@ public sealed partial class AgentChatSession : IDisposable
             else
             {
                 keyApprovedThreads.Add(approval.ThreadId);
+                if (connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex) detectedCliUsesKey = true;
+                foreach (var item in scheduler.Queued.ToArray())
+                {
+                    if (pendingRequests.TryGetValue(item.Id, out var pending))
+                    {
+                        var quote = Math.Max(pending.SpendQuoteUsd, ResolveQuoteLocked(pending.Request));
+                        if (quote != pending.SpendQuoteUsd)
+                        {
+                            pendingRequests[item.Id] = (pending.Request, quote, pending.TurnId);
+                            scheduler.UpdateQueuedEntry(item.Id, item.Scope, quote);
+                        }
+                    }
+                }
                 if (resumableRun is not null)
                 {
+                    resumableRun.SpendQuoteUsd = Math.Max(resumableRun.SpendQuoteUsd, ResolveQuoteLocked(resumableRun.Run.Turn.Request));
                     resumable = resumableRun;
                     resumableRun = null;
                 }
@@ -1196,7 +1224,7 @@ public sealed partial class AgentChatSession : IDisposable
                             var open = OpenClipIdLocked;
                             var stamped = undelivered[idx] with { Aim = undelivered[idx].Aim ?? live.Run.Turn.Request.Aim ?? AgentAim.Clip(open) };
                             var scope = AgentChatScope.Resolve(stamped, project, open);
-                            var quote = Math.Max(0m, spendQuote?.Invoke(stamped) ?? 0m);
+                            var quote = ResolveQuoteLocked(stamped);
                             var reqId = AllocateRequestIdLocked();
                             pendingRequests[reqId] = (stamped, quote, null);
                             scheduler.EnqueueFrontWithoutScheduling(new(reqId, scope, quote));
@@ -1411,7 +1439,10 @@ public sealed partial class AgentChatSession : IDisposable
         var usesKey = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : true;
         if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
         lock (gate)
+        {
+            if (connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex) detectedCliUsesKey = usesKey;
             return usesKey == true && !keyApprovedThreads.Contains(ThreadIdLocked) ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadIdLocked)) : null;
+        }
     }
 
     private void Finish(LiveRun live, SessionStatus outcome)

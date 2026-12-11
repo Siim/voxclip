@@ -250,12 +250,16 @@ public sealed partial class EditorPage
         if (current.Session is null || agentChatProvider != key)
         {
             var connector = App.Services.Connector(provider.Id);
-            (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
+            var estimate = AgentChatPricing.EstimatedTurnUsd(model);
             var budget = ViewModel.VideoSpendBudget;
             BindChatSpendBudget(budget);
+            decimal Quote(AgentRequest _) => AgentChatPricing.SpendQuoteUsd(
+                provider.Id, model, root, estimate,
+                AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, provider.Id));
+            current.SpendQuote = Quote;
             current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
                 estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers,
-                spendBudget: ViewModel.VideoSpendBudget), root);
+                spendBudget: ViewModel.VideoSpendBudget, spendQuote: Quote), root);
             agentChatProvider = key;
         }
         return true;

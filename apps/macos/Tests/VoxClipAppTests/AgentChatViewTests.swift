@@ -2348,4 +2348,60 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.queuedBubbles.isEmpty)
         #expect(chat.turns.last?.request.skill == skill)
     }
+
+    @Test func paidComposerRequestsCarryQuoteAndHoldUnknownModelAtConnectorMax() async throws {
+        // 1. Known paid Claude model ($0.02–$0.06 -> quote $0.06) through the real composer path.
+        let sonnetConnector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
+        let editor = try openFiveQuestions(sonnetConnector)
+        defer { editor.close() }
+        editor.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        editor.app.set("clips.autopilot.capUSD", .number(2))
+        let chat = editor.agentChat
+
+        chat.aim = .clip("fq-clip-1")
+        chat.draft = "First pass"
+        await chat.submitDraft()
+        guard case .approvalRequired(let approval) = chat.status else {
+            Issue.record("Expected inline API-key approval"); return
+        }
+        await chat.respond(approval, allow: true)
+        await chat.waitUntilIdle()
+        #expect(await sonnetConnector.requests.count == 1)
+
+        // Spend down to $0.04 remaining — below the $0.06 displayed quote.
+        let used = try #require(editor.videoSpendBudget.reservePurchase(Decimal(string: "1.96")!, extra: 0))
+        used.capture(Decimal(string: "1.96")!)
+        used.release()
+        #expect(chat.capLeft == Decimal(string: "0.04")!)
+
+        chat.aim = .clip("fq-clip-1")
+        chat.draft = "Tighten Clip 1"
+        await chat.submitDraft()
+        #expect(await sonnetConnector.requests.count == 1)
+        let waiting = try #require(chat.queuedBubbles.first)
+        #expect(waiting.workingRowLabel == "Waiting for cap · Clip 1")
+        #expect(chat.activity.queuedTurns.first?.spendQuoteUSD == Decimal(string: "0.06")!)
+        #expect(waiting.statusDetail?.contains("$0.02") == true)
+
+        // 2. Unknown model on a paid connector holds the connector's maximum quote ($0.15 for Anthropic).
+        let customConnector = ScriptedConnector(id: .anthropic, replies: [reply([])])
+        let customEditor = try openFiveQuestions(customConnector)
+        defer { customEditor.close() }
+        customEditor.app.set("llm.model.anthropic", .string("claude-custom-unknown"))
+        customEditor.app.set("clips.autopilot.capUSD", .number(2))
+        let customSpend = try #require(customEditor.videoSpendBudget.reservePurchase(Decimal(string: "1.90")!, extra: 0))
+        customSpend.capture(Decimal(string: "1.90")!)
+        customSpend.release()
+        let customChat = customEditor.agentChat
+        #expect(customChat.capLeft == Decimal(string: "0.10")!)
+
+        customChat.aim = .clip("fq-clip-1")
+        customChat.draft = "Polish Clip 1"
+        await customChat.submitDraft()
+        #expect(await customConnector.requests.isEmpty)
+        let customWaiting = try #require(customChat.queuedBubbles.first)
+        #expect(customWaiting.workingRowLabel == "Waiting for cap · Clip 1")
+        #expect(customChat.activity.queuedTurns.first?.spendQuoteUSD == Decimal(string: "0.15")!)
+        #expect(customWaiting.statusDetail?.contains("$0.05") == true)
+    }
 }

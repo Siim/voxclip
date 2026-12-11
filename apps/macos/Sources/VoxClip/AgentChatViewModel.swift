@@ -484,8 +484,9 @@ import VoxClipMedia
         sending += 1
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: currentAim, skill: skill, styleKit: styleKit)
+        let quote = spendQuote ?? provider.map { requestSpendQuote(for: $0) }
         if steer { await session.steer(request) }
-        else { await session.send(request, spendQuote: spendQuote) }
+        else { await session.send(request, spendQuote: quote) }
     }
 
     func submitDraft(steer: Bool = false) async {
@@ -709,6 +710,19 @@ import VoxClipMedia
         status = .idle
     }
 
+    private func requestSpendQuote(for provider: ProviderChoice, model: String? = nil, estimatedUSD: ClosedRange<Decimal>? = nil) -> Decimal {
+        let connectorID = ConnectorID(rawValue: provider.id) ?? .claudeCode
+        let effectiveModel = model ?? editor.app.effectiveModel(for: provider)
+        let estimate = estimatedUSD ?? AgentChatPricing.estimatedTurnUSD(model: effectiveModel)
+        return AgentChatPricing.spendQuoteUSD(
+            connector: connectorID,
+            model: effectiveModel,
+            shared: editor.app.shared,
+            estimatedUSD: estimate,
+            cliSignIn: editor.app.cliSignIn(connectorID)
+        )
+    }
+
     private func currentSession() -> AgentChatSession? {
         if isRunning || status.isApprovalRequired || !openQuestions.isEmpty { return session }
         guard let shared = editor.app.shared, let provider else { return nil }
@@ -717,14 +731,21 @@ import VoxClipMedia
         if sessionKey == key { return session }
         do {
             let connector = editor.app.connector(provider.id)
-            let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
+            let estimate = AgentChatPricing.estimatedTurnUSD(model: model)
             let projectURL = editor.document.fileURL
+            let quoteForRequest: (AgentTurn.Request) -> Decimal = { [weak self] _ in
+                guard let self else {
+                    return AgentChatPricing.spendQuoteUSD(connector: connector.id, model: model, shared: shared, estimatedUSD: estimate)
+                }
+                return self.requestSpendQuote(for: provider, model: model, estimatedUSD: estimate)
+            }
             let session = try AgentChatSession(project: editor.project, shared: shared, connector: connector,
                 model: model, effort: provider.decisionEffort ?? .high, defaultMode: mode,
                 estimatedUSD: estimate, projectURL: projectURL,
                 check: { project, clipID, names in
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
-                }, agentWorkers: editor.makeIt.agentWorkers, spendBudget: editor.videoSpendBudget.spendBudget)
+                }, agentWorkers: editor.makeIt.agentWorkers, spendBudget: editor.videoSpendBudget.spendBudget,
+                spendQuote: quoteForRequest)
             self.syncedSessionProjectRevision = session.projectRevision
             editor.videoSpendBudget.onSpendChange = { [weak self] in
                 self?.session?.recheckQueue()

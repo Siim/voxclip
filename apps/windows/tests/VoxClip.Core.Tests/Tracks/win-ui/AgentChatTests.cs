@@ -2711,5 +2711,78 @@ public sealed class AgentChatTests
         }
         finally { if (Directory.Exists(tempData)) Directory.Delete(tempData, recursive: true); }
     }
+
+    [Fact]
+    public async Task PaidComposerRequestsCarryQuoteAndHoldUnknownModelAtConnectorMax()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        // 1. Known paid Claude model ($0.02–$0.06 -> quote $0.06) through the real composer draft path.
+        var sonnetCalls = 0;
+        var sonnetConnector = new ScriptedConnector(ConnectorId.Anthropic, (_, _, _) =>
+        {
+            Interlocked.Increment(ref sonnetCalls);
+            return Task.FromResult(new RawCompletion(null, new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() }, "claude-sonnet-5-5", new StopKind.Complete(), null, null));
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var budget = new MakeItBudget(2.00m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            cap: () => budget, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, sonnetConnector, "claude-sonnet-5-5",
+            estimatedUSD: (0.02m, 0.06m), spendBudget: budget);
+        chat.AttachSession(session);
+
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        chat.Draft = "First pass";
+        var firstRequest = Assert.IsType<AgentRequest>(chat.TakeDraft());
+        await chat.SendAsync(firstRequest, ct: ct);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        await chat.RespondAsync(approval, allow: true, ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Equal(1, sonnetCalls);
+
+        budget.Charge(1.96m);
+        Assert.Equal(0.04m, budget.Remaining);
+
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        chat.Draft = "Tighten Clip 1";
+        var secondRequest = Assert.IsType<AgentRequest>(chat.TakeDraft());
+        await chat.SendAsync(secondRequest, ct: ct);
+        Assert.Equal(1, sonnetCalls);
+        var waiting = Assert.Single(chat.QueuedBubbles);
+        Assert.Equal("Waiting for cap · Clip 1", waiting.WorkingRowLabel);
+        Assert.Contains("$0.06", waiting.StatusDetail ?? "");
+
+        // 2. Unknown model on a paid connector holds the connector's maximum quote ($0.15 for Anthropic).
+        var customCalls = 0;
+        var customConnector = new ScriptedConnector(ConnectorId.Anthropic, (_, _, _) =>
+        {
+            Interlocked.Increment(ref customCalls);
+            return Task.FromResult(new RawCompletion(null, new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() }, "claude-custom-unknown", new StopKind.Complete(), null, null));
+        });
+        var customEditor = new EditorViewModel(FiveQuestions());
+        var customBudget = new MakeItBudget(2.00m);
+        customBudget.Charge(1.90m);
+        var customChat = new AgentChatViewModel(() => customEditor.Project, customEditor.ReplaceChatProject,
+            cap: () => customBudget, saveProposal: customEditor.SaveChatProposal) { WorkspaceEditor = customEditor };
+        customEditor.Changed += (_, _) => customChat.UpdateProject();
+        customChat.AttachSession(new(customEditor.Project, FixtureLoader.SharedRoot, customConnector, "claude-custom-unknown",
+            spendBudget: customBudget));
+
+        customChat.SetAim(AgentAim.Clip("fq-clip-1"));
+        customChat.Draft = "Polish Clip 1";
+        var thirdRequest = Assert.IsType<AgentRequest>(customChat.TakeDraft());
+        await customChat.SendAsync(thirdRequest, ct: ct);
+        Assert.Equal(0, customCalls);
+        var customWaiting = Assert.Single(customChat.QueuedBubbles);
+        Assert.Equal("Waiting for cap · Clip 1", customWaiting.WorkingRowLabel);
+        Assert.Contains("$0.15", customWaiting.StatusDetail ?? "");
+
+        // 3. Verify EditorPage.AgentChat.cs passes spendQuote to AgentChatSession.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var agentPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.AgentChat.cs"));
+        Assert.Contains("spendQuote:", agentPage);
+    }
 }
 #endif

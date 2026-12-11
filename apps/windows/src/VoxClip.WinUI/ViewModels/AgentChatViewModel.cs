@@ -493,16 +493,17 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
         current.ReviewLevel = ReadReviewLevel();
         request = request with { Text = request.Text.Trim() };
+        var effectiveQuote = spendQuoteUsd ?? SpendQuote?.Invoke(request);
         localNotice = null;
         showAimResetNotice = false;
         if (dispatching || current.IsRunning)
         {
             Refresh();
             Announced?.Invoke(this, new("Message queued.", "chat.message"));
-            return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct, spendQuoteUsd: spendQuoteUsd);
+            return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct, spendQuoteUsd: effectiveQuote);
         }
         lastRequest = request;
-        return DispatchAsync(() => current.SendAsync(request, ct, spendQuoteUsd: spendQuoteUsd));
+        return DispatchAsync(() => current.SendAsync(request, ct, spendQuoteUsd: effectiveQuote));
     }
 
     internal bool NeedsResumeQueued => session?.NeedsResume ??
@@ -549,7 +550,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task WaitUntilIdleAsync(CancellationToken ct = default) => session?.WaitUntilIdleAsync(ct) ?? Task.CompletedTask;
 
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request
-        ? DispatchAsync(() => active.SendAsync(request, ct)) : Task.CompletedTask;
+        ? DispatchAsync(() => active.SendAsync(request, ct, spendQuoteUsd: SpendQuote?.Invoke(request))) : Task.CompletedTask;
     internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
         ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
     internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>

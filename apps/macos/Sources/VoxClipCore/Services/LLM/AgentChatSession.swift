@@ -146,6 +146,7 @@ import Foundation
     private let stepBudget: Int
     private let defaultMode: AgentThread.Mode
     private let estimatedUSD: ClosedRange<Decimal>?
+    private var detectedCLISignIn: CLISignIn?
     private var keyApprovedThreads: Set<String> = []
     let projectURL: URL?
     let decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])?
@@ -268,12 +269,21 @@ import Foundation
         restorePersistedQueuedTurns()
     }
 
+    private func resolveQuote(for request: AgentTurn.Request, explicit: Decimal? = nil) -> Decimal {
+        if let explicit { return max(0, explicit) }
+        let fallback = AgentChatPricing.spendQuoteUSD(
+            connector: connector.id, model: model, shared: shared,
+            estimatedUSD: estimatedUSD, cliSignIn: detectedCLISignIn)
+        if let custom = spendQuote { return max(0, max(custom(request), detectedCLISignIn == .apiKey ? fallback : 0)) }
+        return fallback
+    }
+
     private func restorePersistedQueuedTurns() {
         let queuedTurns = (project.agentThread?.turns ?? []).filter { $0.state == .queued }
         guard !queuedTurns.isEmpty else { return }
         for turn in queuedTurns {
             let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: openClipID)
-            let quote = max(0, spendQuote?(turn.request) ?? 0)
+            let quote = resolveQuote(for: turn.request)
             pendingRequests[turn.id] = (turn.request, quote, turn.id)
             scheduler.enqueueWithoutScheduling(.init(id: turn.id, scope: scope, holdUSD: quote))
         }
@@ -315,7 +325,7 @@ import Foundation
             return
         }
 
-        let quote = max(0, spendQuote ?? self.spendQuote?(stamped) ?? 0)
+        let quote = resolveQuote(for: stamped, explicit: spendQuote)
         let requestID = allocateRequestID()
         pendingRequests[requestID] = (stamped, quote, nil)
         let entry = AgentChatScheduler.Entry(id: requestID, scope: scope, holdUSD: quote)
@@ -375,7 +385,7 @@ import Foundation
         for item in scheduler.queued {
             if let pending = pendingRequests[item.id] {
                 let scope = AgentChatScope.resolve(request: pending.request, in: project, defaultClipID: openClipID)
-                let quote = max(0, spendQuote?(pending.request) ?? pending.spendQuoteUSD)
+                let quote = max(pending.spendQuoteUSD, resolveQuote(for: pending.request))
                 pendingRequests[item.id] = (pending.request, quote, pending.turnID)
                 scheduler.updateQueuedEntry(id: item.id, scope: scope, holdUSD: quote)
             }
@@ -483,7 +493,18 @@ import Foundation
             return
         }
         keyApprovedThreads.insert(approval.threadID)
+        if connector.id == .claudeCode || connector.id == .codex { detectedCLISignIn = .apiKey }
+        for item in scheduler.queued {
+            if let pending = pendingRequests[item.id] {
+                let quote = max(pending.spendQuoteUSD, resolveQuote(for: pending.request))
+                if quote != pending.spendQuoteUSD {
+                    pendingRequests[item.id] = (pending.request, quote, pending.turnID)
+                    scheduler.updateQueuedEntry(id: item.id, scope: item.scope, holdUSD: quote)
+                }
+            }
+        }
         if let resumable = resumableRun {
+            resumable.spendQuoteUSD = max(resumable.spendQuoteUSD, resolveQuote(for: resumable.run.turn.request))
             resumableRun = nil
             await resume(live: resumable)
         } else {
@@ -802,7 +823,7 @@ import Foundation
                         var stamped = req
                         stamped.aim = stamped.aim ?? live.run.turn.request.aim ?? .clip(openClipID)
                         let scope = AgentChatScope.resolve(request: stamped, in: project, defaultClipID: openClipID)
-                        let quote = max(0, self.spendQuote?(stamped) ?? 0)
+                        let quote = self.resolveQuote(for: stamped)
                         let reqID = allocateRequestID()
                         pendingRequests[reqID] = (stamped, quote, nil)
                         scheduler.enqueueFrontWithoutScheduling(.init(id: reqID, scope: scope, holdUSD: quote))
@@ -1103,6 +1124,7 @@ import Foundation
             guard let billing = CLISignIn.agentChatBilling(await connector.knownCLIAuthMethod(), connector: connector.id) else {
                 return .unavailable(.unavailable(reason: "VoxClip couldn't tell how this connector is signed in."))
             }
+            detectedCLISignIn = billing
             signIn = billing
         default: signIn = .apiKey
         }
