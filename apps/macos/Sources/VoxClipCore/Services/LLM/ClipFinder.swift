@@ -39,6 +39,17 @@ struct ClipFinderRunSummary: Sendable, Equatable {
 }
 
 extension ClipFinder {
+    private func requestBuilder(prompt: ClipPromptDocument, catalog: LLMCatalog, contextTokens: Int) -> ClipRequestBuilder {
+        Self.requestBuilder(prompt: prompt, catalog: catalog, shared: shared, contextTokens: contextTokens,
+                            skillRun: skillRun, preferredSkill: preferredSkill)
+    }
+
+    package static func requestBuilder(prompt: ClipPromptDocument, catalog: LLMCatalog, shared: SharedResources, contextTokens: Int,
+                                       skillRun: SkillLibrary.Run = .findClips, preferredSkill: String? = nil) -> ClipRequestBuilder {
+        ClipRequestBuilder(prompt: prompt, policy: catalog.document[ai: "policy"], skills: SkillLibrary.forRequests(shared: shared.root),
+                           skillRun: skillRun, preferredSkill: preferredSkill, contextTokens: contextTokens)
+    }
+
     private struct RepairPlanning {
         let builder: ClipRequestBuilder
         let words: [ClipWord]
@@ -84,7 +95,7 @@ extension ClipFinder {
         var verdicts = entries.map { input.clips[$0.index].listenThrough }
         try await checkAndRepair(&suggestions, verdicts: &verdicts, request: request, connector: connector, model: model, check: check, deadline: deadline) {
             let catalog = try LLMCatalog(shared: shared)
-            let builder = ClipRequestBuilder(prompt: try loadPrompt(), policy: catalog.document[ai: "policy"])
+            let builder = requestBuilder(prompt: try loadPrompt(), catalog: catalog, contextTokens: contextTokens)
             let words = builder.clipWords(request.transcript, corrections: request.corrections)
             let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
             let windows = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: contextTokens,
@@ -106,11 +117,11 @@ extension ClipFinder {
     private func prepareRequests(_ request: ClipFinderRequest, connector: any LLMConnector, model: String) async throws -> [LLMRequest] {
         let prompt = try loadPrompt()
         let catalog = try LLMCatalog(shared: shared)
-        let builder = ClipRequestBuilder(prompt: prompt, policy: catalog.document[ai: "policy"])
-        try Self.checkGates(request, builder: builder)
+        try Self.checkGates(request, builder: ClipRequestBuilder(prompt: prompt))
         try await runner.preflight(connector, feature: .clipFinder, model: model)
-        let words = builder.clipWords(request.transcript, corrections: request.corrections)
         let context = try await catalog.resolvedContextTokens(connector: connector, model: model)
+        let builder = requestBuilder(prompt: prompt, catalog: catalog, contextTokens: context)
+        let words = builder.clipWords(request.transcript, corrections: request.corrections)
         let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
         try Task.checkCancellation()
         let estimated = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context, maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, recordingNotes: request.recordingNotes)
@@ -121,19 +132,21 @@ extension ClipFinder {
     }
 
     func execute(_ request: ClipFinderRequest, connector: any LLMConnector, model: String,
-                 deadline: ContinuousClock.Instant?) async throws -> (ProjectAIResult, ContinuousClock.Instant, Int) {
+                 deadline: ContinuousClock.Instant?, skillNotice: (@Sendable (SkillLibrary.FallbackNotice) async -> Void)?) async throws
+        -> (ProjectAIResult, ContinuousClock.Instant, Int, [String: String]) {
         guard !active else { throw LLMError.unavailable(reason: "Clip finder is already running.") }
         active = true
         lastRun = nil
         defer { active = false }
         let prompt = try loadPrompt()
         let catalog = try LLMCatalog(shared: shared)
-        let builder = ClipRequestBuilder(prompt: prompt, policy: catalog.document[ai: "policy"])
-        try Self.checkGates(request, builder: builder)
+        try Self.checkGates(request, builder: ClipRequestBuilder(prompt: prompt))
         try await runner.preflight(connector, feature: .clipFinder, model: model)
+        let context = try await catalog.resolvedContextTokens(connector: connector, model: model)
+        let builder = requestBuilder(prompt: prompt, catalog: catalog, contextTokens: context)
+        if let notice = builder.skillNotice { await skillNotice?(notice) }
         let words = builder.clipWords(request.transcript, corrections: request.corrections)
         let lines = try formatTranscript(words)
-        let context = try await catalog.resolvedContextTokens(connector: connector, model: model)
         let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
         try Task.checkCancellation()
         let estimated = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context, maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings, recordingNotes: request.recordingNotes)
@@ -207,7 +220,8 @@ extension ClipFinder {
             Self.projectClip(clip, words: request.transcript.words, verdict: verdicts[position])
         })
         lastRun = ClipFinderRunSummary(model: result.model, usedFallback: fallback, droppedItems: dropped, inputSHA256: result.inputSha256, windowCount: windows.count)
-        return (result, deadline, context)
+        let notices = builder.skillNotice.map { [$0.name: $0.text] } ?? [:]
+        return (result, deadline, context, notices)
     }
 
     private static func projectClip(_ clip: ClipSuggestion, words: [TimedWord], verdict: ClipListenThroughVerdict?) -> ProjectAIClip {

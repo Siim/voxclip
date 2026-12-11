@@ -24,6 +24,9 @@ import VoxClipCore
                         if run.running || run.rows.isEmpty { progress }
                         if !run.rows.isEmpty { decisions }
                     }
+                    ForEach(Array(run.skillNotices.enumerated()), id: \.offset) { _, notice in
+                        Text(notice).font(VCType.small.font()).foregroundStyle(DesignValues.color("text.secondary"))
+                    }
                     if run.phase == .ready, !run.illustrationSuggestions.isEmpty {
                         MakeItIllustrationReview(model: model, run: run)
                     }
@@ -141,7 +144,7 @@ import VoxClipCore
                     Button("Stop") { model.stopMakeIt() }.disabled(run.cancelled)
                         .columnLayoutEvidence("makeIt.stop", text: "Stop")
                 } else if case .failed = run.phase {
-                    Button("Try Again") { model.makeIt.forget(run.clipID); model.makeItPostable(run.clipID) }
+                    Button("Try Again") { model.retryMakeItPostable(run) }
                         .buttonStyle(.borderedProminent).disabled(!model.canMakeItPostable(run.clipID))
                         .help(model.makeItRecordingReason(run.clipID) ?? "")
                         .columnLayoutEvidence("makeIt.tryAgain", text: "Try Again")

@@ -41,12 +41,13 @@ func aiReviewTokenPolicyAndReserve() throws {
     let policy: JSONValue = .object(["tokenEstimate": .object(["utf8BytesPerToken": .number(4.4), "contextSafetyFactor": .number(0.5)])])
     let words = AIClipTestData.f1()
     let preset = try AIClipTestData.preset(.best)
-    let builder = ClipRequestBuilder(prompt: try AIClipTestData.prompt(), policy: policy)
+    let skills = SkillLibrary.load(shared: try FixtureLoader.sharedRoot(), data: nil)
+    let builder = ClipRequestBuilder(prompt: try AIClipTestData.prompt(), policy: policy, skills: skills)
     let window = try #require(builder.windows(words: words, preset: preset, contextTokens: 4096, maxOutputTokensCap: 4096, localServer: true).first)
     let overheadWindow = ClipWindow(lines: AIWindowPacking.longestTimeLines(try formatTranscript(words).lines), estimatedTokens: 0, tokenBudget: 0, maxClips: 99)
     let overheadRequest = builder.request(words: words, window: overheadWindow, preset: preset, windowIndex: 1, windowCount: 2, lastTopicEnd: words.last?.index, timeout: .seconds(1))
     func estimate(_ text: String) -> Int { Int(ceil(Double(text.utf8.count) / 4.4)) }
-    let overhead = estimate(overheadRequest.system) + estimate(overheadRequest.instruction) + estimate(try overheadRequest.schema.aiCompact()) + 64
+    let overhead = estimate(overheadRequest.system) + estimate(overheadRequest.instruction) + estimate(try overheadRequest.schema.aiCompact()) + estimate(builder.taste) + 256
     #expect(window.tokenBudget == Int(floor(Double(4096 - overhead - 1024) * 0.5)))
     #expect(window.estimatedTokens == window.lines.reduce(0) { $0 + estimate($1.text + "\n") + ($1.pauseAfter.map { estimate($0 + "\n") } ?? 0) })
     #expect(builder.request(words: words, window: window, preset: preset, timeout: .seconds(1)).maxOutputTokens == 1024)

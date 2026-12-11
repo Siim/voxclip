@@ -63,6 +63,7 @@ enum ClaudeModeFindOutcome {
     /// How many moments Find Clips offered.
     var found = 0
     var budget: MakeItBudget?
+    var notices = SkillRunNotices()
     /// The run's stage times from the video's open (transcribe, find, then each clip's plan and apply), logged when it ends.
     @ObservationIgnored var clock: ClaudeModeClock?
     /// The run's queue, from the start to the last clip.
@@ -73,11 +74,37 @@ enum ClaudeModeFindOutcome {
     @ObservationIgnored var approvedThinTranscript: Transcript?
     @ObservationIgnored var findRetries = 0
     @ObservationIgnored var waitForFindRetry: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// Bumped by a reset (a reload) and by every new start. A waiter acts only while the generation it began in is current,
+    /// so a queue that drains after a reload can't bring an old card back or overwrite a newer run's card.
+    @ObservationIgnored private(set) var generation = 0
+    @discardableResult func nextGeneration() -> Int {
+        generation += 1
+        return generation
+    }
 
     func cancelFindContinuation() {
         afterFind?.cancel()
         afterFind = nil
         findRetries = 0
+    }
+
+    func reset() {
+        nextGeneration()
+        cancelFindContinuation()
+        task?.cancel(); task = nil
+        detection?.cancel(); detection = nil
+        budget?.decline()
+        armed = false
+        phase = .idle
+        clipIDs = []
+        found = 0
+        budget = nil
+        notices = SkillRunNotices()
+        clock = nil
+        findNeedsAction = false
+        approvedThinTranscript = nil
+        checking = nil
+        checked = nil
     }
     /// The chosen CLI's short name while its free status check runs ("Checking Claude Code…"). A CLI no check has
     /// looked at yet is not missing: the card waits for the check before it says anything is wrong.
@@ -118,12 +145,14 @@ extension EditorModel {
             }
             if claudeModeWaitsForTranscript, !transcribed, transcription.engine == "apple", transcription.phase != .hidden {
                 let previous = workTask
+                let generation = claudeMode.generation
                 transcription.close()
                 claudeMode.phase = .waiting
                 _ = claudeModeChecksConnector()
                 Task { [weak self] in
                     await previous?.value
-                    guard let self, claudeModeWaitsForTranscript, !isLeaving, transcription.phase == .hidden else { return }
+                    guard let self, claudeMode.generation == generation, claudeModeWaitsForTranscript, !isLeaving,
+                          transcription.phase == .hidden else { return }
                     await transcription.open(automatic: true)
                 }
                 return
@@ -158,7 +187,9 @@ extension EditorModel {
     /// A newly opened video (the transcription starts on its own): Claude mode may run on it.
     func armClaudeMode() {
         guard claudeMode.phase == .idle, capabilities.writable else { return }
+        claudeMode.nextGeneration()
         claudeMode.armed = true
+        claudeMode.notices = SkillRunNotices()
         claudeMode.approvedThinTranscript = nil
         claudeMode.clock = document.importClock ?? ClaudeModeClock()
         claudeMode.clock?.end(.ingest)
@@ -187,12 +218,13 @@ extension EditorModel {
         guard claudeMode.armed, claudeModeOn else { return }
         claudeMode.clock?.end(.find)
         let find = findTask
+        let generation = claudeMode.generation
         claudeMode.afterFind = Task { [weak self] in
             await find?.value
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, claudeMode.generation == generation else { return }
             if claudeModeOn, case .failed(let error, let signature) = outcome,
                await claudeModeRetryFind(error, connectorSignature: signature) { return }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, claudeMode.generation == generation else { return }
             claudeMode.afterFind = nil
             guard claudeMode.armed, claudeModeOn, capabilities.edit else { return }
             switch outcome {
@@ -280,12 +312,14 @@ extension EditorModel {
         if claudeMode.checked?.key == key { return false }
         claudeMode.checking = provider.shortName
         let app = self.app
+        let generation = claudeMode.generation
         claudeMode.detection = Task { [weak self] in
             let status = await app.connectorStatus(provider)
             guard let self, !Task.isCancelled else { return }
             claudeMode.detection = nil
             claudeMode.checking = nil
             claudeMode.checked = (key, status)
+            guard claudeMode.generation == generation else { return }
             claudeModeContinue()
         }
         return true
@@ -391,19 +425,21 @@ extension EditorModel {
         claudeMode.budget = budget
         let clock = claudeMode.clock ?? ClaudeModeClock()
         claudeMode.clock = clock
-        if let story { makeStoryPostable(story, budget: budget, clock: clock) }
-        else { makeTopPostable(clipsAutopilot.count, budget: budget, clock: clock, only: clipIDs) }
+        if let story { makeStoryPostable(story, budget: budget, clock: clock, notices: claudeMode.notices) }
+        else { makeTopPostable(clipsAutopilot.count, budget: budget, clock: clock, only: clipIDs, notices: claudeMode.notices) }
         claudeMode.clipIDs = makeIt.series
         guard !claudeMode.clipIDs.isEmpty else { claudeMode.phase = .blocked(.findAgain("Claude couldn't start on these clips.")); return }
         claudeMode.phase = .running
         announce("Claude is making \(claudeMode.clipIDs.count) clips.")
+        let generation = claudeMode.nextGeneration()
         claudeMode.task = Task { [weak self] in
             await self?.makeIt.waitForQueue()
-            self?.claudeModeFinished()
+            self?.claudeModeFinished(generation)
         }
     }
 
-    private func claudeModeFinished() {
+    private func claudeModeFinished(_ generation: Int) {
+        guard claudeMode.generation == generation else { return }
         let runs = claudeModeRuns
         claudeMode.phase = runs.contains { $0.phase == .stopped } ? .stopped : .done
         let ready = claudeModeReady.count
@@ -486,6 +522,9 @@ extension EditorModel {
             steps.append(ClaudeStep(id: "found", state: .now, text: findProgressLine))
         } else if claudeMode.found > 0 {
             steps.append(ClaudeStep(id: "found", state: .done, text: "Found the best moments", detail: "\(claudeMode.found) · top \(claudeMode.clipIDs.count) kept"))
+        }
+        for (name, text) in claudeMode.notices.byName.sorted(by: { $0.key < $1.key }) {
+            steps.append(ClaudeStep(id: "skill-\(name)", state: .note, text: text))
         }
         for (index, run) in claudeModeRuns.enumerated() {
             let number = index + 1

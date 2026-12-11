@@ -8,6 +8,10 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Claude can offer a rule for one of your skills when you state a preference or keep undoing the same change; review, reword, approve or decline it in Settings → Learnings, and the skill editor marks each approved rule "← learned, approved <day>".
 - An interrupted learning approval says it may have been charged and offers a priced Try again instead of resending, and a learned rule is saved only into the skill text Claude was shown.
 - An interrupted learning approval still counts against the video's cap after you reopen it, a reply already paid for survives a draft that won't save, and a rule whose save is still being checked stays read-only until Skills are available.
+- Your own recipe for an action now runs ahead of the shipped one, fallback notices name the recipe that was actually used, and a skill picked in chat sends its latest saved text.
+- Recipe fallback notices stay with the clips they affected, even after a retry or revision.
+- Claude mode uses your chosen recipe even when it starts from clips you already found.
+- Choose the recipes Claude mode and Make it postable use in Settings › Clips; chat’s shape chips show which skill they run.
 - Open a chat change above the timeline to hear it before and after, then keep, revise, or undo just that change.
 - Keep a revised chat change and still see its version in Changes.
 - Revise a chat change and only that change moves: no extra titles, no clip, title or zoom sent somewhere else, and notes you add meanwhile stay.

@@ -137,7 +137,7 @@ import VoxClipCore
     private func blocked(_ blocker: ClaudeModeBlocker) -> some View {
         VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
             Text("✦ Claude does it all is waiting").font(.system(size: 13, weight: .semibold))
-            ForEach(editor.claudeModeSteps.filter { $0.id == "transcribed" }) { step in stepRow(step) }
+            ForEach(editor.claudeModeSteps.filter { $0.id == "transcribed" || $0.id.hasPrefix("skill-") }) { step in stepRow(step) }
             Text(blocker.reason).font(.system(size: 12)).foregroundStyle(DesignValues.color("text.secondary"))
                 .fixedSize(horizontal: false, vertical: true)
                 .columnLayoutEvidence("claudeMode.blocked", text: blocker.reason)
@@ -160,8 +160,8 @@ import VoxClipCore
             Text(headline).font(.system(size: 13, weight: .semibold)).columnLayoutEvidence("claudeMode.title", text: headline)
             Text(editor.claudeModeSummary).font(.system(size: 12)).foregroundStyle(DesignValues.color("text.secondary"))
                 .fixedSize(horizontal: false, vertical: true)
-            if editor.claudeMode.phase == .stopped {
-                ForEach(editor.claudeModeSteps.filter { $0.state == .note }) { step in stepRow(step) }
+            ForEach(editor.claudeModeSteps.filter { editor.claudeMode.phase == .stopped ? $0.state == .note : $0.id.hasPrefix("skill-") }) { step in
+                stepRow(step)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: VCTokens.spacingRowGap) { finishedButtons(ready: ready) }

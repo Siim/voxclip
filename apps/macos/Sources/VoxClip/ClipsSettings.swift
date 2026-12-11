@@ -6,6 +6,13 @@ import VoxClipCore
 /// tones saved with "+ Save as my tone", with Rename and Delete in place. A renamed tone keeps its id, so clip styles that
 /// chose it keep it; a deleted one plans as Auto from then on.
 @MainActor struct ClipsSettings: View {
+    enum SkillUse {
+        case claudeMode, makeItPostable
+
+        var key: String { self == .claudeMode ? ClipsMode.claudeSkillKey : ClipsMode.postSkillKey }
+        var run: SkillLibrary.Run { self == .claudeMode ? .claudeMode : .makeItPostable }
+    }
+
     @Bindable var app: AppModel
     @State private var renaming: String?
     @State private var draft = ""
@@ -28,6 +35,11 @@ import VoxClipCore
                 Picker("Spend per video", selection: Binding(get: { settings.capUSD }, set: { app.set(ClipsMode.capKey, .number(Double($0))) })) {
                     ForEach(ClipsMode.capsUSD, id: \.self) { Text(ClipStyleCard.spendLabel($0)).tag($0) }
                 }
+                if let shared = app.shared {
+                    let library = SkillLibrary.load(shared: shared.root, data: app.locations.root)
+                    skillChoices("Claude mode skill", use: .claudeMode, library: library)
+                    skillChoices("Make it postable skill", use: .makeItPostable, library: library)
+                }
             } header: { Text("Who makes the clips") } footer: {
                 Text("✦ Claude does it all: after a new video is transcribed and its clips found, Claude (Opus, extra high) makes the top clips postable by itself: cuts, rewording in your voice, captions, music and shape. The spend cap is your approval for ElevenLabs voice and generated music; Claude never spends past it and asks inline for more. I'll pick: Claude suggests clips and you press ✦ Make it postable on the ones you want.")
             }
@@ -46,6 +58,30 @@ import VoxClipCore
         }
         .formStyle(.grouped)
         .accessibilityIdentifier("voxclip.settings.clips")
+    }
+
+    func skillSelection(_ use: SkillUse, library: SkillLibrary) -> Binding<String> {
+        let names = Set(library.creatorChoices(for: use.run).map(\.name))
+        return Binding(get: {
+            let stored = app.string(use.key)
+            return names.contains(stored) ? stored : ""
+        }, set: { name in
+            if name.isEmpty || names.contains(name) { app.set(use.key, .string(name)) }
+        })
+    }
+
+    @ViewBuilder private func skillChoices(_ label: String, use: SkillUse, library: SkillLibrary) -> some View {
+        let choices = library.creatorChoices(for: use.run)
+        let stored = app.string(use.key)
+        Picker(label, selection: skillSelection(use, library: library)) {
+            Text("Default").tag("")
+            ForEach(choices, id: \.name) { Text($0.name).tag($0.name) }
+        }
+        .pickerStyle(.radioGroup)
+        .disabled(choices.isEmpty)
+        if let notice = library.binding(for: use.run, preferred: stored.isEmpty ? nil : stored)?.notice {
+            Text(notice).font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     private func row(_ tone: RewriteTone) -> some View {

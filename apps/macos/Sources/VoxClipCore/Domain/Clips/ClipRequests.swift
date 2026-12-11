@@ -57,7 +57,19 @@ public struct ClipWindow: Sendable, Equatable {
 public struct ClipRequestBuilder: Sendable {
     public let prompt: ClipPromptDocument
     let tokenPolicy: AITokenPolicy
-    public init(prompt: ClipPromptDocument, policy: JSONValue = .null) { self.prompt = prompt; tokenPolicy = AITokenPolicy(policy) }
+    let taste: String
+    package let skillNotice: SkillLibrary.FallbackNotice?
+    public init(prompt: ClipPromptDocument, policy: JSONValue = .null, skills: SkillLibrary? = nil,
+                skillRun: SkillLibrary.Run = .findClips, preferredSkill: String? = nil) {
+        self.init(prompt: prompt, policy: policy, skills: skills, skillRun: skillRun, preferredSkill: preferredSkill, contextTokens: nil)
+    }
+
+    init(prompt: ClipPromptDocument, policy: JSONValue, skills: SkillLibrary?, skillRun: SkillLibrary.Run, preferredSkill: String?, contextTokens: Int?) {
+        self.prompt = prompt; tokenPolicy = AITokenPolicy(policy)
+        let binding = skills?.binding(for: skillRun, preferred: preferredSkill, contextTokens: contextTokens, tokenPolicy: tokenPolicy)
+        taste = binding.map { "\n\n" + $0.skill.tasteBlock() } ?? ""
+        skillNotice = binding?.fallbackNotice
+    }
 
     public func clipWords(_ transcript: Transcript, corrections: [String: String] = [:]) -> [ClipWord] {
         let limit = prompt.document[ai: "limits"][ai: "maxWordTextLength"].aiInt ?? 100
@@ -82,7 +94,7 @@ public struct ClipRequestBuilder: Sendable {
         let document = prompt.document
         let outputReserve = aiOutputReserve(generation: document[ai: "generation"][ai: "maxOutputTokens"].aiInt ?? 16000, cap: maxOutputTokensCap, context: contextTokens, localServer: localServer)
         let overheadInstruction = renderInstruction(words: words, lines: AIWindowPacking.longestTimeLines(formatted.lines), preset: preset, instruction: instruction, windowCount: 2, maxClips: 99, lastTopicEnd: words.last?.index)
-        let overhead = tokenPolicy.estimate(document[ai: "system"].aiString ?? "") + tokenPolicy.estimate(overheadInstruction) + tokenPolicy.estimate(try prompt.schema(for: preset.id).aiCompact()) + 64
+        let overhead = tokenPolicy.estimate(document[ai: "system"].aiString ?? "") + tokenPolicy.estimate(overheadInstruction) + tokenPolicy.estimate(try prompt.schema(for: preset.id).aiCompact()) + tokenPolicy.estimate(taste) + (localServer ? 256 : 64)
         func transcriptBudget(_ notesCost: Int) throws -> Int {
             let budget = Int(floor(Double(contextTokens - overhead - outputReserve - notesCost) * tokenPolicy.safetyFactor))
             guard budget >= 600 else { throw LLMError.contextTooLong }
@@ -117,14 +129,17 @@ public struct ClipRequestBuilder: Sendable {
     public func request(words: [ClipWord], window: ClipWindow, preset: ClipPreset, instruction: String? = nil, windowIndex: Int = 0, windowCount: Int = 1, lastTopicEnd: Int? = nil, timeout: Duration, language: String? = nil, recordings: RecordingProposalContext? = nil, notesBlock: String = "") -> LLMRequest {
         let document = prompt.document
         let takes = preset.id == .bestTakes
-        let block = sentenceBlock(words: words, lines: window.lines) + (takes ? "\n" + recordingBlock(recordings, lines: window.lines) : "") + notesBlock
+        let transcript = sentenceBlock(words: words, lines: window.lines)
+        let block = transcript + (takes ? "\n" + recordingBlock(recordings, lines: window.lines) : "") + notesBlock + taste
         let system = (document[ai: "system"].aiString ?? "") + (takes ? "\n\n" + (document[ai: "takesSystem"].aiString ?? "") : "")
-        return LLMRequest(feature: .clipFinder, system: system, cachedBlock: block,
+        var request = LLMRequest(feature: .clipFinder, system: system, cachedBlock: block,
                           instruction: renderInstruction(words: words, lines: window.lines, preset: preset, instruction: instruction, windowCount: windowCount, maxClips: window.maxClips, lastTopicEnd: windowIndex > 0 ? lastTopicEnd : nil),
                           schemaName: document[ai: "output"][ai: "name"].aiString ?? "clips", schema: prompt.schema(for: preset.id),
                           maxOutputTokens: window.maxOutputTokens ?? document[ai: "generation"][ai: "maxOutputTokens"].aiInt ?? 16000,
                           effort: Effort(rawValue: document[ai: "generation"][ai: "effort"].aiString ?? Effort.decision.rawValue), timeout: timeout, language: language,
                           tag: "clips/\(preset.id.rawValue)\(windowCount > 1 ? " part \(windowIndex + 1) of \(windowCount)" : "")")
+        request.transcriptLanguageSample = language == nil ? transcript : nil
+        return request
     }
 
     private func recordingBlock(_ recordings: RecordingProposalContext?, lines: [TranscriptLine]) -> String {

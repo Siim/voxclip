@@ -8,6 +8,8 @@
   "additionalProperties": true,
   "properties": {
     "schema": { "const": "voxclip-settings/1" },
+    "clips.autopilot.skill": { "type": "string", "pattern": "^(?:[a-z0-9]+(?:-[a-z0-9]+)*)?$", "description": "Skill name selected for Claude mode. Empty uses the default binding (R57)." },
+    "clips.postable.skill": { "type": "string", "pattern": "^(?:[a-z0-9]+(?:-[a-z0-9]+)*)?$", "description": "Skill name selected for Make it postable post text. Empty uses the default binding (R57)." },
     "llm.reviewLevel": { "enum": ["less", "balanced", "more"], "default": "balanced", "description": "Check with me kinds for agent chat. Claude mode always uses less." },
 
     "general.appearance": { "enum": ["system", "light", "dark"], "default": "system", "description": "design.md section 10, General." },

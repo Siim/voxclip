@@ -23,7 +23,7 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 10 || String(prompt["system"]) is not { } system || String(prompt["mark"]) is not { } mark ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 11 || String(prompt["system"]) is not { } system || String(prompt["mark"]) is not { } mark ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
