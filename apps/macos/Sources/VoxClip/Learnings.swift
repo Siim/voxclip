@@ -25,10 +25,11 @@ import VoxClipCore
         reload()
     }
 
+    /// Reads the learnings, first finishing any approval cut off after its skill was saved.
     func reload() {
         guard let store else { return }
         do {
-            learnings = try store.load()
+            if let skills, let recovered = try? store.recover(skills: skills) { learnings = recovered } else { learnings = try store.load() }
             loadError = nil
         } catch {
             learnings = []
@@ -50,7 +51,8 @@ import VoxClipCore
     func decline(_ id: String, fromChat: Bool = false) {
         if busy == id { task?.cancel() }
         held[id] = nil
-        change(id) { try $0.decline(id) }
+        let skills = skills
+        change(id) { try $0.decline(id, skills: skills) }
         if fromChat { declinedHere.insert(id) }
         if quote?.id == id { cancelQuote() }
     }
@@ -73,6 +75,11 @@ import VoxClipCore
         if quote?.id == id { cancelQuote() }
         held[id] = nil
         change(id) { try $0.retarget(id, skill: skill, library: library) }
+    }
+
+    private var skills: SkillEditorStore? {
+        guard let app, let shared = app.shared else { return nil }
+        return SkillEditorStore(shared: shared.root, data: app.locations.root)
     }
 
     var skillNames: [String] {

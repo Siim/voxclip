@@ -194,6 +194,44 @@ import VoxClipTestSupport
         #expect(model.learnings.first?.state == .offered)
     }
 
+    /// VoxClip stopped after saving the skill but before marking the offer: the skill has the rule and the offer a pending mark.
+    private func cutOffAfterTheSkillWasSaved(_ fixture: Fixture) throws -> SkillEditorStore {
+        let edit = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
+            .appending(path: "fixtures/agent-chat/replays/learnings.json")))[ai: "approve"][ai: "edit"]
+        let store = LearningsStore(data: fixture.root)
+        let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: fixture.root)
+        let recipe = try #require(skills.library().entries.first { $0.name == "music-bed" }?.markdown)
+        let saved = try SkillPassages.apply(edit, to: recipe)
+        let request = try #require(try store.begin(fixture.learning.id, rule: fixture.learning.rule, skill: "music-bed",
+                                                   recipe: SkillPassages.hash(recipe), skills: skills).request)
+        _ = try store.record(fixture.learning.id, request: request, reply: edit)
+        _ = try store.update(fixture.learning.id) { $0.pending = .init(skill: "music-bed", sha256: SkillPassages.hash(saved)) }
+        _ = try skills.save(saved, editing: "music-bed")
+        return skills
+    }
+
+    /// N7: Decline on the row loaded before the cut-off finds the approval, so the rule can't be declined while it's in the skill.
+    @Test func declineAfterTheSkillWasSavedFindsTheApproval() throws {
+        let fixture = try fixture()
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let skills = try cutOffAfterTheSkillWasSaved(fixture)
+        let model = fixture.app.learnings
+        model.decline(fixture.learning.id)
+        #expect(model.learnings.first?.state == .approved)
+        #expect(model.rowErrors[fixture.learning.id] == LearningsStore.alreadyApproved)
+        #expect(try skills.history("music-bed").count == 1)
+    }
+
+    /// N7: reopening Learnings finishes an approval cut off after the skill was saved.
+    @Test func reopeningFinishesAnApprovalCutOffAfterTheSkillWasSaved() throws {
+        let fixture = try fixture()
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        _ = try cutOffAfterTheSkillWasSaved(fixture)
+        fixture.app.learnings.reload()
+        #expect(fixture.app.learnings.learnings.first?.state == .approved)
+        #expect(fixture.app.learnings.learnings.first?.pending == nil)
+    }
+
     @Test func declineWhileTheConnectorWaitsEndsDeclined() async throws {
         let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
             .appending(path: "fixtures/agent-chat/replays/learnings.json")))
