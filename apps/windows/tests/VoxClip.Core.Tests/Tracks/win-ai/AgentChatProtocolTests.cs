@@ -43,6 +43,43 @@ public sealed class AgentChatProtocolTests
         }
     }
 
+    /// <summary>
+    /// A shape suggestion whose run has a bound skill (#108) sends that skill the way a <c>/</c> pick does: as <c>skill</c> data in
+    /// the message block, never as a prose block after the review guidance (ADR-R57, prompt version 11).
+    /// </summary>
+    [Fact]
+    public void BoundShapeSkillReachesTheModelOnlyAsMessageData()
+    {
+        var vector = System.Text.Json.Nodes.JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/skill-as-data.json"))!;
+        string Field(string key) => vector[key]!.GetValue<string>();
+        var chips = System.Text.Json.Nodes.JsonNode.Parse(FixtureLoader.ReadText("data/agent-shape-chips.json"))!;
+        var idea = chips["ideas"]!.AsArray().Single(node => node!["id"]!.GetValue<string>() == "shape-showreel")!;
+        var run = idea["runs"]!.GetValue<string>();
+        var binding = SkillLibrary.Load(FixtureLoader.SharedRoot, null).Bind(run);
+        Assert.NotNull(binding);
+        Assert.Null(binding.Notice);
+        Assert.Contains('\n', binding.Skill.Text);
+        var prompt = new VoxClip.Core.Services.LLM.AgentChatPrompt(FixtureLoader.SharedRoot);
+        var request = new AgentRequest(idea["prompt"]?.GetValue<string>() ?? idea["label"]!.GetValue<string>(), [], Skill: binding.Skill);
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, request, "claudeCode", "default", "", [], AgentTurnState.Running, [], [], []);
+        var aim = JsonSerializer.SerializeToNode(new { kind = "clip" })!;
+        var harness = prompt.HarnessInstruction(turn, new System.Text.Json.Nodes.JsonArray(), aim, [], AgentReviewLevel.Balanced, claude: false);
+        var api = prompt.Instruction(new System.Text.Json.Nodes.JsonObject(), new System.Text.Json.Nodes.JsonArray(), request, aim.DeepClone(),
+            new System.Text.Json.Nodes.JsonArray(), [], null, AgentReviewLevel.Balanced, claude: false, recordingNotes: "");
+        foreach (var instruction in new[] { harness, api })
+        {
+            Assert.DoesNotContain(Field("removedHeading"), instruction);
+            Assert.DoesNotContain(binding.Skill.Text, instruction);
+            var lines = instruction.Split('\n');
+            var data = Array.IndexOf(lines, Field("dataHeading"));
+            Assert.True(data >= 0);
+            var skill = System.Text.Json.Nodes.JsonNode.Parse(lines[data + 1])!["skill"]!.AsObject();
+            Assert.Equal(["name", "text"], skill.Select(pair => pair.Key));
+            Assert.Equal(binding.Skill.Name, skill["name"]!.GetValue<string>());
+            Assert.Equal(binding.Skill.Text, skill["text"]!.GetValue<string>());
+        }
+    }
+
     [Fact]
     public void StepLabelsCoverExactlyTheChatTools()
     {
