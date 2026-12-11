@@ -1326,6 +1326,36 @@ private final class ClaudeCalls: Sendable {
         #expect(editor.project.edits.cutWordIds.contains("w6"), "the cuts made before Stop stay")
     }
 
+    @Test func reloadingTheProjectClearsStoppedClaudeCardAndNotices() async throws {
+        let fixture = try fixture(cap: 1) { _, _ in MakeItRewriteOutcome(result: .overCap(nextUSD: Decimal(string: "1.40")), spent: Decimal(string: "0.10")!) }
+        defer { close(fixture) }
+        let editor = fixture.editor
+        let saved = editor.project
+        let notice = "Using the shipped skill looks because your skill is unavailable."
+        let basePlan = try #require(editor.makeIt.services?.plan)
+        editor.makeIt.services?.plan = { request, editor, frames, progress in
+            progress(.skillNotice(.init(name: "looks", text: notice)))
+            return try await basePlan(request, editor, frames, progress)
+        }
+        await editor.makeIt.refreshVoiceReady(editor)
+        editor.armClaudeMode()
+        editor.claudeModeFindEnded(); await editor.claudeMode.afterFind?.value
+        try await waitAtCap(editor)
+        editor.stopClaudeMode()
+        await editor.claudeMode.task?.value
+        #expect(editor.claudeMode.phase == .stopped)
+        #expect(editor.claudeMode.notices.lines == [notice])
+        #expect(editor.claudeModeSteps.contains { $0.id == "skill-looks" && $0.text == notice })
+
+        editor.document.replaceProject(saved)
+        editor.reloadFromDocument(previousProjectID: saved.id)
+        #expect(editor.claudeMode.phase == .idle)
+        #expect(editor.claudeMode.notices.lines.isEmpty)
+        #expect(editor.claudeMode.clipIDs.isEmpty)
+        #expect(!editor.claudeModeSteps.contains { $0.id.hasPrefix("skill-") })
+        #expect(editor.findSkillNotices.isEmpty)
+    }
+
     // MARK: D · Export all
 
     @Test(arguments: [false, true])

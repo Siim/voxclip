@@ -80,6 +80,24 @@ enum ClaudeModeFindOutcome {
         afterFind = nil
         findRetries = 0
     }
+
+    func reset() {
+        cancelFindContinuation()
+        task?.cancel(); task = nil
+        detection?.cancel(); detection = nil
+        budget?.decline()
+        armed = false
+        phase = .idle
+        clipIDs = []
+        found = 0
+        budget = nil
+        notices = SkillRunNotices()
+        clock = nil
+        findNeedsAction = false
+        approvedThinTranscript = nil
+        checking = nil
+        checked = nil
+    }
     /// The chosen CLI's short name while its free status check runs ("Checking Claude Code…"). A CLI no check has
     /// looked at yet is not missing: the card waits for the check before it says anything is wrong.
     var checking: String?

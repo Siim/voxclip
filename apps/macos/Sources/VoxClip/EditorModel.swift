@@ -1112,7 +1112,7 @@ struct EditorRenderSnapshot {
         app.openProjectKeys[previousProjectID] = nil
         // The project stays open while its video is checked again, even if it is missing (architecture §8.2).
         holdCacheEntry()
-        claudeMode.cancelFindContinuation()
+        claudeMode.reset()
         workTask?.cancel(); exportTask?.cancel(); findTask?.cancel(); cancelPendingPreviewUpdate()
         preview.pause(); isPlaying = false; previewStop = nil
         history = nil
