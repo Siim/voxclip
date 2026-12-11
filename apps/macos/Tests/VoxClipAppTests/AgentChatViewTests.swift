@@ -159,6 +159,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
     }
 
+    #if DEBUG
     @Test(.timeLimit(.minutes(2))) func restoredMarkOnThePausedActiveClipSendsTheViewersPicture() async throws {
         let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
         await connector.setImageSupport(true)
@@ -207,6 +208,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await connector.requests.last?.images.count == AgentChatSession.maxMarkPictures)
         #expect(chat.notice == AgentChatViewModel.picturesCappedNotice)
     }
+    #endif
 
     @Test func markOverlayFollowsTheViewerMapping() throws {
         let editor = try open()
@@ -351,6 +353,7 @@ private struct ChatTestKeys: ProviderKeyStore {
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
 
+    #if DEBUG
     /// An editor on a synthetic 8 s recording with the real viewer loaded and paused on clip "scope".
     private func openWithViewer(_ connector: ScriptedConnector) async throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
@@ -362,6 +365,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         await editor.updatePreview(load: true)
         return editor
     }
+    #endif
 
     private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false,
                       recording: URL? = nil, savedThread: AgentThread? = nil) throws -> EditorModel {
