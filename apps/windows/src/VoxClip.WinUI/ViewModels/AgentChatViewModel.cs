@@ -499,13 +499,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (dispatching || current.IsRunning)
         {
             Refresh();
-            if (steer)
-            {
-                Announced?.Invoke(this, new("Message queued.", "chat.message"));
-                return current.SteerAsync(request, ct);
-            }
-            var queued = current.SendAsync(request, ct, spendQuoteUsd: effectiveQuote);
-            // A refused send returns at once with its reason, so it never reads as queued.
+            var queued = steer
+                ? current.SteerAsync(request, ct, effectiveQuote)
+                : current.SendAsync(request, ct, spendQuoteUsd: effectiveQuote);
+            // A refused send or steer returns at once with its reason, so it never reads as queued.
             if (queued.IsCompletedSuccessfully && queued.Result is { } refusal)
             {
                 ShowRefusal(refusal);

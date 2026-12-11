@@ -2785,6 +2785,52 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task SteeringAPaidTurnPastTheCapShowsTheCapReasonAndSendsNothing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var calls = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.Anthropic, async (_, _, cancellation) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(cancellation);
+            }
+            return new RawCompletion(null, new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() }, "claude-sonnet-5-5", new StopKind.Complete(), null, null);
+        });
+        var editor = new EditorViewModel(FiveQuestions());
+        var budget = new MakeItBudget(1.00m);
+        budget.Charge(0.94m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            cap: () => budget, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var announcements = new List<string>();
+        chat.Announced += (_, line) => announcements.Add(line.Text);
+        chat.AttachSession(new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "claude-sonnet-5-5",
+            estimatedUSD: (0.02m, 0.06m), spendBudget: budget));
+
+        chat.SetAim(AgentAim.Clip("fq-clip-1"));
+        chat.Draft = "First pass";
+        await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        var running = chat.RespondAsync(approval, allow: true, ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.Draft = "Also trim the ending";
+            await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), steer: true, ct: ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal("Needs $0.06 more — $0.00 left of $1.00 cap. Nothing was sent.", chat.Notice?.Text);
+            Assert.Equal("Needs $0.06 more — $0.00 left of $1.00 cap. Nothing was sent.", announcements[^1]);
+        }
+        finally { release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await chat.WaitUntilIdleAsync(ct);
+        Assert.Equal(1, Volatile.Read(ref calls));
+    }
+
+    [Fact]
     public async Task PaidComposerRequestsCarryQuoteAndHoldUnknownModelAtConnectorMax()
     {
         var ct = TestContext.Current.CancellationToken;
