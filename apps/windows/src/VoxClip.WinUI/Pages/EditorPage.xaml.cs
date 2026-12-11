@@ -704,7 +704,8 @@ public sealed partial class EditorPage : Page
                     if (!comparing) Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
                     if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
                     previewStage.ClearRecordingRetry();
-                });
+                },
+                anyChangeIsStale: () => agentChat?.ComparingBefore == true);
         }
         catch (Exception exception)
         {

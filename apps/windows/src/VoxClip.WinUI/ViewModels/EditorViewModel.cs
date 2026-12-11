@@ -427,14 +427,21 @@ public sealed partial class EditorViewModel : ObservableObject
     internal bool PreviewUpdateNeeded { get; private set; } = true;
     internal long PreviewRequestRevision { get; private set; }
 
-    internal bool ShouldRebuildInvalidatedPreview(Project capturedProject, long capturedRevision) =>
-        !ReferenceEquals(capturedProject, project) && capturedRevision == PreviewRequestRevision;
+    /// <summary>Preview builds discarded in a row because the open clip's render inputs changed while they built. At the
+    /// limit the loop installs the latest complete build and builds once more (Mac <c>previewInputRetryLimit</c>).</summary>
+    internal const int PreviewInputRetryLimit = 3;
 
+    /// <summary>Builds and installs the open clip's preview. A build goes stale only when the open clip's render inputs
+    /// changed while it built (another clip's save leaves them as they were), or on any change when
+    /// <paramref name="anyChangeIsStale"/> says so (the Before comparison, which also depends on the pending turns).
+    /// A newer preview request takes over.</summary>
     internal async Task<bool> RunPreviewInstallLoopAsync<TSnapshot>(
         Func<bool> cancelled,
         Func<Project, Task<TSnapshot>> buildSnapshot,
-        Func<Project, TSnapshot, Task> installSnapshot)
+        Func<Project, TSnapshot, Task> installSnapshot,
+        Func<bool>? anyChangeIsStale = null)
     {
+        var retries = 0;
         while (!cancelled())
         {
             var capturedProject = project;
@@ -443,8 +450,14 @@ public sealed partial class EditorViewModel : ObservableObject
             if (cancelled()) return false;
             if (!ReferenceEquals(capturedProject, project))
             {
-                if (ShouldRebuildInvalidatedPreview(capturedProject, capturedRevision)) continue;
-                return false;
+                if (capturedRevision != PreviewRequestRevision) return false;
+                if (anyChangeIsStale?.Invoke() == true || !PreviewMatchesCurrentClip(capturedProject))
+                {
+                    if (retries < PreviewInputRetryLimit) { retries++; continue; }
+                    await installSnapshot(capturedProject, snapshot);
+                    retries = 0;
+                    continue;
+                }
             }
             await installSnapshot(capturedProject, snapshot);
             return true;
