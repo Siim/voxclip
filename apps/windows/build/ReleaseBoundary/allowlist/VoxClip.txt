@@ -2752,7 +2752,6 @@ member VoxClip.App.Pages.EditorPage :: field private chatProbeKey
 member VoxClip.App.Pages.EditorPage :: field private chatProbeRevision
 member VoxClip.App.Pages.EditorPage :: field private chatProviderOverride
 member VoxClip.App.Pages.EditorPage :: field private chatProviders
-member VoxClip.App.Pages.EditorPage :: field private chatSpendBudget
 member VoxClip.App.Pages.EditorPage :: field private chatView
 member VoxClip.App.Pages.EditorPage :: field private chatWasPlaying
 member VoxClip.App.Pages.EditorPage :: field private demo
@@ -2921,7 +2920,6 @@ member VoxClip.App.Pages.EditorPage :: method private AttachCutEdges()
 member VoxClip.App.Pages.EditorPage :: method private AttachRewriteProposal(VoxClip.App.ViewModels.RewriteSession)
 member VoxClip.App.Pages.EditorPage :: method private AudioStatusChanged(object,VoxClip.Core.Services.Media.PreviewAudioStatus)
 member VoxClip.App.Pages.EditorPage :: method private BackClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
-member VoxClip.App.Pages.EditorPage :: method private BindChatSpendBudget(VoxClip.App.ViewModels.MakeItBudget)
 member VoxClip.App.Pages.EditorPage :: method private CanOpenExport(string)
 member VoxClip.App.Pages.EditorPage :: method private CancelPaidSpotRetryClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private CanvasTabClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -2933,7 +2931,6 @@ member VoxClip.App.Pages.EditorPage :: method private ChatModel(VoxClip.App.Serv
 member VoxClip.App.Pages.EditorPage :: method private ChatOfferReason(VoxClip.Core.Domain.Editing.AgentOffer)
 member VoxClip.App.Pages.EditorPage :: method private ChatProviderKey(VoxClip.App.Services.ProviderEntry)
 member VoxClip.App.Pages.EditorPage :: method private ChatSendReason()
-member VoxClip.App.Pages.EditorPage :: method private ChatSpendBudgetChanged(object,System.EventArgs)
 member VoxClip.App.Pages.EditorPage :: method private ChatWorkspaceJobReason(VoxClip.Core.Domain.Editing.AgentSuggestions+WorkspaceAction)
 member VoxClip.App.Pages.EditorPage :: method private CheckHarnessIllustrationKeyAsync()
 member VoxClip.App.Pages.EditorPage :: method private CloseFindClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -4392,7 +4389,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Review(VoxCl
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ReviewRowDetails(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SaveToStyleKit(VoxClip.Core.Domain.Editing.AgentEffectCard)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ScopeLabel(VoxClip.Core.Services.LLM.AgentChatScope)
-member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SendAsync(VoxClip.Core.Domain.Editing.AgentRequest,bool,System.Threading.CancellationToken,System.Nullable`1<System.Decimal>)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SendAsync(VoxClip.Core.Domain.Editing.AgentRequest,bool,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SendAsync(string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SetAim(VoxClip.Core.Domain.Editing.AgentAim)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal SetBefore(bool)
@@ -4451,6 +4448,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ChosenSk
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ChosenStyleKit()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Compact()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ComparingBefore()
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ComposerIsEmpty()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ComposerStopHelp()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ComposerStopLabel()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_CurrentAim()
@@ -4491,7 +4489,6 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Session(
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_ShowChanges()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_SkillMatches()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_SkillPickerOpen()
-member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_SpendQuote()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_Steps()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_StopAllCount()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal get_StopAvailable()
@@ -4518,7 +4515,6 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal set_Provider
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal set_ReadReviewLevel(System.Func`1<VoxClip.Core.Domain.Editing.AgentReviewLevel>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal set_RunWorkspaceJob(System.Func`2<VoxClip.Core.Domain.Editing.AgentSuggestions+WorkspaceAction,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal set_ShowChanges(bool)
-member VoxClip.App.ViewModels.AgentChatViewModel :: method internal set_SpendQuote(System.Func`2<VoxClip.Core.Domain.Editing.AgentRequest,System.Decimal>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal set_Steps(VoxClip.App.ViewModels.AgentChatSteps)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal set_StyleKitSaved(System.Action)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal set_WorkspaceEditor(VoxClip.App.ViewModels.EditorViewModel)
@@ -4714,8 +4710,8 @@ member VoxClip.App.ViewModels.AgentQuestionPresentation :: method public set_Spo
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method private .ctor(VoxClip.App.ViewModels.AgentQueuedBubble)
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method private get_EqualityContract()
-member VoxClip.App.ViewModels.AgentQueuedBubble :: method public .ctor(string,string,string,string,string,string,string,string)
-member VoxClip.App.ViewModels.AgentQueuedBubble :: method public Deconstruct(string&,string&,string&,string&,string&,string&,string&,string&)
+member VoxClip.App.ViewModels.AgentQueuedBubble :: method public .ctor(string,string,string,string,string,string,string)
+member VoxClip.App.ViewModels.AgentQueuedBubble :: method public Deconstruct(string&,string&,string&,string&,string&,string&,string&)
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public Equals(VoxClip.App.ViewModels.AgentQueuedBubble)
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public Equals(object)
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public GetHashCode()
@@ -4723,7 +4719,6 @@ member VoxClip.App.ViewModels.AgentQueuedBubble :: method public ToString()
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public get_Id()
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public get_ScopeLabel()
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public get_SkillName()
-member VoxClip.App.ViewModels.AgentQueuedBubble :: method public get_StatusDetail()
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public get_StatusLabel()
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public get_StyleKitName()
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public get_Text()
@@ -4733,7 +4728,6 @@ member VoxClip.App.ViewModels.AgentQueuedBubble :: method public op_Inequality(V
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public set_Id(string)
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public set_ScopeLabel(string)
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public set_SkillName(string)
-member VoxClip.App.ViewModels.AgentQueuedBubble :: method public set_StatusDetail(string)
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public set_StatusLabel(string)
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public set_StyleKitName(string)
 member VoxClip.App.ViewModels.AgentQueuedBubble :: method public set_Text(string)
@@ -6994,13 +6988,11 @@ member VoxClip.App.ViewModels.LocalTranscriptionRoute :: method public set_Offer
 member VoxClip.App.ViewModels.LocalTranscriptionRoute :: method public set_Plan(VoxClip.Core.Domain.Transcript.TranscriptionPlan)
 member VoxClip.App.ViewModels.MakeItBudget :: field private Changed
 member VoxClip.App.ViewModels.MakeItBudget :: field private addedApproval
-member VoxClip.App.ViewModels.MakeItBudget :: field private gate
 member VoxClip.App.ViewModels.MakeItBudget :: field private reserved
-member VoxClip.App.ViewModels.MakeItBudget :: field private spent
 member VoxClip.App.ViewModels.MakeItBudget :: field private waiting
 member VoxClip.App.ViewModels.MakeItBudget :: method internal ReservePurchase(System.Decimal)
-member VoxClip.App.ViewModels.MakeItBudget :: method private VoxClip.Core.Services.LLM.IAgentSpendBudget.Reserve(System.Decimal)
 member VoxClip.App.ViewModels.MakeItBudget :: method private set_Needed(System.Nullable`1<System.Decimal>)
+member VoxClip.App.ViewModels.MakeItBudget :: method private set_Spent(System.Decimal)
 member VoxClip.App.ViewModels.MakeItBudget :: method public .ctor(System.Decimal,bool,System.Func`1<System.Decimal>)
 member VoxClip.App.ViewModels.MakeItBudget :: method public ApproveNeeded()
 member VoxClip.App.ViewModels.MakeItBudget :: method public AskAsync(System.Decimal)
@@ -7015,13 +7007,10 @@ member VoxClip.App.ViewModels.MakeItBudget :: method public get_Remaining()
 member VoxClip.App.ViewModels.MakeItBudget :: method public get_Spent()
 member VoxClip.App.ViewModels.MakeItBudget :: method public remove_Changed(System.EventHandler)
 member VoxClip.App.ViewModels.MakeItBudget+Purchase :: field private held
-member VoxClip.App.ViewModels.MakeItBudget+Purchase :: field private holdGate
+member VoxClip.App.ViewModels.MakeItBudget+Purchase :: method internal Capture(System.Decimal)
 member VoxClip.App.ViewModels.MakeItBudget+Purchase :: method internal Settle(System.Decimal)
 member VoxClip.App.ViewModels.MakeItBudget+Purchase :: method public .ctor(VoxClip.App.ViewModels.MakeItBudget,System.Decimal)
-member VoxClip.App.ViewModels.MakeItBudget+Purchase :: method public Capture(System.Decimal)
 member VoxClip.App.ViewModels.MakeItBudget+Purchase :: method public Dispose()
-member VoxClip.App.ViewModels.MakeItBudget+Purchase :: method public Release()
-member VoxClip.App.ViewModels.MakeItBudget+Purchase :: method public get_Held()
 member VoxClip.App.ViewModels.MakeItChange :: field public Captions
 member VoxClip.App.ViewModels.MakeItChange :: field public Cover
 member VoxClip.App.ViewModels.MakeItChange :: field public Hook
