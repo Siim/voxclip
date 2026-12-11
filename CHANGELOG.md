@@ -5,6 +5,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 
 - Draw a box, arrow or freehand mark on a paused frame to show chat exactly which part of the picture you mean.
+- A saved mark sends its picture again only while the viewer is paused on that clip's edited picture; otherwise Claude gets the mark's position, so cropped or blurred parts never go out.
 - Codex keeps one session open per chat request, with live steps and thoughts as it works on the open project.
 - On Windows, Stop no longer waits for an unrelated process to close a Codex session’s output pipes.
 - Keep Codex's live project connection working even when a personal Codex environment file defines an older connection variable.
