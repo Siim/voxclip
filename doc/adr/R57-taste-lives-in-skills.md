@@ -54,3 +54,13 @@ project, and are sent nowhere. Approve sends the rule and the current recipe to
 the connector that offered it, once, and saves the quoted replacements through
 the skill editor, so every learned rule is a version the creator can restore or
 reset. See the [skill library spec](../spec/skills.md#learnings).
+
+An approval binds one request to the rule, the skill and a hash of the recipe
+it quotes, and its reply is saved only into that recipe. Neither the CLI
+connectors nor the APIs make a request idempotent, so VoxClip never resends
+one silently: a request cut off after it went out shows as Interrupted, and the
+creator retries it with a fresh, priced click. A pending mark with a hash of
+the text being saved lets recovery finish an approval cut off after the skill
+was written, without guessing from history. Stores on one library take turns
+through a lock in the process; separate processes writing the same file are out
+of scope, as with the rest of the same-user data directory.
