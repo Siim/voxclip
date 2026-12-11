@@ -173,8 +173,8 @@ struct EditorRenderSnapshot {
         let budget = MakeItBudget(cap: cap, fixed: false, configuredCap: { [weak self] in
             self.map { Decimal($0.clipsAutopilot.capUSD) } ?? cap
         })
-        // Surviving bought events plus what evicted history rows had spent.
-        budget.charge(AgentSpend.spentUSD(in: project))
+        let spent = project.agentThread?.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount) ?? []
+        budget.charge(spent.reduce(0, +))
         videoSpendBudgets[videoSpendProjectID] = budget
         return budget
     }

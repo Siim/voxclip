@@ -434,7 +434,8 @@ import VoxClipMedia
     var capLeft: Decimal? { editor.videoSpendBudget.remaining }
 
     nonisolated static func purchaseAmount(_ event: AgentTurn.Event) -> Decimal? {
-        AgentSpend.purchaseUSD(event)
+        guard event.kind == .bought, let separator = event.undoName.lastIndex(of: "$") else { return nil }
+        return Decimal(string: String(event.undoName[event.undoName.index(after: separator)...]), locale: Locale(identifier: "en_US_POSIX"))
     }
 
     func setUp(_ connector: ConnectorID) {
@@ -475,21 +476,17 @@ import VoxClipMedia
     }
 
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], skill: ResolvedSkill? = nil,
-              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil, spendQuote: Decimal? = nil) async {
+              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil) async {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         session.reviewLevel = editor.app.agentReviewLevel
-        editor.videoSpendBudget.syncCap()
         syncProject()
         session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft)
         if notice != Self.missingWordsNotice { notice = nil }
         sending += 1
         defer { sending -= 1 }
         let request = AgentTurn.Request(text: text, context: context, aim: currentAim, skill: skill, styleKit: styleKit)
-        let quote = spendQuote ?? provider.map { requestSpendQuote(for: $0) }
-        let refusal = steer
-            ? await session.steer(request, spendQuote: quote)
-            : await session.send(request, spendQuote: quote)
+        let refusal = steer ? await session.steer(request) : await session.send(request)
         if let refusal {
             notice = refusal
             editor.announce(refusal)
@@ -659,7 +656,6 @@ import VoxClipMedia
     func close() {
         closed = true
         endEffectAdjustment()
-        editor.videoSpendBudget.onSpendChange = nil
         session?.close()
         session = nil
         activity = .idle()
@@ -726,11 +722,7 @@ import VoxClipMedia
         let answerAim: AgentAim = pausedScope?.clipID.map(AgentAim.clip) ?? currentAim
         sending += 1
         defer { sending -= 1 }
-        // An answer past the cap is refused inline: the question stays open and nothing is sent.
-        if let refusal = await session.answer(turnID: turnID, answer: AgentTurn.Request(text: text, aim: answerAim)) {
-            notice = refusal
-            editor.announce(refusal)
-        }
+        await session.answer(turnID: turnID, answer: AgentTurn.Request(text: text, aim: answerAim))
     }
 
     func waitUntilIdle() async {
@@ -759,19 +751,6 @@ import VoxClipMedia
         status = .idle
     }
 
-    private func requestSpendQuote(for provider: ProviderChoice, model: String? = nil, estimatedUSD: ClosedRange<Decimal>? = nil) -> Decimal {
-        let connectorID = ConnectorID(rawValue: provider.id) ?? .claudeCode
-        let effectiveModel = model ?? editor.app.effectiveModel(for: provider)
-        let estimate = estimatedUSD ?? AgentChatPricing.estimatedTurnUSD(model: effectiveModel)
-        return AgentChatPricing.spendQuoteUSD(
-            connector: connectorID,
-            model: effectiveModel,
-            shared: editor.app.shared,
-            estimatedUSD: estimate,
-            cliSignIn: editor.app.cliSignIn(connectorID)
-        )
-    }
-
     private func currentSession() -> AgentChatSession? {
         if isRunning || status.isApprovalRequired || !openQuestions.isEmpty { return session }
         guard let shared = editor.app.shared, let provider else { return nil }
@@ -780,25 +759,15 @@ import VoxClipMedia
         if sessionKey == key { return session }
         do {
             let connector = editor.app.connector(provider.id)
-            let estimate = AgentChatPricing.estimatedTurnUSD(model: model)
+            let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
             let projectURL = editor.document.fileURL
-            let quoteForRequest: (AgentTurn.Request) -> Decimal = { [weak self] _ in
-                guard let self else {
-                    return AgentChatPricing.spendQuoteUSD(connector: connector.id, model: model, shared: shared, estimatedUSD: estimate)
-                }
-                return self.requestSpendQuote(for: provider, model: model, estimatedUSD: estimate)
-            }
             let session = try AgentChatSession(project: editor.project, shared: shared, connector: connector,
                 model: model, effort: provider.decisionEffort ?? .high, defaultMode: mode,
                 estimatedUSD: estimate, projectURL: projectURL,
                 check: { project, clipID, names in
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
-                }, agentWorkers: editor.makeIt.agentWorkers, spendBudget: editor.videoSpendBudget.spendBudget,
-                spendQuote: quoteForRequest)
+                }, agentWorkers: editor.makeIt.agentWorkers)
             self.syncedSessionProjectRevision = session.projectRevision
-            editor.videoSpendBudget.onSpendChange = { [weak self] in
-                self?.session?.recheckQueue()
-            }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 self.syncedSessionProjectRevision = session.projectRevision

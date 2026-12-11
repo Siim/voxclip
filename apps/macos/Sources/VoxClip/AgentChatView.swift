@@ -157,12 +157,9 @@ import VoxClipCore
             }
             HStack(spacing: 6) {
                 Text(item.statusLabel).font(.caption.weight(.medium))
-                    .foregroundStyle(item.statusDetail != nil ? Color.orange : Color.secondary)
+                    .foregroundStyle(.secondary)
                 Text("·").font(.caption).foregroundStyle(.secondary)
                 Text(item.scopeLabel).font(.caption).foregroundStyle(.secondary)
-            }
-            if let detail = item.statusDetail {
-                Text(detail).font(.caption2).foregroundStyle(.orange)
             }
         }
         .padding(8)

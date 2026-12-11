@@ -35,7 +35,6 @@ extension AgentChatViewModel {
         let text: String
         let scopeLabel: String
         let statusLabel: String
-        let statusDetail: String?
         let workingRowLabel: String
         let skillName: String?
         let styleKitName: String?
@@ -84,7 +83,7 @@ extension AgentChatViewModel {
                 let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: clipID)
                 let scopeLabel = self.scopeLabel(scope)
                 return QueuedBubble(id: turn.id, text: turn.request.text, scopeLabel: scopeLabel,
-                                    statusLabel: "Queued", statusDetail: nil,
+                                    statusLabel: "Queued",
                                     workingRowLabel: "Queued · \(scopeLabel)",
                                     skillName: turn.request.skill?.name,
                                     styleKitName: turn.request.styleKit?.mentionName)
@@ -92,26 +91,13 @@ extension AgentChatViewModel {
         }
         return inClipTabOrder(activity.queuedTurns, scope: \.scope).map { item in
             let scope = scopeLabel(item.scope)
-            let statusLabel: String
-            let statusDetail: String?
-            let workingPrefix: String
-            switch item.placement {
-            case .upNext:
-                statusLabel = "Up next"
-                statusDetail = nil
-                workingPrefix = "Queued"
-            case .queued:
-                statusLabel = "Queued"
-                statusDetail = nil
-                workingPrefix = "Queued"
-            case .waitingForCap(let shortfall, let remaining, let cap):
-                statusLabel = "Waiting for cap"
-                statusDetail = "Needs \(EditorModel.makeItDollars(shortfall)) more — \(EditorModel.makeItDollars(remaining)) left of \(EditorModel.makeItDollars(cap)) cap"
-                workingPrefix = "Waiting for cap"
+            let statusLabel = switch item.placement {
+            case .upNext: "Up next"
+            case .queued: "Queued"
             }
             return QueuedBubble(id: item.id, text: item.request.text, scopeLabel: scope,
-                                statusLabel: statusLabel, statusDetail: statusDetail,
-                                workingRowLabel: "\(workingPrefix) · \(scope)",
+                                statusLabel: statusLabel,
+                                workingRowLabel: "Queued · \(scope)",
                                 skillName: item.request.skill?.name,
                                 styleKitName: item.request.styleKit?.mentionName)
         }

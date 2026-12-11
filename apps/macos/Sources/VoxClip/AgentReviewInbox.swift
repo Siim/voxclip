@@ -305,7 +305,7 @@ extension AgentChatViewModel {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(item.workingRowLabel).font(.caption.weight(.medium))
-                    .foregroundStyle(item.statusDetail != nil ? Color.orange : Color.secondary)
+                    .foregroundStyle(.secondary)
                 Text(item.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 4)
                 Button {
@@ -315,9 +315,6 @@ extension AgentChatViewModel {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Remove \(item.workingRowLabel)")
-            }
-            if let detail = item.statusDetail {
-                Text(detail).font(.caption2).foregroundStyle(.orange)
             }
         }
     }
