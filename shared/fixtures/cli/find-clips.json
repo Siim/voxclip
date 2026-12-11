@@ -39,5 +39,25 @@
     "promptKeys": ["system", "cachedBlock", "instruction"],
     "promptCount": 1,
     "cachedBlockContains": ["Recording 0007:", "Recording 0010:", "<takes>", "Beat ", "supports time tracking"]
+  },
+  "oversizedRecipeDryRun": {
+    "project": "projects/interview-take.voxclip",
+    "arguments": ["--preset", "best", "--connector", "ollama", "--model", "unknown-local"],
+    "override": {
+      "name": "story-clip",
+      "description": "An alternate cut.",
+      "category": "Clips",
+      "runs": "Find clips",
+      "bodyBytes": 32768
+    },
+    "expected": {
+      "ok": true,
+      "command": "find-clips",
+      "skillNotices": {
+        "story-clip": "Your story-clip skill is too long for this model, so VoxClip used the shipped one."
+      }
+    },
+    "keys": ["ok", "command", "version", "prompts", "skillNotices"],
+    "promptKeys": ["system", "cachedBlock", "instruction"]
   }
 }

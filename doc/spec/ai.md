@@ -1185,7 +1185,7 @@ Both platforms follow architecture §9's flattened JSON-object convention, not a
   endWordId: string}`. `clips` may be empty; nullable fields are present as JSON null.
 
 With `--dry-run --json`, the object is instead `{ok: true,
-command: "find-clips", version: string, prompts: array}`. On Mac, a recipe
+command: "find-clips", version: string, prompts: array}`. A recipe
 fallback adds `skillNotices`, an object keyed by skill name. Dry runs use the
 same quarter-context recipe limit as live sends, with catalog-only context.
 In window order, each

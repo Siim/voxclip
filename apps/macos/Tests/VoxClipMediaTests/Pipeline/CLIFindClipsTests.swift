@@ -57,29 +57,42 @@ struct CLIFindClipsTests {
 
     @Test(.timeLimit(.minutes(1)))
     func dryRunFallsBackWhenTheRecipeExceedsTheModelBudget() throws {
+        let fixture = try loadFixture()
+        let dryRun = try #require(fixture["oversizedRecipeDryRun"] as? [String: Any])
+        let overrideSpec = try #require(dryRun["override"] as? [String: Any])
+        let name = try #require(overrideSpec["name"] as? String)
+        let description = try #require(overrideSpec["description"] as? String)
+        let category = try #require(overrideSpec["category"] as? String)
+        let runs = try #require(overrideSpec["runs"] as? String)
+        let bodyBytes = try #require(overrideSpec["bodyBytes"] as? Int)
         let shared = try FixtureLoader.sharedRoot(environment: [:])
-        let project = shared.appending(path: "fixtures/projects/interview-take.voxclip")
+        let project = shared.appendingPathComponent("fixtures/\(try #require(dryRun["project"] as? String))")
         let directory = try cliDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let data = directory.appending(path: "data")
-        let folder = data.appending(path: "skills/story-clip")
+        let folder = data.appending(path: "skills/\(name)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let body = String(repeating: "x", count: 32_768)
-        let override = "---\nname: story-clip\ndescription: An alternate cut.\ncategory: Clips\nruns: Find clips\n---\n\(body)"
+        let body = String(repeating: "x", count: bodyBytes)
+        let override = "---\nname: \(name)\ndescription: \(description)\ncategory: \(category)\nruns: \(runs)\n---\n\(body)"
         try override.write(to: folder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
         let overridden = try #require(SkillLibrary.load(shared: shared, data: data).binding(for: .findClips))
         #expect(overridden.skill.text.contains(body))
         let shipped = try #require(SkillLibrary.load(shared: shared, data: nil).binding(for: .findClips))
-        let result = try runCLI(["find-clips", "--open", project.path, "--dry-run", "--json", "--preset", "best",
-                                 "--connector", "ollama", "--model", "unknown-local"], directory: directory)
+        let options = try #require(dryRun["arguments"] as? [String])
+        let result = try runCLI(["find-clips", "--open", project.path, "--dry-run", "--json"] + options, directory: directory)
         #expect(result.status == 0)
         let output = try result.json
+        #expect(Set(output.keys) == Set(try #require(dryRun["keys"] as? [String])))
+        let expected = try #require(dryRun["expected"] as? [String: Any])
+        for (key, value) in expected {
+            #expect(NSDictionary(dictionary: [key: try #require(output[key])]).isEqual(to: [key: value]))
+        }
         let prompts = try #require(output["prompts"] as? [[String: String]])
+        let promptKeys = Set(try #require(dryRun["promptKeys"] as? [String]))
         #expect(!prompts.isEmpty)
+        #expect(prompts.allSatisfy { Set($0.keys) == promptKeys })
         #expect(prompts.allSatisfy { $0["cachedBlock"]?.contains(shipped.skill.text) == true })
-        #expect(output["skillNotices"] as? [String: String] == [
-            "story-clip": "Your story-clip skill is too long for this model, so VoxClip used the shipped one."
-        ])
+        #expect(prompts.allSatisfy { $0["cachedBlock"]?.contains(String(body.prefix(100))) == false })
     }
 
     @Test(arguments: [ConnectorID.ollama, .lmstudio])

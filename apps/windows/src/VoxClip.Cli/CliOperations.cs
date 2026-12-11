@@ -478,7 +478,15 @@ internal static class CliOperations
             {
                 ["system"] = request.System, ["cachedBlock"] = request.CachedBlock ?? "", ["instruction"] = request.Instruction
             }).ToArray();
-            return new() { ["prompts"] = new JsonArray(prompts) };
+            var output = new JsonObject { ["prompts"] = new JsonArray(prompts) };
+            if (result.SkillNotices.Count > 0)
+            {
+                var notices = new JsonObject();
+                foreach (var (name, text) in result.SkillNotices.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                    notices[name] = text;
+                output["skillNotices"] = notices;
+            }
+            return output;
         }
         return AiMergeAdapter.ClipResult(result);
     }
