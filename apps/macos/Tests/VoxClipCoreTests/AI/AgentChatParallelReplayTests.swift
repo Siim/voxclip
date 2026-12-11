@@ -1132,6 +1132,33 @@ import VoxClipTestSupport
         #expect(pool.remaining == usd(try #require(money.remainingUSD)))
     }
 
+    @Test func aQuestionWithUnknownUsageNeverChargesAnUnsentSteer() async throws {
+        let money = try sessionMoney().unsentSteerAtQuestion
+        let entered = AsyncGate()
+        let release = AsyncGate()
+        let asking = reply("One question first.", question: shouldTrim)
+        let (session, pool, connector, clip1, running) = try await approvedPaidTurn(cap: usd(money.capUSD)) { _, model in
+            entered.open()
+            await release.wait()
+            return RawCompletion(object: asking, model: model, stop: .complete)
+        }
+        await entered.wait()
+        #expect(await session.steer(.init(text: "Also trim the ending", aim: .clip(clip1))) == nil)
+        release.open()
+        _ = await running.value
+        await session.waitUntilIdle()
+
+        let paused = try #require(session.openQuestions.first)
+        #expect(await connector.requests.count == 1)
+        #expect(pool.spent == usd(money.spentUSD))
+        #expect(pool.remaining == usd(try #require(money.remainingUSD)))
+        session.stop(turnID: paused.turnID)
+        #expect(pool.spent == usd(money.spentUSD))
+        #expect(pool.remaining == usd(try #require(money.remainingUSD)))
+        let turn = try #require(session.project.agentThread?.turns.first { $0.id == paused.turnID })
+        #expect(turn.events.filter { $0.kind == .bought }.map(\.undoName) == ["Bought: Chat reply · $0.06"])
+    }
+
     @Test func queuedSeatRequestIsRequotedAndHeldWhenTheCLISwitchesToAKey() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

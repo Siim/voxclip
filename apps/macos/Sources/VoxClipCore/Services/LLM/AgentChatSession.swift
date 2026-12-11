@@ -240,7 +240,12 @@ import Foundation
         var harnessTask: Task<RawCompletion, Error>?
         var task: Task<Void, Never>?
         var pendingQuestion: Question?
+        /// The quote of the reply this run's hold funds.
         var spendQuoteUSD: Decimal
+        /// Steer quotes held but not yet sent, and those sent since the last checkpoint. Only sent work falls back
+        /// to its quote when usage is unknown.
+        var pendingSteerQuoteUSD: Decimal = 0
+        var deliveredSteerQuoteUSD: Decimal = 0
         var chargedUSD: Decimal = 0
         /// Set at launch: this run's replies are billed (an API connector, or a CLI signed in with a key).
         var metered = false
@@ -392,7 +397,7 @@ import Foundation
                         return AgentChatPricing.capReason(needsUSD: max(0, quote - state.remainingUSD),
                                                           remainingUSD: state.remainingUSD, capUSD: state.capUSD)
                     }
-                    target.spendQuoteUSD += quote
+                    target.pendingSteerQuoteUSD += quote
                 }
             }
             target.pendingSteering.append(request)
@@ -895,6 +900,8 @@ import Foundation
                 lastTerminalStatus = .question(question)
                 let nextEntries = scheduler.pause(id: live.run.requestID, chargedUSD: live.chargedUSD)
                 live.chargedUSD = 0
+                // Pausing released the holds of steers not yet sent; they ride along with the answer's reply.
+                live.pendingSteerQuoteUSD = 0
                 refreshStatusAndNotify()
                 launch(nextEntries)
                 if !nextEntries.isEmpty { refreshStatusAndNotify() }
@@ -954,6 +961,8 @@ import Foundation
                 }
                 live.run.steering += live.pendingSteering.map(AgentChatPrompt.json)
                 live.pendingSteering.removeAll()
+                live.deliveredSteerQuoteUSD += live.pendingSteerQuoteUSD
+                live.pendingSteerQuoteUSD = 0
                 let activeStepNum = index + 1
                 live.progress = live.run.turn.summary
                 live.step = activeStepNum
@@ -1234,9 +1243,11 @@ import Foundation
         // lets a reopened editor count it again.
         var charged: [AgentTurn.Event] = []
         if live.metered {
-            let charge = AgentChatPricing.chatChargeUSD(usage: live.usage, connector: connector.id, model: model,
-                                                        shared: shared, quoteUSD: live.spendQuoteUSD)
+            // Unknown usage falls back to the quotes of work actually sent, never a steer still waiting.
+            let charge = AgentChatPricing.chatChargeUSD(usage: live.usage, connector: connector.id, model: model, shared: shared,
+                                                        quoteUSD: live.spendQuoteUSD + live.deliveredSteerQuoteUSD)
             live.usage.removeAll()
+            live.deliveredSteerQuoteUSD = 0
             if charge > 0 {
                 live.chargedUSD += charge
                 charged.append(.init(kind: .bought, undoName: "Bought: \(Self.chatChargeLabel) · $" + NSDecimalNumber(decimal: charge).stringValue,

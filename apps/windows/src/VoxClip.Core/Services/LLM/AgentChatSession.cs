@@ -213,7 +213,12 @@ public sealed partial class AgentChatSession : IDisposable
         internal CancellationTokenSource? HarnessCancellation;
         internal CancellationTokenSource? RunCancellation;
         internal Question? PendingQuestion;
+        /// The quote of the reply this run's hold funds.
         internal decimal SpendQuoteUsd = spendQuoteUsd;
+        /// Steer quotes held but not yet sent, and those sent since the last checkpoint. Only sent work falls back
+        /// to its quote when usage is unknown.
+        internal decimal PendingSteerQuoteUsd;
+        internal decimal DeliveredSteerQuoteUsd;
         internal decimal ChargedUsd { get; set; }
         /// Set at launch: this run's replies are billed (an API connector, or a CLI signed in with a key).
         internal bool Metered { get; set; }
@@ -411,7 +416,7 @@ public sealed partial class AgentChatSession : IDisposable
                             return Task.FromResult<string?>(AgentChatPricing.CapReason(
                                 Math.Max(0m, quote - state.RemainingUsd), state.RemainingUsd, state.CapUsd));
                         }
-                        target.SpendQuoteUsd += quote;
+                        target.PendingSteerQuoteUsd += quote;
                     }
                 }
                 target.Run.PendingSteering.Add(request);
@@ -1250,6 +1255,8 @@ public sealed partial class AgentChatSession : IDisposable
                     foreach (var addition in live.Run.PendingSteering)
                         live.Run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
                     live.Run.PendingSteering.Clear();
+                    live.DeliveredSteerQuoteUsd += live.PendingSteerQuoteUsd;
+                    live.PendingSteerQuoteUsd = 0m;
                     live.Progress = live.Run.Turn.Summary;
                     live.Step = index + 1;
                 }
@@ -1446,6 +1453,8 @@ public sealed partial class AgentChatSession : IDisposable
                     lastTerminalStatus = outcome;
                     nextEntries = scheduler.Pause(live.Run.RequestId, live.ChargedUsd);
                     live.ChargedUsd = 0m;
+                    // Pausing released the holds of steers not yet sent; they ride along with the answer's reply.
+                    live.PendingSteerQuoteUsd = 0m;
                     shouldLaunchNext = nextEntries.Count > 0;
                 }
                 else
@@ -1707,12 +1716,16 @@ public sealed partial class AgentChatSession : IDisposable
         if (live.Metered)
         {
             LlmUsage?[] usage;
+            decimal quote;
             lock (gate)
             {
                 usage = live.Usage.ToArray();
                 live.Usage.Clear();
+                // Unknown usage falls back to the quotes of work actually sent, never a steer still waiting.
+                quote = live.SpendQuoteUsd + live.DeliveredSteerQuoteUsd;
+                live.DeliveredSteerQuoteUsd = 0m;
             }
-            var charge = AgentChatPricing.ChatChargeUsd(usage, connector.Id, model, sharedRoot, live.SpendQuoteUsd);
+            var charge = AgentChatPricing.ChatChargeUsd(usage, connector.Id, model, sharedRoot, quote);
             if (charge > 0m)
             {
                 live.ChargedUsd += charge;

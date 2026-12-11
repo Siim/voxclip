@@ -1456,6 +1456,37 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task AQuestionWithUnknownUsageNeverChargesAnUnsentSteer()
+    {
+        var money = SessionMoney("unsentSteerAtQuestion");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rig = await ApprovedPaidTurnAsync(Usd(money["capUSD"]!.GetValue<string>()), async (count, model, ct) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return new RawCompletion(null, Reply("One question first.", question: ShouldTrim()), model, new StopKind.Complete(), null, null);
+        });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Null(await rig.Session.SteerAsync(new("Also trim the ending", [], AgentAim.Clip(rig.Clip1)), Cancellation));
+        release.SetResult();
+        await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        var paused = Assert.Single(rig.Session.OpenQuestions);
+        Assert.Single(rig.Connector.Requests);
+        var spent = Usd(money["spentUSD"]!.GetValue<string>());
+        var remaining = Usd(money["remainingUSD"]!.GetValue<string>());
+        Assert.Equal(spent, rig.Pool.Spent);
+        Assert.Equal(remaining, rig.Pool.Remaining);
+        rig.Session.Stop(paused.TurnId);
+        Assert.Equal(spent, rig.Pool.Spent);
+        Assert.Equal(remaining, rig.Pool.Remaining);
+        var turn = rig.Session.Project.AgentThread!.Turns.Single(item => item.Id == paused.TurnId);
+        Assert.Equal(["Bought: Chat reply · $0.06"], turn.Events.Where(item => item.Kind == AgentEventKind.Bought).Select(item => item.UndoName));
+    }
+
+    [Fact]
     public async Task QueuedSeatRequestIsRequotedAndHeldWhenTheCliSwitchesToAKey()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
