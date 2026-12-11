@@ -11,7 +11,8 @@ enum AgentThreadWire {
         return try encoder.encode(thread).count
     }
 
-    static func validate(_ raw: JSONValue?) throws {
+    /// `marks`: a v10 project (ADR-R61), whose aims may name a picture mark.
+    static func validate(_ raw: JSONValue?, marks: Bool) throws {
         func fields(_ value: JSONValue?, _ required: String, _ optional: String = "") throws -> [String: JSONValue] {
             try ProjectValidation.object(value, required: required, optional: optional, at: "agentThread")
         }
@@ -28,7 +29,8 @@ enum AgentThreadWire {
             }
             let request = try fields(turn["request"], "text context", "aim skill")
             if let aim = request["aim"] {
-                let aim = try fields(aim, "kind", "clipId seconds start end recordingKey wordIds turnId changeId shape sourceSeconds")
+                let aim = try fields(aim, "kind", "clipId seconds start end recordingKey wordIds turnId changeId" + (marks ? " shape sourceSeconds" : ""))
+                if !marks, aim["kind"] == .string(AgentAim.Kind.mark.rawValue) { try ProjectValidation.fail("picture marks need schema version 10", at: "agentThread") }
                 if let shape = aim["shape"] {
                     let shape = try fields(shape, "kind", "x y w h x1 y1 x2 y2 points")
                     if let points = shape["points"] {

@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Schema checks for the v10 step (ADR-R61) against shared/fixtures/agent-chat/v10-cases.json.
+
+Each case keeps some v10 fields of the golden project and removes the rest. The schema admits the result at v10, and at
+v8 only when no v10 field is left, as both Cores' readers do."""
+import copy
+import json
+import pathlib
+import sys
+import unittest
+
+sys.dont_write_bytecode = True
+
+from jsonschema import Draft202012Validator, FormatChecker
+from validate import load_registry
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+CASES = json.loads((ROOT / "shared/fixtures/agent-chat/v10-cases.json").read_text())
+
+
+def variant(case, version):
+    project = json.loads((ROOT / "shared/fixtures" / CASES["project"]).read_text())
+    project["schemaVersion"] = version
+    for name, pointer in CASES["fields"].items():
+        if name in case["keep"]:
+            continue
+        keys = pointer.split("/")[1:]
+        parent = project
+        for key in keys[:-1]:
+            parent = parent[int(key)] if isinstance(parent, list) else parent[key]
+        del parent[keys[-1]]
+    return project
+
+
+class V10FieldsSchemaTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        registry, schemas = load_registry()
+        cls.validator = Draft202012Validator(schemas["project.schema.json"], registry=registry, format_checker=FormatChecker())
+
+    def test_cases(self):
+        for case in CASES["cases"]:
+            for version in (CASES["previous"], CASES["version"]):
+                with self.subTest(case=case["name"], version=version):
+                    valid = not list(self.validator.iter_errors(variant(case, version)))
+                    self.assertEqual(valid, version == CASES["version"] or not case["keep"])
+
+
+if __name__ == "__main__":
+    unittest.main()

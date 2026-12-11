@@ -57,6 +57,36 @@ take_cases = {case["id"]: case["recordings"] for case in
 thread = json.loads((ROOT / "agent-chat/pending-turn.voxclip").read_text())["agentThread"]
 track = json.loads((ROOT / "music/music-project.voxclip").read_text())["music"][0]
 
+# The v10 step (ADR-R61): a project holding every field older builds refuse. Each case keeps some of them; the rest are
+# removed by JSON pointer. A v8 file reads only with none kept; the writer picks 10 with any kept and the v8 frame otherwise.
+v10 = deepcopy(json.loads((ROOT / "recordings/two-recordings.voxclip").read_text()))
+v10_key = v10["media"]["source"]["contentKey"]
+v10_region = dict(x=0.25, y=0.125, width=0.5, height=0.25)
+v10["schemaVersion"] = 10
+v10["media"]["footage"] = [dict(id="broll-mark", clipID="clip-main", kind="bRoll", start=0.2, end=0.6,
+                                footage=dict(sourceKey=v10["media"]["additionalSources"][1]["contentKey"], start=0),
+                                region=v10_region)]
+v10["motionCues"] = [dict(id="zoom-mark", clipID="clip-main", sourceStart=0.2, sourceEnd=0.4, keyframes=[
+    dict(progress=0, scale=1, anchorX=0.5, anchorY=0.5), dict(progress=1, scale=1.2, anchorX=0.5, anchorY=0.25)],
+    region=v10_region)]
+v10["agentThread"] = deepcopy(thread)
+v10["agentThread"]["turns"][0]["request"]["aim"] = dict(
+    kind="mark", clipId="clip-main", seconds=0.3, shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25),
+    recordingKey=v10_key, sourceSeconds=0.3)
+write(ROOT / "agent-chat/v10-project.voxclip", v10)
+v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/media/footage/0/region",
+                  motionCueRegion="/motionCues/0/region")
+write(ROOT / "agent-chat/v10-cases.json", dict(
+    project="agent-chat/v10-project.voxclip", version=10, previous=8, fields=v10_fields,
+    cases=[dict(name=name, keep=keep, writes=10 if keep else 8) for name, keep in [
+        ("every v10 field", list(v10_fields)),
+        ("a picture-mark aim", ["markAim"]),
+        ("a marked B-roll region", ["footageRegion"]),
+        ("a marked zoom region", ["motionCueRegion"]),
+        ("no v10 field", []),
+    ]],
+))
+
 write(ROOT / "agent-chat/review-wire-cases.json", [
     dict(name="legacy pending", state="pending", fields={}, review="applied"),
     dict(name="legacy kept", state="kept", fields={}, review="kept"),

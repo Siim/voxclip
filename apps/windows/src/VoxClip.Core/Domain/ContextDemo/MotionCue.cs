@@ -41,12 +41,15 @@ public sealed record MotionCue(string Id, [property: JsonPropertyName("clipID")]
         }
     }
 
-    internal static void ValidateWire(JsonElement value)
+    /// <summary>Check the cue list on the wire; a cue's marked region is allowed only when <paramref name="regions"/> is set,
+    /// for a v10 project (ADR-R61).</summary>
+    internal static void ValidateWire(JsonElement value, bool regions)
     {
         Require(value.ValueKind == JsonValueKind.Array);
         foreach (var cue in value.EnumerateArray())
         {
-            Object(cue, cue.TryGetProperty("region", out var region) ? "id clipID sourceStart sourceEnd keyframes region" : "id clipID sourceStart sourceEnd keyframes");
+            var region = regions && cue.TryGetProperty("region", out var found) ? found : default;
+            Object(cue, region.ValueKind != JsonValueKind.Undefined ? "id clipID sourceStart sourceEnd keyframes region" : "id clipID sourceStart sourceEnd keyframes");
             Require(region.ValueKind == JsonValueKind.Undefined || VoxClip.Core.Domain.Effects.ClipEffects.RegionIsValid(region));
             foreach (var key in new[] { "id", "clipID" })
                 Require(cue.GetProperty(key).ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(cue.GetProperty(key).GetString()));

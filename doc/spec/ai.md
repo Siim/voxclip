@@ -2183,8 +2183,8 @@ the asset) and optional `gainPoints`. In v6, a sound's `end − start` is its pl
 0.05 s and no greater than the asset's remaining duration after the offset (default 0). Before v6, a sound spans its full
 asset. Gain points follow [ADR-R53](../adr/R53-edit-connected-items-on-the-timeline.md). Companion `media.footage` entries
 may write fades of 0…2 s, and a B-roll entry may write a mark `region` (a `clipEffectRect`). A `motionCues` entry may
-also write a mark `region` in any version that carries motion cues. These fields are omitted when unset, not written as null; the first edit using them promotes
-the project to v6. Trimming and splitting illustrations preserves the shared `imageFile`; deleting an item removes only
+also write a mark `region`. These fields are omitted when unset, not written as null; the first edit using fades promotes
+the project to v6, and the first using a mark `region` promotes it to v10 ([ADR-R61](../adr/R61-agent-fields-need-v10.md)). Trimming and splitting illustrations preserves the shared `imageFile`; deleting an item removes only
 its reference.
 
 At most 500 entries, unique ids. The JSON Schema `$defs` (`clipEffect`, `clipEffectRect`, `clipEffectTrackSample`,

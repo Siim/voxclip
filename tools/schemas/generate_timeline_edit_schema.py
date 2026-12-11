@@ -35,7 +35,7 @@ def main():
 
     rule = {'if': {'properties': {'schemaVersion': {'maximum': 5}}}, 'then': {'properties': {
         'clipEffects': legacy_items(FADES + SOUND_SHAPE), 'music': legacy_items(MUSIC_SHAPE),
-        'media': {'properties': {'footage': legacy_items(FADES + ('region',))}},
+        'media': {'properties': {'footage': legacy_items(FADES)}},
     }}}
     earlier = [index for index, existing in enumerate(schema['allOf']) if existing.get('if') == rule['if']]
     if earlier:

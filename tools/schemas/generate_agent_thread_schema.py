@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate the v8 frame's version gate and the agent thread wire (ADR-R55). The thread is optional at v8, which cut
-edges share (generate_cut_edges_schema.py)."""
+edges share (generate_cut_edges_schema.py). A picture-mark aim and the marked region on footage and motion cues need
+v10 (ADR-R61)."""
 import json
 
 from generate_spoken_sources_schema import PATH, populate as populate_spoken_sources
@@ -28,14 +29,14 @@ def nullable(value):
 
 
 def populate(schema):
-    versions = sorted(set(schema['properties']['schemaVersion']['enum']) | {8})
+    versions = sorted(set(schema['properties']['schemaVersion']['enum']) | {8, 10})
     schema['properties']['schemaVersion']['enum'] = versions
     populate_spoken_sources(schema)
     for rule in schema['allOf']:
         voice = rule.get('then', {}).get('properties', {}).get('voiceLab', {})
         if voice.get('$ref') == '#/$defs/voiceLabV3':
             supported = rule['if']['properties']['schemaVersion']['enum']
-            rule['if']['properties']['schemaVersion']['enum'] = sorted(set(supported) | {8})
+            rule['if']['properties']['schemaVersion']['enum'] = sorted(set(supported) | {8, 10})
 
     text = {'type': 'string'}
     boolean = {'type': 'boolean'}
@@ -101,19 +102,32 @@ def populate(schema):
     })
     defs['agentEvent'] = obj({'kind': choice('hand', 'keep', 'undo', 'redo', 'bought'), 'undoName': text,
                               'target': text, 'at': ref('timestamp')}, {'patch': nullable(patch)})
-    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Schema v8 only, and optional there. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
+    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Optional in schema v8 and later. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
 
     legacy_parts = {'items': {'not': {'required': ['takeReason']}}}
     without_spoken = {'properties': {'edits': {'properties': {'clips': {'items': {
         'not': {'required': ['displacedVersions']}, 'properties': {'parts': legacy_parts}}}}}}}
     rule = {
-        'if': {'properties': {'schemaVersion': {'const': 8}}},
+        'if': {'properties': {'schemaVersion': {'minimum': 8}}},
         'then': {'if': {'properties': {'media': {'required': ['spokenSources']}}},
                  'then': {'properties': {'media': {'required': ['additionalSources']}, 'transcript': ref('transcript')}},
                  'else': without_spoken},
         'else': {'not': {'required': ['agentThread']}},
     }
-    schema['allOf'] = [existing for existing in schema['allOf'] if existing.get('if') != rule['if']] + [rule]
+    legacy_rule = {'properties': {'schemaVersion': {'const': 8}}}
+    without_region = {'items': {'not': {'required': ['region']}}}
+    mark_rule = {
+        '$comment': 'Picture marks need v10 (ADR-R61).',
+        'if': {'properties': {'schemaVersion': {'maximum': 9}}},
+        'then': {'properties': {
+            'agentThread': {'properties': {'turns': {'items': {'properties': {'request': {'properties': {
+                'aim': {'not': {'required': ['kind'], 'properties': {'kind': {'const': 'mark'}}}}}}}}}}},
+            'media': {'properties': {'footage': without_region}},
+            'motionCues': without_region,
+        }},
+    }
+    schema['allOf'] = [existing for existing in schema['allOf'] if existing.get('if') not in (legacy_rule, rule['if'])
+                       and existing.get('$comment') != mark_rule['$comment']] + [rule, mark_rule]
 
 
 if __name__ == '__main__':

@@ -1,0 +1,47 @@
+{
+  "project": "agent-chat/v10-project.voxclip",
+  "version": 10,
+  "previous": 8,
+  "fields": {
+    "markAim": "/agentThread/turns/0/request/aim",
+    "footageRegion": "/media/footage/0/region",
+    "motionCueRegion": "/motionCues/0/region"
+  },
+  "cases": [
+    {
+      "name": "every v10 field",
+      "keep": [
+        "markAim",
+        "footageRegion",
+        "motionCueRegion"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a picture-mark aim",
+      "keep": [
+        "markAim"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a marked B-roll region",
+      "keep": [
+        "footageRegion"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a marked zoom region",
+      "keep": [
+        "motionCueRegion"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "no v10 field",
+      "keep": [],
+      "writes": 8
+    }
+  ]
+}

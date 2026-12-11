@@ -33,13 +33,15 @@ enum ProjectValidation {
         try ProjectMigrations.checkVersion(raw)
         let fields = try map(raw, at: "/")
         let wireVersion = fields["schemaVersion"]
-        let isV8 = wireVersion == .number(8)
+        // v10 (ADR-R61) adds picture marks to the v8 frame; nothing else changes shape.
+        let isV10 = wireVersion == .number(10)
+        let isV8 = isV10 || wireVersion == .number(8)
         let hasSpokenSources = wireVersion == .number(7) || (isV8 && (try? map(fields["media"], at: "media")["spokenSources"]) != nil)
         let isV6 = isV8 || hasSpokenSources || wireVersion == .number(6)
         let isV5 = isV6 || wireVersion == .number(5)
         let isV4 = isV5 || wireVersion == .number(4)
         let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : ""), at: "/")
-        if let thread = root["agentThread"] { try AgentThreadWire.validate(thread) }
+        if let thread = root["agentThread"] { try AgentThreadWire.validate(thread, marks: isV10) }
         if let clipStyle = root["clipStyle"] {
             let style = try object(clipStyle, required: "preset captions music maxLengthSec shapes rewording captionPicks", optional: "tone", at: "clipStyle")
             for (key, pick) in try map(style["captionPicks"], at: "clipStyle/captionPicks") {
@@ -79,7 +81,7 @@ enum ProjectValidation {
             guard !entries.isEmpty else { try fail("empty companion placement list", at: "media/footage") }
             for (index, raw) in entries.enumerated() {
                 let path = "media/footage/\(index)"
-                let fields = try object(raw, required: "id clipID kind start end footage", optional: isV6 ? "fadeInSeconds fadeOutSeconds region" : "", at: path)
+                let fields = try object(raw, required: "id clipID kind start end footage", optional: isV6 ? "fadeInSeconds fadeOutSeconds" + (isV10 ? " region" : "") : "", at: path)
                 if fields["region"] != nil { try validateRegion(fields["region"], at: "\(path)/region") }
                 _ = try object(fields["footage"], required: "sourceKey start", at: "\(path)/footage")
                 for key in ["fadeInSeconds", "fadeOutSeconds"] where fields[key] != nil {
@@ -277,7 +279,7 @@ enum ProjectValidation {
             catch let error as DecodingError { throw JSONProjectStore.decodingFailure(error, under: "contextDemo") }
             try require(root["id"] == .string(document.projectId) && media["source"]?[ai: "contentKey"] == .string(document.sourceContentKey), "Context demo source binding mismatch")
         }
-        if let cues = root["motionCues"] { try validateMotionCues(cues) }
+        if let cues = root["motionCues"] { try validateMotionCues(cues, regions: isV10) }
         if let music = root["music"] { try MusicProject.validateWire(music, timelineEdits: isV6) }
         if let effects = root["clipEffects"] { try ClipEffects.validateWire(effects, timelineEdits: isV6) }
         if let controls = root["clipControls"] { try ClipControlsProject.validateWire(controls) }
@@ -285,14 +287,14 @@ enum ProjectValidation {
         try validateDates(raw)
     }
 
-    static func validateMotionCues(_ value: JSONValue) throws {
+    static func validateMotionCues(_ value: JSONValue, regions: Bool) throws {
         func scalar(_ value: JSONValue?) throws -> Double {
             guard case .number(let number) = value, number.isFinite else { try fail("Invalid motion number") }
             return number
         }
         for (cueIndex, value) in try array(value, at: "motionCues").enumerated() {
             let path = "motionCues/\(cueIndex)"
-            let cue = try object(value, required: "id clipID sourceStart sourceEnd keyframes", optional: "region", at: path)
+            let cue = try object(value, required: "id clipID sourceStart sourceEnd keyframes", optional: regions ? "region" : "", at: path)
             if cue["region"] != nil { try validateRegion(cue["region"], at: "\(path)/region") }
             guard case .string(let id) = cue["id"], !id.isEmpty,
                   case .string(let clipID) = cue["clipID"], !clipID.isEmpty else { try fail("Invalid motion identity") }

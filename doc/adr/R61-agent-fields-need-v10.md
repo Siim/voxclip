@@ -1,0 +1,17 @@
+# ADR-R61: Agent chat fields older builds refuse need schema v10
+
+Accepted 2026-12-11 · [Issue 111](https://github.com/Siim/voxclip/issues/111)
+
+## Decision
+
+Put every unreleased project field an older reader would refuse into one schema step, v10. From issue 111 that is a turn aimed at a picture mark (`kind: "mark"`, its `shape` and `sourceSeconds`) and a marked `region` on `media.footage[]` or `motionCues[]`. Other unreleased agent-chat fields join the same step.
+
+The writer picks the lowest version the content needs: v10 while any v10 field is present, otherwise the version it would have written before. A v10 project whose v10 fields are gone is written at the v8 frame. Readers accept v10 fields only in a v10 file. A reader that predates v10 refuses the file through its existing "made with a newer VoxClip" path.
+
+## Alternatives
+
+Keeping these fields at v8 lets an older v8 reader open the file as damaged, or drop the mark without saying so. A wire-compatible v8 representation would need a second form of the aim that newer builds also have to read.
+
+## Consequences
+
+Saving one marked turn, or a marked zoom, punch-in or B-roll, makes the file v10, so older builds ask to update instead of failing. Removing the last v10 field lowers the next save to the v8 frame. Both Cores replay `shared/fixtures/agent-chat/v10-cases.json` against the golden `v10-project.voxclip`, and the project schema checks the same cases.
