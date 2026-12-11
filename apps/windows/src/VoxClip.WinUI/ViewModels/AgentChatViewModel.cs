@@ -572,7 +572,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Edit("Redo effects", _ => restored);
     }
 
-    internal void KeepAll() => Edit("Keep all turns", AgentTurns.KeepAll);
+    internal void KeepAll() => Edit("Keep all turns", current => AgentTurns.KeepAll(current));
     internal void Undo(string turnId, string? changeId = null, bool confirmed = false) => Edit("Undo turn change",
         current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed));
     internal void Redo(string turnId, string changeId) => Edit("Redo turn change", current => AgentTurns.Redo(current, turnId, changeId));
