@@ -1656,13 +1656,17 @@ struct EditorRenderSnapshot {
         announce(message ?? announcement(command, before: state, after: changed, fallback: name))
     }
     /// Applies several commands as one undo step. Returns false when nothing changed.
-    @discardableResult func apply(_ commands: [EditCommand], name: String) -> Bool {
+    /// `keepingPauseKeeps` leaves the creator's pause keeps as they are: taking back Claude's own pause cut restores the
+    /// pause without recording that the creator kept it from Tighten pauses.
+    @discardableResult func apply(_ commands: [EditCommand], name: String, keepingPauseKeeps: Bool = false) -> Bool {
         guard capabilities.edit, let state = editState() else { return false }
         preview.pause(); isPlaying = false
         if history?.state != state { history = EditHistory(state: state) }
         var next = project
         for command in commands { history?.apply(command, aiResults: next.ai.results) }
-        guard let changed = history?.state, changed != state else { return false }
+        guard var changed = history?.state else { return false }
+        if keepingPauseKeeps { changed.keptPauseIds = state.keptPauseIds }
+        guard changed != state else { return false }
         next.edits = changed.projectEdits
         let removedClips = Set(commands.compactMap { command -> String? in
             if case .removeClip(let id) = command { return id }

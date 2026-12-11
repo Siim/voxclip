@@ -1812,9 +1812,11 @@ extension EditorModel {
         for id in undoOrder {
             guard let inverse = run.inverses[id] else { continue }
             if case .edits(let commands) = inverse, var state = editState(in: snapshot) {
+                let keeps = state.keptPauseIds
                 for command in commands {
                     state = EditReducer.reduce(state, command: command, aiResults: snapshot.ai.results)
                 }
+                state.keptPauseIds = keeps
                 snapshot.edits = state.projectEdits
             } else if let next = undoMakeItRenderChange(inverse, clipID: run.clipID, in: snapshot) {
                 snapshot = next
@@ -1840,7 +1842,7 @@ extension EditorModel {
 
     private func undoInverse(_ inverse: MakeItInverse, clipID: String, name: String) -> Bool {
         switch inverse {
-        case .edits(let commands): return apply(commands, name: name)
+        case .edits(let commands): return apply(commands, name: name, keepingPauseKeeps: true)
         case .captionPick(let clipID, let previous):
             guard var style = project.clipStyle else { return false }
             style.captionPicks[clipID] = previous

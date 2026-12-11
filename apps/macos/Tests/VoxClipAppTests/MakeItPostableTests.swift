@@ -681,6 +681,20 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(fixture.calls.all.filter { $0 == "voice charge" }.count == 1)
     }
 
+    /// Undoing Claude's pause cut puts the pause back as it was. It is not the creator keeping the pause from Tighten
+    /// pauses, so the undo records no pause keep, and the edits match the project from before the run.
+    @Test func undoingAProposalRestoresItsPauseCutWithoutKeepingThePause() async throws {
+        let fixture = try fixture(plan: Self.plan(music: false, rewrite: false))
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let before = editor.project.edits
+        let first = try await run(fixture)
+        #expect(first.phase == .ready && !editor.project.edits.cutPauseIds.isEmpty)
+        editor.undoCreativeProposal(first)
+        #expect(editor.project.edits.keptPauseIds == before.keptPauseIds)
+        #expect(editor.project.edits == before)
+    }
+
     @Test func undoThenChangeDoesNotOfferToRaiseTheVideoCap() async throws {
         let fixture = try fixture(plan: Self.plan(music: false, rewrite: false),
                                   voice: MakeItRewriteOutcome(result: .overCap(nextUSD: 3)), suggestion: true)
