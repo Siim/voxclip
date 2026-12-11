@@ -2501,6 +2501,40 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(reopened.videoSpendBudget.spent == Decimal(string: "0.06")!)
     }
 
+    @Test func answeringAPaidQuestionPastTheCapShowsTheCapReasonAndSendsNothing() async throws {
+        var asking = reply([])
+        if case .object(var object) = asking {
+            object["question"] = .object(["text": .string("Should I trim?"), "answers": .array([.string("Yes"), .string("No")])])
+            asking = .object(object)
+        }
+        let connector = ScriptedConnector(id: .anthropic, replies: [asking, reply([])])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        editor.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        editor.app.set("clips.autopilot.capUSD", .number(1))
+        let chat = editor.agentChat
+        // Leave exactly $0.06 of the $1 cap: the price of one reply, which the question spends.
+        let used = try #require(editor.videoSpendBudget.reservePurchase(Decimal(string: "0.94")!, extra: 0))
+        used.capture(Decimal(string: "0.94")!)
+        used.release()
+
+        chat.aim = .clip("fq-clip-1")
+        chat.draft = "First pass"
+        await chat.submitDraft()
+        guard case .approvalRequired(let approval) = chat.status else {
+            Issue.record("Expected inline API-key approval"); return
+        }
+        await chat.respond(approval, allow: true)
+        await chat.waitUntilIdle()
+        let question = try #require(chat.openQuestions.first)
+        #expect(chat.capLeft == 0)
+
+        await chat.answerQuestion(turnID: question.turnID, answer: "Yes")
+        #expect(chat.notice == "Needs $0.06 more — $0.00 left of $1.00 cap. Nothing was sent.")
+        #expect(chat.openQuestions.map(\.turnID) == [question.turnID])
+        #expect(await connector.requests.count == 1)
+    }
+
     @Test func steeringAPaidTurnPastTheCapShowsTheCapReasonAndSendsNothing() async throws {
         let entered = ParallelGate()
         let release = ParallelGate()

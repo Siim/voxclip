@@ -715,7 +715,11 @@ import VoxClipMedia
         let answerAim: AgentAim = pausedScope?.clipID.map(AgentAim.clip) ?? currentAim
         sending += 1
         defer { sending -= 1 }
-        await session.answer(turnID: turnID, answer: AgentTurn.Request(text: text, aim: answerAim))
+        // An answer past the cap is refused inline: the question stays open and nothing is sent.
+        if let refusal = await session.answer(turnID: turnID, answer: AgentTurn.Request(text: text, aim: answerAim)) {
+            notice = refusal
+            editor.announce(refusal)
+        }
     }
 
     func waitUntilIdle() async {
