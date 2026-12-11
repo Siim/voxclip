@@ -46,6 +46,12 @@ extension AgentChatSession {
                         throw HarnessError.invalid("Revise only the aimed change once per request.")
                     }
                     basis = try AgentTurns.undo(snapshot, plan: AgentTurns.planUndo(snapshot, turnId: revision, changeId: changeID))
+                    // As on Windows, a clip the inverse removes stays in the tool basis when the revision names it.
+                    if let timeline {
+                        let existing = Set(basis.edits.clips.map(\.id))
+                        let targets = Set(try HarnessTimeline.readSeries(timeline.0).map(\.clipId))
+                        basis.edits.clips += snapshot.edits.clips.filter { !existing.contains($0.id) && targets.contains($0.id) }
+                    }
                 } else if original?.isPending != true {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
                 }

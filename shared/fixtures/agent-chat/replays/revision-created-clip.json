@@ -1,0 +1,6 @@
+{
+  "setup": {"say": "Made a shorter stretch.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"newClip": {"kind": "stretch", "title": "Short stretch"}, "reason": "Make a shorter clip.", "parts": [{"startWord": 0, "endWord": 11}]}}]},
+  "message": "Use fewer of these words.",
+  "reply": {"say": "Shortened the stretch.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "{createdClip}", "reason": "Use fewer of the same words.", "parts": [{"startWord": 0, "endWord": 7}]}}]},
+  "endWordId": "w8"
+}

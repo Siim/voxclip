@@ -92,6 +92,35 @@ public sealed class AgentChatReviewTests
         Assert.Equal(turn.Changes, session.Project.AgentThread!.Turns.First().Changes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AimedRevisionOfAnAgentClipKeepsFewerOfItsWords(bool live)
+    {
+        var scope = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/revision-created-clip.json"))!;
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var cancellation = TestContext.Current.CancellationToken;
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([scope["setup"]]), "fixture");
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
+        var turn = session.Project.AgentThread!.Turns.Last();
+        var change = Assert.Single(turn.Changes);
+        var clipId = session.Project.Edits.Clips.Last().Id;
+        using var runner = live ? ProcessAndCliTests.RevisionScopeRunner() : null;
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var reply = JsonNode.Parse(scope["reply"]!.ToJsonString().Replace("{createdClip}", clipId, StringComparison.Ordinal));
+        ILlmConnector connector = runner is null ? new ScriptedConnector([reply])
+            : new LlmConnector(ConnectorId.ClaudeCode, AiTestSupport.Catalog(), http, new MemoryKeys(null), new Redactor(),
+                processes: runner, binaryOverride: runner.BinaryPath);
+        session = new AgentChatSession(session.Project, FixtureLoader.SharedRoot, connector, live ? "default" : "fixture");
+        await session.SendAsync(new(scope["message"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, change.Id)), cancellation);
+        var step = session.Project.AgentThread!.Turns.Last().Steps.Last();
+        Assert.True(step.Ok, step.Digest);
+        var clip = session.Project.Edits.Clips.Single(entry => entry.Id == clipId);
+        Assert.Equal(scope["endWordId"]!.GetValue<string>(), clip.PlayParts[^1].EndWordId);
+        Assert.Equal(2, Assert.Single(session.Project.AgentThread.Turns.First().Changes).ReviewVersion);
+    }
+
     [Fact]
     public async Task AimedRevisionReplacesOnlyTheSelectedChange()
     {

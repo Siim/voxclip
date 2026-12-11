@@ -198,6 +198,34 @@ import VoxClipTestSupport
         #expect(revision.project.agentThread?.turns.first?.changes == turn.changes)
     }
 
+    @Test(arguments: [false, true]) func aimedRevisionOfAnAgentClipKeepsFewerOfItsWords(live: Bool) async throws {
+        let scope = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/revision-created-clip.json")
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let connector = ScriptedConnector(replies: [scope[ai: "setup"]])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: replay.request))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        let change = try #require(turn.changes.last)
+        let clipID = try #require(session.project.edits.clips.last?.id)
+        let revision: AgentChatSession
+        if live {
+            revision = try AgentChatSession(project: session.project, shared: SharedResources.locate(),
+                                            connector: await CLIConnectorTests.revisionScopeConnector(), model: "default")
+        } else {
+            let text = String(decoding: try JSONEncoder().encode(scope[ai: "reply"]), as: UTF8.self)
+            await connector.append(try JSONDecoder().decode(JSONValue.self, from: Data(text.replacingOccurrences(of: "{createdClip}", with: clipID).utf8)))
+            revision = session
+        }
+        await revision.send(.init(text: try #require(scope[ai: "message"].aiString), aim: .change(turn.id, change: change.id)))
+        if case .approvalRequired(let approval) = revision.status { await revision.respond(to: approval, allow: true) }
+        let step = try #require(revision.project.agentThread?.turns.last?.steps.last)
+        #expect(step.ok, "\(step.digest)")
+        let clip = try #require(revision.project.edits.clips.first { $0.id == clipID })
+        #expect(clip.playParts.last?.endWordId == scope[ai: "endWordId"].aiString)
+        #expect(revision.project.agentThread?.turns.first?.changes.map(\.reviewVersion) == [2])
+    }
+
     @Test func aimedRevisionReplacesOnlyTheSelectedChange() async throws {
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
