@@ -75,6 +75,7 @@ extension AgentChatViewModel {
 
     func reviseCardReason(_ row: ReviewRow) -> String? {
         if let reason = undoReason(row.turnID, change: row.change.id) { return reason }
+        if AgentTurns.revisionClipID(row.change, in: editor.project) == nil { return AgentTurns.olderRevisionReason }
         if (try? AgentTurns.planUndo(editor.project, turnId: row.turnID, changeId: row.change.id))?.requiresConfirmation == true {
             return "A later edit overlaps this change."
         }

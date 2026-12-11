@@ -56,6 +56,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         flagged.id = "flagged"
         flagged.check = "Listen for a rough join."
         flagged.review = .needsYou
+        // A current row names its clip; an older row in this clipless project could not be revised (olderRevisionReason).
+        flagged.clipId = "clip-flagged"
         thread.turns[0].changes.append(flagged)
         var project = editor.project
         project.schemaVersion = 8
@@ -107,6 +109,30 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(reason == "This project can't be edited.")
         #expect(chat.undoReason(row.turnID, change: row.change.id) == reason)
         #expect(chat.reviseCardReason(row) == reason)
+    }
+
+    @Test func olderChangeRowWithoutOneOwningClipDisablesReviseWithAReason() throws {
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat")
+        let vector = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: fixtures.appendingPathComponent("change-owner-cases.json")))
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: fixtures.appendingPathComponent("replays/review-decisions.json")))
+        let editor = try open()
+        defer { editor.close() }
+        for item in vector[ai: "cases"].aiArray {
+            var wire = try #require(replay[ai: "project"].aiObject)
+            var edits = try #require(wire["edits"]?.aiObject)
+            edits["clips"] = .array((edits["clips"]?.aiArray ?? []) + [vector[ai: "clip"]])
+            edits["cutWordIds"] = item[ai: "cut"]
+            wire["edits"] = .object(edits)
+            var turn = try #require(vector[ai: "turn"].aiObject)
+            turn["changes"] = .array([.object(["id": .string("t1-c1"), "label": .string("Cut a word."), "undoName": .string("Cut"),
+                "state": .string("applied"), "patch": .array([.object(["path": .string("/edits/cutWordIds"), "before": .array([]), "after": item[ai: "cut"]])])])])
+            wire["agentThread"] = .object(["id": .string("thread"), "mode": .string("propose"), "turns": .array([.object(turn)])])
+            wire["schemaVersion"] = .number(8)
+            editor.replace(try ProjectJSON.decode(JSONEncoder().encode(JSONValue.object(wire))), name: "Fixture older row")
+            let row = try #require(editor.agentChat.reviewRows.first { $0.change.id == "t1-c1" })
+            let expected: String? = item[ai: "owner"].aiString == nil ? vector[ai: "reason"].aiString : nil
+            #expect(editor.agentChat.reviseCardReason(row) == expected, "\(item[ai: "name"].aiString ?? "")")
+        }
     }
 
     @Test func openingAWordCutSeeksTheJoinAndRevealsItsWord() async throws {
