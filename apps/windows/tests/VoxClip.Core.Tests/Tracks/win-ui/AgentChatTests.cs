@@ -2784,6 +2784,38 @@ public sealed class AgentChatTests
         Assert.Contains("AgentEffect-{row.Turn.Id}-", chatView);
     }
 
+    /// <summary>#114 S8: B's purchase is still running when the creator keeps A, which declines B's offer. The receipt is
+    /// recorded by the offer's ID and the asset kept; B does not come back.</summary>
+    [Fact]
+    public async Task LateReceiptForAWithdrawnVersionIsRecorded()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var section = replay["delayedPurchaseAfterWithdraw"]!;
+        var session = new AgentChatSession(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()), FixtureLoader.SharedRoot,
+            new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(section["request"]!.GetValue<string>(), []), cancellation);
+        var project = session.Project;
+        var turn = Assert.Single(project.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        var offerA = turn.Offers.Single(offer => offer.Id == change.Alternates!.Single(alt => alt.Id == "A").OfferId);
+        var offerB = turn.Offers.Single(offer => offer.Id == change.Alternates!.Single(alt => alt.Id == "B").OfferId);
+        project = AgentOffers.RecordPurchase(project, offerA, new("take-a", 0.03m), DateTimeOffset.UnixEpoch);
+        var budget = new MakeItBudget(2m);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; }, cap: () => budget);
+        var quote = decimal.Parse(offerB.QuoteUSD, System.Globalization.CultureInfo.InvariantCulture);
+        var gate = new TaskCompletionSource<AgentOffers.Receipt?>();
+        var buying = chat.PurchaseOfferAsync(offerB, quote, _ => gate.Task, cancellation);
+        project = AgentTurns.ChooseAlternate(project, turn.Id, change.Id, "A");
+        gate.SetResult(new(section["receiptB"]!["assetId"]!.GetValue<string>(), quote));
+        Assert.True(await buying);
+        var after = project.AgentThread!.Turns[0];
+        var offer = after.Offers.Single(item => item.Id == offerB.Id);
+        Assert.Equal(AgentOfferState.Bought, offer.State);
+        Assert.Equal(section["receiptB"]!["assetId"]!.GetValue<string>(), offer.AssetId);
+        Assert.Null(after.Changes[0].Alternates);
+    }
+
     /// <summary>#114 S6: while the turn that published the versions is parked on a question, its pills, Tab and Keep wait
     /// for it.</summary>
     [Fact]
