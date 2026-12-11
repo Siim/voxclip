@@ -1,5 +1,5 @@
 {
-  "about": "What a revision may touch (issue 110). Run each case on the review-decisions project: send the setup reply's proposal, then aim the case's message at the change it made and reply with the case's reply. A revision touches only the original change's items (clips, effects, motion cues and music by id, cut words by id), adds none except cut words inside the original cut, and each clip, effect or cue overlaps its own span before or after the original change. Refused revisions fail with the refusal and save nothing. {createdClip} is the clip the setup made.",
+  "about": "What a revision may touch (issue 110). Run each case on the review-decisions project: send the setup reply's proposal, then aim the case's message at the change it made and reply with the case's reply. A revision touches only the original change's items (clips, effects, motion cues and music by id, cut words by id), adds none except cut words inside the original cut, and each clip, effect or cue overlaps its own span before or after the original change. Items match by id first; each new item the revision adds then stands in, one to one and in order, for an item of the same kind on the same clip that the original change added and the revision drops, and must overlap that item's span. Refused revisions fail with the refusal and save nothing. {createdClip} is the clip the setup made. A case's project replaces those top-level fields of the project before the setup.",
   "refusal": "Outside what the creator pointed at",
   "cases": [
     {
@@ -36,6 +36,35 @@
       "message": "Start this title a second later.",
       "reply": {"say": "Nudged the title.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Start later.", "effects": [{"kind": "motionTitle", "startWord": 8, "endWord": 11, "text": "The paper desk", "reason": "Start later."}]}}]},
       "allowed": true
+    },
+    {
+      "name": "music track swapped",
+      "project": {"edits": {"pauseThresholdSeconds": 0.8, "pauseKeepSeconds": 0.15, "cutWordIds": [], "cutPauseIds": [], "corrections": {}, "clips": [{"id": "clip-main", "startWordId": "w1", "endWordId": "w15", "title": "Synthetic clip", "origin": "manual", "aiResultId": null, "aiClipIndex": null, "selected": true}, {"id": "clip-side", "startWordId": "w1", "endWordId": "w5", "title": "Synthetic side clip", "origin": "manual", "aiResultId": null, "aiClipIndex": null, "selected": false}], "activeClipId": "clip-main"}, "music": [{"id": "music-calm", "clipId": "clip-side", "asset": {"file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/music-calm.mp3", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "durationSeconds": 222}, "source": "library", "title": "Synthetic calm track", "creator": "Synthetic artist", "license": "by", "attribution": "\"Synthetic calm track\" by Synthetic artist is licensed under CC BY 3.0.", "sourceUrl": "https://example.com/track/music-calm", "prompt": null, "gainDb": -4, "ducking": true, "fadeInSeconds": 0.5, "fadeOutSeconds": 1.5, "startOffsetSeconds": 0}, {"id": "music-bright", "clipId": null, "asset": {"file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/music-bright.mp3", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "durationSeconds": 222}, "source": "library", "title": "Synthetic bright track", "creator": "Synthetic artist", "license": "by", "attribution": "\"Synthetic bright track\" by Synthetic artist is licensed under CC BY 3.0.", "sourceUrl": "https://example.com/track/music-bright", "prompt": null, "gainDb": -4, "ducking": true, "fadeInSeconds": 0.5, "fadeOutSeconds": 1.5, "startOffsetSeconds": 0}]},
+      "setup": {"say": "Added calm music.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Add calm music.", "music": {"trackId": "music-calm"}}}]},
+      "message": "Use the brighter track for this music.",
+      "reply": {"say": "Swapped the track.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Use the brighter track.", "music": {"trackId": "music-bright"}}}]},
+      "allowed": true
+    },
+    {
+      "name": "second effect replaced near its span",
+      "setup": {"say": "Leaned in and named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Lean in and name this moment.", "effects": [{"kind": "zoom", "startWord": 0, "endWord": 1, "scale": 1.2, "reason": "Lean in."}, {"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The paper desk", "reason": "Name this moment."}]}}]},
+      "message": "Keep only the title and start it a moment later.",
+      "reply": {"say": "Moved the title.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Start the title later.", "effects": [{"kind": "motionTitle", "startWord": 7, "endWord": 8, "text": "The paper desk", "reason": "Start the title later."}]}}]},
+      "allowed": true
+    },
+    {
+      "name": "second effect replaced far away",
+      "setup": {"say": "Leaned in and named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Lean in and name this moment.", "effects": [{"kind": "zoom", "startWord": 0, "endWord": 1, "scale": 1.2, "reason": "Lean in."}, {"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The paper desk", "reason": "Name this moment."}]}}]},
+      "message": "Keep only the title and put it at the end.",
+      "reply": {"say": "Moved the title to the end.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Title at the end.", "effects": [{"kind": "motionTitle", "startWord": 12, "endWord": 13, "text": "The paper desk", "reason": "Title at the end."}]}}]},
+      "allowed": false
+    },
+    {
+      "name": "one title replaced by two nearby titles",
+      "setup": {"say": "Named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name this moment.", "effects": [{"kind": "motionTitle", "startWord": 6, "endWord": 9, "text": "The paper desk", "reason": "Name this moment."}]}}]},
+      "message": "Make this title two shorter titles.",
+      "reply": {"say": "Made two titles.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Two shorter titles.", "effects": [{"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The paper", "reason": "Two shorter titles."}, {"kind": "motionTitle", "startWord": 9, "endWord": 10, "text": "desk", "reason": "Two shorter titles."}]}}]},
+      "allowed": false
     }
   ]
 }

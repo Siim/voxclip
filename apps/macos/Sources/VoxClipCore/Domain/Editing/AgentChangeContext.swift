@@ -151,7 +151,8 @@ public struct AgentChangeContext: Equatable, Sendable {
     /// and pauses by id, and any other field by its path.
     enum Item: Hashable { case clip(String), effect(String), motion(String), music(String), word(String), pause(String), field([AgentPatchPath.Token]) }
 
-    static func items(_ change: AgentChange) -> Set<Item> {
+    /// The change's items, in the order its patch first names them.
+    static func items(_ change: AgentChange) -> [Item] {
         func item(_ tokens: [AgentPatchPath.Token]) -> Item {
             guard let index = tokens.firstIndex(where: { if case .member = $0 { true } else { false } }),
                   case .member(let id) = tokens[index] else { return .field(tokens) }
@@ -162,29 +163,32 @@ public struct AgentChangeContext: Equatable, Sendable {
             if collection == [.key("music")] { return .music(id) }
             return .field(Array(tokens[...index]))
         }
-        var items = Set<Item>()
+        var items: [Item] = [], seen = Set<Item>()
+        func insert(_ item: Item) { if seen.insert(item).inserted { items.append(item) } }
         for patch in change.patch {
             guard let tokens = AgentPatchPath.tokens(patch.path), tokens.last != .key("activeClipId"), tokens.last != .key("selected") else { continue }
             if let members = AgentPatchPath.cutDelta(patch) {
-                for id in members.compactMap(\.aiString) { items.insert(patch.path == "/edits/cutWordIds" ? .word(id) : .pause(id)) }
+                for id in members.compactMap(\.aiString) { insert(patch.path == "/edits/cutWordIds" ? .word(id) : .pause(id)) }
             } else if tokens.starts(with: [.key("edits"), .key("cutEdges")]), tokens.count > 2, case .key(let id) = tokens[2] {
-                items.insert(.word(id))
+                insert(.word(id))
             } else if tokens.last == .key("@order") {
                 let before = patch.before.aiArray.compactMap(\.aiString), after = patch.after.aiArray.compactMap(\.aiString)
                 for (index, id) in before.enumerated() where after.firstIndex(of: id) != index {
-                    items.insert(item(Array(tokens.dropLast()) + [.member(id)]))
+                    insert(item(Array(tokens.dropLast()) + [.member(id)]))
                 }
             } else {
-                items.insert(item(tokens))
+                insert(item(tokens))
             }
         }
         return items
     }
 
     /// Whether a revision stays on its change (doc/spec/agent-chat-proposals.md, Revise): it touches only the original change's
-    /// items, adding none except cut words inside the original cut's span, and each clip, effect or cue overlaps its own
-    /// span before or after the original change. `basis` is the project without the original change, `applied` with it,
-    /// and `proposed` with the revision.
+    /// items, adding none except cut words inside the original cut's span and replacements, and each clip, effect or cue
+    /// overlaps its own span before or after the original change. Items match by id first. Each new item the revision adds
+    /// then stands in, one to one and in order, for an item of the same kind on the same clip that the original change added
+    /// and the revision drops, and must overlap that item's span. `basis` is the project without the original change,
+    /// `applied` with it, and `proposed` with the revision.
     static func revisionStaysOnChange(_ original: AgentChange, revised: AgentChange, basis: Project, applied: Project,
                                       proposed: Project) -> Bool {
         let words = ProjectClock.build(applied).words
@@ -202,16 +206,33 @@ public struct AgentChangeContext: Equatable, Sendable {
             case .music, .word, .pause, .field: return nil
             }
         }
-        let originalItems = items(original)
+        /// The item's kind and clip when it is in `project` and may be replaced: a clip, an effect, a cue or a track.
+        func scope(_ item: Item, in project: Project) -> String? {
+            switch item {
+            case .clip(let id): project.edits.clips.contains { $0.id == id } ? "clip" : nil
+            case .effect(let id): project.clipEffects.first { $0.id == id }.map { "effect \($0.clipId ?? "")" }
+            case .motion(let id): project.motionCues.first { $0.id == id }.map { "motion \($0.clipID)" }
+            case .music(let id): project.music.first { $0.id == id }.map { "music \($0.clipId ?? "")" }
+            case .word, .pause, .field: nil
+            }
+        }
+        let originalItems = items(original), revisedItems = items(revised)
+        let known = Set(originalItems), touched = Set(revisedItems)
+        var dropped = originalItems.filter { !touched.contains($0) && scope($0, in: basis) == nil && scope($0, in: applied) != nil }
+        var partners: [Item: Item] = [:]
+        for item in revisedItems where !known.contains(item) && scope(item, in: basis) == nil {
+            guard let kind = scope(item, in: proposed), let index = dropped.firstIndex(where: { scope($0, in: applied) == kind }) else { continue }
+            partners[item] = dropped.remove(at: index)
+        }
         let cut = originalItems.compactMap { item -> Int? in if case .word(let id) = item { positions[id] } else { nil } }
-        for item in items(revised) {
-            guard originalItems.contains(item) else {
+        for item in revisedItems {
+            guard let counterpart = known.contains(item) ? item : partners[item] else {
                 guard case .word(let id) = item, let index = positions[id], let first = cut.min(), let last = cut.max(),
                       (first...last).contains(index) else { return false }
                 continue
             }
             guard let revisedSpans = spans(item, in: proposed) ?? spans(item, in: basis) else { continue }
-            let originalSpans = [basis, applied].compactMap { spans(item, in: $0) }.flatMap { $0 }
+            let originalSpans = [basis, applied].compactMap { spans(counterpart, in: $0) }.flatMap { $0 }
             if !originalSpans.isEmpty, !revisedSpans.contains(where: { span in originalSpans.contains { $0.overlaps(span) } }) { return false }
         }
         return true

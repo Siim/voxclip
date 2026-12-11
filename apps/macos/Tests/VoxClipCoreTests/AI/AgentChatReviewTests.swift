@@ -223,7 +223,9 @@ import VoxClipTestSupport
         let refusal = try #require(vector[ai: "refusal"].aiString)
         for scope in vector[ai: "cases"].aiArray {
             let name = scope[ai: "name"].aiString ?? ""
-            let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+            var wire = replay.project.aiObject ?? [:]
+            for (key, value) in scope[ai: "project"].aiObject ?? [:] { wire[key] = value }
+            let project = try ProjectJSON.decode(JSONEncoder().encode(JSONValue.object(wire)))
             let connector = ScriptedConnector(replies: [scope[ai: "setup"]])
             let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
             await session.send(.init(text: replay.request))

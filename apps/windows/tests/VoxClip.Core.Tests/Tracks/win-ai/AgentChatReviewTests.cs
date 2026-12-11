@@ -127,7 +127,10 @@ public sealed class AgentChatReviewTests
         foreach (var scope in vector["cases"]!.AsArray())
         {
             var name = scope!["name"]!.GetValue<string>();
-            var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+            var wire = replay["project"]!.DeepClone().AsObject();
+            if (scope["project"] is JsonObject overlay)
+                foreach (var (key, value) in overlay) wire[key] = value?.DeepClone();
+            var project = ProjectSerialization.Deserialize(wire.ToJsonString());
             var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([scope["setup"]]), "fixture");
             await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
             var turn = session.Project.AgentThread!.Turns.Last();
