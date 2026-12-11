@@ -120,7 +120,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         for item in vector[ai: "cases"].aiArray {
             var wire = try #require(replay[ai: "project"].aiObject)
             var edits = try #require(wire["edits"]?.aiObject)
-            edits["clips"] = .array((edits["clips"]?.aiArray ?? []) + [vector[ai: "clip"]])
+            let removed = Set(item[ai: "remove"].aiArray.compactMap(\.aiString))
+            edits["clips"] = .array(((edits["clips"]?.aiArray ?? []) + [vector[ai: "clip"]]).filter { !removed.contains($0[ai: "id"].aiString ?? "") })
             edits["cutWordIds"] = item[ai: "cut"]
             wire["edits"] = .object(edits)
             var turn = try #require(vector[ai: "turn"].aiObject)
