@@ -39,7 +39,7 @@ public sealed partial class EditorPage
     }
 
     private void ChatSpendBudgetChanged(object? sender, EventArgs args) =>
-        DispatcherQueue.TryEnqueue(() => agentChat?.Session?.RecheckQueue());
+        DispatcherQueue.TryEnqueue(() => { if (!disposed) agentChat?.Session?.RecheckQueue(); });
 
     private void InitializeAgentChat()
     {
@@ -227,7 +227,12 @@ public sealed partial class EditorPage
     private Task SendChatAsync(AgentRequest request, bool steer)
     {
         if (disposed || agentChat is not { } chat || chat.SendReason is not null) return Task.CompletedTask;
-        if (sendingChat) return chat.Session is not null ? chat.SendAsync(request, steer, lifetime.Token) : Task.CompletedTask;
+        if (sendingChat)
+        {
+            if (chat.Session is null) return Task.CompletedTask;
+            UpdateChatContext(chat);
+            return chat.SendAsync(request, steer, lifetime.Token);
+        }
         return RunChatAsync((current, ct) =>
         {
             if (current.OpenQuestions.Count == 0 && current.Question is null)
