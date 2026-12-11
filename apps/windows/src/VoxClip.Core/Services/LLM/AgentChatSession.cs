@@ -1444,9 +1444,8 @@ public sealed partial class AgentChatSession : IDisposable
                     live.PendingQuestion = pausedOnQuestion;
                     pausedRuns[live.Run.RequestId] = live;
                     lastTerminalStatus = outcome;
-                    scheduler.Charge(live.Run.RequestId, live.ChargedUsd);
+                    nextEntries = scheduler.Pause(live.Run.RequestId, live.ChargedUsd);
                     live.ChargedUsd = 0m;
-                    nextEntries = scheduler.Pause(live.Run.RequestId);
                     shouldLaunchNext = nextEntries.Count > 0;
                 }
                 else

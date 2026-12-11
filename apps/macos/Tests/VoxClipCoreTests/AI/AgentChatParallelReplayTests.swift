@@ -761,14 +761,15 @@ import VoxClipTestSupport
                                             spendBudget: pool, spendQuote: { _ in Decimal(2) })
         await session1.send(.init(text: fixture.firstMessage, aim: .clip(fixture.clip1)))
         #expect(session1.openQuestions.count == 1)
-        #expect(pool.remaining == 0)
+        // A paused question holds nothing: answering it funds a new reply.
+        #expect(pool.remaining == Decimal(2))
 
         let skill = ResolvedSkill(name: fixture.skillName, text: "Apply \(fixture.skillName).")
         await session1.send(.init(text: fixture.skillMessage, aim: .clip(fixture.clip1), skill: skill))
         #expect(session1.queuedRequests.count == 1)
-        #expect(pool.remaining == 0)
+        #expect(pool.remaining == Decimal(2))
 
-        // Closing the chat releases every hold of the unanswered question and queued request.
+        // Closing the chat clears the unanswered question and the queued request and holds nothing.
         session1.close()
         #expect(pool.remaining == Decimal(2))
         #expect(session1.openQuestions.isEmpty)
@@ -952,10 +953,58 @@ import VoxClipTestSupport
             let usage: [LLMUsage?]
             let chargeUSD: String
         }
+        struct Money: Decodable {
+            struct Usage: Decodable { let input: Int; let output: Int }
+            let capUSD: String
+            let usage: [Usage]?
+            let spentUSD: String
+            let remainingUSD: String?
+            let reason: String?
+            let remainingDuringAnswerUSD: String?
+            let boughtEvents: [String]?
+        }
+        struct Sessions: Decodable {
+            let pausePoolsSteerHolds: Money
+            let unsentSteerAtQuestion: Money
+            let answerPastTheCap: Money
+            let answerFundsANewReply: Money
+        }
         let label: String
         let eventUndoName: String
         let cases: [Case]
+        let sessions: Sessions
     }
+
+    private func sessionMoney() throws -> ChargeCases.Sessions {
+        try FixtureLoader.decode(ChargeCases.self, at: "fixtures/agent-chat/chat-charge-cases.json").sessions
+    }
+
+    /// Starts a paid "First pass" on Clip 1 and allows spending when asked, so that turn holds its own quote.
+    /// `replies` answers each request, numbered from 1; `running` ends when the turn stops or pauses.
+    private func approvedPaidTurn(cap: Decimal, replies: @escaping @Sendable (Int, String) async throws -> RawCompletion)
+        async throws -> (session: AgentChatSession, pool: AgentSpendPool, connector: ScriptedConnector, clip1: String, running: Task<Void, Never>) {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let pool = AgentSpendPool(cap: cap)
+        let calls = Mutex(0)
+        let connector = ScriptedConnector(id: .anthropic, script: (0..<12).map { _ in
+            { _, model in
+                let count = calls.withLock { n -> Int in n += 1; return n }
+                return try await replies(count, model)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                           model: "claude-sonnet-5-5", spendBudget: pool)
+        await session.send(.init(text: "First pass", aim: .clip(fixture.clip1)))
+        guard case .approvalRequired(let approval) = session.status else {
+            Issue.record("Expected spending approval, got \(session.status)")
+            return (session, pool, connector, fixture.clip1, Task {})
+        }
+        let running = Task { await session.respond(to: approval, allow: true) }
+        return (session, pool, connector, fixture.clip1, running)
+    }
+
+    private let shouldTrim: JSONValue = .object(["text": .string("Should I trim?"), "answers": .array([.string("Yes"), .string("No")])])
 
     @Test func chatChargeFollowsTheSharedCases() throws {
         let vector = try FixtureLoader.decode(ChargeCases.self, at: "fixtures/agent-chat/chat-charge-cases.json")
@@ -1051,6 +1100,36 @@ import VoxClipTestSupport
         release.open()
         _ = await running.value
         await session.waitUntilIdle()
+    }
+
+    @Test func pausingSettlesTheFirstHoldAndDeliveredSteerHoldsAsOnePool() async throws {
+        let money = try sessionMoney().pausePoolsSteerHolds
+        let usage = try #require(money.usage).map { LLMUsage(input: $0.input, output: $0.output) }
+        let entered = AsyncGate()
+        let release = AsyncGate()
+        let working = reply("Working on it.", done: false)
+        let asking = reply("One question first.", question: shouldTrim)
+        let (session, pool, connector, clip1, running) = try await approvedPaidTurn(cap: usd(money.capUSD)) { count, model in
+            if count == 1 {
+                entered.open()
+                await release.wait()
+                return RawCompletion(object: working, model: model, stop: .complete, usage: usage[0])
+            }
+            return RawCompletion(object: asking, model: model, stop: .complete, usage: usage[1])
+        }
+        await entered.wait()
+        #expect(await session.steer(.init(text: "Also trim the ending", aim: .clip(clip1))) == nil)
+        release.open()
+        _ = await running.value
+        await session.waitUntilIdle()
+
+        let paused = try #require(session.openQuestions.first)
+        #expect(await connector.requests.last?.instruction.contains("Also trim the ending") == true)
+        // The steer was delivered, so both holds pay for the $0.09 together and neither keeps money reserved.
+        #expect(pool.spent == usd(money.spentUSD))
+        #expect(pool.remaining == usd(try #require(money.remainingUSD)))
+        session.stop(turnID: paused.turnID)
+        #expect(pool.remaining == usd(try #require(money.remainingUSD)))
     }
 
     @Test func queuedSeatRequestIsRequotedAndHeldWhenTheCLISwitchesToAKey() async throws {

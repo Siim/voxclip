@@ -919,14 +919,15 @@ public sealed class AgentChatParallelReplayTests
             spendBudget: pool, spendQuote: _ => 2.00m);
         await session1.SendAsync(new(firstMessage, [], AgentAim.Clip(clip1)), Cancellation);
         Assert.Single(session1.OpenQuestions);
-        Assert.Equal(0m, pool.Remaining);
+        // A paused question holds nothing: answering it funds a new reply.
+        Assert.Equal(2.00m, pool.Remaining);
 
         var skill = new ResolvedSkill(skillName, $"Apply {skillName}.");
         await session1.SendAsync(new(skillMessage, [], AgentAim.Clip(clip1), Skill: skill), Cancellation);
         Assert.Single(session1.QueuedRequests);
-        Assert.Equal(0m, pool.Remaining);
+        Assert.Equal(2.00m, pool.Remaining);
 
-        // Closing the chat releases every hold of the unanswered question and queued request.
+        // Closing the chat clears the unanswered question and the queued request and holds nothing.
         session1.Close();
         Assert.Equal(2.00m, pool.Remaining);
         Assert.Empty(session1.OpenQuestions);
@@ -1395,6 +1396,63 @@ public sealed class AgentChatParallelReplayTests
         rig.Release.SetResult();
         await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+    }
+
+    private static JsonNode SessionMoney(string name) =>
+        JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/chat-charge-cases.json"))!["sessions"]![name]!;
+
+    private static JsonObject ShouldTrim() => new() { ["text"] = "Should I trim?", ["answers"] = new JsonArray("Yes", "No") };
+
+    private sealed record ApprovedPaidRig(AgentChatSession Session, AgentSpendPool Pool, ScriptedConnector Connector, string Clip1, Task Running);
+
+    // Starts a paid "First pass" on Clip 1 and allows spending when asked, so that turn holds its own quote.
+    // `replies` answers each request, numbered from 1; `Running` ends when the turn stops or pauses.
+    private static async Task<ApprovedPaidRig> ApprovedPaidTurnAsync(decimal cap, Func<int, string, CancellationToken, Task<RawCompletion>> replies)
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var pool = new AgentSpendPool(cap);
+        var calls = 0;
+        var connector = new ScriptedConnector(ConnectorId.Anthropic, (request, model, ct) => replies(Interlocked.Increment(ref calls), model, ct));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "claude-sonnet-5-5", spendBudget: pool);
+        await session.SendAsync(new("First pass", [], AgentAim.Clip(clip1)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        var running = session.RespondAsync(approval.Approval, true, Cancellation);
+        return new(session, pool, connector, clip1, running);
+    }
+
+    [Fact]
+    public async Task PausingSettlesTheFirstHoldAndDeliveredSteerHoldsAsOnePool()
+    {
+        var money = SessionMoney("pausePoolsSteerHolds");
+        var usage = money["usage"]!.AsArray()
+            .Select(item => new LlmUsage(item!["input"]!.GetValue<long>(), item["output"]!.GetValue<long>(), null, null)).ToArray();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rig = await ApprovedPaidTurnAsync(Usd(money["capUSD"]!.GetValue<string>()), async (count, model, ct) =>
+        {
+            if (count == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                return new RawCompletion(null, Reply("Working on it.", false), model, new StopKind.Complete(), usage[0], null);
+            }
+            return new RawCompletion(null, Reply("One question first.", question: ShouldTrim()), model, new StopKind.Complete(), usage[1], null);
+        });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Null(await rig.Session.SteerAsync(new("Also trim the ending", [], AgentAim.Clip(rig.Clip1)), Cancellation));
+        release.SetResult();
+        await rig.Running.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        var paused = Assert.Single(rig.Session.OpenQuestions);
+        Assert.Contains("Also trim the ending", rig.Connector.Requests[^1].Instruction);
+        // The steer was delivered, so both holds pay for the $0.09 together and neither keeps money reserved.
+        Assert.Equal(Usd(money["spentUSD"]!.GetValue<string>()), rig.Pool.Spent);
+        Assert.Equal(Usd(money["remainingUSD"]!.GetValue<string>()), rig.Pool.Remaining);
+        rig.Session.Stop(paused.TurnId);
+        Assert.Equal(Usd(money["remainingUSD"]!.GetValue<string>()), rig.Pool.Remaining);
     }
 
     [Fact]

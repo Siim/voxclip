@@ -50,5 +50,30 @@
       "usage": [],
       "chargeUSD": "0"
     }
-  ]
+  ],
+  "sessions": {
+    "_comment": "Session money vectors. claude-sonnet-5-5 quotes $0.06 a reply. The video budget always equals durable charges plus live holds.",
+    "pausePoolsSteerHolds": {
+      "capUSD": "0.20",
+      "usage": [{ "input": 0, "output": 0 }, { "input": 20000, "output": 2000 }],
+      "spentUSD": "0.09",
+      "remainingUSD": "0.11"
+    },
+    "unsentSteerAtQuestion": {
+      "capUSD": "0.20",
+      "spentUSD": "0.06",
+      "remainingUSD": "0.14"
+    },
+    "answerPastTheCap": {
+      "capUSD": "0.06",
+      "spentUSD": "0.06",
+      "reason": "Needs $0.06 more — $0.00 left of $0.06 cap. Nothing was sent."
+    },
+    "answerFundsANewReply": {
+      "capUSD": "0.12",
+      "remainingDuringAnswerUSD": "0",
+      "spentUSD": "0.12",
+      "boughtEvents": ["Bought: Chat reply · $0.06", "Bought: Chat reply · $0.06"]
+    }
+  }
 }

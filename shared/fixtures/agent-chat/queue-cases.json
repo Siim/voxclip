@@ -296,7 +296,7 @@
       ]
     },
     {
-      "name": "closing releases holds of paused questions and queued requests",
+      "name": "a paused question holds nothing and closing clears paused questions and queued requests",
       "capUSD": "2.00",
       "actions": [
         {"op": "enqueue", "id": "q1", "scope": {"kind": "clip", "clipId": "c1"}, "holdUSD": "2.00"},
@@ -307,7 +307,7 @@
         "running": [],
         "paused": ["q1"],
         "queued": [{"id": "q2", "placement": "upNext"}],
-        "remainingUSD": "0.00"
+        "remainingUSD": "2.00"
       },
       "then": [
         {

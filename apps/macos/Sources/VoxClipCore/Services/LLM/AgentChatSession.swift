@@ -893,9 +893,8 @@ import Foundation
                 live.pendingQuestion = question
                 pausedRuns[live.run.requestID] = live
                 lastTerminalStatus = .question(question)
-                scheduler.charge(id: live.run.requestID, usd: live.chargedUSD)
+                let nextEntries = scheduler.pause(id: live.run.requestID, chargedUSD: live.chargedUSD)
                 live.chargedUSD = 0
-                let nextEntries = scheduler.pause(id: live.run.requestID)
                 refreshStatusAndNotify()
                 launch(nextEntries)
                 if !nextEntries.isEmpty { refreshStatusAndNotify() }

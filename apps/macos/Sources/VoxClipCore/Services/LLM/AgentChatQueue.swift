@@ -329,8 +329,11 @@ public struct AgentChatScheduler {
         queued[index] = Entry(id: existing.id, scope: scope, holdUSD: max(0, holdUSD), isResume: existing.isResume)
     }
 
+    /// Pauses a running entry on a question. Its first hold and its steer holds pay for what it spent as one pool and
+    /// the rest of each is released, so a paused turn never counts the same money as both charged and reserved.
     @discardableResult
-    public mutating func pause(id: String) -> [Entry] {
+    public mutating func pause(id: String, chargedUSD: Decimal = 0) -> [Entry] {
+        settle(id: id, chargedUSD: chargedUSD)
         guard let index = running.firstIndex(where: { $0.id == id }) else { return [] }
         let entry = running.remove(at: index)
         paused.append(entry)
@@ -351,16 +354,6 @@ public struct AgentChatScheduler {
         removeActive(id: id)
         settle(id: id, chargedUSD: chargedUSD)
         return schedule()
-    }
-
-    /// Charges what a paused run has spent so far; it keeps the rest of its hold for when it resumes.
-    public mutating func charge(id: String, usd: Decimal) {
-        guard usd > 0 else { return }
-        if let hold = holds[id] { hold.capture(usd) }
-        else if let charge = spendBudget?.reserve(0) {
-            charge.capture(usd)
-            charge.release()
-        }
     }
 
     /// Charges what the entry spent and releases only the unused rest of its hold.

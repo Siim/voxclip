@@ -358,13 +358,22 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         queued[index] = queued[index] with { Scope = scope, HoldUsd = Math.Max(0m, holdUsd) };
     }
 
-    public IReadOnlyList<Entry> Pause(string id)
+    /// Pauses a running entry on a question. Its first hold and its steer holds pay for what it spent as one pool and
+    /// the rest of each is released, so a paused turn never counts the same money as both charged and reserved.
+    public IReadOnlyList<Entry> Pause(string id, decimal chargedUsd = 0m)
     {
-        var index = running.FindIndex(entry => entry.Id == id);
-        if (index < 0) return [];
-        var entry = running[index];
-        running.RemoveAt(index);
-        paused.Add(entry);
+        var previous = inMutation;
+        inMutation = true;
+        try
+        {
+            Settle(id, chargedUsd);
+            var index = running.FindIndex(entry => entry.Id == id);
+            if (index < 0) return [];
+            var entry = running[index];
+            running.RemoveAt(index);
+            paused.Add(entry);
+        }
+        finally { inMutation = previous; }
         return Schedule();
     }
 
@@ -389,18 +398,6 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         }
         finally { inMutation = previous; }
         return Schedule();
-    }
-
-    /// Charges what a paused run has spent so far; it keeps the rest of its hold for when it resumes.
-    public void Charge(string id, decimal usd)
-    {
-        if (usd <= 0m) return;
-        if (holds.TryGetValue(id, out var hold)) hold.Capture(usd);
-        else if (spendBudget?.Reserve(0m) is { } charge)
-        {
-            charge.Capture(usd);
-            charge.Release();
-        }
     }
 
     /// Charges what the entry spent and releases only the unused rest of its hold.
