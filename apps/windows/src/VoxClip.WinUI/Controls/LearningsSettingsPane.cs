@@ -42,9 +42,10 @@ internal sealed class LearningsSettingsPane : UserControl
     private Border Row(Learning learning)
     {
         var editable = learning.State != LearningState.Approved;
+        var editing = editable && model.Busy != learning.Id;
         var panel = new StackPanel { Spacing = 6 };
         panel.Children.Add(Text(learning.CreatedAt.LocalDateTime.ToString("g"), small: true));
-        var rule = new TextBox { Text = learning.Rule, TextWrapping = TextWrapping.Wrap, IsEnabled = editable, MaxLength = 400 };
+        var rule = new TextBox { Text = learning.Rule, TextWrapping = TextWrapping.Wrap, IsEnabled = editing, MaxLength = 400 };
         AutomationProperties.SetName(rule, $"Rule for {learning.Skill}");
         rule.LostFocus += (_, _) => { model.Reword(learning.Id, rule.Text); Refresh(); };
         rule.KeyDown += (_, args) =>
@@ -56,7 +57,7 @@ internal sealed class LearningsSettingsPane : UserControl
         };
         panel.Children.Add(rule);
 
-        var skill = new ComboBox { Header = "Skill", IsEnabled = editable, MinWidth = 220 };
+        var skill = new ComboBox { Header = "Skill", IsEnabled = editing, MinWidth = 220 };
         foreach (var name in model.SkillNames.Append(learning.Skill).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)) skill.Items.Add(name);
         skill.SelectedItem = learning.Skill;
         AutomationProperties.SetName(skill, $"Skill for this rule, {learning.Skill}");
@@ -88,7 +89,7 @@ internal sealed class LearningsSettingsPane : UserControl
                 line.Children.Add(Button("Undo", () => { model.UndoDecline(learning.Id); Refresh(); }, $"Undo decline for {learning.Skill}"));
             panel.Children.Add(line);
         }
-        if (editable) panel.Children.Add(Actions(learning));
+        if (editable) panel.Children.Add(Actions(learning, rule));
         var border = new Border
         {
             Child = panel, Padding = new(12), CornerRadius = new(8), BorderThickness = new(learning.Id == model.Focused ? 2 : 1),
@@ -98,7 +99,8 @@ internal sealed class LearningsSettingsPane : UserControl
         return border;
     }
 
-    private StackPanel Actions(Learning learning)
+    /// <summary>Approve always sends the wording shown: the rule box is saved first, and a changed rule needs a new price.</summary>
+    private StackPanel Actions(Learning learning, TextBox rule)
     {
         var panel = new StackPanel { Spacing = 4 };
         if (model.Busy == learning.Id) panel.Children.Add(Text($"Working the rule into {learning.Skill}…", small: true));
@@ -108,14 +110,22 @@ internal sealed class LearningsSettingsPane : UserControl
         {
             panel.Children.Add(Text("Billed to your key.", small: true));
             reason = model.PriceReason(learning);
-            buttons.Children.Add(Button($"Approve · up to {LearningsSettingsModel.Price(price)}", () => _ = Run(model.ConfirmQuoteAsync(lifetime)),
+            buttons.Children.Add(Button($"Approve · up to {LearningsSettingsModel.Price(price)}", () =>
+            {
+                model.Reword(learning.Id, rule.Text);
+                _ = Run(model.ConfirmQuoteAsync(lifetime));
+            },
                 $"Approve the rule for {learning.Skill}, up to {LearningsSettingsModel.Price(price)}", reason));
             buttons.Children.Add(Button("Not now", () => { model.CancelQuote(); Refresh(); }));
         }
         else
         {
             reason = model.ApproveReason(learning);
-            buttons.Children.Add(Button("Approve", () => _ = Run(model.ApproveAsync(learning, lifetime)), $"Approve the rule for {learning.Skill}", reason));
+            buttons.Children.Add(Button("Approve", () =>
+            {
+                model.Reword(learning.Id, rule.Text);
+                if (model.Learnings.FirstOrDefault(item => item.Id == learning.Id) is { } current) _ = Run(model.ApproveAsync(current, lifetime));
+            }, $"Approve the rule for {learning.Skill}", reason));
             if (learning.State != LearningState.Declined)
                 buttons.Children.Add(Button("Decline", () => { model.Decline(learning.Id); Refresh(); }, $"Decline the rule for {learning.Skill}"));
         }

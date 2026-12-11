@@ -128,6 +128,67 @@ public sealed class LearningsSettingsTests
         Assert.NotNull(model.ApproveReason(model.Learnings.Single()));
     }
 
+    private sealed class PricedChat : ILearningsChat
+    {
+        public MakeItBudget? Cap { get; } = new(5m);
+        public bool IsRunning => false;
+        public bool KeyApproved(ConnectorId connector) => true;
+        public bool RevealChange(string turnId, string changeId) => false;
+    }
+
+    private static RawCompletion Edit(JsonNode edit, string model) => new(null, edit.DeepClone().AsObject(), model, new StopKind.Complete(), null, null);
+
+    [Fact]
+    public async Task RewordingAfterThePriceNeedsANewPriceAndApproveSendsTheNewRule()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!;
+        var reworded = replay["reword"]!["rule"]!.GetValue<string>();
+        using var fixture = Open(usesApiKey: true);
+        var billed = new ScriptedConnector(new ScriptedConnector.Reply[] { (_, model, _) => Task.FromResult(Edit(replay["reword"]!["edit"]!, model)) },
+            authMethod: "api_key");
+        fixture.Model.Connector = _ => billed;
+        fixture.Model.Register(fixture.Project.Id, new PricedChat());
+        await fixture.Model.ApproveAsync(fixture.Learning, Cancellation);
+        Assert.Equal(fixture.Learning.Id, fixture.Model.Quote?.Id);
+
+        fixture.Model.Reword(fixture.Learning.Id, reworded);
+        // The creator presses the Approve the row now shows.
+        if (fixture.Model.Quote?.Id == fixture.Learning.Id) await fixture.Model.ConfirmQuoteAsync(Cancellation);
+        else
+        {
+            await fixture.Model.ApproveAsync(fixture.Model.Learnings.Single(), Cancellation);
+            await fixture.Model.ConfirmQuoteAsync(Cancellation);
+        }
+        var sent = Assert.Single(billed.Requests);
+        Assert.Contains(reworded, sent.Instruction);
+        Assert.DoesNotContain(fixture.Learning.Rule, sent.Instruction);
+        Assert.Equal((reworded, LearningState.Approved), (fixture.Model.Learnings.Single().Rule, fixture.Model.Learnings.Single().State));
+    }
+
+    [Fact]
+    public async Task DeclineWhileTheConnectorWaitsEndsDeclined()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!;
+        using var fixture = Open();
+        var arrived = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var gated = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, _) =>
+        {
+            arrived.TrySetResult();
+            await release.Task;
+            return Edit(replay["approve"]!["edit"]!, model);
+        });
+        fixture.Model.Connector = _ => gated;
+        var approving = fixture.Model.ApproveAsync(fixture.Learning, Cancellation);
+        await arrived.Task.WaitAsync(Cancellation);
+        fixture.Chat.DeclineLearning(fixture.Learning.Id);
+        release.SetResult();
+        await approving;
+        Assert.Equal(LearningState.Declined, fixture.Model.Learnings.Single().State);
+        Assert.Null(fixture.Model.Busy);
+        Assert.Empty(new SkillEditorStore(FixtureLoader.SharedRoot, fixture.Root).History("music-bed"));
+    }
+
     [Fact]
     public void ApproveWithAnApiKeyNeedsTheProjectAndKeyApproval()
     {

@@ -36,7 +36,9 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     internal string? LoadError { get; private set; }
     internal string? Focused { get; private set; }
     internal string? Busy { get; private set; }
-    internal (string Id, AgentSkillDraft.Prepared Prepared)? Quote { get; private set; }
+    /// <summary>A price is bound to the rule and skill it was quoted for; rewording or retargeting drops it.</summary>
+    internal (string Id, string Rule, string Skill, AgentSkillDraft.Prepared Prepared)? Quote { get; private set; }
+    private CancellationTokenSource? approval;
     internal IReadOnlyDictionary<string, string> RowErrors => rowErrors;
     internal IReadOnlySet<string> DeclinedHere => declinedHere;
     internal event Action? Changed;
@@ -95,6 +97,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
 
     internal void Decline(string id, bool fromChat = false)
     {
+        if (Busy == id) approval?.Cancel();
         Change(id, () => store.Decline(id));
         if (fromChat) declinedHere.Add(id);
         if (Quote?.Id == id) Quote = null;
@@ -111,12 +114,14 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     internal void Reword(string id, string rule)
     {
         if (Learnings.FirstOrDefault(item => item.Id == id)?.Rule == rule.Trim()) return;
+        if (Quote?.Id == id) Quote = null;
         Change(id, () => store.Reword(id, rule));
     }
 
     internal void Retarget(string id, string skill)
     {
         if (sharedRoot is null) return;
+        if (Quote?.Id == id) Quote = null;
         Change(id, () => store.Retarget(id, skill, new SkillEditorStore(sharedRoot, store.Data).Library()));
     }
 
@@ -128,13 +133,33 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
             rowErrors.Remove(id);
         }
         catch (IOException error) { rowErrors[id] = error.Message; }
+        catch (UnauthorizedAccessException) { rowErrors[id] = UnsavedLearnings; }
         Reload();
+    }
+
+    internal const string UnsavedLearnings = "VoxClip couldn’t save your learnings. Nothing was sent.";
+
+    /// <summary>Binds a new request to the wording about to be sent. Nothing is dispatched when this fails.</summary>
+    private string? Begin(string id, string rule, string skill)
+    {
+        try
+        {
+            var request = store.Begin(id, rule, skill).Request;
+            rowErrors.Remove(id);
+            return request;
+        }
+        catch (SkillEditorStore.EditException error) { rowErrors[id] = error.Message; }
+        catch (LearningsStore.ReadException error) { rowErrors[id] = error.Message; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { rowErrors[id] = UnsavedLearnings; }
+        finally { Reload(); }
+        return null;
     }
 
     /// <summary>Why Approve can't run for this rule, or null. The open project's chat supplies key approval and the cap for paid connectors.</summary>
     internal string? ApproveReason(Learning learning)
     {
         if (learning.State == LearningState.Approved) return $"This rule is already in {learning.Skill}.";
+        if (learning.State == LearningState.Declined) return "Undo Decline to approve this rule.";
         if (Busy is not null) return "VoxClip is working a rule into a skill.";
         if (Quote is not null) return "Answer the price first.";
         if (sharedRoot is null || Connector is null) return "The skill library is unavailable.";
@@ -170,20 +195,50 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         Busy = learning.Id;
         rowErrors.Remove(learning.Id);
         Changed?.Invoke();
+        using var cancellation = Track(cancellationToken);
         try
         {
-            var prepared = await AgentSkillDraft.PrepareLearningAsync(learning, skills, sharedRoot, connector(learning.Connector), cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (prepared.MaximumUsd is not null) Quote = (learning.Id, prepared);
-            else Finish(learning.Id, await prepared.SendEditAsync(false, cancellationToken), skills);
+            AgentSkillDraft.Prepared prepared;
+            try { prepared = await AgentSkillDraft.PrepareLearningAsync(learning, skills, sharedRoot, connector(learning.Connector), cancellation.Token); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                rowErrors[learning.Id] = error is SkillEditorStore.EditException edit ? edit.Message : ConnectorFailure;
+                return;
+            }
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (prepared.MaximumUsd is not null)
+            {
+                Quote = (learning.Id, learning.Rule, learning.Skill, prepared);
+                return;
+            }
+            if (Begin(learning.Id, learning.Rule, learning.Skill) is not { } request) return;
+            try
+            {
+                var edit = await prepared.SendEditAsync(false, cancellation.Token);
+                cancellation.Token.ThrowIfCancellationRequested();
+                Finish(learning.Id, request, edit, skills);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception error) { Fail(learning.Id, request, error); }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-        catch (Exception error) { Fail(learning.Id, error); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         finally
         {
+            approval = null;
             Busy = null;
             Reload();
         }
+    }
+
+    internal const string ConnectorFailure = "VoxClip couldn’t reach the connector. The skill is unchanged.";
+
+    /// <summary>The approval Decline cancels, linked to the caller's lifetime.</summary>
+    private CancellationTokenSource Track(CancellationToken cancellationToken)
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        approval = source;
+        return source;
     }
 
     internal void CancelQuote()
@@ -200,10 +255,16 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         var skills = new SkillEditorStore(sharedRoot, store.Data);
         var keyApproved = chat.KeyApproved(quote.Prepared.ConnectorId);
         Quote = null;
-        Busy = learning.Id;
-        Changed?.Invoke();
         using (hold)
         {
+            if (Begin(learning.Id, quote.Rule, quote.Skill) is not { } request)
+            {
+                Changed?.Invoke();
+                return;
+            }
+            Busy = learning.Id;
+            Changed?.Invoke();
+            using var cancellation = Track(cancellationToken);
             var ui = SynchronizationContext.Current;
             var captured = 0;
             void Capture()
@@ -215,30 +276,39 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
                 if (ui is null) Capture();
                 else ui.Post(_ => Capture(), null);
             });
-            try { Finish(learning.Id, await quote.Prepared.SendEditAsync(true, cancellationToken, dispatch, keyApproved), skills); }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-            catch (Exception error) { Fail(learning.Id, error); }
+            try
+            {
+                var edit = await quote.Prepared.SendEditAsync(true, cancellation.Token, dispatch, keyApproved);
+                cancellation.Token.ThrowIfCancellationRequested();
+                Finish(learning.Id, request, edit, skills);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception error) { Fail(learning.Id, request, error); }
             finally
             {
                 if (dispatch.WasSent) Capture();
+                approval = null;
                 Busy = null;
                 Reload();
             }
         }
     }
 
-    private void Finish(string id, JsonObject edit, SkillEditorStore skills)
+    private void Finish(string id, string request, JsonObject edit, SkillEditorStore skills)
     {
-        try { store.Approve(id, edit, skills); }
+        try { store.Approve(id, request, edit, skills); }
+        catch (LearningsStore.SupersededException) { }
         catch (IOException error) { rowErrors[id] = error.Message; }
+        catch (UnauthorizedAccessException) { rowErrors[id] = UnsavedLearnings; }
         SkillsChanged?.Invoke();
     }
 
-    private void Fail(string id, Exception error)
+    private void Fail(string id, string request, Exception error)
     {
-        var reason = error is SkillEditorStore.EditException edit ? edit.Message : "VoxClip couldn’t reach the connector. The skill is unchanged.";
-        try { store.NotSaved(id, reason); }
-        catch (IOException) { rowErrors[id] = reason; }
+        var reason = error is SkillEditorStore.EditException edit ? edit.Message : ConnectorFailure;
+        try { store.NotSaved(id, request, reason); }
+        catch (LearningsStore.SupersededException) { }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { rowErrors[id] = reason; }
     }
 
     internal static string EvidenceLabel(LearningEvidence evidence) => evidence.Kind switch
