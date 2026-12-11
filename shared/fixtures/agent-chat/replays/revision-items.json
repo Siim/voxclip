@@ -1,5 +1,5 @@
 {
-  "about": "What a revision may touch (issue 110). Run each case on the review-decisions project: send the setup reply's proposal, then aim the case's message at the change it made and reply with the case's reply. A revision touches only the original change's items (clips, effects, motion cues and music by id, cut words by id), adds none except cut words inside the original cut, and each clip, effect or cue overlaps its own span before or after the original change. Before the rule runs, each new effect or cue of the revision takes the id of an effect or cue of the same kind on the same clip that the original change added, in its patch order, and any other gets an id no item outside the change uses. Items then match by id; each new item left stands in, one to one and in order, for an item of the same kind on the same clip that the original change added and the revision drops, and must overlap that item's span. Refused revisions fail with the refusal and save nothing. {createdClip} is the clip the setup made. A case's project replaces those top-level fields of the project before the setup.",
+  "about": "What a revision may touch (issue 110). Run each case on the review-decisions project: send the setup reply's proposal, then aim the case's message at the change it made and reply with the case's reply. A revision touches only the original change's items (clips, effects, motion cues and music by id, cut words by id), adds none except cut words inside the original cut, and each clip, effect or cue overlaps its own span before or after the original change. Before the rule runs, each new effect or cue of the revision takes the id of an effect or cue of the same kind on the same clip that the original change added, in its patch order, and any other gets an id no item outside the change uses. Items then match by id; each new item left stands in, one to one and in order, for an item of the same kind on the same clip that the original change added and the revision drops, and must overlap that item's span. Refused revisions fail with the refusal and save nothing. {createdClip} is the clip the setup made. A case's earlier reply runs as a turn of its own before the setup turn. A case with keepsIds keeps every effect and cue id the setup left. A case's project replaces those top-level fields of the project before the setup.",
   "refusal": "Outside what the creator pointed at",
   "cases": [
     {
@@ -79,6 +79,15 @@
       "message": "Put this title at the end.",
       "reply": {"say": "Moved the second title to the end.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Second title at the end.", "effects": [{"kind": "motionTitle", "startWord": 12, "endWord": 13, "text": "The desk", "reason": "Second title at the end."}]}}]},
       "allowed": false
+    },
+    {
+      "name": "earlier title moved again beside a new title, both moved by one word",
+      "earlier": {"say": "Named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name this moment.", "effects": [{"kind": "motionTitle", "startWord": 2, "endWord": 3, "text": "The paper", "reason": "Name the first moment."}]}}]},
+      "setup": {"say": "Moved the title and named a second moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name two moments.", "effects": [{"kind": "motionTitle", "startWord": 3, "endWord": 4, "text": "The paper", "reason": "Start the first title later."}, {"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The desk", "reason": "Name the second moment."}]}}]},
+      "message": "Start both titles one word later.",
+      "reply": {"say": "Moved both titles.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Start both titles later.", "effects": [{"kind": "motionTitle", "startWord": 4, "endWord": 5, "text": "The paper", "reason": "Start the first title later."}, {"kind": "motionTitle", "startWord": 7, "endWord": 8, "text": "The desk", "reason": "Start the second title later."}]}}]},
+      "allowed": true,
+      "keepsIds": true
     }
   ]
 }
