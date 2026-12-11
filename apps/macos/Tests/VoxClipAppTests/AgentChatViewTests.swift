@@ -57,6 +57,46 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(await unchosen.requests.isEmpty)
     }
 
+    @Test func steerWhoseMarkedFrameWasCutAsksToMarkAgain() async throws {
+        let read = JSONValue.object(["tool": .string("read_clips"), "args": .object([:])])
+        let readStep = JSONValue.object(["say": .string("Reading the clip."), "calls": .array([read]), "done": .bool(false)])
+        let askStep = JSONValue.object(["say": .string("Which part should I blur?"), "calls": .array([]), "done": .bool(true)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: readStep, model: model, stop: .complete) },
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: askStep, model: model, stop: .complete) }
+        ])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let clipID = try #require(editor.renderedActiveClipID)
+        let sending = Task { await chat.send("Tidy this clip.") }
+        for await _ in entered { break }
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        let mark = try #require(AgentAim.mark(clipID, seconds: 1, shape: shape, project: editor.project))
+        chat.aim = mark
+        await chat.send("Blur this.", steer: true)
+        chat.clearAim()
+        var project = editor.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == clipID })
+        let source = try #require(mark.sourceSeconds)
+        let later = try #require(editor.words.first { $0.start > source + 0.5 })
+        project.edits.clips[index].startWordId = later.id
+        editor.replace(project, name: "Trim the opening")
+        chat.syncProject()
+        #expect(chat.notice == nil)
+        release.yield(())
+        await sending.value
+        #expect(await connector.requests.count == 3)
+        #expect(chat.notice == AgentChatViewModel.markCutNotice)
+    }
+
     @Test func markOverlayFollowsTheViewerMapping() throws {
         let editor = try open()
         defer { editor.close() }

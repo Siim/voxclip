@@ -643,6 +643,7 @@ import VoxClipMedia
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
                 }, agentWorkers: editor.makeIt.agentWorkers)
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
+            session.onMarkCut = { [weak self] in self?.notice = Self.markCutNotice }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")
