@@ -192,6 +192,14 @@ struct EditorRenderSnapshot {
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
     /// The viewer shows the After state: After is chosen and no Before composition is still installed.
     var viewerShowsAfter: Bool { agentPreviewMode == .proposed && beforePreviewTimeline == nil }
+    /// The project of the After composition this editor last installed, with the viewer's install count at that moment.
+    @ObservationIgnored private var viewerInstall: (project: Project, install: Int)?
+    /// The project whose After composition the viewer shows now; nil once anything else is installed (a Before composition,
+    /// a Rewrite preview) or the viewer closed. A restored mark's picture and its time both come from it (ADR-R48).
+    var viewerProject: Project? {
+        guard let viewerInstall, let native = nativePreview, native.installs == viewerInstall.install else { return nil }
+        return viewerInstall.project
+    }
     private var beforePlaybackPosition: (time: Double, duration: Double)?
     @ObservationIgnored var agentPreviewScopes: [String: AgentPreviewScope] = [:]
     /// The Rewrite thread's input, request and fold for the focused change (design.md §6.3 "Talk back to Claude").
@@ -2318,6 +2326,7 @@ struct EditorRenderSnapshot {
                 if load { try await preview.load(request) } else { try await preview.update(request) }
                 guard isCurrent() else { return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
+                viewerInstall = mode == .proposed ? nativePreview.map { (snapshot.project, $0.installs) } : nil
                 if mode == .proposed {
                     beforePreviewTimeline = nil
                     beforePlaybackPosition = nil

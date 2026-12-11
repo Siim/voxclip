@@ -70,31 +70,33 @@ import VoxClipMedia
         else if aim?.kind == .mark { aim = nil } // A mark restored from a saved turn has no earlier aim here.
     }
 
-    /// What the viewer shows when a restored mark goes out: the clip, whether it is paused, and whether it shows the After
-    /// state rather than Before.
-    struct MarkViewer: Equatable {
-        var clipID: String?
+    /// What the viewer shows when a restored mark goes out: the project of the composition it has installed (nil when that
+    /// isn't known), whether it is paused, and whether it shows the After state rather than Before.
+    struct MarkViewer {
+        var project: Project?
         var paused: Bool
         var showsAfter: Bool
     }
 
-    /// Where the viewer's composition shows a restored mark's source frame: its rendered time, after the clip's speed. Only
-    /// the paused viewer showing the mark's clip in its After state takes the picture again (ADR-R48), through the same
-    /// pipeline and look as the first capture. The picture's label says the edited time from the same Core mapping.
-    static func viewerRecaptureSeconds(_ aim: AgentAim, project: Project, viewer: MarkViewer) -> Double? {
-        guard viewer.paused, viewer.showsAfter, aim.clipId == viewer.clipID else { return nil }
-        return aim.markFrameTime(in: project)?.rendered
+    /// A restored mark placed on the viewer's installed composition: the mark with the edited time its label says, and the
+    /// rendered time, after the clip's speed, where that same composition shows its source frame. Only the paused viewer
+    /// showing the mark's clip in its After state takes the picture again (ADR-R48), through the same pipeline and look as
+    /// the first capture; otherwise nil, and the mark goes as text.
+    static func viewerPlacement(_ aim: AgentAim, viewer: MarkViewer) -> (aim: AgentAim, rendered: Double)? {
+        guard viewer.paused, viewer.showsAfter, let shown = viewer.project, aim.clipId == shown.edits.activeClipId,
+              let placed = aim.resolvingMark(in: shown), let time = aim.markFrameTime(in: shown) else { return nil }
+        return (placed, time.rendered)
     }
 
     /// The JPEG for a mark at Send: the drawn mark's own, or for a restored mark the paused viewer's frame when it shows the
     /// mark's clip in its After state (ADR-R48). Otherwise Claude gets the mark's time and coordinates, and the composer
     /// says so. A restored mark never reads its recording file directly: that frame would skip the clip's crop, blur and look.
     func markedImage(_ aim: AgentAim) async -> LLMImage? {
-        let placed = aim.resolvingMark(in: editor.project) ?? aim
-        let viewer = MarkViewer(clipID: editor.renderedActiveClipID, paused: editor.nativePreview?.isPlaying == false,
+        let viewer = MarkViewer(project: editor.viewerProject, paused: editor.nativePreview?.isPlaying == false,
                                 showsAfter: editor.viewerShowsAfter)
-        let recapture = Self.viewerRecaptureSeconds(aim, project: editor.project, viewer: viewer)
-            .flatMap { editor.nativePreview?.stillCapture(at: $0) }
+        let shown = Self.viewerPlacement(aim, viewer: viewer)
+        let recapture = shown.flatMap { editor.nativePreview?.stillCapture(at: $0.rendered) }
+        let placed = shown?.aim ?? aim.resolvingMark(in: editor.project) ?? aim
         if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
         notice = Self.pictureUnavailableNotice
         return nil

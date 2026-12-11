@@ -27,6 +27,8 @@ final class LeasedPlayerItem: AVPlayerItem {
     public private(set) var isPlaying = false
     public private(set) var editedTime: Double = 0
     public var installedTimeline: RenderTimeline? { request?.timeline }
+    /// Counts every composition installed or removed, so a caller can tell its own install is still the one showing.
+    public private(set) var installs = 0
     public var musicDuckingGainsDb: [Double]? {
         (player.currentItem as? LeasedPlayerItem)?.renderGraph.musicLease?.duckingGainsDb
     }
@@ -97,7 +99,7 @@ final class LeasedPlayerItem: AVPlayerItem {
             guard item.status == .failed else { return }
             Task { @MainActor in self?.itemFailed(item) }
         }
-        self.request = preview; editedTime = 0
+        self.request = preview; installs &+= 1; editedTime = 0
         if observer == nil {
             observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] time in
                 MainActor.assumeIsolated {
@@ -142,7 +144,7 @@ final class LeasedPlayerItem: AVPlayerItem {
                 duration: CMTime(value: request.timeline.outputSamples, timescale: Int32(request.timeline.sampleRate)),
                 orientation: instruction.orientation, videoSpans: try CompositionVideoSpan.build(preview),
                 recordingLogProfiles: instruction.recordingLogProfiles, previewFailures: failures)
-            self.request = preview
+            self.request = preview; installs &+= 1
             lastCaptionUpdate = .now
             return
         }
@@ -253,7 +255,7 @@ final class LeasedPlayerItem: AVPlayerItem {
         revision &+= 1; playbackRevision &+= 1; seekRevision &+= 1
         seekTarget = nil
         statusObservation = nil; failures = nil; reportedItem = nil
-        player.pause(); player.replaceCurrentItem(with: nil); request = nil; isPlaying = false; editedTime = 0
+        player.pause(); player.replaceCurrentItem(with: nil); request = nil; installs &+= 1; isPlaying = false; editedTime = 0
         if let observer { player.removeTimeObserver(observer); self.observer = nil }
         lastCaptionUpdate = nil
         continuation.yield(.playing(false))

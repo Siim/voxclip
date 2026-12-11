@@ -101,16 +101,26 @@ private struct ChatTestKeys: ProviderKeyStore {
         struct Vector: Decodable { let project: String, clipId: String, speed: Double, seconds: Double, shape: FrameMark, rendered: Double }
         let shared = try SharedResources.locate().root.appendingPathComponent("fixtures")
         let vector = try JSONDecoder().decode(Vector.self, from: Data(contentsOf: shared.appendingPathComponent("agent-chat/mark-speed.json")))
-        var project = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(vector.project))))
+        var unspeeded = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(vector.project))))
+        unspeeded.edits.activeClipId = vector.clipId
+        var project = unspeeded
         project.clipControls = [ProjectClipControls(clipId: vector.clipId, speed: vector.speed)]
         let mark = try #require(AgentAim.mark(vector.clipId, seconds: vector.seconds, shape: vector.shape, project: project))
-        let viewer = AgentChatViewModel.MarkViewer(clipID: vector.clipId, paused: true, showsAfter: true)
-        let seconds = try #require(AgentChatViewModel.viewerRecaptureSeconds(mark, project: project, viewer: viewer))
-        #expect(abs(seconds - vector.rendered) < 1e-6)
-        // Only the paused viewer showing the mark's clip in its After state takes the picture again.
-        for other in [AgentChatViewModel.MarkViewer(clipID: "another-clip", paused: true, showsAfter: true),
-                      .init(clipID: vector.clipId, paused: false, showsAfter: true), .init(clipID: vector.clipId, paused: true, showsAfter: false)] {
-            #expect(AgentChatViewModel.viewerRecaptureSeconds(mark, project: project, viewer: other) == nil)
+        // After shows the 2× clip: the frame where that composition shows it, labelled with the edited time.
+        let viewer = AgentChatViewModel.MarkViewer(project: project, paused: true, showsAfter: true)
+        let placed = try #require(AgentChatViewModel.viewerPlacement(mark, viewer: viewer))
+        #expect(abs(placed.rendered - vector.rendered) < 1e-6)
+        #expect(placed.aim.seconds.map(AgentAim.time) == AgentAim.time(vector.seconds))
+        // While a 2× update is still pending, the installed composition is unspeeded: time and frame both come from it.
+        let pending = try #require(AgentChatViewModel.viewerPlacement(mark, viewer: .init(project: unspeeded, paused: true, showsAfter: true)))
+        #expect(abs(pending.rendered - vector.seconds) < 1e-6)
+        #expect(pending.aim.seconds.map(AgentAim.time) == AgentAim.time(vector.seconds))
+        // Only the paused viewer showing the mark's clip in its After state takes the picture again: Before sends text.
+        var otherClip = project
+        otherClip.edits.activeClipId = "another-clip"
+        for other in [AgentChatViewModel.MarkViewer(project: otherClip, paused: true, showsAfter: true), .init(project: nil, paused: true, showsAfter: true),
+                      .init(project: project, paused: false, showsAfter: true), .init(project: project, paused: true, showsAfter: false)] {
+            #expect(AgentChatViewModel.viewerPlacement(mark, viewer: other) == nil)
         }
     }
 
