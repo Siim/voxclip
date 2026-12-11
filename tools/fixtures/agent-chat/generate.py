@@ -848,6 +848,19 @@ write(replays / "alternates.json", dict(
         expectedVersion=2,
         expectedPreviousLabel="Hook",
     ),
+    # S5: a Claude-mode revision keeps only the revised row; the flagged row still needs the creator.
+    claudeReviseKeepsOneRow=dict(
+        initialRequest="Open on the result and drop the filler.",
+        initialReplies=[step("Opened on the client result and cut the filler for you to hear.",
+                             call("propose_timeline", clipId="clip-main", reason="Open with the client result.",
+                                  parts=[dict(startWord=0, endWord=5), dict(startWord=6, endWord=11)],
+                                  cuts=[dict(startWord=7, endWord=7, kind="filler", reason="Drop um.",
+                                             check="Listen to the join after Every.")]), done=True)],
+        reviseRequest="Give me two hooks for this.",
+        reviseReplies=[step("I kept the client result and left the partner twist under Done.",
+                            call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)],
+        expectedVersions=2,
+    ),
     # S2: every stored version of a revision passes the revision item rule (original items plus the exact inverse).
     reviseVersionsStayOnChange=dict(
         initialRequest="Trim the first two words of the other clip.",

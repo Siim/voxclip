@@ -169,6 +169,36 @@ public sealed class AgentChatAlternatesTests
     }
 
     [Fact]
+    public async Task ClaudeModeRevisionKeepsOnlyTheRevisedRow()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["claudeReviseKeepsOneRow"]!;
+        var replies = section["initialReplies"]!.AsArray().Concat(section["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal(2, turn.Changes.Count);
+        var flagged = Assert.Single(turn.Changes, change => change.Check is not null);
+        var opening = Assert.Single(turn.Changes, change => change.Check is null);
+        Assert.Equal(AgentReviewState.NeedsYou, turn.ReviewState(flagged));
+
+        session.UpdateProject(session.Project with { AgentThread = session.Project.AgentThread! with { Mode = AgentMode.Claude } });
+        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, opening.Id)),
+            TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var after = saved.AgentThread!.Turns[0];
+        var revised = Assert.Single(after.Changes, change => change.Id == opening.Id);
+        var other = Assert.Single(after.Changes, change => change.Id == flagged.Id);
+        // Only the revised row is kept; its other versions stay on the Done row, and the flagged row still needs the creator.
+        Assert.Equal(AgentReviewState.Kept, after.ReviewState(revised));
+        Assert.Equal(section["expectedVersions"]!.GetValue<int>(), revised.Alternates?.Count);
+        Assert.Equal(AgentReviewState.NeedsYou, after.ReviewState(other));
+        Assert.NotEqual(true, after.WasKept);
+    }
+
+    [Fact]
     public async Task ReviseRefusesASetWhoseOtherVersionLeavesTheChange()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;

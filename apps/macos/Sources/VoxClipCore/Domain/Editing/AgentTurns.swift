@@ -139,6 +139,24 @@ public enum AgentTurns {
         return try finish(next, thread)
     }
 
+    /// Claude mode keeps the version it chose for one row and leaves that row's other versions one click away under Done.
+    /// The turn's other rows keep their own review state.
+    public static func keepVersions(_ project: Project, turnId: String, changeId: String) throws -> Project {
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        var turn = thread.turns[turnIndex]
+        guard let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId && $0.state == .applied }) else {
+            throw Refusal.unknownChange
+        }
+        var next = project
+        turn.keepAddedClips(turn.changes[changeIndex], in: &next)
+        turn.changes[changeIndex].review = .kept
+        turn.changes[changeIndex].version = turn.changes[changeIndex].reviewVersion
+        resolveKeptClipChanges(&turn)
+        thread.turns[turnIndex] = turn
+        return try finish(next, thread)
+    }
+
     public static func previewAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String) throws -> Project {
         let thread = try thread(in: project)
         let turnIndex = try index(of: turnId, in: thread)

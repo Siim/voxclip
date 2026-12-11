@@ -430,7 +430,7 @@ extension AgentChatSession {
             let keptProject: Project
             if mode == .claude {
                 keptProject = (revisionAlternates?.count ?? 0) > 1
-                    ? try AgentTurns.keep(revised, turnId: revision)
+                    ? try AgentTurns.keepVersions(revised, turnId: revision, changeId: replacingChangeID)
                     : try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID)
             } else {
                 keptProject = revised

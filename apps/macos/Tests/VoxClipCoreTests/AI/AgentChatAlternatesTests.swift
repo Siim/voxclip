@@ -62,6 +62,7 @@ import VoxClipTestSupport
         }
         let project: JSONValue
         let reviseVersionsStayOnChange: JSONValue
+        let claudeReviseKeepsOneRow: JSONValue
         let proposeHooks: ProposeHooks
         let claudePicksFirst: ClaudeFirst
         let claudeSkipsFlaggedMusic: ClaudeMusic
@@ -216,6 +217,36 @@ import VoxClipTestSupport
         #expect(revised.previousLabel == section.expectedPreviousLabel)
         #expect(revised.alternates == nil)
         #expect(revised.chosenAlternate == nil)
+    }
+
+    @Test func claudeModeRevisionKeepsOnlyTheRevisedRow() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.claudeReviseKeepsOneRow
+        let replies = section[ai: "initialReplies"].aiArray + section[ai: "reviseReplies"].aiArray
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: replies), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        #expect(turn.changes.count == 2)
+        let flagged = try #require(turn.changes.first { $0.check != nil })
+        let opening = try #require(turn.changes.first { $0.check == nil })
+        #expect(turn.reviewState(for: flagged) == .needsYou)
+
+        var claude = session.project
+        claude.agentThread?.mode = .claude
+        session.updateProject(claude)
+        await session.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: opening.id)))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let after = try #require(saved.agentThread?.turns.first)
+        let revised = try #require(after.changes.first { $0.id == opening.id })
+        let other = try #require(after.changes.first { $0.id == flagged.id })
+        // Only the revised row is kept; its other versions stay on the Done row, and the flagged row still needs the creator.
+        #expect(after.reviewState(for: revised) == .kept)
+        #expect(revised.alternates?.count == section[ai: "expectedVersions"].aiInt)
+        #expect(after.reviewState(for: other) == .needsYou)
+        #expect(after.wasKept != true)
     }
 
     @Test func reviseRefusesASetWhoseOtherVersionLeavesTheChange() async throws {

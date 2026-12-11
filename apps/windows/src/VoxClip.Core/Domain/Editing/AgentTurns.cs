@@ -239,6 +239,24 @@ public static class AgentTurns
         return Finish(project, thread with { Turns = turns });
     }
 
+    /// <summary>Claude mode keeps the version it chose for one row and leaves that row's other versions one click away under
+    /// Done. The turn's other rows keep their own review state.</summary>
+    public static Project KeepVersions(Project project, string turnId, string changeId)
+    {
+        var thread = Thread(project);
+        var turns = thread.Turns.ToArray();
+        var turnIndex = Index(thread, turnId);
+        var turn = turns[turnIndex];
+        var changes = turn.Changes.ToArray();
+        var changeIndex = Array.FindIndex(changes, change => change.Id == changeId && change.State == AgentChangeState.Applied);
+        if (changeIndex < 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
+        var change = changes[changeIndex];
+        turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
+        changes[changeIndex] = change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
+        turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
+        return Finish(project, thread with { Turns = turns });
+    }
+
     public static Project PreviewAlternate(Project project, string turnId, string changeId, string alternateId)
     {
         var thread = Thread(project);

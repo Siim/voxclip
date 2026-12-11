@@ -774,6 +774,87 @@
     "expectedVersion": 2,
     "expectedPreviousLabel": "Hook"
   },
+  "claudeReviseKeepsOneRow": {
+    "initialRequest": "Open on the result and drop the filler.",
+    "initialReplies": [
+      {
+        "say": "Opened on the client result and cut the filler for you to hear.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "reason": "Open with the client result.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 5
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ],
+              "cuts": [
+                {
+                  "startWord": 7,
+                  "endWord": 7,
+                  "kind": "filler",
+                  "reason": "Drop um.",
+                  "check": "Listen to the join after Every."
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "reviseRequest": "Give me two hooks for this.",
+    "reviseReplies": [
+      {
+        "say": "I kept the client result and left the partner twist under Done.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook",
+              "reason": "Open with the client result.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 5
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Open with the partner twist.",
+                  "parts": [
+                    {
+                      "startWord": 12,
+                      "endWord": 17
+                    },
+                    {
+                      "startWord": 6,
+                      "endWord": 11
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "expectedVersions": 2
+  },
   "reviseVersionsStayOnChange": {
     "initialRequest": "Trim the first two words of the other clip.",
     "initialReplies": [
