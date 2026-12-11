@@ -5,7 +5,25 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.serialized, .httpStubs, .timeLimit(.minutes(1)), .offlineFixtures)
-struct HTTPConnectorTests {}
+struct HTTPConnectorTests {
+    @Test func paidDispatchStartsAtTheHTTPTransport() async throws {
+        let id = ConnectorID.anthropic
+        let refused = try HTTPHarness(id, replies: [], key: nil)
+        var request = try refused.catalog.connectionTest(for: id)
+        let signal = AgentSkillDraft.Dispatch()
+        request.skillDraftDispatch = signal
+        await #expect(throws: LLMError.self) { _ = try await refused.connector.send(request, model: refused.model) }
+        #expect(!signal.wasSent)
+        #expect(HTTPStubProtocol.requests.isEmpty)
+        refused.finish()
+
+        let started = try HTTPHarness(id, replies: [HTTPFixtures.success(id)])
+        defer { started.finish() }
+        _ = try await started.connector.send(request, model: started.model)
+        #expect(signal.wasSent)
+        #expect(HTTPStubProtocol.requests.count == 1)
+    }
+}
 
 struct HTTPReply: Sendable {
     var status = 200

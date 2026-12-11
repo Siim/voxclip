@@ -251,9 +251,10 @@ public sealed partial class AgentChatView
         if (matches.Count == 0) SkillOptions.Children.Add(new TextBlock { Text = "No matching skills" });
         var highlighted = model.HighlightedSkill?.Name;
         Button? selected = null;
-        foreach (var category in SkillLibrary.Categories)
+        var groups = SkillLibrary.Categories.Select(category => (category, entries: matches.Where(entry => entry.Category == category && !entry.Preference.Starred).ToArray()))
+            .Prepend(("Starred", matches.Where(entry => entry.Preference.Starred).ToArray()));
+        foreach (var (category, group) in groups)
         {
-            var group = matches.Where(entry => entry.Category == category).ToArray();
             if (group.Length == 0) continue;
             var heading = new TextBlock { Text = category };
             AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);

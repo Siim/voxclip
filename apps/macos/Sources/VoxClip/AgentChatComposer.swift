@@ -44,6 +44,7 @@ import VoxClipCore
             if let menu { options(menu) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
+        .onChange(of: chat.editor.app.skillsSettings.revision) { _, _ in chat.refreshSkills() }
         .onChange(of: chat.focusRevision, initial: true) { _, revision in
             if revision != 0 { focused = true }
         }
@@ -162,8 +163,13 @@ import VoxClipCore
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
                     if chat.skillMatches.isEmpty { Text("No matching skills").font(.caption).foregroundStyle(.secondary) }
+                    let favorites = chat.skillMatches.filter(\.preference.starred)
+                    if !favorites.isEmpty {
+                        Text("Starred").font(.caption).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+                        ForEach(favorites) { entry in skillRow(entry).id(entry.name) }
+                    }
                     ForEach(SkillLibrary.Category.allCases, id: \.self) { category in
-                        let entries = chat.skillMatches.filter { $0.category == category }
+                        let entries = chat.skillMatches.filter { $0.category == category && !$0.preference.starred }
                         if !entries.isEmpty {
                             Text(category.rawValue).font(.caption).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
                             ForEach(entries) { entry in skillRow(entry).id(entry.name) }

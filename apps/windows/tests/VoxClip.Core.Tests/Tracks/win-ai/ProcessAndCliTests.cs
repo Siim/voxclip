@@ -14,6 +14,31 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class ProcessAndCliTests
 {
+    [Fact]
+    public async Task PaidWindowsProcessChargesOnlyAfterLaunch()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            // where.exe parses its quoted arguments normally; cmd.exe would not treat a quoted "/c" as a switch.
+            var refused = new AgentSkillDraft.Dispatch();
+            var request = new ProcessRequest(Path.Combine(Environment.SystemDirectory, "where.exe"),
+                ["cmd"], root.FullName, null, TimeSpan.FromSeconds(10)) { SkillDraftDispatch = refused };
+            var runner = new ProcessRunner();
+            var missing = request with { Executable = Path.Combine(root.FullName, "missing.exe") };
+            await Assert.ThrowsAsync<IOException>(() => runner.RunAsync(missing, null, CancellationToken.None));
+            Assert.False(refused.WasSent);
+
+            var started = new AgentSkillDraft.Dispatch();
+            var result = await runner.RunAsync(request with { SkillDraftDispatch = started }, null, CancellationToken.None);
+            Assert.Equal(0, result.ExitCode);
+            Assert.True(started.WasSent);
+            Assert.Contains("cmd.exe", result.StandardOutput, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData(ConnectorId.ClaudeCode, "")]
     [InlineData(ConnectorId.ClaudeCode, "staleRead")]

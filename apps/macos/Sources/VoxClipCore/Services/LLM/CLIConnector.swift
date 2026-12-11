@@ -147,7 +147,7 @@ public actor CLIConnector: LLMConnector {
         let configuration = try configuration()
         let detected = try await detect(configuration, refresh: false)
         let redirects = id == .codex && request.feature != .test
-        let canRedirect = redirects && request.allowsCodexModelRedirect
+        let canRedirect = redirects && request.allowsCodexModelRedirect && !request.exactSingleSend
         let effectiveModel = canRedirect && request.feature != .voiceRewrite ? modelRedirects[model] ?? model : model
         do {
             return try await sendOnce(request, model: effectiveModel, detected: detected, configuration: configuration)
@@ -187,6 +187,9 @@ public actor CLIConnector: LLMConnector {
             guard let billing = CLISignIn.agentChatBilling(method, connector: id), billing == .plan || request.agentChatKeyApproved else {
                 throw LLMError.unavailable(reason: "Confirm how this connector is billed before sending an agent chat request.")
             }
+        }
+        if request.claudeBudgetUSD != nil, id != .claudeCode || !detected.flags.contains("--max-budget-usd") {
+            throw LLMError.cliTooOld(version: detected.version, missing: ["--max-budget-usd"])
         }
         if id == .claudeCode, request.harnessConnection != nil {
             let required = ["--mcp-config", "--allowedTools", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--verbose"]
@@ -247,6 +250,7 @@ public actor CLIConnector: LLMConnector {
                 stdin: stdin,
                 timeout: request.timeout)
                 processRequest.cliCapturesTimeoutOutput = true
+                processRequest.skillDraftDispatch = request.skillDraftDispatch
                 processRequest.interactiveCancellation = request.harnessConnection != nil
                 var result = try await execute(processRequest, observing: streamsThought ? request.thoughtObserver : nil)
                 if id == .claudeCode, !images.isEmpty || streamsThought { result = claudeStreamResult(result) }
@@ -624,8 +628,9 @@ public actor CLIConnector: LLMConnector {
         var arguments = ["-p"] + output + ["--json-schema", schema, "--system-prompt", request.system,
                          "--tools", "", "--no-session-persistence"]
         if model != "default" { arguments += ["--model", model] }
+        if let budget = request.claudeBudgetUSD { arguments += ["--max-budget-usd", NSDecimalNumber(decimal: budget).stringValue] }
         // A Voice Lab rewrite is billed for the quoted model only, so it never names a fallback (ai.md §12.8).
-        if request.feature != .voiceRewrite, detected.flags.contains("--fallback-model"),
+        if request.feature != .voiceRewrite, !request.exactSingleSend, detected.flags.contains("--fallback-model"),
            let fallback = configuration["fallbackOrder"]?.cliStrings.first(where: { $0 != model }) {
             arguments += ["--fallback-model", fallback]
         }

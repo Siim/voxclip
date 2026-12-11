@@ -5,6 +5,81 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func preparesAnUnsavedSkillFromAFinishedTurn() async throws {
+        struct Replay: Decodable {
+            let message: String; let reply: String; let recipe: String; let invalid: String
+            let paidConnectors: [ConnectorID]
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/save-as-skill.json")
+        let connector = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: .object(["say": .string(replay.reply), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { request, model in
+                #expect(request.instruction.contains(replay.message))
+                #expect(!request.system.contains(replay.message))
+                return RawCompletion(object: .object(["markdown": .string(replay.recipe)]), model: model, stop: .complete)
+            },
+            { _, model in RawCompletion(object: .object(["markdown": .string(replay.invalid)]), model: model, stop: .complete) }
+        ])
+        let session = try syntheticSession(connector)
+        await session.send(.init(text: replay.message))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        let shared = try SharedResources.locate()
+        let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let store = SkillEditorStore(shared: shared.root, data: data)
+        let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: connector)
+        #expect(prepared.maximumUSD == nil)
+        #expect(try await prepared.send(approved: false) == replay.recipe)
+        #expect(!FileManager.default.fileExists(atPath: data.path))
+        #expect(try store.validate(replay.recipe, creating: true) == "trim-quiet-tail")
+        await #expect(throws: SkillEditorStore.EditError.self) { _ = try await prepared.send(approved: false) }
+        #expect(session.project.agentThread?.turns.last == turn)
+
+        let billed = ScriptedConnector(authMethod: "api_key", script: [{ request, model in
+            #expect(request.agentChatKeyApproved && request.exactSingleSend && (request.claudeBudgetUSD ?? 0) > 0)
+            return RawCompletion(object: .object(["markdown": .string(replay.recipe)]), model: model, stop: .complete)
+        }])
+        let quote = try await AgentSkillDraft.prepare(turn, shared: shared, connector: billed)
+        #expect((quote.maximumUSD ?? 0) > 0)
+        await #expect(throws: SkillEditorStore.EditError.self) { _ = try await quote.send(approved: false) }
+        #expect(await billed.requests.isEmpty)
+        await #expect(throws: SkillEditorStore.EditError.self) { _ = try await quote.send(approved: true) }
+        #expect(try await quote.send(approved: true, keyApproved: true) == replay.recipe)
+
+        var codexTurn = turn
+        codexTurn.connector = ConnectorID.codex.rawValue
+        let codex = ScriptedConnector(id: .codex, authMethod: "api_key", script: [])
+        let uncapped = await #expect(throws: SkillEditorStore.EditError.self) {
+            _ = try await AgentSkillDraft.prepare(codexTurn, shared: shared, connector: codex)
+        }
+        #expect(uncapped?.message == "VoxClip can’t cap this request with a Codex API key.")
+        #expect(await codex.requests.isEmpty)
+
+        for id in replay.paidConnectors {
+            let charges = Mutex(0)
+            let refused = AgentSkillDraft.Dispatch { charges.withLock { $0 += 1 } }
+            let started = AgentSkillDraft.Dispatch { charges.withLock { $0 += 1 } }
+            let paid = ScriptedConnector(id: id, authMethod: "api_key", script: [{ _, _ in
+                #expect(!refused.wasSent)
+                throw LLMError.cancelled
+            }, { request, model in
+                #expect(!started.wasSent)
+                #expect(request.skillDraftDispatch === started)
+                request.skillDraftDispatch?.markSent()
+                request.skillDraftDispatch?.markSent()
+                #expect(started.wasSent)
+                #expect(charges.withLock { $0 } == 1)
+                return RawCompletion(object: .object(["markdown": .string(replay.recipe)]), model: model, stop: .complete)
+            }])
+            var paidTurn = turn
+            paidTurn.connector = id.rawValue
+            let prepared = try await AgentSkillDraft.prepare(paidTurn, shared: shared, connector: paid)
+            await #expect(throws: LLMError.self) { _ = try await prepared.send(approved: true, keyApproved: true, dispatch: refused) }
+            #expect(!refused.wasSent)
+            #expect(charges.withLock { $0 } == 0)
+            #expect(try await prepared.send(approved: true, keyApproved: true, dispatch: started) == replay.recipe)
+        }
+    }
+
     @Test func noteRequestStartsANewTurnWhileWaiting() async throws {
         struct Replay: Decodable {
             let firstMessage: String

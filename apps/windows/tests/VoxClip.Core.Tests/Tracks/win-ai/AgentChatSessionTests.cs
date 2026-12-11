@@ -17,6 +17,83 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class AgentChatSessionTests
 {
     [Fact]
+    public async Task PreparesAnUnsavedSkillFromAFinishedTurn()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/save-as-skill.json"))!;
+        string Text(string key) => replay[key]!.GetValue<string>();
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(new RawCompletion(null, Reply(Text("reply")), model, new StopKind.Complete(), null, null)),
+            (request, model, _) =>
+            {
+                Assert.Contains(Text("message"), request.Instruction);
+                Assert.DoesNotContain(Text("message"), request.System);
+                return Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("recipe") }, model, new StopKind.Complete(), null, null));
+            },
+            (_, model, _) => Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("invalid") }, model, new StopKind.Complete(), null, null))
+        });
+        var session = SyntheticSession(connector);
+        await session.SendAsync(new(Text("message"), []), Cancellation);
+        var turn = session.Project.AgentThread!.Turns[^1];
+        var data = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var store = new SkillEditorStore(FixtureLoader.SharedRoot, data);
+        var prepared = await AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, connector, Cancellation);
+        Assert.Null(prepared.MaximumUsd);
+        Assert.Equal(Text("recipe"), await prepared.SendAsync(false, Cancellation));
+        Assert.False(Directory.Exists(data));
+        Assert.Equal("trim-quiet-tail", store.Validate(Text("recipe"), creating: true));
+        await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => prepared.SendAsync(false, Cancellation));
+        Assert.Equal(turn, session.Project.AgentThread.Turns[^1]);
+
+        var billed = new ScriptedConnector(new ScriptedConnector.Reply[] { (request, model, _) =>
+        {
+            Assert.True(request.AgentChatKeyApproved && request.ExactSingleSend && request.ClaudeBudgetUsd > 0);
+            return Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("recipe") }, model, new StopKind.Complete(), null, null));
+        } }, authMethod: "api_key");
+        var quote = await AgentSkillDraft.PrepareAsync(turn, FixtureLoader.SharedRoot, billed, Cancellation);
+        Assert.True(quote.MaximumUsd > 0);
+        await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => quote.SendAsync(false, Cancellation));
+        Assert.Empty(billed.Requests);
+        await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => quote.SendAsync(true, Cancellation));
+        Assert.Equal(Text("recipe"), await quote.SendAsync(true, Cancellation, keyApproved: true));
+
+        var codex = new ScriptedConnector(Array.Empty<ScriptedConnector.Reply>(), ConnectorId.Codex, "api_key");
+        var uncapped = await Assert.ThrowsAsync<SkillEditorStore.EditException>(() =>
+            AgentSkillDraft.PrepareAsync(turn with { Connector = "codex" }, FixtureLoader.SharedRoot, codex, Cancellation));
+        Assert.Equal("VoxClip can’t cap this request with a Codex API key.", uncapped.Message);
+        Assert.Empty(codex.Requests);
+
+        foreach (var value in replay["paidConnectors"]!.AsArray())
+        {
+            var wireId = value!.GetValue<string>();
+            var id = Enum.GetValues<ConnectorId>().Single(candidate => LlmCatalog.WireId(candidate) == wireId);
+            var charges = 0;
+            var refused = new AgentSkillDraft.Dispatch(() => Interlocked.Increment(ref charges));
+            var started = new AgentSkillDraft.Dispatch(() => Interlocked.Increment(ref charges));
+            var paid = new ScriptedConnector(new ScriptedConnector.Reply[] { (_, _, _) =>
+            {
+                Assert.False(refused.WasSent);
+                throw new OperationCanceledException();
+            }, (request, model, _) =>
+            {
+                Assert.False(started.WasSent);
+                Assert.Same(started, request.SkillDraftDispatch);
+                request.SkillDraftDispatch!.MarkSent();
+                request.SkillDraftDispatch.MarkSent();
+                Assert.True(started.WasSent);
+                Assert.Equal(1, charges);
+                return Task.FromResult(new RawCompletion(null, new JsonObject { ["markdown"] = Text("recipe") }, model,
+                    new StopKind.Complete(), null, null));
+            } }, id, "api_key");
+            var preparedPaid = await AgentSkillDraft.PrepareAsync(turn with { Connector = wireId }, FixtureLoader.SharedRoot, paid, Cancellation);
+            await Assert.ThrowsAsync<OperationCanceledException>(() => preparedPaid.SendAsync(true, Cancellation, refused, keyApproved: true));
+            Assert.False(refused.WasSent);
+            Assert.Equal(0, charges);
+            Assert.Equal(Text("recipe"), await preparedPaid.SendAsync(true, Cancellation, started, keyApproved: true));
+        }
+    }
+
+    [Fact]
     public async Task NoteRequestStartsANewTurnWhileWaiting()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/skill-while-waiting.json"))!;

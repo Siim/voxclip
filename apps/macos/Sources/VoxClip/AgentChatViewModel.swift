@@ -70,6 +70,11 @@ import VoxClipMedia
     private var styleKitIndex = 0
     private var mentionsDismissed = false
     private(set) var chosenSkill: ResolvedSkill?
+    private(set) var skillDraftTurn: String?
+    private(set) var skillDraftError: String?
+    private(set) var skillDraftQuote: AgentSkillDraft.Prepared?
+    private(set) var skillDraftBusy = false
+    @ObservationIgnored private var skillDraftTask: Task<Void, Never>?
     private(set) var chosenStyleKit: StyleKit?
     private(set) var attachments: [AgentTurn.Context] = []
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
@@ -172,8 +177,10 @@ import VoxClipMedia
     var skillPickerOpen: Bool { skillQuery != nil && !skillsDismissed }
     var skillMatches: [SkillLibrary.Entry] { skillPickerOpen ? skillLibrary.matching(skillQuery ?? "") : [] }
     private var enabledSkills: [SkillLibrary.Entry] {
-        let matches = skillMatches
-        return SkillLibrary.Category.allCases.flatMap { category in matches.filter { $0.category == category && $0.resolved != nil } }
+        let matches = skillMatches.filter { $0.resolved != nil }
+        return matches.filter(\.preference.starred) + SkillLibrary.Category.allCases.flatMap { category in
+            matches.filter { $0.category == category && !$0.preference.starred }
+        }
     }
     var highlightedSkill: SkillLibrary.Entry? { enabledSkills.dropFirst(skillIndex).first }
 
@@ -189,6 +196,121 @@ import VoxClipMedia
     }
     func dismissSkills() { skillsDismissed = true }
     func removeSkill() { chosenSkill = nil }
+
+    func refreshSkills() {
+        if skillPickerOpen || chosenSkill != nil {
+            skillLibrary = loadSkills()
+            skillIndex = 0
+            if let chosenSkill, skillLibrary.enabledSkill(named: chosenSkill.name) == nil { self.chosenSkill = nil }
+        }
+    }
+
+    var skillDraftReason: String? {
+        if isRunning { return "Wait until the running turn finishes." }
+        if skillDraftBusy { return "VoxClip is drafting a skill." }
+        if skillDraftQuote != nil { return "Answer the skill price first." }
+        return editor.app.shared == nil ? "The skill library is unavailable." : nil
+    }
+
+    func skillDraftReason(for turn: AgentTurn) -> String? {
+        guard AgentSkillDraft.canDraft(turn) else { return "Only finished turns can be saved as a skill." }
+        guard let connector = ConnectorID(rawValue: turn.connector) else { return "The connector that ran this turn is unavailable." }
+        switch connector {
+        case .claudeCode, .codex:
+            if case .approvalRequired(let approval) = status, approval.connector == connector { return AgentSkillDraft.keyApprovalReason }
+            guard let signIn = editor.app.cliSignIn(connector) else { return "Select this agent to check how it’s signed in." }
+            if signIn == .apiKey && session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
+        case .ollama, .lmstudio, .appleFoundation: break
+        default:
+            if session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
+        }
+        return skillDraftReason
+    }
+
+    var skillDraftPriceReason: String? {
+        if let prepared = skillDraftQuote, session?.hasKeyApproval(for: prepared.connectorID) != true {
+            return AgentSkillDraft.keyApprovalReason
+        }
+        guard let amount = skillDraftQuote?.maximumUSD, let left = capLeft, left >= amount else {
+            return "This request would exceed the video's cap."
+        }
+        return isRunning ? "Wait until the running turn finishes." : nil
+    }
+
+    @ObservationIgnored var showSkillSettings: @MainActor () -> Void = { openVoxClipSettings() }
+
+    @discardableResult
+    func prepareSkillDraft(_ turn: AgentTurn) -> Task<Void, Never>? {
+        guard !closed, skillDraftReason(for: turn) == nil, let shared = editor.app.shared else { return nil }
+        skillDraftTurn = turn.id
+        skillDraftError = nil
+        skillDraftBusy = true
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { skillDraftBusy = false; skillDraftTask = nil }
+            do {
+                let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: editor.app.connector(turn.connector))
+                try Task.checkCancellation()
+                if prepared.maximumUSD != nil {
+                    guard session?.hasKeyApproval(for: prepared.connectorID) == true else {
+                        skillDraftError = AgentSkillDraft.keyApprovalReason
+                        return
+                    }
+                    skillDraftQuote = prepared
+                } else { try await openSkillDraft(prepared, approved: false) }
+            } catch { showSkillDraftError(error) }
+        }
+        skillDraftTask = task
+        return task
+    }
+
+    func confirmSkillDraft() {
+        guard !closed, !skillDraftBusy, skillDraftPriceReason == nil, let prepared = skillDraftQuote,
+              let amount = prepared.maximumUSD, let hold = editor.videoSpendBudget.reservePurchase(amount, extra: 0) else { return }
+        skillDraftQuote = nil
+        skillDraftBusy = true
+        skillDraftTask = Task { [weak self] in
+            guard let self else { hold.release(); return }
+            var captured = false
+            let capture: @MainActor @Sendable () -> Void = {
+                guard !captured else { return }
+                captured = true
+                _ = hold.capture(amount)
+            }
+            let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
+            defer {
+                if dispatch.wasSent { capture() }
+                hold.release()
+                skillDraftBusy = false
+                skillDraftTask = nil
+            }
+            do {
+                try Task.checkCancellation()
+                try await openSkillDraft(prepared, approved: true, dispatch: dispatch)
+            } catch { showSkillDraftError(error) }
+        }
+    }
+
+    func cancelSkillDraftQuote() { skillDraftQuote = nil }
+
+    private func openSkillDraft(_ prepared: AgentSkillDraft.Prepared, approved: Bool, dispatch: AgentSkillDraft.Dispatch? = nil) async throws {
+        let markdown = try await prepared.send(approved: approved, keyApproved: session?.hasKeyApproval(for: prepared.connectorID) == true,
+                                               dispatch: dispatch)
+        try Task.checkCancellation()
+        guard !closed, let shared = editor.app.shared else { return }
+        let store = SkillEditorStore(shared: shared.root, data: editor.app.locations.root)
+        _ = try store.validate(markdown)
+        editor.app.skillsSettings.load(store)
+        editor.app.skillsSettings.openDraft(markdown)
+        editor.app.settingsPane = "skills"
+        skillDraftTurn = nil
+        showSkillSettings()
+    }
+
+    private func showSkillDraftError(_ error: Error) {
+        guard !closed, !(error is CancellationError) else { return }
+        skillDraftError = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn't draft the skill. Your turn is unchanged."
+    }
 
     var mentionQuery: String? { mentionQuery(in: draft) }
 
@@ -485,6 +607,10 @@ import VoxClipMedia
     }
 
     func submitDraft(steer: Bool = false) async {
+        if let chosenSkill, loadSkills().enabledSkill(named: chosenSkill.name) == nil {
+            self.chosenSkill = nil
+            return
+        }
         guard !closed, draftReason == nil else { return }
         let skill = chosenSkill
         let kit = chosenStyleKit
@@ -633,6 +759,7 @@ import VoxClipMedia
     }
 
     func close() {
+        skillDraftTask?.cancel()
         closed = true
         endEffectAdjustment()
         session?.stop()

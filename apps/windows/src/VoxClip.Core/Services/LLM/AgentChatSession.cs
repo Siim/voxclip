@@ -584,6 +584,8 @@ public sealed partial class AgentChatSession
 
     private AgentMode Mode => Project.AgentThread?.Mode ?? defaultMode;
     private string ThreadId => Project.AgentThread?.Id ?? $"agent-{Project.Id}";
+
+    public bool HasKeyApproval(ConnectorId id) => connector.Id == id && keyApprovedThreads.Contains(ThreadId);
     private string? OpenClipId => LiveContext.ClipId ?? Project.Edits.Clips.FirstOrDefault(clip => clip.Selected)?.Id;
     private void SetPreflightStatus(SessionStatus value)
     {

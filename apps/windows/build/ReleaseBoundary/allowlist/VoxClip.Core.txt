@@ -525,6 +525,10 @@ attribute VoxClip.Core.Domain.Editing.JoinTransition :: field public Push @ Syst
 attribute VoxClip.Core.Domain.Editing.JoinTransition :: field public Whip @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("whip")
 attribute VoxClip.Core.Domain.Editing.JoinTransition @ System.Text.Json.Serialization.JsonConverterAttribute("System.Text.Json.Serialization.JsonStringEnumConverter`1[VoxClip.Core.Domain.Editing.JoinTransition], System.Text.Json")
 attribute VoxClip.Core.Domain.Editing.SkillLibrary :: method private SkillName() @ System.Text.RegularExpressions.GeneratedRegexAttribute("^[a-z0-9]+(?:-[a-z0-9]+)*\\z",512)
+attribute VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: property Enabled @ System.Text.Json.Serialization.JsonPropertyNameAttribute("enabled")
+attribute VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: property Enabled @ System.Text.Json.Serialization.JsonRequiredAttribute()
+attribute VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: property Starred @ System.Text.Json.Serialization.JsonPropertyNameAttribute("starred")
+attribute VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: property Starred @ System.Text.Json.Serialization.JsonRequiredAttribute()
 attribute VoxClip.Core.Domain.Editing.StoryClipKind :: field public Showreel @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("showreel")
 attribute VoxClip.Core.Domain.Editing.StoryClipKind :: field public Story @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("story")
 attribute VoxClip.Core.Domain.Editing.StoryClipKind @ System.Text.Json.Serialization.JsonConverterAttribute("System.Text.Json.Serialization.JsonStringEnumConverter`1[VoxClip.Core.Domain.Editing.StoryClipKind], System.Text.Json")
@@ -810,7 +814,7 @@ attribute VoxClip.Core.Services.Models.ModelsJsonContext @ System.Text.Json.Seri
 attribute VoxClip.Core.Services.Models.ModelsJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(NewLine="\n",PropertyNamingPolicy=1,WriteIndented=true)
 attribute VoxClip.Core.Services.Music.GeneratedMusicJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack")
 attribute VoxClip.Core.Services.Music.GeneratedMusicJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(PropertyNamingPolicy=1)
-attribute VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal Start(VoxClip.Core.Services.Process.ProcessRequest) @ System.Runtime.Versioning.SupportedOSPlatformAttribute("windows")
+attribute VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal Start(VoxClip.Core.Services.Process.ProcessRequest,System.Action) @ System.Runtime.Versioning.SupportedOSPlatformAttribute("windows")
 attribute VoxClip.Core.Services.Project.CacheJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Services.Project.CacheEntry")
 attribute VoxClip.Core.Services.Project.CacheJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(NewLine="\n",PropertyNamingPolicy=1,WriteIndented=true,RespectRequiredConstructorParameters=true,Converters=["VoxClip.Core.Services.Project.CacheTimestampConverter"])
 attribute VoxClip.Core.Services.Project.HarnessJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("System.Collections.Generic.IReadOnlyList`1[VoxClip.Core.Domain.Editing.TakeMatch+Beat], System.Runtime")
@@ -829,6 +833,8 @@ attribute VoxClip.Core.Services.Settings.AppSettings :: property RemovedKeys @ S
 attribute VoxClip.Core.Services.Settings.AppSettings :: property Values @ System.Text.Json.Serialization.JsonExtensionDataAttribute()
 attribute VoxClip.Core.Services.Settings.SettingsJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Services.Settings.AppSettings")
 attribute VoxClip.Core.Services.Settings.SettingsJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(NewLine="\n",PropertyNamingPolicy=1,WriteIndented=true,RespectRequiredConstructorParameters=true)
+attribute VoxClip.Core.Services.Settings.SkillPreferencesJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("System.Collections.Generic.Dictionary`2[[System.String, System.Runtime],VoxClip.Core.Domain.Editing.SkillLibrary+Preference], System.Collections")
+attribute VoxClip.Core.Services.Settings.SkillPreferencesJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(WriteIndented=true)
 attribute VoxClip.Core.Services.Speech.ElevenLabsRegion @ System.Text.Json.Serialization.JsonConverterAttribute("VoxClip.Core.Services.Speech.ElevenLabsRegionJsonConverter")
 attribute VoxClip.Core.Services.VoiceLab.SavedRewriteChange :: property InsertionAfterItemId @ System.Text.Json.Serialization.JsonPropertyNameAttribute("insertionAfterItemID")
 attribute VoxClip.Core.Services.VoiceLab.SavedRewriteProposal :: property PatchUsd @ System.Text.Json.Serialization.JsonPropertyNameAttribute("patchUSD")
@@ -873,6 +879,7 @@ literal "--include-partial-messages"
 literal "--input-format"
 literal "--json"
 literal "--json-schema"
+literal "--max-budget-usd"
 literal "--mcp-config"
 literal "--model"
 literal "--no-session-persistence"
@@ -8974,39 +8981,88 @@ member VoxClip.Core.Domain.Editing.ResolvedSkill :: method public set_Text(strin
 member VoxClip.Core.Domain.Editing.SMPTETimecode :: method public Format(double,int)
 member VoxClip.Core.Domain.Editing.SMPTETimecode :: method public Frame(double,int)
 member VoxClip.Core.Domain.Editing.SMPTETimecode :: method public String(double,int)
+member VoxClip.Core.Domain.Editing.SkillLibrary :: field private shipped
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method internal IsSkillName(string)
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method internal Read(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method private .cctor()
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method private Parse(string,string)
-member VoxClip.Core.Domain.Editing.SkillLibrary :: method private Read(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method private SkillName()
-member VoxClip.Core.Domain.Editing.SkillLibrary :: method public .ctor(System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method public .ctor(System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Editing.SkillLibrary+Preference>)
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method public BoundSkill(string)
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method public BoundSkillNamed(string)
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method public DraftName(string)
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method public EnabledSkill(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public Load(string,string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public Matching(string)
+member VoxClip.Core.Domain.Editing.SkillLibrary :: method public Search(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public SuggestionBindings(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public get_Categories()
 member VoxClip.Core.Domain.Editing.SkillLibrary :: method public get_Entries()
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method private .ctor(VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe)
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public .ctor(VoxClip.Core.Domain.Editing.ResolvedSkill,string)
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public Deconstruct(VoxClip.Core.Domain.Editing.ResolvedSkill&,string&)
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public Equals(VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe)
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public ToString()
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public get_Notice()
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public get_Skill()
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public op_Equality(VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe,VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe)
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public op_Inequality(VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe,VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe)
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public set_Notice(string)
+member VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe :: method public set_Skill(VoxClip.Core.Domain.Editing.ResolvedSkill)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method internal get_Folder()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method internal set_Folder(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method private .ctor(VoxClip.Core.Domain.Editing.SkillLibrary+Entry)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method private get_EqualityContract()
-member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public .ctor(string,string,string,string,VoxClip.Core.Domain.Editing.ResolvedSkill,string)
-member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public Deconstruct(string&,string&,string&,string&,VoxClip.Core.Domain.Editing.ResolvedSkill&,string&)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public .ctor(string,string,string,string,VoxClip.Core.Domain.Editing.ResolvedSkill,string,string,System.Collections.Generic.IReadOnlyList`1<string>,bool,bool,VoxClip.Core.Domain.Editing.SkillLibrary+Preference)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public Deconstruct(string&,string&,string&,string&,VoxClip.Core.Domain.Editing.ResolvedSkill&,string&,string&,System.Collections.Generic.IReadOnlyList`1<string>&,bool&,bool&,VoxClip.Core.Domain.Editing.SkillLibrary+Preference&)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public Equals(VoxClip.Core.Domain.Editing.SkillLibrary+Entry)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public GetHashCode()
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public ToString()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_Bases()
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_Category()
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_Description()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_HasShipped()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_IsOverride()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_Markdown()
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_Name()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_Preference()
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_Reason()
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_Resolved()
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public get_Runs()
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public op_Equality(VoxClip.Core.Domain.Editing.SkillLibrary+Entry,VoxClip.Core.Domain.Editing.SkillLibrary+Entry)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public op_Inequality(VoxClip.Core.Domain.Editing.SkillLibrary+Entry,VoxClip.Core.Domain.Editing.SkillLibrary+Entry)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_Bases(System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_Category(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_Description(string)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_HasShipped(bool)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_IsOverride(bool)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_Markdown(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_Name(string)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_Preference(VoxClip.Core.Domain.Editing.SkillLibrary+Preference)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_Reason(string)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_Resolved(VoxClip.Core.Domain.Editing.ResolvedSkill)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Entry :: method public set_Runs(string)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method private .ctor(VoxClip.Core.Domain.Editing.SkillLibrary+Preference)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public .ctor(bool,bool)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public Deconstruct(bool&,bool&)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public Equals(VoxClip.Core.Domain.Editing.SkillLibrary+Preference)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public ToString()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public get_Enabled()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public get_Starred()
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public op_Equality(VoxClip.Core.Domain.Editing.SkillLibrary+Preference,VoxClip.Core.Domain.Editing.SkillLibrary+Preference)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public op_Inequality(VoxClip.Core.Domain.Editing.SkillLibrary+Preference,VoxClip.Core.Domain.Editing.SkillLibrary+Preference)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public set_Enabled(bool)
+member VoxClip.Core.Domain.Editing.SkillLibrary+Preference :: method public set_Starred(bool)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Resolution :: method private .ctor(VoxClip.Core.Domain.Editing.SkillLibrary+Resolution)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Resolution :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.SkillLibrary+Resolution :: method private get_EqualityContract()
@@ -20160,7 +20216,6 @@ member VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState :: field public P
 member VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState :: field public WaitingForRateLimit
 member VoxClip.Core.Services.LLM.AgentChatActivity+WorkerState :: field public value__
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method internal .ctor(VoxClip.Core.Services.LLM.ConnectorId,string,System.Nullable`1<System.ValueTuple`2<System.Decimal,System.Decimal>>,string)
-member VoxClip.Core.Services.LLM.AgentChatApproval :: method internal UsesKey(string,VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method internal get_ThreadId()
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method private .ctor(VoxClip.Core.Services.LLM.AgentChatApproval)
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method private PrintMembers(System.Text.StringBuilder)
@@ -20170,6 +20225,7 @@ member VoxClip.Core.Services.LLM.AgentChatApproval :: method public Equals(VoxCl
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public Equals(object)
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public GetHashCode()
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public ToString()
+member VoxClip.Core.Services.LLM.AgentChatApproval :: method public UsesKey(string,VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public get_Action()
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public get_Billing()
 member VoxClip.Core.Services.LLM.AgentChatApproval :: method public get_Connector()
@@ -20315,6 +20371,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_Project(
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private set_Status(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public .ctor(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.Effort,int,VoxClip.Core.Domain.Editing.AgentMode,System.Nullable`1<System.ValueTuple`2<System.Decimal,System.Decimal>>,VoxClip.Core.Services.LLM.AgentChatSession+Context,string,string,System.Func`4<string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.Project.HarnessFrame>>,VoxClip.Core.Services.Project.HarnessMusicLibrary,System.Func`4<VoxClip.Core.Domain.Shared.Project,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Text.Json.JsonElement>,System.Func`1<System.DateTimeOffset>,System.Func`3<System.TimeSpan,System.Threading.CancellationToken,System.Threading.Tasks.Task>,VoxClip.Core.Services.LLM.AgentChatWorkers)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public GetActivity(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.AgentChatActivity+Worker>)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method public HasKeyApproval(VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public RespondAsync(VoxClip.Core.Services.LLM.AgentChatApproval,bool,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public ResumeAsync(VoxClip.Core.Domain.Editing.AgentRequest,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method public SendAsync(VoxClip.Core.Domain.Editing.AgentRequest,System.Threading.CancellationToken,bool,System.Action)
@@ -20696,6 +20753,20 @@ member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public
 member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public ToString()
 member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public op_Equality(VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable,VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable)
 member VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable,VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable)
+member VoxClip.Core.Services.LLM.AgentSkillDraft :: field public KeyApprovalReason
+member VoxClip.Core.Services.LLM.AgentSkillDraft :: method public CanDraft(VoxClip.Core.Domain.Editing.AgentTurn)
+member VoxClip.Core.Services.LLM.AgentSkillDraft :: method public PrepareAsync(VoxClip.Core.Domain.Editing.AgentTurn,string,VoxClip.Core.Services.LLM.ILlmConnector,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: field private sent
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: method internal MarkSent()
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: method public .ctor(System.Action)
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch :: method public get_WasSent()
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private connector
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private model
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: field private request
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method internal .ctor(VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.LlmRequest,System.Nullable`1<System.Decimal>)
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public SendAsync(bool,System.Threading.CancellationToken,VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch,bool)
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public get_ConnectorId()
+member VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared :: method public get_MaximumUsd()
 member VoxClip.Core.Services.LLM.AskClaudeResult :: method private .ctor(VoxClip.Core.Services.LLM.AskClaudeResult)
 member VoxClip.Core.Services.LLM.AskClaudeResult :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.AskClaudeResult :: method private get_EqualityContract()
@@ -21801,11 +21872,17 @@ member VoxClip.Core.Services.LLM.LlmOutput :: method internal Validate(VoxClip.C
 member VoxClip.Core.Services.LLM.LlmOutput :: method private Build(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.LLM.LlmOutput :: method private Matches(System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_AgentChatKeyApproved()
+member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_ClaudeBudgetUsd()
+member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_ExactSingleSend()
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_HarnessConnection()
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_OnThought()
+member VoxClip.Core.Services.LLM.LlmRequest :: method internal get_SkillDraftDispatch()
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_AgentChatKeyApproved(bool)
+member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_ClaudeBudgetUsd(System.Nullable`1<System.Decimal>)
+member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_ExactSingleSend(bool)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_HarnessConnection(VoxClip.Core.Services.Project.HarnessConnection)
 member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_OnThought(System.Func`2<string,System.Threading.Tasks.ValueTask>)
+member VoxClip.Core.Services.LLM.LlmRequest :: method internal set_SkillDraftDispatch(VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch)
 member VoxClip.Core.Services.LLM.LlmRequest :: method private .ctor(VoxClip.Core.Services.LLM.LlmRequest)
 member VoxClip.Core.Services.LLM.LlmRequest :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.LlmRequest :: method private get_EqualityContract()
@@ -22426,8 +22503,10 @@ member VoxClip.Core.Services.Process.ProcessProgress :: method public set_Standa
 member VoxClip.Core.Services.Process.ProcessProgress :: method public set_StandardOutputBytes(long)
 member VoxClip.Core.Services.Process.ProcessRequest :: method internal get_CaptureTimeoutOutput()
 member VoxClip.Core.Services.Process.ProcessRequest :: method internal get_OnOutputLine()
+member VoxClip.Core.Services.Process.ProcessRequest :: method internal get_SkillDraftDispatch()
 member VoxClip.Core.Services.Process.ProcessRequest :: method internal set_CaptureTimeoutOutput(bool)
 member VoxClip.Core.Services.Process.ProcessRequest :: method internal set_OnOutputLine(System.Func`2<System.ReadOnlyMemory`1<byte>,System.Threading.Tasks.ValueTask>)
+member VoxClip.Core.Services.Process.ProcessRequest :: method internal set_SkillDraftDispatch(VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch)
 member VoxClip.Core.Services.Process.ProcessRequest :: method private .ctor(VoxClip.Core.Services.Process.ProcessRequest)
 member VoxClip.Core.Services.Process.ProcessRequest :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.Process.ProcessRequest :: method private get_EqualityContract()
@@ -22479,6 +22558,7 @@ member VoxClip.Core.Services.Process.ProcessRunner :: method internal StartChild
 member VoxClip.Core.Services.Process.ProcessRunner :: method private .cctor()
 member VoxClip.Core.Services.Process.ProcessRunner :: method private ReadAsync(System.IO.Stream,int,System.Action`1<long>,System.Threading.CancellationToken,System.Func`2<System.ReadOnlyMemory`1<byte>,System.Threading.Tasks.ValueTask>)
 member VoxClip.Core.Services.Process.ProcessRunner :: method private RunCoreAsync(VoxClip.Core.Services.Process.ProcessRequest,System.IProgress`1<VoxClip.Core.Services.Process.ProcessProgress>,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Process.ProcessRunner :: method private StartChild(VoxClip.Core.Services.Process.ProcessRequest,System.Action)
 member VoxClip.Core.Services.Process.ProcessRunner :: method private Validate(VoxClip.Core.Services.Process.ProcessRequest,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Process.ProcessRunner :: method private VoxClip.Core.Services.Process.IAppServerRunner.RunAppServerAsync(VoxClip.Core.Services.Process.ProcessRequest,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Process.ProcessRunner :: method private WriteAsync(System.IO.Stream,string,System.Threading.CancellationToken)
@@ -22540,7 +22620,7 @@ member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field privat
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private ManagedCreateProcessLock
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: field private UseStdHandles
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal CreateJob()
-member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal Start(VoxClip.Core.Services.Process.ProcessRequest)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal Start(VoxClip.Core.Services.Process.ProcessRequest,System.Action)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method internal WaitAsync(Microsoft.Win32.SafeHandles.SafeFileHandle)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private .cctor()
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private AddAttribute(nint,int,System.Runtime.InteropServices.GCHandle,int)
@@ -22552,7 +22632,7 @@ member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method priva
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private FindManagedCreateProcessLock()
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private GetExitCodeProcess(Microsoft.Win32.SafeHandles.SafeFileHandle,int&)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private InitializeProcThreadAttributeList(nint,int,int,nuint&)
-member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private Launch(VoxClip.Core.Services.Process.ProcessRequest,System.Text.StringBuilder,string,nint[],Microsoft.Win32.SafeHandles.SafeFileHandle)
+member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private Launch(VoxClip.Core.Services.Process.ProcessRequest,System.Text.StringBuilder,string,nint[],Microsoft.Win32.SafeHandles.SafeFileHandle,System.Action)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private SetInformationJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle,int,VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+ExtendedLimits&,uint)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private UpdateProcThreadAttribute(nint,uint,nuint,nint,nuint,nint,nint)
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows :: method private WaitForSingleObject(Microsoft.Win32.SafeHandles.SafeFileHandle,uint)
@@ -23311,6 +23391,50 @@ member VoxClip.Core.Services.Settings.SettingsValidation :: method private Patte
 member VoxClip.Core.Services.Settings.SettingsValidation :: method private Require(bool)
 member VoxClip.Core.Services.Settings.SettingsValidation :: method private Strings(System.Text.Json.JsonElement,int,bool,bool)
 member VoxClip.Core.Services.Settings.SettingsValidation :: method private Text(System.Text.Json.JsonElement,int,int)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: field private Retained
+member VoxClip.Core.Services.Settings.SkillEditorStore :: field public Template
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method internal ReadPreferences(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private CheckLinks(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private DeleteRetiredVersion(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private FinalPath(string,int)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Folder(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Modified(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private RecoverVersions(string,bool)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private TryDelete(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private TryFileChange(System.Action)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Update(string,string,string,string,System.Nullable`1<System.DateTime>)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private VersionFiles(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private Write(string,string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private get_Root()
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method private get_ShippedRoot()
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method public .ctor(string,string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method public History(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method public Library()
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method public Modified(VoxClip.Core.Domain.Editing.SkillLibrary+Entry)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method public Reset(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method public Restore(string,int)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method public Save(string,string,bool)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method public SetPreference(string,VoxClip.Core.Domain.Editing.SkillLibrary+Preference)
+member VoxClip.Core.Services.Settings.SkillEditorStore :: method public Validate(string,string,bool)
+member VoxClip.Core.Services.Settings.SkillEditorStore+EditException :: method public .ctor(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method private .ctor(VoxClip.Core.Services.Settings.SkillEditorStore+Version)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method private get_EqualityContract()
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public .ctor(int,string,System.Nullable`1<System.DateTime>)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public Deconstruct(int&,string&,System.Nullable`1<System.DateTime>&)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public Equals(VoxClip.Core.Services.Settings.SkillEditorStore+Version)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public Equals(object)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public GetHashCode()
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public ToString()
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public get_Markdown()
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public get_Modified()
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public get_Number()
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public op_Equality(VoxClip.Core.Services.Settings.SkillEditorStore+Version,VoxClip.Core.Services.Settings.SkillEditorStore+Version)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public op_Inequality(VoxClip.Core.Services.Settings.SkillEditorStore+Version,VoxClip.Core.Services.Settings.SkillEditorStore+Version)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public set_Markdown(string)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public set_Modified(System.Nullable`1<System.DateTime>)
+member VoxClip.Core.Services.Settings.SkillEditorStore+Version :: method public set_Number(int)
+member VoxClip.Core.Services.Settings.SkillPreferencesJsonContext :: field private InstanceMemberBindingFlags
 member VoxClip.Core.Services.Settings.StyleKitLibrary :: field private directory
 member VoxClip.Core.Services.Settings.StyleKitLibrary :: method private Import(VoxClip.Core.Domain.Clips.StyleKit)
 member VoxClip.Core.Services.Settings.StyleKitLibrary :: method private KitPath(string)
@@ -25085,7 +25209,9 @@ type VoxClip.Core.Domain.Editing.Relinking
 type VoxClip.Core.Domain.Editing.ResolvedSkill
 type VoxClip.Core.Domain.Editing.SMPTETimecode
 type VoxClip.Core.Domain.Editing.SkillLibrary
+type VoxClip.Core.Domain.Editing.SkillLibrary+BoundRecipe
 type VoxClip.Core.Domain.Editing.SkillLibrary+Entry
+type VoxClip.Core.Domain.Editing.SkillLibrary+Preference
 type VoxClip.Core.Domain.Editing.SkillLibrary+Resolution
 type VoxClip.Core.Domain.Editing.SkillLibrary+Source
 type VoxClip.Core.Domain.Editing.SourceMapEntry
@@ -25830,6 +25956,9 @@ type VoxClip.Core.Services.LLM.AgentOffers+Result+OpenedRewrite
 type VoxClip.Core.Services.LLM.AgentOffers+Result+OverCap
 type VoxClip.Core.Services.LLM.AgentOffers+Result+PriceChanged
 type VoxClip.Core.Services.LLM.AgentOffers+Result+Unavailable
+type VoxClip.Core.Services.LLM.AgentSkillDraft
+type VoxClip.Core.Services.LLM.AgentSkillDraft+Dispatch
+type VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared
 type VoxClip.Core.Services.LLM.AskClaudeResult
 type VoxClip.Core.Services.LLM.AskClaudeService
 type VoxClip.Core.Services.LLM.CaptionPickClip
@@ -26026,6 +26155,10 @@ type VoxClip.Core.Services.Settings.ISettingsStore
 type VoxClip.Core.Services.Settings.SettingsJsonContext
 type VoxClip.Core.Services.Settings.SettingsStore
 type VoxClip.Core.Services.Settings.SettingsValidation
+type VoxClip.Core.Services.Settings.SkillEditorStore
+type VoxClip.Core.Services.Settings.SkillEditorStore+EditException
+type VoxClip.Core.Services.Settings.SkillEditorStore+Version
+type VoxClip.Core.Services.Settings.SkillPreferencesJsonContext
 type VoxClip.Core.Services.Settings.StyleKitLibrary
 type VoxClip.Core.Services.Share.SharePostText
 type VoxClip.Core.Services.Share.ShareTextRulesLoader

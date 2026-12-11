@@ -4,6 +4,11 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Recover skill history after an interrupted save without losing the current recipe.
+- Keep Save as skill disabled until the turn’s API key is approved in the current thread, including after reopening or declining.
+- Charge a paid Save as skill request only once the connector starts it.
+- Keep an action's shipped recipe available when a custom override is off or invalid.
+- Keep all skill versions if saving a recipe fails.
 - Take timestamped notes while watching a raw recording. Claude reads them when you ask for an edit, spoken notes stay on your device, and **Edit now instead** starts a separate request at the saved moment.
 - Clip requests keep recording names and notes separate from instructions, even when a name or note contains a line break.
 - Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
@@ -34,6 +39,8 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Claude Code can reread your word edits and retry a proposal without restarting the chat.
 - On Mac, the transcript selection bar no longer disappears on a narrow Stage: when even its compact form doesn't fit, Ask Claude and the selection edits move into its ••• menu.
 - Type `/` in agent chat to choose an editing skill and send it as a new request, even when chat is waiting for an answer.
+- Edit, star, switch off, and restore recipes in Settings → Skills, or draft a new recipe from a finished chat turn.
+- Unsaved skill drafts stay in Settings when you open another recipe, and version history shows when each revision was saved.
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.
 - Mac and Windows agent chat can suggest next steps based on the recordings, clip edits and export status.
 - Paid voice and lip sync go stale when a shared cut-edge key moves their clip, and ignore keys that do not change its audio. Windows can still resume earlier whole-clip checkpoints.
