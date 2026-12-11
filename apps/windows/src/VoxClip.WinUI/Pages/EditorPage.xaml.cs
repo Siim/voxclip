@@ -750,10 +750,9 @@ public sealed partial class EditorPage : Page
         if (showCutsPosition is not null)
             return await ViewModel.SeekPreviewAsync(() => preview, _ =>
             {
-                if (!ViewModel.IsStoryClip || loadedSnapshot is not { } installed ||
-                    !ReferenceEquals(previewProject, ViewModel.Project)) return Task.FromResult<double?>(null);
+                if (loadedSnapshot is not { } installed) return Task.FromResult<double?>(null);
                 var story = new TimelineStory(ViewModel, installed.Plan, installed.Timeline);
-                return Task.FromResult(ViewModel.ResolveShowCutsSeek(seek, story));
+                return Task.FromResult(ViewModel.ResolveShowCutsSeek(seek, story, previewProject));
             }, () => RecordingPlaybackHold, token);
 
         await ViewModel.SeekPreviewAsync(source, edited, () => preview, ct => SnapshotAsync(ct), () => RecordingPlaybackHold, token);

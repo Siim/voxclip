@@ -306,7 +306,11 @@ public sealed partial class EditorViewModel : ObservableObject
     public bool HasSelection => SelectionStart >= 0 && SelectionEnd < Words.Count;
     public double SourceTime { get => sourceTime; set { if (SetProperty(ref sourceTime, value)) OnPropertyChanged(nameof(TimeLabel)); } }
     private (Project Project, TimelineSeek Seek)? pendingShowCutsSeek;
-    private TimelineSeek? PendingShowCutsSeek => pendingShowCutsSeek is { } pending && ReferenceEquals(pending.Project, Project) ? pending.Seek : null;
+    internal bool PreviewMatchesCurrentClip(Project? previewProject) =>
+        previewProject is not null && (ReferenceEquals(previewProject, Project) ||
+            (previewProject.Edits.ActiveClipId == Project.Edits.ActiveClipId &&
+             AgentChatSession.ClipInputsMatch(previewProject, Project, Project.Edits.ActiveClipId)));
+    private TimelineSeek? PendingShowCutsSeek => pendingShowCutsSeek is { } pending && PreviewMatchesCurrentClip(pending.Project) ? pending.Seek : null;
     internal double? ShowCutsPlayhead => PendingShowCutsSeek?.ShowCutsPosition;
     internal double? TimelineEditedTime { get; private set; }
     internal double StoryPlayhead(TimelineStory story, bool edited) => story.Playhead(SourceTime, edited, TimelineEditedTime, ShowCutsPlayhead);
@@ -317,6 +321,8 @@ public sealed partial class EditorViewModel : ObservableObject
         TimelineEditedTime = seek.Edited;
         SourceTime = seek.Source;
     }
+    internal double? ResolveShowCutsSeek(TimelineSeek seek, TimelineStory story, Project? previewProject) =>
+        !IsStoryClip || !PreviewMatchesCurrentClip(previewProject) ? null : ResolveShowCutsSeek(seek, story);
     internal double? ResolveShowCutsSeek(TimelineSeek seek, TimelineStory story)
     {
         if (!ReferenceEquals(PendingShowCutsSeek, seek) || seek.ShowCutsPosition is not { } position || story.PreviewClock is not { } clock)

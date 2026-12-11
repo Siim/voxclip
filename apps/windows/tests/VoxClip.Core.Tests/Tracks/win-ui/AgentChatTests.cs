@@ -2910,5 +2910,66 @@ public sealed class AgentChatTests
         }
         finally { releaseClip2.TrySetResult(); }
     }
+
+    [Fact]
+    public void ShowCutsSeekingStaysValidAcrossUnrelatedOtherClipSave()
+    {
+        var baseProject = FiveQuestions();
+        var clip1 = baseProject.Edits.Clips.First(item => item.Id == "fq-clip-1");
+        var storyClip1 = clip1 with
+        {
+            Parts = [new ClipPart("part-a", "fq-1", "fq-10"), new ClipPart("part-b", "fq-12", "fq-22")],
+            Kind = StoryClipKind.Story,
+        };
+        var withStory = baseProject with
+        {
+            Edits = baseProject.Edits with
+            {
+                Clips = baseProject.Edits.Clips.Select(item => item.Id == storyClip1.Id ? storyClip1 : item).ToArray(),
+                ActiveClipId = storyClip1.Id,
+            },
+        };
+        var editor = new EditorViewModel(withStory);
+        Assert.True(editor.IsStoryClip);
+        var loadedProject = editor.Project;
+        var source = loadedProject.Media.Source;
+        var sampleRate = source.Audio?.SampleRate is > 0 ? source.Audio.SampleRate : 48000;
+        var plan = EditingEngine.BuildPlan(editor.State!, source.DurationSeconds, sampleRate);
+        var timeline = RenderCallerInputs.Timeline(loadedProject, storyClip1.Id);
+        var story = new TimelineStory(editor, plan, timeline);
+        var bandStart = story.Bands(false).Last().Range.Start;
+        var seek = story.Seek(bandStart, false);
+        editor.BeginTimelineSeek(seek);
+
+        // Commit an unrelated chat save on Clip 2 (no preview rebuild, new Project reference).
+        var clip2Edited = loadedProject with
+        {
+            Edits = loadedProject.Edits with { CutWordIds = [.. loadedProject.Edits.CutWordIds, "fq-25"] },
+        };
+        Assert.NotNull(editor.SaveChatProposal(clip2Edited));
+        Assert.False(editor.PreviewUpdateNeeded);
+        Assert.False(ReferenceEquals(loadedProject, editor.Project));
+
+        // Both an in-flight seek and a fresh Show Cuts seek against the still-valid snapshot must resolve.
+        Assert.NotNull(editor.ResolveShowCutsSeek(seek, story, loadedProject));
+        var freshSeek = story.Seek(bandStart, false);
+        editor.BeginTimelineSeek(freshSeek);
+        Assert.NotNull(editor.ResolveShowCutsSeek(freshSeek, story, loadedProject));
+
+        // An actual edit to the active story clip invalidates the stale snapshot.
+        var clip1Edited = editor.Project with
+        {
+            Edits = editor.Project.Edits with { CutWordIds = [.. editor.Project.Edits.CutWordIds, "fq-15"] },
+        };
+        Assert.NotNull(editor.SaveChatProposal(clip1Edited));
+        Assert.True(editor.PreviewUpdateNeeded);
+        Assert.Null(editor.ResolveShowCutsSeek(freshSeek, story, loadedProject));
+
+        // Verify EditorPage.xaml.cs compares active clip inputs rather than project reference equality.
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var editorPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.xaml.cs"));
+        Assert.DoesNotContain("!ReferenceEquals(previewProject, ViewModel.Project)", editorPage);
+        Assert.Contains("ResolveShowCutsSeek(seek, story, previewProject)", editorPage);
+    }
 }
 #endif
