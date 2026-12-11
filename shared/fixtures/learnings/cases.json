@@ -1,0 +1,489 @@
+{
+  "project": "fixtures/learnings/project.voxclip",
+  "currentTurn": "t4",
+  "skills": [
+    "music-bed",
+    "captions",
+    "hook"
+  ],
+  "maxRuleCharacters": 200,
+  "maxEvidence": 5,
+  "maxDecisions": 20,
+  "cases": [
+    {
+      "name": "from the creator's words",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "summary": "From now on keep the music at least 12 dB under my voice."
+          }
+        ]
+      }
+    },
+    {
+      "name": "from two undos, trimmed",
+      "learn": {
+        "rule": "  Don't raise the music bed above -12 dB.  ",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "undid",
+            "turnId": "t2",
+            "changeId": "t2-c1"
+          },
+          {
+            "kind": "undid",
+            "turnId": "t3",
+            "changeId": "t3-c1"
+          }
+        ]
+      },
+      "expected": {
+        "rule": "Don't raise the music bed above -12 dB.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "undid",
+            "turnId": "t2",
+            "summary": "Music · louder bed",
+            "changeId": "t2-c1"
+          },
+          {
+            "kind": "undid",
+            "turnId": "t3",
+            "summary": "Music · louder bed",
+            "changeId": "t3-c1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kept change and the current turn's words",
+      "learn": {
+        "rule": "Use Vox Bold captions.",
+        "skill": "captions",
+        "evidence": [
+          {
+            "kind": "kept",
+            "turnId": "t3",
+            "changeId": "t3-c2"
+          },
+          {
+            "kind": "said",
+            "turnId": "t4",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": {
+        "rule": "Use Vox Bold captions.",
+        "skill": "captions",
+        "evidence": [
+          {
+            "kind": "kept",
+            "turnId": "t3",
+            "summary": "Captions · Vox Bold",
+            "changeId": "t3-c2"
+          },
+          {
+            "kind": "said",
+            "turnId": "t4",
+            "summary": "Tighten the opening."
+          }
+        ]
+      }
+    },
+    {
+      "name": "rule of 200 characters",
+      "learn": {
+        "rule": "🎵xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "skill": "hook",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t4",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": {
+        "rule": "🎵xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "skill": "hook",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t4",
+            "summary": "Tighten the opening."
+          }
+        ]
+      }
+    },
+    {
+      "name": "rule of 201 characters",
+      "learn": {
+        "rule": "🎵xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "skill": "hook",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t4",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "blank rule",
+      "learn": {
+        "rule": "   ",
+        "skill": "hook",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t4",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "rule with a line break",
+      "learn": {
+        "rule": "Keep music low.\nAlways.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "unknown skill",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-mix",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "skill name in another case",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "Music-Bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "no evidence",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": []
+      },
+      "expected": null
+    },
+    {
+      "name": "six evidence items",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          },
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          },
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          },
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          },
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          },
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "unknown turn",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t9",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "change from another turn",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "undid",
+            "turnId": "t2",
+            "changeId": "t3-c1"
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "undid without a change",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "undid",
+            "turnId": "t2",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "said with a change",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": "t1-c1"
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "unknown evidence kind",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "liked",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "extra field",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ],
+        "why": "x"
+      },
+      "expected": null
+    },
+    {
+      "name": "extra evidence field",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null,
+            "note": "x"
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "not an object",
+      "learn": "Keep the music low.",
+      "expected": null
+    },
+    {
+      "name": "no offer",
+      "learn": null,
+      "expected": null
+    }
+  ],
+  "kinds": [
+    {
+      "paths": [
+        "/music[id=bed]/gainDb"
+      ],
+      "kind": "music/gainDb"
+    },
+    {
+      "paths": [
+        "/captions/styleId"
+      ],
+      "kind": "captions/styleId"
+    },
+    {
+      "paths": [
+        "/edits/clips[id=story]/parts[id=opening]/endWordId"
+      ],
+      "kind": "edits/clips/parts"
+    },
+    {
+      "paths": [
+        "/clipControls[id=clip-2f1c]/look"
+      ],
+      "kind": "clipControls/look"
+    },
+    {
+      "paths": [
+        "/edits/cutWordIds"
+      ],
+      "kind": "edits/cutWordIds"
+    },
+    {
+      "paths": [],
+      "kind": "edit"
+    },
+    {
+      "paths": [
+        "/captions/styleId",
+        "/music[id=bed]/gainDb"
+      ],
+      "kind": "captions/styleId"
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "keep",
+      "kind": "music/gainDb",
+      "summary": "Music · 12 dB under the voice",
+      "turnId": "t1",
+      "changeId": "t1-c1"
+    },
+    {
+      "decision": "undo",
+      "kind": "music/gainDb",
+      "summary": "Music · louder bed",
+      "turnId": "t2",
+      "changeId": "t2-c1"
+    },
+    {
+      "decision": "undo",
+      "kind": "music/gainDb",
+      "summary": "Music · louder bed",
+      "turnId": "t3",
+      "changeId": "t3-c1"
+    },
+    {
+      "decision": "keep",
+      "kind": "captions/styleId",
+      "summary": "Captions · Vox Bold",
+      "turnId": "t3",
+      "changeId": "t3-c2"
+    }
+  ],
+  "block": {
+    "turnId": "t4",
+    "skills": [
+      "captions",
+      "hook",
+      "music-bed"
+    ],
+    "decisions": [
+      {
+        "decision": "keep",
+        "kind": "music/gainDb",
+        "summary": "Music · 12 dB under the voice",
+        "turnId": "t1",
+        "changeId": "t1-c1"
+      },
+      {
+        "decision": "undo",
+        "kind": "music/gainDb",
+        "summary": "Music · louder bed",
+        "turnId": "t2",
+        "changeId": "t2-c1"
+      },
+      {
+        "decision": "undo",
+        "kind": "music/gainDb",
+        "summary": "Music · louder bed",
+        "turnId": "t3",
+        "changeId": "t3-c1"
+      },
+      {
+        "decision": "keep",
+        "kind": "captions/styleId",
+        "summary": "Captions · Vox Bold",
+        "turnId": "t3",
+        "changeId": "t3-c2"
+      }
+    ]
+  }
+}

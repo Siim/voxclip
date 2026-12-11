@@ -1,0 +1,219 @@
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace VoxClip.Core.Domain.Editing;
+
+#pragma warning disable CS1591
+public enum LearningState { Offered, Approved, Declined, NotSaved }
+
+public enum LearningEvidenceKind { Said, Undid, Kept }
+
+/// <summary>
+/// What a learned rule rests on: the creator's words in a turn, or a change they kept or undid. The summary is the creator's
+/// words or the change label, captured when the rule was offered.
+/// </summary>
+public sealed record LearningEvidence(LearningEvidenceKind Kind, string TurnId, string? ChangeId, string Summary);
+
+/// <summary>
+/// A rule Claude offered for one of the creator's skills (#113), from the agent turn <c>TurnId</c>. Stored in
+/// &lt;data dir&gt;/learnings.json, never in a project.
+/// </summary>
+public sealed record Learning(string Id, string Rule, string Skill, IReadOnlyList<LearningEvidence> Evidence, string ProjectId,
+    string TurnId, string Connector, string Model, DateTimeOffset CreatedAt, LearningState State = LearningState.Offered, string? Reason = null);
+
+/// <summary>The <c>learn</c> field of the agent's final step, and the decisions the model bases it on.</summary>
+public static partial class AgentLearning
+{
+    public const int MaxRuleCharacters = 200;
+    public const int MaxEvidence = 5;
+    public const int MaxDecisions = 20;
+
+    public sealed record Offer(string Rule, string Skill, IReadOnlyList<LearningEvidence> Evidence)
+    {
+        public static Offer? Create(string rule, string skill, IReadOnlyList<LearningEvidence> evidence) =>
+            AgentLearning.Rule(rule) is { } trimmed && skill.Length > 0 && evidence.Count is >= 1 and <= MaxEvidence
+                ? new(trimmed, skill, evidence) : null;
+    }
+
+    public static string Wire(LearningState state) => state switch
+    {
+        LearningState.Offered => "offered", LearningState.Approved => "approved", LearningState.Declined => "declined", _ => "notSaved"
+    };
+
+    public static LearningState? ReadState(string? value) => value switch
+    {
+        "offered" => LearningState.Offered, "approved" => LearningState.Approved, "declined" => LearningState.Declined,
+        "notSaved" => LearningState.NotSaved, _ => null
+    };
+
+    public static string Wire(LearningEvidenceKind kind) => kind switch
+    {
+        LearningEvidenceKind.Said => "said", LearningEvidenceKind.Undid => "undid", _ => "kept"
+    };
+
+    public static LearningEvidenceKind? ReadKind(string? value) => value switch
+    {
+        "said" => LearningEvidenceKind.Said, "undid" => LearningEvidenceKind.Undid, "kept" => LearningEvidenceKind.Kept, _ => null
+    };
+
+    /// <summary>The trimmed rule, or null when it is blank, longer than 200 characters, or spans lines.</summary>
+    public static string? Rule(string text)
+    {
+        var rule = text.Trim();
+        if (rule.Length == 0 || rule.EnumerateRunes().Count() > MaxRuleCharacters) return null;
+        return rule.Any(character => character < 32 || character is (char)0x7F or (char)0x85 or (char)0x2028 or (char)0x2029) ? null : rule;
+    }
+
+    /// <summary>Validates an offer against the skill names and the project's turns. Anything invalid is dropped (null).</summary>
+    public static Offer? Read(JsonNode? value, IReadOnlySet<string> skills, IReadOnlyList<AgentTurn> turns)
+    {
+        if (value is not JsonObject fields || fields.Count != 3 || !fields.ContainsKey("rule") || !fields.ContainsKey("skill") ||
+            !fields.ContainsKey("evidence") || Text(fields["rule"]) is not { } rule || Text(fields["skill"]) is not { } skill ||
+            !skills.Contains(skill) || fields["evidence"] is not JsonArray items) return null;
+        var evidence = new List<LearningEvidence>();
+        foreach (var item in items)
+        {
+            if (item is not JsonObject entry || entry.Any(field => field.Key is not ("kind" or "turnId" or "changeId")) ||
+                ReadKind(Text(entry["kind"])) is not { } kind || Text(entry["turnId"]) is not { } turnId ||
+                turns.LastOrDefault(turn => turn.Id == turnId) is not { } turn) return null;
+            string? changeId;
+            if (entry["changeId"] is null) changeId = null;
+            else if (Text(entry["changeId"]) is { } id) changeId = id;
+            else return null;
+            if (kind == LearningEvidenceKind.Said)
+            {
+                if (changeId is not null) return null;
+                evidence.Add(new(kind, turnId, null, turn.Request.Text));
+            }
+            else
+            {
+                if (changeId is null || turn.Changes.FirstOrDefault(change => change.Id == changeId) is not { } change) return null;
+                evidence.Add(new(kind, turnId, changeId, change.Label));
+            }
+        }
+        return Offer.Create(rule, skill, evidence);
+    }
+
+    public static JsonObject ToJson(Offer offer) => new()
+    {
+        ["rule"] = offer.Rule, ["skill"] = offer.Skill, ["evidence"] = new JsonArray([.. offer.Evidence.Select(ToJson)])
+    };
+
+    public static JsonObject ToJson(LearningEvidence evidence)
+    {
+        var json = new JsonObject { ["kind"] = Wire(evidence.Kind), ["turnId"] = evidence.TurnId };
+        if (evidence.ChangeId is { } changeId) json["changeId"] = changeId;
+        json["summary"] = evidence.Summary;
+        return json;
+    }
+
+    /// <summary>The first patch path without member selectors, cut to three keys: <c>/music[id=bed]/gainDb</c> is <c>music/gainDb</c>.</summary>
+    public static string Kind(IReadOnlyList<AgentPatch> patch)
+    {
+        if (patch.Count == 0) return "edit";
+        var keys = MemberSelector().Replace(patch[0].Path, "").Split('/', StringSplitOptions.RemoveEmptyEntries).Take(3).ToArray();
+        return keys.Length == 0 ? "edit" : string.Join('/', keys);
+    }
+
+    /// <summary>The last 20 Keep and Undo decisions in the thread, oldest first.</summary>
+    public static JsonArray RecentDecisions(AgentThread? thread)
+    {
+        var decisions = new List<JsonNode>();
+        foreach (var turn in thread?.Turns ?? [])
+            foreach (var change in turn.Changes)
+            {
+                var decision = turn.ReviewState(change) switch { AgentReviewState.Kept => "keep", AgentReviewState.Undone => "undo", _ => null };
+                if (decision is null) continue;
+                decisions.Add(new JsonObject
+                {
+                    ["decision"] = decision, ["kind"] = Kind(change.Patch), ["summary"] = change.Label, ["turnId"] = turn.Id, ["changeId"] = change.Id
+                });
+            }
+        return new JsonArray([.. decisions.Skip(Math.Max(0, decisions.Count - MaxDecisions))]);
+    }
+
+    /// <summary>The request-data block: the turn the model may cite as <c>said</c>, the skill names it may target, and the decisions.</summary>
+    public static JsonObject RequestBlock(string turnId, IEnumerable<string> skills, AgentThread? thread) => new()
+    {
+        ["turnId"] = turnId,
+        ["skills"] = new JsonArray([.. skills.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(name => (JsonNode)name)]),
+        ["decisions"] = RecentDecisions(thread)
+    };
+
+    private static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    [GeneratedRegex(@"\[[^\]]*\]")]
+    private static partial Regex MemberSelector();
+}
+
+/// <summary>Applies a <c>learn-into-skill-v1</c> reply: exact quoted passages and their replacements, or one appended sentence.</summary>
+public static class SkillPassages
+{
+    public const int MaxPassages = 8;
+    public const string NotSavedPrefix = "Not saved.";
+
+    public enum Failure { NoMatch, Ambiguous, Header, Unchanged, Invalid }
+
+    public sealed class FailureException(Failure failure) : Exception(Reason(failure))
+    {
+        public Failure Failure { get; } = failure;
+    }
+
+    public static IReadOnlyList<Failure> Failures { get; } = Enum.GetValues<Failure>();
+
+    public static string Wire(Failure failure) => failure switch
+    {
+        Failure.NoMatch => "noMatch", Failure.Ambiguous => "ambiguous", Failure.Header => "header", Failure.Unchanged => "unchanged", _ => "invalid"
+    };
+
+    public static string Reason(Failure failure) => failure switch
+    {
+        Failure.NoMatch => "Claude quoted a passage that isn’t in the skill.",
+        Failure.Ambiguous => "Claude quoted a passage that appears more than once in the skill.",
+        Failure.Header => "Claude tried to change the skill’s header.",
+        Failure.Unchanged => "The skill text didn’t change.",
+        _ => "Claude’s reply couldn’t be read as a skill edit."
+    };
+
+    public static string Apply(JsonNode? edit, string text)
+    {
+        if (edit is not JsonObject { Count: 2 } fields || !fields.ContainsKey("replace") || !fields.ContainsKey("append") ||
+            fields["replace"] is not JsonArray { Count: <= MaxPassages } items) throw new FailureException(Failure.Invalid);
+        string? append;
+        if (fields["append"] is null) append = null;
+        else if (fields["append"] is JsonValue value && value.TryGetValue<string>(out var line)) append = line;
+        else throw new FailureException(Failure.Invalid);
+        var passages = new List<(string Old, string New)>();
+        foreach (var item in items)
+        {
+            if (item is not JsonObject { Count: 2 } pair || pair["old"] is not JsonValue oldValue || !oldValue.TryGetValue<string>(out var old) ||
+                pair["new"] is not JsonValue newValue || !newValue.TryGetValue<string>(out var replacement)) throw new FailureException(Failure.Invalid);
+            passages.Add((old, replacement));
+        }
+        var result = text;
+        foreach (var (old, replacement) in passages)
+        {
+            var start = old.Length == 0 ? -1 : result.IndexOf(old, StringComparison.Ordinal);
+            if (start < 0) throw new FailureException(Failure.NoMatch);
+            if (result.IndexOf(old, start + 1, StringComparison.Ordinal) >= 0) throw new FailureException(Failure.Ambiguous);
+            if (start < HeaderEnd(result)) throw new FailureException(Failure.Header);
+            result = string.Concat(result.AsSpan(0, start), replacement, result.AsSpan(start + old.Length));
+        }
+        if (append?.Trim() is { Length: > 0 } sentence)
+        {
+            if (result.Length > 0 && !result.EndsWith('\n')) result += "\n";
+            result += sentence + "\n";
+        }
+        return result == text ? throw new FailureException(Failure.Unchanged) : result;
+    }
+
+    /// <summary>Where the <c>---</c> header ends, including its closing line; 0 when the text has no header.</summary>
+    internal static int HeaderEnd(string text)
+    {
+        if (!text.StartsWith("---", StringComparison.Ordinal) || text.IndexOf('\n') is var first && first < 0) return 0;
+        var closing = text.IndexOf("\n---", first, StringComparison.Ordinal);
+        if (closing < 0) return 0;
+        var end = text.IndexOf('\n', closing + 4);
+        return end < 0 ? text.Length : end + 1;
+    }
+}

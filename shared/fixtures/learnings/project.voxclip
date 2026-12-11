@@ -1,0 +1,256 @@
+{
+  "format": "voxclip-project",
+  "schemaVersion": 8,
+  "id": "5d7c3a10-4b2e-4f61-9c8a-2e1f0b7a9d44",
+  "createdAt": "2026-11-27T13:00:00Z",
+  "modifiedAt": "2026-11-27T14:12:03Z",
+  "savedBy": {
+    "app": "VoxClip",
+    "version": "0.1.0",
+    "platform": "macos"
+  },
+  "media": {
+    "source": {
+      "absolutePath": "/synthetic/take.mov",
+      "relativePath": "take.mov",
+      "sizeBytes": 1024,
+      "durationSeconds": 5,
+      "contentKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "video": {
+        "width": 1920,
+        "height": 1080,
+        "frameRate": 30,
+        "rotationDegrees": 0
+      },
+      "audio": null
+    }
+  },
+  "transcript": null,
+  "edits": {
+    "pauseThresholdSeconds": 0.8,
+    "pauseKeepSeconds": 0.05,
+    "cutWordIds": [],
+    "cutPauseIds": [],
+    "corrections": {},
+    "clips": [],
+    "activeClipId": null
+  },
+  "captions": {
+    "styleId": "vox-bold",
+    "overrides": {},
+    "position": null,
+    "positionByAspect": {}
+  },
+  "export": {
+    "aspect": "9:16",
+    "quality": "standard",
+    "srt": false,
+    "folder": null
+  },
+  "share": {
+    "captions": {}
+  },
+  "ai": {
+    "results": []
+  },
+  "voiceLab": {
+    "segments": [],
+    "assets": [],
+    "cleanAudio": {
+      "mode": "off",
+      "assetId": null,
+      "mix": null
+    },
+    "voices": [],
+    "videoAssets": []
+  },
+  "agentThread": {
+    "id": "th-learn",
+    "mode": "propose",
+    "turns": [
+      {
+        "id": "t1",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:10:00Z",
+        "completedAt": "2026-11-27T14:11:00Z",
+        "request": {
+          "text": "From now on keep the music at least 12 dB under my voice.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Moved the music down.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "kept",
+        "changes": [
+          {
+            "id": "t1-c1",
+            "label": "Music · 12 dB under the voice",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": -6,
+                "after": -12
+              }
+            ],
+            "version": 1,
+            "review": "kept"
+          }
+        ],
+        "offers": [],
+        "events": [],
+        "wasKept": true
+      },
+      {
+        "id": "t2",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:12:00Z",
+        "completedAt": "2026-11-27T14:13:00Z",
+        "request": {
+          "text": "Add a music bed.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Added a music bed.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "undone",
+        "changes": [
+          {
+            "id": "t2-c1",
+            "label": "Music · louder bed",
+            "undoName": "Agent edit",
+            "state": "undone",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": -12,
+                "after": -4
+              }
+            ],
+            "version": 1,
+            "review": "undone"
+          }
+        ],
+        "offers": [],
+        "events": []
+      },
+      {
+        "id": "t3",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:14:00Z",
+        "completedAt": "2026-11-27T14:15:00Z",
+        "request": {
+          "text": "Make it punchier.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Raised the music and switched captions.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "partial",
+        "changes": [
+          {
+            "id": "t3-c1",
+            "label": "Music · louder bed",
+            "undoName": "Agent edit",
+            "state": "undone",
+            "patch": [
+              {
+                "path": "/music[id=bed]/gainDb",
+                "before": -12,
+                "after": -3
+              }
+            ],
+            "version": 1,
+            "review": "undone"
+          },
+          {
+            "id": "t3-c2",
+            "label": "Captions · Vox Bold",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/captions/styleId",
+                "before": "vox-highlight",
+                "after": "vox-bold"
+              }
+            ],
+            "version": 1,
+            "review": "kept"
+          }
+        ],
+        "offers": [],
+        "events": []
+      },
+      {
+        "id": "t4",
+        "kind": "agent",
+        "createdAt": "2026-11-27T14:16:00Z",
+        "completedAt": "2026-11-27T14:17:00Z",
+        "request": {
+          "text": "Tighten the opening.",
+          "context": []
+        },
+        "connector": "claude-code",
+        "model": "default",
+        "summary": "Cut the slow first line.",
+        "steps": [
+          {
+            "tool": "propose_timeline",
+            "ok": true,
+            "digest": "Changed the timeline",
+            "ms": 120
+          }
+        ],
+        "state": "pending",
+        "changes": [
+          {
+            "id": "t4-c1",
+            "label": "Cut · slow first line",
+            "undoName": "Agent edit",
+            "state": "applied",
+            "patch": [
+              {
+                "path": "/edits/cutWordIds",
+                "before": [],
+                "after": [
+                  "w1",
+                  "w2"
+                ]
+              }
+            ],
+            "version": 1,
+            "review": "applied"
+          }
+        ],
+        "offers": [],
+        "events": []
+      }
+    ]
+  }
+}

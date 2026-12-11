@@ -1,0 +1,187 @@
+import Foundation
+
+/// A rule Claude offered for one of the creator's skills (#113). Stored in `<data dir>/learnings.json`, never in a project.
+public struct Learning: Codable, Sendable, Equatable, Identifiable {
+    public enum State: String, Codable, Sendable { case offered, approved, declined, notSaved }
+
+    public struct Evidence: Codable, Sendable, Equatable {
+        public enum Kind: String, Codable, Sendable { case said, undid, kept }
+        public var kind: Kind
+        public var turnId: String
+        public var changeId: String?
+        /// The creator's words or the change label, captured when the rule was offered.
+        public var summary: String
+
+        public init(kind: Kind, turnId: String, changeId: String? = nil, summary: String) {
+            self.kind = kind; self.turnId = turnId; self.changeId = changeId; self.summary = summary
+        }
+    }
+
+    public var id: String
+    public var rule: String
+    public var skill: String
+    public var evidence: [Evidence]
+    public var projectId: String
+    /// The agent turn that offered the rule.
+    public var turnId: String
+    public var connector: String
+    public var model: String
+    public var createdAt: Date
+    public var state: State
+    public var reason: String?
+
+    public init(id: String, rule: String, skill: String, evidence: [Evidence], projectId: String, turnId: String,
+                connector: String, model: String, createdAt: Date, state: State = .offered, reason: String? = nil) {
+        self.id = id; self.rule = rule; self.skill = skill; self.evidence = evidence; self.projectId = projectId
+        self.turnId = turnId; self.connector = connector; self.model = model; self.createdAt = createdAt
+        self.state = state; self.reason = reason
+    }
+}
+
+/// The `learn` field of the agent's final step, and the decisions the model bases it on.
+public enum AgentLearning {
+    public static let maxRuleCharacters = 200
+    public static let maxEvidence = 5
+    public static let maxDecisions = 20
+
+    public struct Offer: Codable, Sendable, Equatable {
+        public let rule: String
+        public let skill: String
+        public let evidence: [Learning.Evidence]
+
+        public init?(rule: String, skill: String, evidence: [Learning.Evidence]) {
+            guard let rule = AgentLearning.rule(rule), !skill.isEmpty, (1...AgentLearning.maxEvidence).contains(evidence.count) else { return nil }
+            self.rule = rule; self.skill = skill; self.evidence = evidence
+        }
+    }
+
+    /// The trimmed rule, or nil when it is blank, longer than 200 characters, or spans lines.
+    public static func rule(_ text: String) -> String? {
+        let rule = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rule.isEmpty, rule.unicodeScalars.count <= maxRuleCharacters,
+              !rule.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 0x7F || [0x85, 0x2028, 0x2029].contains($0.value) })
+        else { return nil }
+        return rule
+    }
+
+    public static func offer(_ value: JSONValue, skills: Set<String>, thread: AgentThread?) -> Offer? {
+        offer(value, skills: skills, turns: thread?.turns ?? [])
+    }
+
+    /// Validates an offer against the skill names and the project's turns. Anything invalid is dropped (nil).
+    public static func offer(_ value: JSONValue, skills: Set<String>, turns: [AgentTurn]) -> Offer? {
+        guard let fields = value.aiObject, Set(fields.keys) == ["rule", "skill", "evidence"],
+              let rule = fields["rule"]?.aiString, let skill = fields["skill"]?.aiString, skills.contains(skill),
+              case .array(let items)? = fields["evidence"] else { return nil }
+        var evidence: [Learning.Evidence] = []
+        for item in items {
+            guard let entry = item.aiObject, Set(entry.keys).isSubset(of: ["kind", "turnId", "changeId"]),
+                  let kind = entry["kind"]?.aiString.flatMap(Learning.Evidence.Kind.init(rawValue:)),
+                  let turnID = entry["turnId"]?.aiString, let turn = turns.last(where: { $0.id == turnID }) else { return nil }
+            let changeID: String?
+            switch entry["changeId"] {
+            case nil, .null?: changeID = nil
+            case .string(let id)?: changeID = id
+            default: return nil
+            }
+            if kind == .said {
+                guard changeID == nil else { return nil }
+                evidence.append(.init(kind: kind, turnId: turnID, summary: turn.request.text))
+            } else {
+                guard let changeID, let change = turn.changes.first(where: { $0.id == changeID }) else { return nil }
+                evidence.append(.init(kind: kind, turnId: turnID, changeId: changeID, summary: change.label))
+            }
+        }
+        return Offer(rule: rule, skill: skill, evidence: evidence)
+    }
+
+    /// The first patch path without member selectors, cut to three keys: `/music[id=bed]/gainDb` is `music/gainDb`.
+    public static func kind(_ patch: [AgentPatch]) -> String {
+        guard let path = patch.first?.path else { return "edit" }
+        let keys = path.replacingOccurrences(of: #"\[[^\]]*\]"#, with: "", options: .regularExpression)
+            .split(separator: "/").prefix(3)
+        return keys.isEmpty ? "edit" : keys.joined(separator: "/")
+    }
+
+    /// The last 20 Keep and Undo decisions in the thread, oldest first.
+    public static func recentDecisions(_ thread: AgentThread?) -> [JSONValue] {
+        let decisions = (thread?.turns ?? []).flatMap { turn in
+            turn.changes.compactMap { change -> JSONValue? in
+                let decision: String
+                switch turn.reviewState(for: change) {
+                case .kept: decision = "keep"
+                case .undone: decision = "undo"
+                default: return nil
+                }
+                return .object(["decision": .string(decision), "kind": .string(kind(change.patch)), "summary": .string(change.label),
+                                "turnId": .string(turn.id), "changeId": .string(change.id)])
+            }
+        }
+        return Array(decisions.suffix(maxDecisions))
+    }
+
+    /// The request-data block: the turn the model may cite as `said`, the skill names it may target, and the decisions.
+    public static func requestBlock(turnId: String, skills: [String], thread: AgentThread?) -> JSONValue {
+        .object(["turnId": .string(turnId), "skills": .array(Set(skills).sorted().map(JSONValue.string)),
+                 "decisions": .array(recentDecisions(thread))])
+    }
+}
+
+/// Applies a `learn-into-skill-v1` reply: exact quoted passages and their replacements, or one appended sentence.
+public enum SkillPassages {
+    public static let maxPassages = 8
+    public static let notSavedPrefix = "Not saved."
+
+    public enum Failure: String, Error, CaseIterable, Sendable {
+        case noMatch, ambiguous, header, unchanged, invalid
+
+        public var reason: String {
+            switch self {
+            case .noMatch: "Claude quoted a passage that isn’t in the skill."
+            case .ambiguous: "Claude quoted a passage that appears more than once in the skill."
+            case .header: "Claude tried to change the skill’s header."
+            case .unchanged: "The skill text didn’t change."
+            case .invalid: "Claude’s reply couldn’t be read as a skill edit."
+            }
+        }
+    }
+
+    public static func apply(_ edit: JSONValue, to text: String) throws(Failure) -> String {
+        guard let fields = edit.aiObject, Set(fields.keys) == ["replace", "append"],
+              case .array(let items)? = fields["replace"], items.count <= maxPassages else { throw .invalid }
+        let append: String?
+        switch fields["append"] {
+        case .null?: append = nil
+        case .string(let line)?: append = line
+        default: throw .invalid
+        }
+        var passages: [(old: String, new: String)] = []
+        for item in items {
+            guard let pair = item.aiObject, Set(pair.keys) == ["old", "new"],
+                  let old = pair["old"]?.aiString, let new = pair["new"]?.aiString else { throw .invalid }
+            passages.append((old, new))
+        }
+        var result = text
+        for passage in passages {
+            guard !passage.old.isEmpty, let range = result.range(of: passage.old, options: .literal) else { throw .noMatch }
+            if result.range(of: passage.old, options: .literal, range: result.index(after: range.lowerBound)..<result.endIndex) != nil {
+                throw .ambiguous
+            }
+            if range.lowerBound < headerEnd(result) { throw .header }
+            result.replaceSubrange(range, with: passage.new)
+        }
+        if let line = append?.trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty {
+            if !result.isEmpty && !result.hasSuffix("\n") { result += "\n" }
+            result += line + "\n"
+        }
+        guard result != text else { throw .unchanged }
+        return result
+    }
+
+    /// Where the `---` header ends, including its closing line; the start when the text has no header.
+    static func headerEnd(_ text: String) -> String.Index {
+        guard text.hasPrefix("---"), let first = text.range(of: "\n", options: .literal),
+              let closing = text.range(of: "\n---", options: .literal, range: first.lowerBound..<text.endIndex) else { return text.startIndex }
+        return text.range(of: "\n", options: .literal, range: closing.upperBound..<text.endIndex)?.upperBound ?? text.endIndex
+    }
+}

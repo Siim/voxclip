@@ -1,0 +1,299 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Settings;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinAi;
+
+/// <summary>Learnings (#113): the shared vectors in shared/fixtures/learnings and the agent-chat learnings replays.</summary>
+[Trait("Track", "win-ai")]
+public sealed class AgentLearningTests
+{
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+    private static JsonNode Fixture(string path) => JsonNode.Parse(FixtureLoader.ReadText(path))!;
+    private static Project ReadProject(string path) => ProjectSerialization.Deserialize(FixtureLoader.ReadText(path));
+    private static string Temporary() => Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+
+    [Fact]
+    public void ValidatesLearnOffersFromTheSharedVectors()
+    {
+        var vectors = Fixture("fixtures/learnings/cases.json");
+        Assert.Equal(AgentLearning.MaxRuleCharacters, vectors["maxRuleCharacters"]!.GetValue<int>());
+        Assert.Equal(AgentLearning.MaxEvidence, vectors["maxEvidence"]!.GetValue<int>());
+        var turns = ReadProject(vectors["project"]!.GetValue<string>()).AgentThread!.Turns;
+        var skills = vectors["skills"]!.AsArray().Select(skill => skill!.GetValue<string>()).ToHashSet();
+        foreach (var vector in vectors["cases"]!.AsArray())
+        {
+            var offer = AgentLearning.Read(vector!["learn"], skills, turns);
+            var actual = offer is null ? null : AgentLearning.ToJson(offer);
+            Assert.True(JsonNode.DeepEquals(vector["expected"], actual), vector["name"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
+    public void NamesChangeKindsAndRecentDecisions()
+    {
+        var vectors = Fixture("fixtures/learnings/cases.json");
+        foreach (var vector in vectors["kinds"]!.AsArray())
+        {
+            var patch = vector!["paths"]!.AsArray().Select(path => new AgentPatch(path!.GetValue<string>(), default, default)).ToArray();
+            Assert.Equal(vector["kind"]!.GetValue<string>(), AgentLearning.Kind(patch));
+        }
+        var thread = ReadProject(vectors["project"]!.GetValue<string>()).AgentThread!;
+        Assert.Equal(AgentLearning.MaxDecisions, vectors["maxDecisions"]!.GetValue<int>());
+        Assert.True(JsonNode.DeepEquals(vectors["decisions"], AgentLearning.RecentDecisions(thread)));
+        var skills = vectors["skills"]!.AsArray().Select(skill => skill!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(vectors["block"], AgentLearning.RequestBlock(vectors["currentTurn"]!.GetValue<string>(), skills, thread)));
+
+        var turns = thread.Turns.ToList();
+        for (var copy = 1; copy <= 6; copy++) turns.AddRange(thread.Turns.Take(3).Select(turn => turn with { Id = $"{turn.Id}-{copy}" }));
+        var recent = AgentLearning.RecentDecisions(thread with { Turns = turns });
+        Assert.Equal(20, recent.Count);
+        Assert.Equal("t3-6", recent[^1]!["turnId"]!.GetValue<string>());
+        Assert.Empty(AgentLearning.RecentDecisions(null));
+    }
+
+    [Fact]
+    public void AppliesQuotedPassagesFromTheSharedVectors()
+    {
+        var vectors = Fixture("fixtures/learnings/apply-cases.json");
+        Assert.Equal(SkillPassages.MaxPassages, vectors["maxPassages"]!.GetValue<int>());
+        Assert.Equal(SkillPassages.NotSavedPrefix, vectors["notSavedPrefix"]!.GetValue<string>());
+        foreach (var failure in SkillPassages.Failures)
+            Assert.Equal(vectors["reasons"]![SkillPassages.Wire(failure)]!.GetValue<string>(), SkillPassages.Reason(failure));
+        foreach (var vector in vectors["cases"]!.AsArray())
+        {
+            var name = vector!["name"]!.GetValue<string>();
+            var recipe = (vector["recipe"] ?? vectors["recipe"])!.GetValue<string>();
+            try
+            {
+                var text = SkillPassages.Apply(vector["edit"], recipe);
+                Assert.True(vector["expected"]?.GetValue<string>() == text, name);
+            }
+            catch (SkillPassages.FailureException failure)
+            {
+                Assert.True(vector["error"]?.GetValue<string>() == SkillPassages.Wire(failure.Failure), name);
+            }
+        }
+    }
+
+    [Fact]
+    public void ReadsAndWritesTheLearningsFile()
+    {
+        var data = Temporary();
+        try
+        {
+            var store = new LearningsStore(data);
+            Assert.Empty(store.Load());
+            var sample = FixtureLoader.ReadText("fixtures/learnings/learnings.json");
+            Directory.CreateDirectory(data);
+            File.WriteAllText(store.FilePath, sample);
+            var learnings = store.Load();
+            Assert.Equal([LearningState.Offered, LearningState.Approved, LearningState.Declined, LearningState.NotSaved], learnings.Select(item => item.State));
+            Assert.Equal(["t2-c1", "t3-c1"], learnings[1].Evidence.Select(item => item.ChangeId));
+            Assert.Equal("Claude quoted a passage that isn’t in the skill.", learnings[3].Reason);
+            Assert.Equal(1, LearningsStore.OfferedCount(learnings));
+            store.Save(learnings);
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(sample), JsonNode.Parse(File.ReadAllText(store.FilePath))));
+
+            File.WriteAllText(store.FilePath, """{"schema":"voxclip-learnings/2","learnings":[]}""");
+            Assert.Throws<LearningsStore.ReadException>(() => store.Load());
+            var offer = AgentLearning.Offer.Create("Keep it short.", "hook", [new(LearningEvidenceKind.Said, "t1", null, "Keep it short.")])!;
+            Assert.Throws<LearningsStore.ReadException>(() => store.Add(offer, "p", "t1", "claude-code", "default", DateTimeOffset.UtcNow));
+            Assert.Contains("voxclip-learnings/2", File.ReadAllText(store.FilePath));
+        }
+        finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
+    }
+
+    [Fact]
+    public void RewordsRetargetsDeclinesAndRestoresAnOffer()
+    {
+        var data = Temporary();
+        try
+        {
+            var store = new LearningsStore(data);
+            var skills = new SkillEditorStore(FixtureLoader.SharedRoot, data);
+            var offer = AgentLearning.Offer.Create("Keep it short.", "hook", [new(LearningEvidenceKind.Said, "t1", null, "Keep it short.")])!;
+            var added = store.Add(offer, "p", "t1", "claude-code", "default", DateTimeOffset.UtcNow);
+            Assert.Equal(LearningState.Offered, added.State);
+            Assert.Equal("Keep it under a minute.", store.Reword(added.Id, "  Keep it under a minute.  ").Rule);
+            Assert.Throws<SkillEditorStore.EditException>(() => store.Reword(added.Id, new string('x', 201)));
+            Assert.Throws<SkillEditorStore.EditException>(() => store.Retarget(added.Id, "missing", skills.Library()));
+            Assert.Equal("captions", store.Retarget(added.Id, "captions", skills.Library()).Skill);
+            Assert.Equal(LearningState.Declined, store.Decline(added.Id).State);
+            Assert.Equal(LearningState.Offered, store.Restore(added.Id).State);
+            Assert.Equal(["Keep it under a minute."], store.Load().Select(item => item.Rule));
+        }
+        finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
+    }
+
+    [Fact]
+    public async Task OffersALearningFromTheCreatorsWords()
+    {
+        var replay = Fixture("fixtures/agent-chat/replays/learnings.json");
+        var words = replay["words"]!;
+        var skill = replay["skill"]!.GetValue<string>();
+        var data = Temporary();
+        try
+        {
+            var connector = new ScriptedConnector(new ScriptedConnector.Reply[] { (request, model, _) =>
+            {
+                var block = LearningsBlock(request.Instruction)!;
+                var turnId = block["turnId"]!.GetValue<string>();
+                Assert.Contains(block["skills"]!.AsArray(), name => name!.GetValue<string>() == skill);
+                return Done(words["reply"]!.GetValue<string>(), model, new JsonObject
+                {
+                    ["rule"] = words["rule"]!.GetValue<string>(), ["skill"] = skill,
+                    ["evidence"] = new JsonArray(new JsonObject { ["kind"] = "said", ["turnId"] = turnId, ["changeId"] = null })
+                });
+            } });
+            var session = LearningSession(connector, data, null);
+            await session.SendAsync(new(words["message"]!.GetValue<string>(), []), Cancellation);
+            var turn = session.Project.AgentThread!.Turns[^1];
+            Assert.NotEqual(AgentTurnState.Failed, turn.State);
+            var learning = Assert.Single(new LearningsStore(data).Load());
+            Assert.Equal((words["rule"]!.GetValue<string>(), skill, LearningState.Offered), (learning.Rule, learning.Skill, learning.State));
+            Assert.Equal((turn.Id, session.Project.Id, "claude-code", "fixture"), (learning.TurnId, learning.ProjectId, learning.Connector, learning.Model));
+            Assert.Equal(new LearningEvidence(LearningEvidenceKind.Said, turn.Id, null, words["message"]!.GetValue<string>()), Assert.Single(learning.Evidence));
+            Assert.DoesNotContain(words["rule"]!.GetValue<string>(), ProjectSerialization.Serialize(session.Project));
+        }
+        finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
+    }
+
+    [Fact]
+    public async Task OffersALearningFromTwoUndosAndDropsAnInvalidOffer()
+    {
+        var replay = Fixture("fixtures/agent-chat/replays/learnings.json");
+        var undos = replay["undos"]!;
+        var invalid = replay["invalid"]!;
+        var decisions = Fixture("fixtures/learnings/cases.json")["decisions"];
+        var data = Temporary();
+        try
+        {
+            var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+            {
+                (request, model, _) =>
+                {
+                    Assert.True(JsonNode.DeepEquals(decisions, LearningsBlock(request.Instruction)!["decisions"]));
+                    return Done(undos["reply"]!.GetValue<string>(), model, new JsonObject
+                    {
+                        ["rule"] = undos["rule"]!.GetValue<string>(), ["skill"] = replay["skill"]!.GetValue<string>(), ["evidence"] = undos["evidence"]!.DeepClone()
+                    });
+                },
+                (_, model, _) => Done(invalid["reply"]!.GetValue<string>(), model, new JsonObject
+                {
+                    ["rule"] = invalid["rule"]!.GetValue<string>(), ["skill"] = invalid["skill"]!.GetValue<string>(),
+                    ["evidence"] = new JsonArray(new JsonObject { ["kind"] = "said", ["turnId"] = "t1", ["changeId"] = null })
+                })
+            });
+            var session = LearningSession(connector, data, ReadProject(replay["thread"]!.GetValue<string>()).AgentThread);
+            await session.SendAsync(new(undos["message"]!.GetValue<string>(), []), Cancellation);
+            await session.SendAsync(new(invalid["message"]!.GetValue<string>(), []), Cancellation, startsNewTurn: true);
+            Assert.Equal(invalid["reply"]!.GetValue<string>(), session.Project.AgentThread!.Turns[^1].Summary);
+            Assert.NotEqual(AgentTurnState.Failed, session.Project.AgentThread.Turns[^1].State);
+            var learning = Assert.Single(new LearningsStore(data).Load());
+            Assert.Equal(undos["rule"]!.GetValue<string>(), learning.Rule);
+            Assert.Equal(["Music · louder bed", "Music · louder bed"], learning.Evidence.Select(item => item.Summary));
+        }
+        finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
+    }
+
+    [Fact]
+    public async Task ApprovingWorksTheRuleIntoTheSkillAsANewVersion()
+    {
+        var replay = Fixture("fixtures/agent-chat/replays/learnings.json");
+        var skill = replay["skill"]!.GetValue<string>();
+        var rule = replay["words"]!["rule"]!.GetValue<string>();
+        var reworded = replay["reword"]!["rule"]!.GetValue<string>();
+        var data = Temporary();
+        try
+        {
+            var store = new LearningsStore(data);
+            var skills = new SkillEditorStore(FixtureLoader.SharedRoot, data);
+            var shipped = skills.Library().Entries.Single(entry => entry.Name == skill).Markdown;
+            Learning Offer(string text) => store.Add(AgentLearning.Offer.Create(text, skill, [new(LearningEvidenceKind.Said, "t1", null, text)])!,
+                "p", "t1", "claude-code", "fixture", DateTimeOffset.UtcNow);
+            static Task<RawCompletion> Edit(JsonNode edit, string model) =>
+                Task.FromResult(new RawCompletion(null, edit.DeepClone().AsObject(), model, new StopKind.Complete(), null, null));
+            var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+            {
+                (request, model, _) =>
+                {
+                    Assert.True(request.Tag == "learn-into-skill-v1" && request.ExactSingleSend);
+                    Assert.Contains(rule, request.Instruction);
+                    Assert.Contains("Keep music well\\nunder the voice", request.Instruction);
+                    Assert.DoesNotContain(rule, request.System);
+                    return Edit(replay["notSaved"]!["edit"]!, model);
+                },
+                (_, model, _) => Edit(replay["approve"]!["edit"]!, model),
+                (request, model, _) =>
+                {
+                    Assert.Contains(reworded, request.Instruction);
+                    return Edit(replay["reword"]!["edit"]!, model);
+                }
+            });
+
+            var first = Offer(rule);
+            var notSaved = await AgentSkillDraft.PrepareLearningAsync(first, skills, FixtureLoader.SharedRoot, connector, Cancellation);
+            Assert.Null(notSaved.MaximumUsd);
+            var failed = store.Approve(first.Id, await notSaved.SendEditAsync(false, Cancellation), skills);
+            Assert.Equal((LearningState.NotSaved, replay["notSaved"]!["reason"]!.GetValue<string>()), (failed.State, failed.Reason));
+            Assert.Empty(skills.History(skill));
+            Assert.Equal(shipped, skills.Library().Entries.Single(entry => entry.Name == skill).Markdown);
+
+            var prepared = await AgentSkillDraft.PrepareLearningAsync(failed, skills, FixtureLoader.SharedRoot, connector, Cancellation);
+            var approved = store.Approve(first.Id, await prepared.SendEditAsync(false, Cancellation), skills);
+            Assert.Equal((LearningState.Approved, (string?)null), (approved.State, approved.Reason));
+            var recipe = skills.Library().Entries.Single(entry => entry.Name == skill);
+            Assert.True(recipe.IsOverride);
+            Assert.Contains(replay["approve"]!["expectedContains"]!.GetValue<string>(), recipe.Markdown);
+            Assert.Equal([shipped], skills.History(skill).Select(version => version.Markdown));
+
+            var second = store.Reword(Offer(rule).Id, reworded);
+            var rewordedPrepared = await AgentSkillDraft.PrepareLearningAsync(second, skills, FixtureLoader.SharedRoot, connector, Cancellation);
+            Assert.Equal(LearningState.Approved, store.Approve(second.Id, await rewordedPrepared.SendEditAsync(false, Cancellation), skills).State);
+            var latest = skills.Library().Entries.Single(entry => entry.Name == skill).Markdown;
+            Assert.EndsWith(reworded + "\n", latest);
+            Assert.Contains(replay["approve"]!["expectedContains"]!.GetValue<string>(), latest);
+            Assert.Equal(2, skills.History(skill).Count);
+
+            var billed = new ScriptedConnector(new ScriptedConnector.Reply[] { (request, model, _) =>
+            {
+                Assert.True(request.AgentChatKeyApproved && request.ClaudeBudgetUsd > 0);
+                return Edit(replay["reword"]!["edit"]!, model);
+            } }, authMethod: "api_key");
+            var quote = await AgentSkillDraft.PrepareLearningAsync(second, skills, FixtureLoader.SharedRoot, billed, Cancellation);
+            Assert.True(quote.MaximumUsd > 0);
+            await Assert.ThrowsAsync<SkillEditorStore.EditException>(() => quote.SendEditAsync(false, Cancellation));
+            Assert.Empty(billed.Requests);
+            Assert.True(JsonNode.DeepEquals(replay["reword"]!["edit"], await quote.SendEditAsync(true, Cancellation, keyApproved: true)));
+
+            Assert.Equal(LearningState.Declined, store.Decline(Offer("Keep music out of quiet lines.").Id).State);
+            Assert.Equal([LearningState.Approved, LearningState.Approved, LearningState.Declined], store.Load().Select(item => item.State));
+        }
+        finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
+    }
+
+    private static AgentChatSession LearningSession(ScriptedConnector connector, string data, AgentThread? thread)
+    {
+        var project = ReadProject("fixtures/projects/clip-from-long-take.voxclip");
+        if (thread is not null) project = project with { AgentThread = thread };
+        return new(project, FixtureLoader.SharedRoot, connector, "fixture") { Learnings = new LearningsStore(data) };
+    }
+
+    private static Task<RawCompletion> Done(string say, string model, JsonObject learn) => Task.FromResult(new RawCompletion(null,
+        new JsonObject { ["say"] = say, ["calls"] = new JsonArray(), ["done"] = true, ["learn"] = learn }, model, new StopKind.Complete(), null, null));
+
+    private static JsonNode? LearningsBlock(string instruction)
+    {
+        const string heading = "SKILLS AND RECENT KEEP AND UNDO DECISIONS (data)\n";
+        var start = instruction.IndexOf(heading, StringComparison.Ordinal);
+        if (start < 0) return null;
+        var line = instruction[(start + heading.Length)..].Split('\n')[0];
+        return JsonNode.Parse(line);
+    }
+}

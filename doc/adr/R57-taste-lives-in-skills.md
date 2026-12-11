@@ -34,3 +34,19 @@ library spec](../spec/skills.md) for preferences, history, and fallback rules.
 The resolved-path check stops accidental links and junctions; VoxClip runs with
 the creator's rights, so a process that can swap folders between the check and
 the write can already write there directly.
+
+## Learnings
+
+Claude may end a finished agent turn with one `learn` offer: a rule of at most
+200 characters for one existing skill, with up to five pieces of evidence (the
+creator's words in a turn, or a change they kept or undid). It offers one only
+for a standing preference the creator stated, or the same kind of change undone
+at least twice. Each request carries the skill names and the project's last 20
+Keep and Undo decisions as data; VoxClip infers no rules itself. Both Cores
+validate the offer and drop an invalid one without failing the turn.
+
+Offers live in the creator's library, `<data dir>/learnings.json`, never in a
+project, and are sent nowhere. Approve sends the rule and the current recipe to
+the connector that offered it, once, and saves the quoted replacements through
+the skill editor, so every learned rule is a version the creator can restore or
+reset. See the [skill library spec](../spec/skills.md#learnings).
