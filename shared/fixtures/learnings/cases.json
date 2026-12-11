@@ -373,6 +373,141 @@
       "name": "no offer",
       "learn": null,
       "expected": null
+    },
+    {
+      "name": "two sentences on one line",
+      "learn": {
+        "rule": "Keep music low. Duck it under every line.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "a question before a sentence",
+      "learn": {
+        "rule": "Keep music low? Yes, always.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "a sentence-ending mark mid-rule",
+      "learn": {
+        "rule": "Keep music low! under my voice",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "an ellipsis is more than one mark",
+      "learn": {
+        "rule": "Keep music low...",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": null
+    },
+    {
+      "name": "a decimal and a unit",
+      "learn": {
+        "rule": "Keep music 1.5 dB lower, at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": {
+        "rule": "Keep music 1.5 dB lower, at least 12 dB under my voice.",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "summary": "From now on keep the music at least 12 dB under my voice."
+          }
+        ]
+      }
+    },
+    {
+      "name": "one sentence without a closing mark",
+      "learn": {
+        "rule": "Keep music at least 12 dB under my voice",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": {
+        "rule": "Keep music at least 12 dB under my voice",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "summary": "From now on keep the music at least 12 dB under my voice."
+          }
+        ]
+      }
+    },
+    {
+      "name": "a closing quote after the mark",
+      "learn": {
+        "rule": "Title the hook “Watch this.”",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "changeId": null
+          }
+        ]
+      },
+      "expected": {
+        "rule": "Title the hook “Watch this.”",
+        "skill": "music-bed",
+        "evidence": [
+          {
+            "kind": "said",
+            "turnId": "t1",
+            "summary": "From now on keep the music at least 12 dB under my voice."
+          }
+        ]
+      }
     }
   ],
   "kinds": [

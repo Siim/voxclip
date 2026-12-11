@@ -73,7 +73,7 @@ public struct LearningsStore: Sendable {
 
     public func reword(_ id: String, rule: String) throws -> Learning {
         guard let rule = AgentLearning.rule(rule) else {
-            throw SkillEditorStore.EditError(message: "Write the rule on one line, in at most \(AgentLearning.maxRuleCharacters) characters.")
+            throw SkillEditorStore.EditError(message: "Write the rule as one sentence on one line, in at most \(AgentLearning.maxRuleCharacters) characters.")
         }
         return try update(id) { learning in
             try Self.open(learning)

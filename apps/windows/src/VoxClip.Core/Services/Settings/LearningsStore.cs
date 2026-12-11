@@ -78,7 +78,7 @@ public sealed class LearningsStore(string data)
     public Learning Reword(string id, string rule)
     {
         var trimmed = AgentLearning.Rule(rule) ?? throw new SkillEditorStore.EditException(
-            $"Write the rule on one line, in at most {AgentLearning.MaxRuleCharacters} characters.");
+            $"Write the rule as one sentence on one line, in at most {AgentLearning.MaxRuleCharacters} characters.");
         return Update(id, learning => Drop(Open(learning) with { Rule = trimmed }));
     }
 

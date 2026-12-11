@@ -59,13 +59,31 @@ public enum AgentLearning {
         }
     }
 
-    /// The trimmed rule, or nil when it is blank, longer than 200 characters, or spans lines.
+    /// The trimmed rule, or nil when it is blank, longer than 200 characters, spans lines, or is more than one sentence.
     public static func rule(_ text: String) -> String? {
         let rule = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rule.isEmpty, rule.unicodeScalars.count <= maxRuleCharacters,
-              !rule.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 0x7F || [0x85, 0x2028, 0x2029].contains($0.value) })
+              !rule.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 0x7F || [0x85, 0x2028, 0x2029].contains($0.value) }),
+              isOneSentence(rule)
         else { return nil }
         return rule
+    }
+
+    private static let sentenceMarks: Set<Character> = [".", "!", "?", "…"]
+    private static let closingMarks: Set<Character> = ["\"", "'", "”", "’", ")", "]", "»"]
+
+    /// At most one sentence-ending mark, and only at the end (closing quotes or brackets may follow it). A full stop
+    /// between two digits is a decimal point, so "1.5 dB" is fine.
+    static func isOneSentence(_ rule: String) -> Bool {
+        let characters = Array(rule)
+        var end = characters.count
+        while end > 0, closingMarks.contains(characters[end - 1]) { end -= 1 }
+        func digit(_ index: Int) -> Bool { characters.indices.contains(index) && characters[index].isASCII && characters[index].isNumber }
+        for index in characters.indices where sentenceMarks.contains(characters[index]) {
+            if characters[index] == ".", digit(index - 1), digit(index + 1) { continue }
+            if index != end - 1 { return false }
+        }
+        return true
     }
 
     public static func offer(_ value: JSONValue, skills: Set<String>, thread: AgentThread?) -> Offer? {

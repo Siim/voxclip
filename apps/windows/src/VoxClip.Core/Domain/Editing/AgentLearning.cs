@@ -62,7 +62,29 @@ public static partial class AgentLearning
     {
         var rule = text.Trim();
         if (rule.Length == 0 || rule.EnumerateRunes().Count() > MaxRuleCharacters) return null;
-        return rule.Any(character => character < 32 || character is (char)0x7F or (char)0x85 or (char)0x2028 or (char)0x2029) ? null : rule;
+        return rule.Any(character => character < 32 || character is (char)0x7F or (char)0x85 or (char)0x2028 or (char)0x2029) || !IsOneSentence(rule)
+            ? null : rule;
+    }
+
+    private const string SentenceMarks = ".!?…";
+    private const string ClosingMarks = "\"'”’)]»";
+
+    /// <summary>
+    /// At most one sentence-ending mark, and only at the end (closing quotes or brackets may follow it). A full stop between two
+    /// digits is a decimal point, so "1.5 dB" is fine.
+    /// </summary>
+    internal static bool IsOneSentence(string rule)
+    {
+        var end = rule.Length;
+        while (end > 0 && ClosingMarks.Contains(rule[end - 1])) end--;
+        bool Digit(int index) => index >= 0 && index < rule.Length && char.IsAsciiDigit(rule[index]);
+        for (var index = 0; index < rule.Length; index++)
+        {
+            if (!SentenceMarks.Contains(rule[index])) continue;
+            if (rule[index] == '.' && Digit(index - 1) && Digit(index + 1)) continue;
+            if (index != end - 1) return false;
+        }
+        return true;
     }
 
     /// <summary>Validates an offer against the skill names and the project's turns. Anything invalid is dropped (null).</summary>
