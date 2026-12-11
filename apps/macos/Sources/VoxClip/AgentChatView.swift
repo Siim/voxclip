@@ -126,6 +126,9 @@ import VoxClipCore
             if turn.kind != .run { message }
             Text(turn.kind == .run ? turn.request.text : "✦ \(agent)").font(.callout.weight(.semibold))
             if !turn.summary.isEmpty { Text(turn.summary).font(.callout).textSelection(.enabled) }
+            if let learning = chat.learning(for: turn) {
+                AgentLearningLine(learnings: chat.editor.app.learnings, learning: learning) { chat.reviewLearning(learning) }
+            }
             ForEach(Array((turn.links ?? []).enumerated()), id: \.offset) { _, link in
                 Button(link.label) { chat.follow(link, in: shell) }.buttonStyle(.link)
             }

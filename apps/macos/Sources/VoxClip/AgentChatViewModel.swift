@@ -90,7 +90,27 @@ import VoxClipMedia
     @ObservationIgnored private var session: AgentChatSession?
     @ObservationIgnored private var sessionKey: String?
 
-    init(editor: EditorModel) { self.editor = editor }
+    init(editor: EditorModel) {
+        self.editor = editor
+        learningProject = editor.project.id
+        editor.app.registerChat(self, project: learningProject)
+    }
+
+    @ObservationIgnored private let learningProject: String
+
+    /// Whether this thread approved the connector's API key; Approve for a learning needs it, as Save as skill does.
+    func learningKeyApproved(_ connector: ConnectorID) -> Bool { session?.hasKeyApproval(for: connector) == true }
+
+    func learning(for turn: AgentTurn) -> Learning? {
+        guard turn.kind == .agent, let learning = editor.app.learnings.learning(project: editor.project.id, turn: turn.id) else { return nil }
+        if learning.state == .declined && !editor.app.learnings.declinedHere.contains(learning.id) { return nil }
+        return learning
+    }
+
+    func reviewLearning(_ learning: Learning) {
+        editor.app.learnings.review(learning.id)
+        showSkillSettings()
+    }
 
     var turns: [AgentTurn] { _ = editor.projectRevision; return editor.project.agentThread?.turns ?? [] }
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
@@ -196,6 +216,16 @@ import VoxClipMedia
     }
     func dismissSkills() { skillsDismissed = true }
     func removeSkill() { chosenSkill = nil }
+
+    /// Reloads learnings after a turn ends and announces a new offer: "Learned for <skill>: <rule>".
+    private func refreshLearnings() {
+        let learnings = editor.app.learnings
+        let known = Set(learnings.learnings.map(\.id))
+        learnings.reload()
+        for learning in learnings.learnings where !known.contains(learning.id) && learning.projectId == editor.project.id {
+            editor.announce(LearningsModel.lineLabel(learning))
+        }
+    }
 
     func refreshSkills() {
         if skillPickerOpen || chosenSkill != nil {
@@ -760,6 +790,7 @@ import VoxClipMedia
 
     func close() {
         skillDraftTask?.cancel()
+        editor.app.unregisterChat(self, project: learningProject)
         closed = true
         endEffectAdjustment()
         session?.stop()
@@ -807,6 +838,7 @@ import VoxClipMedia
                 check: { project, clipID, names in
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
                 }, agentWorkers: editor.makeIt.agentWorkers)
+            session.learnings = editor.app.learnings.store
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")
@@ -819,6 +851,7 @@ import VoxClipMedia
                 self.refreshActivity()
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")
+                if case .running = session.status {} else { self.refreshLearnings() }
                 if let turn = self.turns.last {
                     self.announceProgress(turn, from: previousStatus)
                     for offer in turn.offers where offer.state == .offered && !knownOffers.contains(offer.id) {
