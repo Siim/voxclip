@@ -173,6 +173,10 @@ public sealed class AgentChatReviewTests
         var turn = session.Project.AgentThread!.Turns.Last();
         var change = Assert.Single(turn.Changes);
         var clipId = session.Project.Edits.Clips.Last().Id;
+        // A clip added by hand after the agent's clip stays behind it when the agent's clip is revised.
+        var manual = scope["appendClip"]!.Deserialize(ProjectJsonContext.Default.ClipRange)!;
+        session.UpdateProject(session.Project with { Edits = session.Project.Edits with { Clips = [.. session.Project.Edits.Clips, manual] } });
+        var order = session.Project.Edits.Clips.Select(clip => clip.Id).ToArray();
         using var runner = live ? ProcessAndCliTests.RevisionScopeRunner() : null;
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
         var reply = JsonNode.Parse(scope["reply"]!.ToJsonString().Replace("{createdClip}", clipId, StringComparison.Ordinal));
@@ -185,6 +189,7 @@ public sealed class AgentChatReviewTests
         Assert.True(step.Ok, step.Digest);
         var clip = session.Project.Edits.Clips.Single(entry => entry.Id == clipId);
         Assert.Equal(scope["endWordId"]!.GetValue<string>(), clip.PlayParts[^1].EndWordId);
+        Assert.Equal(order, session.Project.Edits.Clips.Select(entry => entry.Id));
         Assert.Equal(2, Assert.Single(session.Project.AgentThread.Turns.First().Changes).ReviewVersion);
     }
 

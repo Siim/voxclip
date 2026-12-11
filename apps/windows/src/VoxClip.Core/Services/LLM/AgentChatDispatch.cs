@@ -79,8 +79,16 @@ public sealed partial class AgentChatSession
                         windows.Length > 0 && StoryClips.Times(clip, words).Any(span => windows.Any(window => StoryClips.Overlaps(span, window)))))
                         throw new HarnessException("Revising this turn would remove a clip with paid voice work. Propose a new clip instead.");
                 }
-                var restored = removed.Where(clip => targets.Contains(clip.Id)).ToArray();
-                return restored.Length > 0 ? basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, .. restored] } } : basis;
+                // A restored clip goes back in its place, after the clip that came before it.
+                var clips = basis.Edits.Clips.ToList();
+                var all = source.Edits.Clips;
+                for (var index = 0; index < all.Count; index++)
+                {
+                    if (existing.Contains(all[index].Id) || !targets.Contains(all[index].Id)) continue;
+                    var previous = all.Take(index).LastOrDefault(earlier => clips.Any(clip => clip.Id == earlier.Id));
+                    clips.Insert(previous is null ? 0 : clips.FindIndex(clip => clip.Id == previous.Id) + 1, all[index]);
+                }
+                return clips.Count == basis.Edits.Clips.Count ? basis : basis with { Edits = basis.Edits with { Clips = clips } };
             }
             if (revision is not null)
             {

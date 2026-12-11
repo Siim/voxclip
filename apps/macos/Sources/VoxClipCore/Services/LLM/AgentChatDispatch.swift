@@ -43,11 +43,15 @@ extension AgentChatSession {
             func revisionBasis(_ source: Project) throws -> Project {
                 guard let revision, let changeID = aim?.changeId else { return source }
                 var basis = try AgentTurns.undo(source, plan: AgentTurns.planUndo(source, turnId: revision, changeId: changeID))
-                // As on Windows, a clip the inverse removes stays in the tool basis when the revision names it.
+                // As on Windows, a clip the inverse removes stays in the tool basis, in its place, when the revision names it.
                 if let timeline {
                     let existing = Set(basis.edits.clips.map(\.id))
                     let targets = Set(try HarnessTimeline.readSeries(timeline.0).map(\.clipId))
-                    basis.edits.clips += source.edits.clips.filter { !existing.contains($0.id) && targets.contains($0.id) }
+                    for (index, clip) in source.edits.clips.enumerated() where !existing.contains(clip.id) && targets.contains(clip.id) {
+                        let previous = source.edits.clips[..<index].last { earlier in basis.edits.clips.contains { $0.id == earlier.id } }
+                        let position = previous.flatMap { earlier in basis.edits.clips.firstIndex { $0.id == earlier.id } }.map { $0 + 1 } ?? 0
+                        basis.edits.clips.insert(clip, at: position)
+                    }
                 }
                 return basis
             }

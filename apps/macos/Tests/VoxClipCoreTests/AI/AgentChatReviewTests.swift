@@ -265,6 +265,11 @@ import VoxClipTestSupport
         let turn = try #require(session.project.agentThread?.turns.last)
         let change = try #require(turn.changes.last)
         let clipID = try #require(session.project.edits.clips.last?.id)
+        // A clip added by hand after the agent's clip stays behind it when the agent's clip is revised.
+        var appended = session.project
+        appended.edits.clips.append(try JSONDecoder().decode(ClipRange.self, from: scope[ai: "appendClip"].aiEncoded()))
+        session.updateProject(appended)
+        let order = session.project.edits.clips.map(\.id)
         let revision: AgentChatSession
         if live {
             revision = try AgentChatSession(project: session.project, shared: SharedResources.locate(),
@@ -280,6 +285,7 @@ import VoxClipTestSupport
         #expect(step.ok, "\(step.digest)")
         let clip = try #require(revision.project.edits.clips.first { $0.id == clipID })
         #expect(clip.playParts.last?.endWordId == scope[ai: "endWordId"].aiString)
+        #expect(revision.project.edits.clips.map(\.id) == order)
         #expect(revision.project.agentThread?.turns.first?.changes.map(\.reviewVersion) == [2])
     }
 
