@@ -555,6 +555,58 @@ public sealed class AgentChatSessionTests
         Assert.Equal(1, cuts);
     }
 
+    /// <summary>A request queued behind its clip's running turn re-checks its mark when it starts, not when it was queued (#111
+    /// under #112's scheduler): the turn already names the clip while its request is out, with no picture or coordinates.</summary>
+    [Fact]
+    public async Task AQueuedRequestRechecksItsMarkWhenItStarts()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        AgentChatSession? session = null;
+        AgentAimKind? seenAim = null;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Tidied the clip."), model);
+            },
+            (_, model, _) =>
+            {
+                seenAim = session!.Project.AgentThread?.Turns[^1].Request.Aim?.Kind;
+                return Task.FromResult(Completion(Reply("Which part should I blur?"), model));
+            },
+        }) { SupportsImages = true };
+        session = SyntheticSession(connector);
+        session.MarkedFrame = (_, _) => throw new InvalidOperationException("A cut mark should not read a frame");
+        var cuts = 0;
+        session.MarkCut = () => cuts++;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SendAsync(request, Cancellation);
+            Assert.Equal(AgentTurnState.Queued, session.Project.AgentThread!.Turns[^1].State);
+            Assert.Equal(AgentAimKind.Mark, session.Project.AgentThread!.Turns[^1].Request.Aim?.Kind);
+            var project = session.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Equal(AgentAimKind.Clip, seenAim);
+        Assert.Empty(connector.Requests[1].Images);
+        Assert.DoesNotContain("\"kind\":\"mark\"", connector.Requests[1].Instruction);
+        Assert.Equal(AgentAim.Clip(clipId), session.Project.AgentThread!.Turns[^1].Request.Aim);
+        Assert.Equal(1, cuts);
+    }
+
     [Fact]
     public async Task MarkCutDuringANetworkRetryIsDroppedFromTheRetry()
     {

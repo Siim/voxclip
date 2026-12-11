@@ -932,6 +932,95 @@ import VoxClipTestSupport
         #expect(instructions.withLock { $0.last ?? "" }.contains("This change couldn't be saved, so it wasn't made."))
     }
 
+    /// #110's card acts on one change while another clip's turn runs, and #113's decision stamp and learnings block reach every
+    /// request the parallel scheduler builds.
+    @Test func undoingOneChangeWhileAnotherClipRunsKeepsBothAndTheNextRequestCarriesTheDecision() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let clip1Reply = reply(fixture.twoClips.clip1Say, calls: [fixture.twoClips.clip1Proposal])
+        let clip2Reply = reply(fixture.twoClips.clip2Say, calls: [fixture.twoClips.clip2Proposal])
+        let done = reply("Nothing else to change.")
+        let enteredClip2 = AsyncGate()
+        let release = AsyncGate()
+        let log = CallLog()
+        let connector = ScriptedConnector(script: (0..<3).map { _ in
+            { request, model in
+                log.add(request.instruction)
+                let current = Self.currentMessage(in: request.instruction)
+                if current.contains(fixture.twoClips.clip2Request) {
+                    enteredClip2.open()
+                    await release.wait()
+                    return RawCompletion(object: clip2Reply, model: model, stop: .complete)
+                }
+                return RawCompletion(object: current.contains(fixture.twoClips.clip1Request) ? clip1Reply : done, model: model, stop: .complete)
+            }
+        })
+        let data = FileManager.default.temporaryDirectory.appending(path: "voxclip-learnings-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: data) }
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        session.learnings = LearningsStore(data: data)
+        await session.send(.init(text: fixture.twoClips.clip1Request, aim: .clip(fixture.clip1)))
+        let t1 = try #require(session.project.agentThread?.turns.first)
+        let change = try #require(t1.changes.first)
+        let clip2Run = Task { await session.send(.init(text: fixture.twoClips.clip2Request, aim: .clip(fixture.clip2))) }
+        await enteredClip2.wait()
+
+        // The card's Undo on Clip 1's change lands while Clip 2's turn is still running.
+        let decidedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let plan = try AgentTurns.planUndo(session.project, turnId: t1.id, changeId: change.id)
+        session.updateProject(try AgentTurns.undo(session.project, plan: plan, at: decidedAt))
+        release.open()
+        _ = await clip2Run.value
+        await session.waitUntilIdle()
+
+        let turns = try #require(session.project.agentThread?.turns)
+        let undone = try #require(turns.first { $0.id == t1.id })
+        #expect(undone.reviewState(for: try #require(undone.changes.first)) == .undone)
+        #expect(undone.changes.first?.decidedAt == decidedAt)
+        #expect(session.project.clipControls.first { $0.clipId == fixture.clip1 } == nil)
+        let t2 = try #require(turns.first { $0.request.text == fixture.twoClips.clip2Request })
+        #expect(t2.state == .pending && t2.changes.count == 1)
+        #expect(session.project.clipControls.first { $0.clipId == fixture.clip2 } != nil)
+
+        await session.send(.init(text: "Anything else on clip one?", aim: .clip(fixture.clip1)))
+        let instructions = log.all
+        #expect(instructions.count == 3)
+        let blocks = instructions.map(Self.learningsBlock)
+        #expect(blocks.allSatisfy { $0 != nil }, "Every request carries the learnings block")
+        let decisions = blocks.last??[ai: "decisions"].aiArray ?? []
+        #expect(decisions.contains { $0[ai: "changeId"] == .string(change.id) })
+    }
+
+    /// An edit sent from Notes while its clip waits on a question never answers it (#102): it queues as its own request.
+    @Test func aNotesEditWhileItsClipWaitsOnAQuestionQueuesAsItsOwnRequest() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let (session, log, release, clip2Run, questionTurnID) = try await clipOneAskingWhileClipTwoRuns()
+        let note = "At 0:01 in the take: use the lantern payoff."
+        var accepted = 0
+        let refusal = await session.send(.init(text: note, aim: .clip(fixture.clip1)), startsNewTurn: true) { accepted += 1 }
+        #expect(refusal == nil)
+        #expect(accepted == 1)
+        #expect(session.openQuestions.map(\.turnID) == [questionTurnID])
+        #expect(session.project.agentThread?.turns.contains { $0.state == .queued && $0.request.text == note } == true)
+        release.open()
+        _ = await clip2Run.value
+        #expect(!log.all.contains { $0.contains(note) })
+
+        await session.answer(turnID: questionTurnID, answer: .init(text: "Yes"))
+        await session.waitUntilIdle()
+        let noteTurn = try #require(session.project.agentThread?.turns.first { $0.request.text == note })
+        #expect(noteTurn.id != questionTurnID)
+        #expect(noteTurn.state != .queued)
+        #expect(log.all.contains { Self.currentMessage(in: $0).contains(note) })
+    }
+
+    private nonisolated static func learningsBlock(_ instruction: String) -> JSONValue? {
+        guard let heading = instruction.range(of: "SKILLS AND RECENT KEEP AND UNDO DECISIONS (data)\n") else { return nil }
+        let line = instruction[heading.upperBound...].prefix { $0 != "\n" }
+        return try? JSONDecoder().decode(JSONValue.self, from: Data(line.utf8))
+    }
+
     private final class CallLog: Sendable {
         private let calls = Mutex<[String]>([])
         func add(_ value: String) { calls.withLock { $0.append(value) } }

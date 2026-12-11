@@ -343,6 +343,59 @@ import VoxClipTestSupport
         #expect(cuts == 1)
     }
 
+    @MainActor private final class SessionProbe { var session: AgentChatSession? }
+
+    /// A request queued behind its clip's running turn re-checks its mark when it starts, not when it was queued (#111 under
+    /// #112's scheduler): the turn already names the clip while its request is out, with no picture or coordinates.
+    @Test func aQueuedRequestRechecksItsMarkWhenItStarts() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let probe = SessionProbe()
+        let seenAim = Mutex<AgentAim.Kind?>(nil)
+        let tidied = reply("Tidied the clip.")
+        let asked = reply("Which part should I blur?")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: tidied, model: model, stop: .complete)
+            },
+            { _, model in
+                let kind = await MainActor.run { probe.session?.project.agentThread?.turns.last?.request.aim?.kind }
+                seenAim.withLock { $0 = kind }
+                return .init(object: asked, model: model, stop: .complete)
+            }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        probe.session = session
+        session.markedFrame = { _ in Issue.record("A cut mark should not read a frame"); return nil }
+        var cuts = 0
+        session.onMarkCut = { cuts += 1 }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.cut.clipId))) }
+        for await _ in entered { break }
+        await session.send(replay.request)
+        #expect(session.project.agentThread?.turns.last?.state == .queued)
+        #expect(session.project.agentThread?.turns.last?.request.aim?.kind == .mark)
+        var project = session.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        project.edits.clips[index].startWordId = replay.cut.startWordId
+        session.updateProject(project)
+        release.yield(())
+        await sending.value
+        await session.waitUntilIdle()
+        let requests = await connector.requests
+        #expect(requests.count == 2, "Chat stopped at \(session.status)")
+        #expect(seenAim.withLock { $0 } == .clip)
+        #expect(requests.last?.images.isEmpty == true)
+        #expect(requests.last?.instruction.contains("\"kind\":\"mark\"") == false)
+        #expect(session.project.agentThread?.turns.last?.request.aim == .clip(replay.cut.clipId))
+        #expect(cuts == 1)
+    }
+
     @Test func markCutDuringANetworkRetryIsDroppedFromTheRetry() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }

@@ -1244,6 +1244,111 @@ public sealed class AgentChatParallelReplayTests
         return new(session, fixture["clip1"]!.GetValue<string>(), fixture["clip2"]!.GetValue<string>(), calls, enteredFirst, releaseFirst, enteredSecond);
     }
 
+    /// <summary>#110's card acts on one change while another clip's turn runs, and #113's decision stamp and learnings block reach
+    /// every request the parallel scheduler builds.</summary>
+    [Fact]
+    public async Task UndoingOneChangeWhileAnotherClipRunsKeepsBothAndTheNextRequestCarriesTheDecision()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var req1 = two["clip1Request"]!.GetValue<string>();
+        var req2 = two["clip2Request"]!.GetValue<string>();
+        var reply1 = Reply(two["clip1Say"]!.GetValue<string>(), true, [two["clip1Proposal"]!]);
+        var reply2 = Reply(two["clip2Say"]!.GetValue<string>(), true, [two["clip2Proposal"]!]);
+        var instructions = new List<string>();
+        var enteredClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            lock (instructions) instructions.Add(request.Instruction);
+            var current = CurrentMessage(request.Instruction);
+            if (current.Contains(req2, StringComparison.Ordinal))
+            {
+                enteredClip2.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                return new RawCompletion(null, reply2.DeepClone(), model, new StopKind.Complete(), null, null);
+            }
+            var reply = current.Contains(req1, StringComparison.Ordinal) ? reply1.DeepClone() : Reply("Nothing else to change.", true);
+            return new RawCompletion(null, reply, model, new StopKind.Complete(), null, null);
+        });
+        var data = Path.Combine(Path.GetTempPath(), $"voxclip-learnings-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(data);
+        try
+        {
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture") { Learnings = new VoxClip.Core.Services.Settings.LearningsStore(data) };
+            await session.SendAsync(new(req1, [], AgentAim.Clip(clip1)), Cancellation);
+            var t1 = session.Project.AgentThread!.Turns[0];
+            var change = Assert.Single(t1.Changes);
+            var clip2Run = session.SendAsync(new(req2, [], AgentAim.Clip(clip2)), Cancellation);
+            await enteredClip2.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+            // The card's Undo on Clip 1's change lands while Clip 2's turn is still running.
+            var decidedAt = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+            var plan = AgentTurns.PlanUndo(session.Project, t1.Id, change.Id);
+            session.UpdateProject(AgentTurns.Undo(session.Project, plan, at: decidedAt));
+            release.SetResult();
+            await clip2Run.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+            var turns = session.Project.AgentThread!.Turns;
+            var undone = turns.Single(turn => turn.Id == t1.Id);
+            Assert.Equal(AgentReviewState.Undone, undone.ReviewState(undone.Changes[0]));
+            Assert.Equal(decidedAt, undone.Changes[0].DecidedAt);
+            Assert.DoesNotContain(session.Project.ClipControls, entry => entry.ClipId == clip1);
+            var t2 = turns.Single(turn => turn.Request.Text == req2);
+            Assert.Equal(AgentTurnState.Pending, t2.State);
+            Assert.Single(t2.Changes);
+            Assert.Contains(session.Project.ClipControls, entry => entry.ClipId == clip2);
+
+            await session.SendAsync(new("Anything else on clip one?", [], AgentAim.Clip(clip1)), Cancellation);
+            string[] sent;
+            lock (instructions) sent = [.. instructions];
+            Assert.Equal(3, sent.Length);
+            var blocks = sent.Select(LearningsBlock).ToArray();
+            Assert.All(blocks, block => Assert.NotNull(block));
+            Assert.Contains(blocks[^1]!["decisions"]!.AsArray(), item => item?["changeId"]?.GetValue<string>() == change.Id);
+        }
+        finally { Directory.Delete(data, true); }
+    }
+
+    /// <summary>An edit sent from Notes while its clip waits on a question never answers it (#102): it queues as its own
+    /// request.</summary>
+    [Fact]
+    public async Task ANotesEditWhileItsClipWaitsOnAQuestionQueuesAsItsOwnRequest()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var rig = await ClipOneAskingWhileClipTwoRunsAsync(Cancellation);
+        const string note = "At 0:01 in the take: use the lantern payoff.";
+        var accepted = 0;
+        var refusal = await rig.Session.SendAsync(new(note, [], AgentAim.Clip(clip1)), Cancellation, startsNewTurn: true, onAccepted: () => accepted++)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Null(refusal);
+        Assert.Equal(1, accepted);
+        Assert.Equal([rig.QuestionTurnId], rig.Session.OpenQuestions.Select(item => item.TurnId).ToArray());
+        Assert.Contains(rig.Session.Project.AgentThread!.Turns, turn => turn.State == AgentTurnState.Queued && turn.Request.Text == note);
+        rig.ReleaseClip2.SetResult();
+        await rig.Clip2Run.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        lock (rig.Instructions) Assert.DoesNotContain(rig.Instructions, item => item.Contains(note, StringComparison.Ordinal));
+
+        await rig.Session.AnswerAsync(rig.QuestionTurnId, new("Yes", [], null), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var noteTurn = rig.Session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == note);
+        Assert.NotEqual(rig.QuestionTurnId, noteTurn.Id);
+        Assert.NotEqual(AgentTurnState.Queued, noteTurn.State);
+        lock (rig.Instructions) Assert.Contains(rig.Instructions, item => CurrentMessage(item).Contains(note, StringComparison.Ordinal));
+    }
+
+    private static JsonNode? LearningsBlock(string instruction)
+    {
+        const string heading = "SKILLS AND RECENT KEEP AND UNDO DECISIONS (data)\n";
+        var at = instruction.IndexOf(heading, StringComparison.Ordinal);
+        return at < 0 ? null : JsonNode.Parse(instruction[(at + heading.Length)..].Split('\n')[0]);
+    }
+
     private sealed record AskingRig(AgentChatSession Session, List<string> Instructions, TaskCompletionSource ReleaseClip2,
         Task<string?> Clip2Run, string QuestionTurnId);
 
