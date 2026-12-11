@@ -175,8 +175,11 @@ public sealed partial class AgentChatSession : IDisposable
         get => pendingApprovalValue;
         set { pendingApprovalValue = value; SyncPromotionHoldLocked(); }
     }
-    /// Requests whose own check asked for the pending spending approval; Decline drops only these.
-    private readonly HashSet<string> approvalRequestIds = new(StringComparer.Ordinal);
+    /// The one request whose own check opened the spending-approval card (K8): a queued request's id, or the run of a
+    /// Resume, answer or running turn. Decline drops only it; a request whose check asks while the card is open waits
+    /// behind it as a queued request.
+    private string? approvalAskerId;
+    private LiveRun? approvalAskerRun;
 
     private void SyncPromotionHoldLocked() => scheduler.HoldsPromotion = pendingApprovalValue is not null || awaitingResumeValue;
     private SessionStatus lastTerminalStatus = new SessionStatus.Idle();
@@ -495,7 +498,8 @@ public sealed partial class AgentChatSession : IDisposable
             resumableRun = null;
             pendingRequests.Clear();
             pendingApproval = null;
-            approvalRequestIds.Clear();
+            approvalAskerId = null;
+            approvalAskerRun = null;
             awaitingResume = false;
             scheduler.Close();
             lastTerminalStatus = new SessionStatus.Idle();
@@ -623,33 +627,30 @@ public sealed partial class AgentChatSession : IDisposable
             // Another clip can still be checking its connector when the creator answers; the answer
             // applies to the thread, so it must not wait for that check or be dropped by it.
             if (pendingApproval != approval || approval.ThreadId != ThreadIdLocked) return;
-            var asked = approvalRequestIds.ToArray();
-            approvalRequestIds.Clear();
+            var askerId = approvalAskerId;
+            var askerRun = approvalAskerRun;
+            approvalAskerId = null;
+            approvalAskerRun = null;
             lastTerminalStatus = new SessionStatus.Idle();
             if (!allow)
             {
-                // Drop only what the creator just declined. Other waiting requests stay queued, hold
-                // nothing, and wait for an explicit Resume so they don't ask again at once.
-                var dropped = new List<string>();
-                foreach (var id in asked)
-                {
-                    if (!scheduler.RemoveQueuedWithoutScheduling(id)) continue;
-                    if (pendingRequests.Remove(id, out var declined) && declined.TurnId is { } turnId) dropped.Add(turnId);
-                }
-                droppedTurnIds = dropped.ToArray();
+                // Drop only the request that opened this card. Requests waiting behind it stay queued, hold nothing,
+                // and wait for an explicit Resume; promoted, each checks again. No other request's run is touched.
+                if (askerId is not null && scheduler.RemoveQueuedWithoutScheduling(askerId) &&
+                    pendingRequests.Remove(askerId, out var declined) && declined.TurnId is { } turnId)
+                    droppedTurnIds = [turnId];
+                if (askerRun is not null && ReferenceEquals(resumableRun, askerRun)) resumableRun = null;
                 awaitingResume = scheduler.Queued.Count > 0;
                 pendingApproval = null;
-                resumingRuns.Clear();
-                resumableRun = null;
             }
             else
             {
                 pendingApproval = null;
                 keyApprovedThreads.Add(approval.ThreadId);
-                if (resumableRun is not null)
+                if (askerRun is not null)
                 {
-                    resumable = resumableRun;
-                    resumableRun = null;
+                    if (ReferenceEquals(resumableRun, askerRun)) resumableRun = null;
+                    resumable = askerRun;
                 }
                 else
                 {
@@ -1001,6 +1002,7 @@ public sealed partial class AgentChatSession : IDisposable
                 string? removedTurnId = null;
                 IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
                 var requeuedSaved = false;
+                var approvedMeanwhile = false;
                 SessionStatus? shown = blocker;
                 lock (commitGate)
                 lock (gate)
@@ -1018,11 +1020,22 @@ public sealed partial class AgentChatSession : IDisposable
                             resumingRuns.Remove(entry.Id);
                             shown = new SessionStatus.Stopped();
                         }
-                        else if (resumingRuns.Remove(entry.Id, out var resuming))
+                        else if (keyApprovedThreads.Contains(ThreadIdLocked))
                         {
-                            resumableRun = resuming;
+                            // Allow landed while this check waited for the commit gate: it runs without a card.
+                            approvedMeanwhile = true;
+                        }
+                        else if (pendingApproval is null && resumingRuns.Remove(entry.Id, out var resuming))
+                        {
+                            // A Resume or answer whose own check opened the card waits on it outside the queue.
                             scheduler.StopWithoutScheduling(entry.Id);
-                            pendingApproval ??= approval.Approval;
+                            approvalAskerRun = resuming;
+                            pendingApproval = approval.Approval;
+                        }
+                        else if (resumingRuns.ContainsKey(entry.Id))
+                        {
+                            // A card is already open: wait behind it without joining it. Allow runs it; Decline leaves it waiting.
+                            scheduler.RequeueFront(entry.Id);
                         }
                         else
                         {
@@ -1030,9 +1043,13 @@ public sealed partial class AgentChatSession : IDisposable
                             if (PersistQueuedLocked(entry.Id))
                             {
                                 requeuedSaved = true;
-                                approvalRequestIds.Add(entry.Id);
-                                // Keep the card already on screen so an Allow aimed at it still matches.
-                                pendingApproval ??= approval.Approval;
+                                // Only the request whose check opens the card asks on it; a later one waits behind it, and
+                                // the card already on screen stays so an Allow aimed at it still matches.
+                                if (pendingApproval is null)
+                                {
+                                    approvalAskerId = entry.Id;
+                                    pendingApproval = approval.Approval;
+                                }
                             }
                             else
                             {
@@ -1054,19 +1071,22 @@ public sealed partial class AgentChatSession : IDisposable
                         if (pendingRequests.Remove(entry.Id, out var pending)) removedTurnId = pending.TurnId;
                         resumingRuns.Remove(entry.Id);
                     }
-                    entryCancellations.Remove(entry.Id);
+                    if (!approvedMeanwhile) entryCancellations.Remove(entry.Id);
                 }
-                if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
-                if (requeuedSaved) OnChange?.Invoke();
-                if (shown is not null) SetPreflightStatus(shown);
-                else RefreshStatusAndNotify();
-                if (nextEntries.Count > 0)
+                if (!approvedMeanwhile)
                 {
-                    Launch(nextEntries);
-                    RefreshStatusAndNotify();
+                    if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
+                    if (requeuedSaved) OnChange?.Invoke();
+                    if (shown is not null) SetPreflightStatus(shown);
+                    else RefreshStatusAndNotify();
+                    if (nextEntries.Count > 0)
+                    {
+                        Launch(nextEntries);
+                        RefreshStatusAndNotify();
+                    }
+                    FinishIdleIfNeeded();
+                    return;
                 }
-                FinishIdleIfNeeded();
-                return;
             }
 
             LiveRun? live = null;
@@ -1189,6 +1209,7 @@ public sealed partial class AgentChatSession : IDisposable
         SessionStatus outcome = new SessionStatus.Stopped();
         Question? pausedOnQuestion = null;
         var resumable = false;
+        var waitsBehindCard = false;
         var toolDiscoveryFailed = false;
         var saveFailed = false;
 
@@ -1204,7 +1225,19 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     if (blocker is SessionStatus.ApprovalRequired approval)
                     {
-                        lock (gate) pendingApproval ??= approval.Approval;
+                        lock (gate)
+                        {
+                            if (pendingApproval is null)
+                            {
+                                // Its own check opened the card: Allow resumes it, Decline drops it.
+                                approvalAskerRun = live;
+                                pendingApproval = approval.Approval;
+                            }
+                            else
+                            {
+                                waitsBehindCard = true;
+                            }
+                        }
                     }
                     outcome = blocker;
                     resumable = true;
@@ -1428,7 +1461,13 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 else
                 {
-                    if (resumable && !saveFailed) resumableRun = live;
+                    if (resumable && !saveFailed && waitsBehindCard)
+                    {
+                        // Another request's card is open: wait behind it as a queued Resume without joining it.
+                        resumingRuns[live.Run.RequestId] = live;
+                        scheduler.EnqueueFrontWithoutScheduling(new(live.Run.RequestId, live.Run.Scope, IsResume: true));
+                    }
+                    else if (resumable && !saveFailed) resumableRun = live;
                     var undelivered = live.Run.PendingSteering.ToArray();
                     var droppedSteering = new List<AgentRequest>();
                     live.Run.PendingSteering.Clear();

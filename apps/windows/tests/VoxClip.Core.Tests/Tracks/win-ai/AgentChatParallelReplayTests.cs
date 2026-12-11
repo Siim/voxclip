@@ -1910,4 +1910,190 @@ public sealed class AgentChatParallelReplayTests
         Assert.Contains(turns, t => t.Request.Text == "Tighten clip two" && t.State == AgentTurnState.Kept);
         Assert.Empty(session.QueuedRequests);
     }
+
+    [Fact]
+    public async Task DecliningOverlappingChecksDropsOnlyTheRequestThatOpenedTheCard()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var firstChecking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondChecking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new List<string>();
+        var connector = new ScriptedConnector(ConnectorId.Anthropic, (request, model, ct) =>
+        {
+            lock (calls) calls.Add(CurrentMessage(request.Instruction));
+            return Task.FromResult(new RawCompletion(null, Reply("Clip two done.", true), model, new StopKind.Complete(), null, null));
+        })
+        {
+            StatusProbe = async (callIndex, ct) =>
+            {
+                if (callIndex == 1)
+                {
+                    firstChecking.TrySetResult();
+                    await releaseFirst.Task.WaitAsync(ct);
+                }
+                if (callIndex == 2)
+                {
+                    secondChecking.TrySetResult();
+                    await releaseSecond.Task.WaitAsync(ct);
+                }
+                return new ConnectorStatus.Ready();
+            }
+        };
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var first = session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation);
+        await firstChecking.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(clip2)), Cancellation);
+        await secondChecking.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        releaseFirst.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        // The second check returns while the card is open: it waits behind the card without joining it.
+        releaseSecond.SetResult();
+        await WaitUntilAsync(() => !session.IsRunning, Cancellation);
+        Assert.Equal(["Tighten clip one", "Tighten clip two"],
+            session.QueuedRequests.Select(item => item.Request.Text).Order(StringComparer.Ordinal).ToArray());
+
+        await session.RespondAsync(approval.Approval, false, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(["Tighten clip two"], session.QueuedRequests.Select(item => item.Request.Text).ToArray());
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal(["Tighten clip two"], turns.Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Request.Text).ToArray());
+        Assert.DoesNotContain(turns, turn => turn.Request.Text == "Tighten clip one");
+        lock (calls) Assert.Empty(calls);
+
+        // Promoted, it checks again and asks on its own card.
+        session.ResumeQueued();
+        await WaitUntilAsync(() => session.Status is AgentChatSession.SessionStatus.ApprovalRequired, Cancellation);
+        var second = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        await session.RespondAsync(second.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Contains(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten clip two" && turn.State == AgentTurnState.Kept);
+        lock (calls) Assert.Single(calls);
+    }
+
+    [Fact]
+    public async Task DecliningLeavesAnotherClipsAnswerWhoseCheckIsStillRunning()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip3 = fixture["clip3"]!.GetValue<string>();
+        var gate = new StatusGate();
+        var instructions = new List<string>();
+        var question = new JsonObject { ["text"] = "Should I trim?", ["answers"] = new JsonArray("Yes", "No") };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, ct) =>
+        {
+            lock (instructions) instructions.Add(request.Instruction);
+            var reply = request.Instruction.Contains("Yes, trim the pause", StringComparison.Ordinal)
+                ? Reply("Trimmed.", true)
+                : Reply("One question first.", false, question: question.DeepClone());
+            return Task.FromResult(new RawCompletion(null, reply, model, new StopKind.Complete(), null, null));
+        })
+        {
+            AuthMethod = "plan",
+            StatusProbe = (_, ct) => gate.CheckAsync(ct)
+        };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        // Clip 3 asks on a CLI seat; then the seat becomes an API key and Clip 1's check opens the card.
+        await session.SendAsync(new("Ask about clip three", [], AgentAim.Clip(clip3)), Cancellation);
+        var questionTurnId = Assert.Single(session.OpenQuestions).TurnId;
+        connector.AuthMethod = "api_key";
+        await session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+
+        // The seat is back on the plan: Clip 3's answer needs no card, and its check is still running when Decline lands.
+        connector.AuthMethod = "plan";
+        gate.Arm();
+        var answering = session.AnswerAsync(questionTurnId, new("Yes, trim the pause", [], null), Cancellation);
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.RespondAsync(approval.Approval, false, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        gate.Release.SetResult();
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        lock (instructions) Assert.Contains(instructions, item => item.Contains("Yes, trim the pause", StringComparison.Ordinal));
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal(AgentTurnState.Kept, turns.Single(turn => turn.Id == questionTurnId).State);
+        Assert.DoesNotContain(turns, turn => turn.Request.Text == "Tighten clip one");
+    }
+
+    [Fact]
+    public async Task AnAllowThatLandsWhileACheckWaitsForTheCommitGateShowsNoSecondCard()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip3 = fixture["clip3"]!.GetValue<string>();
+        var clip4 = fixture["clip4"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var holderChecking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHolderCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var laterChecking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLaterCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var saveEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseSave = new ManualResetEventSlim();
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, ct) =>
+        {
+            var reply = CurrentMessage(request.Instruction).Contains("Tighten clip one", StringComparison.Ordinal)
+                ? Reply(two["clip1Say"]!.GetValue<string>(), true, [two["clip1Proposal"]!.DeepClone()])
+                : Reply("Done.", true);
+            return Task.FromResult(new RawCompletion(null, reply, model, new StopKind.Complete(), null, null));
+        })
+        {
+            AuthMethod = "plan",
+            StatusProbe = async (callIndex, ct) =>
+            {
+                if (callIndex == 1)
+                {
+                    holderChecking.TrySetResult();
+                    await releaseHolderCheck.Task.WaitAsync(ct);
+                }
+                if (callIndex == 2)
+                {
+                    laterChecking.TrySetResult();
+                    await releaseLaterCheck.Task.WaitAsync(ct);
+                }
+                return new ConnectorStatus.Ready();
+            }
+        };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        session.SaveProposal = next =>
+        {
+            saveEntered.TrySetResult();
+            releaseSave.Wait(TimeSpan.FromSeconds(5));
+            return next;
+        };
+
+        // Clip 1 will hold the commit gate while it saves its proposal; Clip 4's check returns during that save.
+        var holder = session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation);
+        await holderChecking.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var later = session.SendAsync(new("Tighten clip four", [], AgentAim.Clip(clip4)), Cancellation);
+        await laterChecking.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        connector.AuthMethod = "api_key";
+        await session.SendAsync(new("Tighten clip three", [], AgentAim.Clip(clip3)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await WaitUntilAsync(() => session.Status is AgentChatSession.SessionStatus.ApprovalRequired, Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+
+        connector.AuthMethod = "plan";
+        releaseHolderCheck.SetResult();
+        await saveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        connector.AuthMethod = "api_key";
+        releaseLaterCheck.SetResult();
+        // Clip 4's check returns its approval blocker and waits for the commit gate the save holds.
+        await Task.Delay(300, Cancellation);
+        var allowing = session.RespondAsync(approval.Approval, true, Cancellation);
+        releaseSave.Set();
+        await Task.WhenAll(holder, later, allowing).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.IsNotType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Contains(turns, turn => turn.Request.Text == "Tighten clip four" && turn.State == AgentTurnState.Kept);
+        Assert.Contains(turns, turn => turn.Request.Text == "Tighten clip three" && turn.State == AgentTurnState.Kept);
+    }
 }

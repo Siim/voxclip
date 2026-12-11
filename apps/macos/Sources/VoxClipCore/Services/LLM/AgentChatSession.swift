@@ -180,8 +180,13 @@ import Foundation
     private var preflightTasks: [String: Task<Void, Never>] = [:]
     private var preflightingCount: Int { preflightingIDs.count }
     private var pendingApproval: AgentChatApproval? { didSet { syncPromotionHold() } }
-    /// Requests whose own check asked for the pending spending approval; Decline drops only these.
-    private var approvalRequestIDs: Set<String> = []
+    /// The one request whose own check opened the spending-approval card (K8). Decline drops only it; a request
+    /// whose check asks while the card is open waits behind it as a queued request.
+    private enum ApprovalAsker {
+        case queued(String)
+        case resume(LiveRun)
+    }
+    private var approvalAsker: ApprovalAsker?
     private var lastTerminalStatus: Status = .idle
     private final class EntryWaiter {
         let requestID: String
@@ -492,7 +497,7 @@ import Foundation
         resumableRun = nil
         pendingRequests.removeAll()
         pendingApproval = nil
-        approvalRequestIDs.removeAll()
+        approvalAsker = nil
         awaitingResume = false
         scheduler.close()
         lastTerminalStatus = .idle
@@ -550,27 +555,33 @@ import Foundation
         // Another clip can still be checking its connector when the creator answers; the answer
         // applies to the thread, so it must not wait for that check or be dropped by it.
         guard pendingApproval == approval, approval.threadID == threadID else { return }
-        let asked = approvalRequestIDs
-        approvalRequestIDs.removeAll()
+        let asker = approvalAsker
+        approvalAsker = nil
         lastTerminalStatus = .idle
         if !allow {
-            // Drop only what the creator just declined. Other waiting requests stay queued, hold
-            // nothing, and wait for an explicit Resume so they don't ask again at once.
-            for id in asked where scheduler.removeQueuedWithoutScheduling(id: id) {
-                if let turnID = pendingRequests.removeValue(forKey: id)?.turnID { removePersistedQueuedTurn(turnID) }
+            // Drop only the request that opened this card. Requests waiting behind it stay queued, hold nothing, and
+            // wait for an explicit Resume; promoted, each checks again. No other request's run is touched.
+            switch asker {
+            case .queued(let id):
+                if scheduler.removeQueuedWithoutScheduling(id: id),
+                   let turnID = pendingRequests.removeValue(forKey: id)?.turnID {
+                    removePersistedQueuedTurn(turnID)
+                }
+            case .resume(let live):
+                if resumableRun === live { resumableRun = nil }
+            case nil:
+                break
             }
             awaitingResume = !scheduler.queued.isEmpty
             pendingApproval = nil
-            resumingRuns.removeAll()
-            resumableRun = nil
             refreshStatusAndNotify()
             return
         }
         pendingApproval = nil
         keyApprovedThreads.insert(approval.threadID)
-        if let resumable = resumableRun {
-            resumableRun = nil
-            await resume(live: resumable)
+        if case .resume(let live) = asker {
+            if resumableRun === live { resumableRun = nil }
+            await resume(live: live)
         } else {
             let started = scheduler.schedule()
             launch(started)
@@ -755,16 +766,23 @@ import Foundation
             var nextEntries: [AgentChatScheduler.Entry] = []
             var shown: Status? = blocker
             if case .approvalRequired(let approval) = blocker {
-                if let resuming = resumingRuns.removeValue(forKey: entry.id) {
-                    resumableRun = resuming
+                if pendingApproval == nil, let resuming = resumingRuns.removeValue(forKey: entry.id) {
+                    // A Resume or answer whose own check opened the card waits on it outside the queue.
                     scheduler.stopWithoutScheduling(id: entry.id)
-                    pendingApproval = pendingApproval ?? approval
+                    approvalAsker = .resume(resuming)
+                    pendingApproval = approval
+                } else if resumingRuns[entry.id] != nil {
+                    // A card is already open: wait behind it without joining it. Allow runs it; Decline leaves it waiting.
+                    scheduler.requeueFront(id: entry.id)
                 } else {
                     scheduler.requeueFront(id: entry.id)
                     if persistQueuedRequest(entry.id) {
-                        approvalRequestIDs.insert(entry.id)
-                        // Keep the card already on screen so an Allow aimed at it still matches.
-                        pendingApproval = pendingApproval ?? approval
+                        // Only the request whose check opens the card asks on it; a later one waits behind it, and the
+                        // card already on screen stays so an Allow aimed at it still matches.
+                        if pendingApproval == nil {
+                            approvalAsker = .queued(entry.id)
+                            pendingApproval = approval
+                        }
                     } else {
                         // The chat can't hold it while it waits; drop it rather than keep it only in memory, and refuse it
                         // on its own line so another turn's status can't hide the reason.
@@ -951,10 +969,26 @@ import Foundation
             while index < stepBudget || live.run.feedback != nil && live.run.didMatchRetry {
                 if live.stopping || Task.isCancelled { break }
                 if index > 0, let blocker = await preflight() {
-                    if case .approvalRequired(let approval) = blocker { pendingApproval = pendingApproval ?? approval }
+                    var waitsBehindCard = false
+                    if case .approvalRequired(let approval) = blocker {
+                        if pendingApproval == nil {
+                            // Its own check opened the card: Allow resumes it, Decline drops it.
+                            approvalAsker = .resume(live)
+                            pendingApproval = approval
+                        } else {
+                            waitsBehindCard = true
+                        }
+                    }
                     outcome = blocker
                     resumable = true
                     try finish(live, status: blocker)
+                    if waitsBehindCard, resumableRun === live {
+                        // Another request's card is open: wait behind it as a queued Resume without joining it.
+                        resumableRun = nil
+                        resumingRuns[live.run.requestID] = live
+                        scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
+                        refreshStatusAndNotify()
+                    }
                     return
                 }
                 do {
