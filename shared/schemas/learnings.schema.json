@@ -33,7 +33,10 @@
           "required": ["replace", "append"],
           "properties": { "replace": { "type": "array" }, "append": { "type": ["string", "null"] } },
           "description": "Claude's reply to `request`, stored before the skill is saved so a retry never pays twice."
-        }
+        },
+        "version": { "type": "integer", "minimum": 1, "description": "Once approved: the skill version the approval created." },
+        "passage": { "type": "string", "minLength": 1, "description": "Once approved: the passage it added, marked in the skill editor." },
+        "approvedAt": { "type": "string", "format": "date-time", "description": "Once approved: when, for \"← learned, approved <day>\"." }
       }
     },
     "evidence": {

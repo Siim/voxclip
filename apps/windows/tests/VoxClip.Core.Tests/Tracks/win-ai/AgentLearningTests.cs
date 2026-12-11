@@ -57,6 +57,29 @@ public sealed class AgentLearningTests
     }
 
     [Fact]
+    public void MarksApprovedPassagesInTheSkillFromTheSharedVector()
+    {
+        var vector = Fixture("fixtures/learnings/notes-cases.json");
+        var learnings = vector["learnings"]!.AsArray().Select(node =>
+        {
+            var approvedAt = DateTimeOffset.Parse(node!["approvedAt"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
+            var passage = node["passage"]!.GetValue<string>();
+            return new Learning(node["id"]!.GetValue<string>(), passage, node["skill"]!.GetValue<string>(), [], "p", "t1", "claude-code", "default",
+                approvedAt, AgentLearning.ReadState(node["state"]!.GetValue<string>())!.Value, Passage: passage, ApprovedAt: approvedAt);
+        }).ToArray();
+        var notes = AgentLearning.LearnedNotes(vector["markdown"]!.GetValue<string>(), vector["skill"]!.GetValue<string>(), learnings);
+        var expected = vector["expected"]!.AsArray();
+        Assert.Equal(expected.Select(item => (item!["id"]!.GetValue<string>(), item["line"]!.GetValue<int>(), item["passage"]!.GetValue<string>())),
+            notes.Select(note => (note.Id, note.Line, note.Passage)));
+        foreach (var day in vector["days"]!.AsArray())
+        {
+            DateTime Local(string key) => DateTime.Parse(day![key]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal(vector["note"]!.GetValue<string>().Replace("{day}", day!["day"]!.GetValue<string>()),
+                AgentLearning.LearnedLabel(Local("approvedAt"), Local("now")));
+        }
+    }
+
+    [Fact]
     public void OnlyTheCreatorsKeepAndUndoAreDecisions()
     {
         var project = ReadProject(Fixture("fixtures/learnings/cases.json")["project"]!.GetValue<string>());
@@ -283,6 +306,8 @@ public sealed class AgentLearningTests
                 Assert.True(discarded == (expect["discarded"]?.GetValue<bool>() ?? false), name);
                 if (expect["reply"]?.GetValue<bool>() is { } reply) Assert.True(after.Reply is not null == reply, name);
                 if (expect["versions"]?.GetValue<int>() is { } versions) Assert.True(skills.History(before.Skill).Count == versions, name);
+                if (expect["passage"]?.GetValue<string>() is { } passage)
+                    Assert.True(after.Passage == passage && after.Version == expect["version"]!.GetValue<int>() && after.ApprovedAt is not null, name);
             }
             finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
         }

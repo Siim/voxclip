@@ -138,7 +138,7 @@ public sealed class LearningsStore(string data)
     /// before the offer could be marked), it isn't saved twice. A reply that can't be applied leaves the skill unchanged and
     /// marks the rule Not saved with the reason; a failed save also keeps the reply for a retry.
     /// </summary>
-    public Learning Approve(string id, string request, SkillEditorStore skills)
+    public Learning Approve(string id, string request, SkillEditorStore skills, DateTimeOffset? at = null)
     {
         var learning = Current(Load().FirstOrDefault(item => item.Id == id) ??
             throw new SkillEditorStore.EditException("This rule is no longer in your learnings."), request);
@@ -159,9 +159,16 @@ public sealed class LearningsStore(string data)
         catch (SkillPassages.FailureException failure) { reason = failure.Message; }
         catch (SkillEditorStore.EditException error) { reason = error.Message; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { reason = "VoxClip couldn’t save the skill."; }
+        var version = reason is null && skills.History(learning.Skill).FirstOrDefault() is { } newest ? newest.Number + 1 : (int?)null;
         return Update(id, item =>
         {
             var current = Current(item, request) with { State = reason is null ? LearningState.Approved : LearningState.NotSaved, Reason = reason };
+            if (reason is null)
+                current = current with
+                {
+                    Version = version, Passage = SkillPassages.Added(current.Reply),
+                    ApprovedAt = DateTimeOffset.FromUnixTimeSeconds((at ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds())
+                };
             return reason is null || !keep ? current with { Request = null, Reply = null } : current;
         });
     }
@@ -187,7 +194,9 @@ public sealed class LearningsStore(string data)
             Required(item["turnId"]), Required(item["connector"]), Required(item["model"]),
             DateTimeOffset.Parse(Required(item["createdAt"]), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal),
             AgentLearning.ReadState(Text(item["state"])) ?? throw new FormatException(), Text(item["reason"]), Text(item["request"]),
-            item["reply"] is JsonObject reply ? (JsonObject)reply.DeepClone() : null);
+            item["reply"] is JsonObject reply ? (JsonObject)reply.DeepClone() : null,
+            item["version"] is JsonValue number && number.TryGetValue<int>(out var version) ? version : null, Text(item["passage"]),
+            Text(item["approvedAt"]) is { } approved ? DateTimeOffset.Parse(approved, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal) : null);
     }
 
     private static JsonObject Write(Learning learning)
@@ -203,6 +212,9 @@ public sealed class LearningsStore(string data)
         if (learning.Reason is { } reason) json["reason"] = reason;
         if (learning.Request is { } request) json["request"] = request;
         if (learning.Reply is { } reply) json["reply"] = reply.DeepClone();
+        if (learning.Version is { } version) json["version"] = version;
+        if (learning.Passage is { } passage) json["passage"] = passage;
+        if (learning.ApprovedAt is { } approvedAt) json["approvedAt"] = approvedAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         return json;
     }
 

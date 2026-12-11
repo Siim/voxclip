@@ -80,6 +80,41 @@ import VoxClipTestSupport
         #expect(AgentLearning.recentDecisions(nil).isEmpty)
     }
 
+    @Test func marksApprovedPassagesInTheSkillFromTheSharedVector() throws {
+        struct Vector: Decodable {
+            struct Item: Decodable { let id: String; let skill: String; let state: Learning.State; let passage: String; let approvedAt: Date }
+            struct Expected: Decodable { let id: String; let line: Int; let passage: String }
+            struct Day: Decodable { let approvedAt: String; let now: String; let day: String }
+            let skill: String
+            let markdown: String
+            let learnings: [Item]
+            let expected: [Expected]
+            let note: String
+            let days: [Day]
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let vector = try decoder.decode(Vector.self, from: FixtureLoader.data("fixtures/learnings/notes-cases.json"))
+        let learnings = vector.learnings.map { item in
+            var learning = Learning(id: item.id, rule: item.passage, skill: item.skill, evidence: [], projectId: "p", turnId: "t1",
+                                    connector: "claude-code", model: "default", createdAt: item.approvedAt, state: item.state)
+            learning.passage = item.passage
+            learning.approvedAt = item.approvedAt
+            return learning
+        }
+        let notes = AgentLearning.learnedNotes(vector.markdown, skill: vector.skill, learnings: learnings)
+        #expect(notes.map(\.id) == vector.expected.map(\.id))
+        #expect(notes.map(\.line) == vector.expected.map(\.line))
+        #expect(notes.map(\.passage) == vector.expected.map(\.passage))
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX")
+        local.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        for day in vector.days {
+            let label = AgentLearning.learnedLabel(approvedAt: try #require(local.date(from: day.approvedAt)), now: try #require(local.date(from: day.now)))
+            #expect(label == vector.note.replacingOccurrences(of: "{day}", with: day.day))
+        }
+    }
+
     @Test func onlyTheCreatorsKeepAndUndoAreDecisions() throws {
         let vectors = try cases()
         let project = try project(vectors.project)
@@ -166,6 +201,8 @@ import VoxClipTestSupport
             let discarded: Bool?
             let reply: Bool?
             let versions: Int?
+            let passage: String?
+            let version: Int?
         }
         struct Case: Decodable {
             let name: String
@@ -233,6 +270,9 @@ import VoxClipTestSupport
             #expect(discarded == (item.expect.discarded ?? false), "\(item.name)")
             if let reply = item.expect.reply { #expect((after.reply != nil) == reply, "\(item.name)") }
             if let versions = item.expect.versions { #expect(try skills.history(before.skill).count == versions, "\(item.name)") }
+            if let passage = item.expect.passage {
+                #expect(after.passage == passage && after.version == item.expect.version && after.approvedAt != nil, "\(item.name)")
+            }
         }
     }
 

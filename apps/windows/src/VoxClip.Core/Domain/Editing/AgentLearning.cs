@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -20,7 +21,7 @@ public sealed record LearningEvidence(LearningEvidenceKind Kind, string TurnId, 
 /// </summary>
 public sealed record Learning(string Id, string Rule, string Skill, IReadOnlyList<LearningEvidence> Evidence, string ProjectId,
     string TurnId, string Connector, string Model, DateTimeOffset CreatedAt, LearningState State = LearningState.Offered, string? Reason = null,
-    string? Request = null, JsonObject? Reply = null);
+    string? Request = null, JsonObject? Reply = null, int? Version = null, string? Passage = null, DateTimeOffset? ApprovedAt = null);
 
 /// <summary>The <c>learn</c> field of the agent's final step, and the decisions the model bases it on.</summary>
 public static partial class AgentLearning
@@ -160,6 +161,31 @@ public static partial class AgentLearning
         return new JsonArray([.. newest.Take(MaxDecisions).Select(item => item.Value)]);
     }
 
+    /// <summary>Frame 7: an approved learning's passage, at the 1-based line where it starts.</summary>
+    public sealed record LearnedNote(string Id, int Line, string Passage, DateTimeOffset ApprovedAt);
+
+    /// <summary>Each approved learning for <paramref name="skill"/> whose passage is still in the text, by line.</summary>
+    public static IReadOnlyList<LearnedNote> LearnedNotes(string markdown, string skill, IEnumerable<Learning> learnings) =>
+    [
+        .. learnings.Select(learning =>
+        {
+            if (learning.State != LearningState.Approved || learning.Skill != skill || learning.Passage is not { Length: > 0 } passage ||
+                learning.ApprovedAt is not { } approvedAt || markdown.IndexOf(passage, StringComparison.Ordinal) is var start && start < 0) return null;
+            var breaks = 0;
+            for (var index = 0; index < start; index++)
+                if (markdown[index] == '\n' || markdown[index] == '\r' && (index + 1 >= markdown.Length || markdown[index + 1] != '\n')) breaks++;
+            return new LearnedNote(learning.Id, breaks + 1, passage, approvedAt);
+        }).OfType<LearnedNote>().OrderBy(note => note.Line)
+    ];
+
+    /// <summary>"← learned, approved today", "… yesterday", or "… Dec 3", by the local calendar.</summary>
+    public static string LearnedLabel(DateTime approvedAt, DateTime now) => $"← learned, approved {LearnedDay(approvedAt, now)}";
+
+    public static string LearnedDay(DateTime approvedAt, DateTime now) =>
+        approvedAt.Date == now.Date ? "today"
+        : approvedAt.Date == now.Date.AddDays(-1) ? "yesterday"
+        : approvedAt.ToString("MMM d", CultureInfo.InvariantCulture);
+
     /// <summary>The request-data block: the turn the model may cite as <c>said</c>, the skill names it may target, and the decisions.</summary>
     public static JsonObject RequestBlock(string turnId, IEnumerable<string> skills, AgentThread? thread) => new()
     {
@@ -203,6 +229,14 @@ public static class SkillPassages
         Failure.Unchanged => "The skill text didn’t change.",
         _ => "Claude’s reply couldn’t be read as a skill edit."
     };
+
+    /// <summary>The passage an edit adds: its appended line, or else its last replacement's new text.</summary>
+    public static string? Added(JsonNode? edit)
+    {
+        if (edit?["append"] is JsonValue append && append.TryGetValue<string>(out var line) && line.Trim() is { Length: > 0 } trimmed) return trimmed;
+        return edit?["replace"] is JsonArray { Count: > 0 } items && items[^1]?["new"] is JsonValue value && value.TryGetValue<string>(out var text) &&
+            text.Trim() is { Length: > 0 } replaced ? replaced : null;
+    }
 
     public static string Apply(JsonNode? edit, string text)
     {

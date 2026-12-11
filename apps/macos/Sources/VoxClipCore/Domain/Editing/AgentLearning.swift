@@ -33,6 +33,10 @@ public struct Learning: Codable, Sendable, Equatable, Identifiable {
     public var request: String?
     /// Claude's reply to `request`, stored before the skill is saved so a retry never pays twice.
     public var reply: JSONValue?
+    /// Once approved: the skill version it created, the passage it added and when (frame 7's "← learned, approved <day>").
+    public var version: Int?
+    public var passage: String?
+    public var approvedAt: Date?
 
     public init(id: String, rule: String, skill: String, evidence: [Evidence], projectId: String, turnId: String,
                 connector: String, model: String, createdAt: Date, state: State = .offered, reason: String? = nil) {
@@ -145,6 +149,39 @@ public enum AgentLearning {
         return newest.prefix(maxDecisions).map(\.element.value)
     }
 
+    /// Frame 7: each approved learning for `skill` whose passage is still in the text, at the 1-based line where it starts.
+    public struct LearnedNote: Equatable, Sendable {
+        public let id: String
+        public let line: Int
+        public let passage: String
+        public let approvedAt: Date
+    }
+
+    public static func learnedNotes(_ markdown: String, skill: String, learnings: [Learning]) -> [LearnedNote] {
+        learnings.compactMap { learning -> LearnedNote? in
+            guard learning.state == .approved, learning.skill == skill, let passage = learning.passage, !passage.isEmpty,
+                  let approvedAt = learning.approvedAt, let range = markdown.range(of: passage, options: .literal) else { return nil }
+            let breaks = markdown[..<range.lowerBound].filter { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }.count
+            return LearnedNote(id: learning.id, line: breaks + 1, passage: passage, approvedAt: approvedAt)
+        }.sorted { $0.line < $1.line }
+    }
+
+    /// "← learned, approved today", "… yesterday", or "… Dec 3".
+    public static func learnedLabel(approvedAt: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        "← learned, approved \(learnedDay(approvedAt: approvedAt, now: now, calendar: calendar))"
+    }
+
+    public static func learnedDay(approvedAt: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        if calendar.isDate(approvedAt, inSameDayAs: now) { return "today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(approvedAt, inSameDayAs: yesterday) { return "yesterday" }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.calendar = calendar
+        format.timeZone = calendar.timeZone
+        format.dateFormat = "MMM d"
+        return format.string(from: approvedAt)
+    }
+
     /// The request-data block: the turn the model may cite as `said`, the skill names it may target, and the decisions.
     public static func requestBlock(turnId: String, skills: [String], thread: AgentThread?) -> JSONValue {
         .object(["turnId": .string(turnId), "skills": .array(Set(skills).sorted().map(JSONValue.string)),
@@ -170,6 +207,14 @@ public enum SkillPassages {
             case .invalid: "Claude’s reply couldn’t be read as a skill edit."
             }
         }
+    }
+
+    /// The passage an edit adds: its appended line, or else its last replacement's new text.
+    public static func added(_ edit: JSONValue) -> String? {
+        let line = edit[ai: "append"].aiString?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let line, !line.isEmpty { return line }
+        let last = edit[ai: "replace"].aiArray.last?[ai: "new"].aiString?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return last?.isEmpty == false ? last : nil
     }
 
     public static func apply(_ edit: JSONValue, to text: String) throws(Failure) -> String {

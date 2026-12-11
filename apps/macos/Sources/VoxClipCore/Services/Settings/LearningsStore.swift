@@ -166,7 +166,7 @@ public struct LearningsStore: Sendable {
     /// apply. Only the request the offer is waiting on is saved; any other is discarded. If the skill already holds
     /// this reply (saved before the offer could be marked), it isn't saved twice. A reply that can't be applied leaves
     /// the skill unchanged and marks the rule Not saved with the reason; a failed save also keeps the reply for a retry.
-    public func approve(_ id: String, request: String, skills: SkillEditorStore) throws -> Learning {
+    public func approve(_ id: String, request: String, skills: SkillEditorStore, at now: Date = Date()) throws -> Learning {
         guard let learning = try load().first(where: { $0.id == id }) else {
             throw SkillEditorStore.EditError(message: "This rule is no longer in your learnings.")
         }
@@ -188,10 +188,16 @@ public struct LearningsStore: Sendable {
         } catch {
             reason = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn’t save the skill."
         }
+        let version = reason == nil ? (try? skills.history(learning.skill).first?.number).flatMap { $0 }.map { $0 + 1 } : nil
         return try update(id) { learning in
             try Self.current(learning, request)
             learning.state = reason == nil ? .approved : .notSaved
             learning.reason = reason
+            if reason == nil {
+                learning.version = version
+                learning.passage = learning.reply.flatMap(SkillPassages.added)
+                learning.approvedAt = now
+            }
             if reason == nil || !keep {
                 learning.request = nil
                 learning.reply = nil

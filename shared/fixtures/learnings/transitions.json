@@ -157,7 +157,9 @@
         "state": "approved",
         "request": null,
         "reply": false,
-        "versions": 1
+        "versions": 1,
+        "passage": "Keep music at least 12 dB under my voice.",
+        "version": 2
       }
     },
     {
@@ -174,7 +176,9 @@
         "state": "approved",
         "request": null,
         "reply": false,
-        "versions": 1
+        "versions": 1,
+        "passage": "Keep music at least 12 dB under my voice.",
+        "version": 2
       }
     },
     {
