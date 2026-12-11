@@ -97,6 +97,18 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == AgentChatViewModel.markCutNotice)
     }
 
+    @Test func restoredMarkOnASpedUpClipRecapturesAtItsRenderedTime() throws {
+        struct Vector: Decodable { let project: String, clipId: String, speed: Double, seconds: Double, shape: FrameMark, rendered: Double }
+        let shared = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        let vector = try JSONDecoder().decode(Vector.self, from: Data(contentsOf: shared.appendingPathComponent("agent-chat/mark-speed.json")))
+        var project = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(vector.project))))
+        project.clipControls = [ProjectClipControls(clipId: vector.clipId, speed: vector.speed)]
+        let mark = try #require(AgentAim.mark(vector.clipId, seconds: vector.seconds, shape: vector.shape, project: project))
+        let seconds = try #require(AgentChatViewModel.viewerRecaptureSeconds(mark, project: project, activeClipID: vector.clipId))
+        #expect(abs(seconds - vector.rendered) < 1e-6)
+        #expect(AgentChatViewModel.viewerRecaptureSeconds(mark, project: project, activeClipID: "another-clip") == nil)
+    }
+
     @Test func markOverlayFollowsTheViewerMapping() throws {
         let editor = try open()
         defer { editor.close() }

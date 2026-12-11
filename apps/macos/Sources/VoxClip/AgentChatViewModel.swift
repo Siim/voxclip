@@ -69,10 +69,19 @@ import VoxClipMedia
         else if aim?.kind == .mark { aim = nil } // A mark restored from a saved turn has no earlier aim here.
     }
 
+    /// Where the viewer's composition shows a restored mark's source frame: its rendered time, after the clip's speed, when
+    /// the viewer holds the mark's clip (ADR-R48). The picture's label says the edited time from the same Core mapping.
+    static func viewerRecaptureSeconds(_ aim: AgentAim, project: Project, activeClipID: String?) -> Double? {
+        guard aim.clipId == activeClipID else { return nil }
+        return aim.markFrameTime(in: project)?.rendered
+    }
+
     /// The JPEG for a mark at Send; without one, Claude gets the mark's time and coordinates and the composer says so.
     func markedImage(_ aim: AgentAim) async -> LLMImage? {
-        let recapture = aim.clipId == editor.renderedActiveClipID ? aim.seconds.flatMap { editor.nativePreview?.stillCapture(at: $0) } : nil
-        if let image = await frameMarks.image(for: aim, recapture: recapture) { return image }
+        let placed = aim.resolvingMark(in: editor.project) ?? aim
+        let recapture = Self.viewerRecaptureSeconds(aim, project: editor.project, activeClipID: editor.renderedActiveClipID)
+            .flatMap { editor.nativePreview?.stillCapture(at: $0) }
+        if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
         notice = Self.pictureUnavailableNotice
         return nil
     }
