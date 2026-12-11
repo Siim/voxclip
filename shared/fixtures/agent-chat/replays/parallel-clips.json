@@ -80,7 +80,11 @@
         "reason": "Cut filler on Clip 2.",
         "cuts": [{"startWord": 26, "endWord": 26, "kind": "filler", "reason": "Cut filler."}]
       }
-    }
+    },
+    "clip1CutWordId": "fq-11",
+    "clip2CutWordId": "fq-27",
+    "expectedRequiresConfirmation": false,
+    "expectedKeptCutWordIdsAfterUndoClip1": ["fq-27"]
   },
   "liveHarness": {
     "clip1Message": "Parallel MCP edit Clip 1.",

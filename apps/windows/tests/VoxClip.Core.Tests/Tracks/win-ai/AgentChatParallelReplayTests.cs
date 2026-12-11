@@ -475,7 +475,13 @@ public sealed class AgentChatParallelReplayTests
         }]);
         var barrier = new BarrierState();
         var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip1CutWordId = overlap["clip1CutWordId"]!.GetValue<string>();
+        var clip2CutWordId = overlap["clip2CutWordId"]!.GetValue<string>();
+        var expectedRequiresConfirmation = overlap["expectedRequiresConfirmation"]!.GetValue<bool>();
+        var expectedKeptCutWordIds = overlap["expectedKeptCutWordIdsAfterUndoClip1"]!.AsArray()
+            .Select(node => node!.GetValue<string>()).ToArray();
 
         var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
         {
@@ -483,14 +489,14 @@ public sealed class AgentChatParallelReplayTests
             if (current.Contains("Cut Clip 1", StringComparison.Ordinal))
             {
                 if (barrier.Enter(clip1) == 2) bothIn.TrySetResult();
-                await release.Task.WaitAsync(ct);
+                await releaseClip1.Task.WaitAsync(ct);
                 barrier.Leave(clip1);
                 return new RawCompletion(null, reply1.DeepClone(), model, new StopKind.Complete(), null, null);
             }
             if (current.Contains("Cut Clip 2", StringComparison.Ordinal))
             {
                 if (barrier.Enter(clip2) == 2) bothIn.TrySetResult();
-                await release.Task.WaitAsync(ct);
+                await releaseClip2.Task.WaitAsync(ct);
                 barrier.Leave(clip2);
                 return new RawCompletion(null, reply2.DeepClone(), model, new StopKind.Complete(), null, null);
             }
@@ -502,22 +508,26 @@ public sealed class AgentChatParallelReplayTests
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
         var running = session.SendAsync(new("Cut Clip 1", [], AgentAim.Clip(clip1)), Cancellation);
         await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
-        await session.SendAsync(new("Cut Clip 2", [], AgentAim.Clip(clip2)), Cancellation);
+        var running2 = session.SendAsync(new("Cut Clip 2", [], AgentAim.Clip(clip2)), Cancellation);
         await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        release.SetResult();
+        releaseClip1.SetResult();
+        await WaitUntilAsync(() => session.Project.Edits.CutWordIds.Contains(clip1CutWordId), Cancellation);
+        releaseClip2.SetResult();
         await running;
+        await running2;
         await session.WaitUntilIdleAsync(Cancellation);
 
         var turns = session.Project.AgentThread!.Turns;
         Assert.Equal(2, turns.Count);
-        Assert.Contains("fq-11", session.Project.Edits.CutWordIds);
-        Assert.Contains("fq-27", session.Project.Edits.CutWordIds);
+        Assert.Contains(clip1CutWordId, session.Project.Edits.CutWordIds);
+        Assert.Contains(clip2CutWordId, session.Project.Edits.CutWordIds);
         var cut1 = turns.Single(turn => turn.Request.Text == "Cut Clip 1");
         var cutPlan = AgentTurns.PlanUndo(session.Project, cut1.Id);
-        Assert.False(cutPlan.RequiresConfirmation);
-        var afterCutUndo = AgentTurns.Undo(session.Project, cutPlan);
-        Assert.DoesNotContain("fq-11", afterCutUndo.Edits.CutWordIds);
-        Assert.Contains("fq-27", afterCutUndo.Edits.CutWordIds);
+        Assert.Equal(expectedRequiresConfirmation, cutPlan.RequiresConfirmation);
+        var afterCutUndo = AgentTurns.Undo(session.Project, cutPlan, confirmed: expectedRequiresConfirmation);
+        Assert.DoesNotContain(clip1CutWordId, afterCutUndo.Edits.CutWordIds);
+        foreach (var kept in expectedKeptCutWordIds)
+            Assert.Contains(kept, afterCutUndo.Edits.CutWordIds);
 
         await session.SendAsync(new("Speed 1", [], AgentAim.Clip(clip1)), Cancellation);
         await session.SendAsync(new("Speed 2", [], AgentAim.Clip(clip1)), Cancellation);
