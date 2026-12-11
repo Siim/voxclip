@@ -4310,6 +4310,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal BeginEffectA
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal BuyAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal CanRedoEffectUndoFor(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChangeCompareReason(VoxClip.App.ViewModels.AgentChatViewModel+ReviewRow)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChangePreviewSpan(VoxClip.App.ViewModels.AgentProposalChange,VoxClip.Core.Domain.VoiceLab.RenderTimeline,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChipReason(VoxClip.Core.Domain.Editing.AgentSuggestions+Chip)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChipTitle(VoxClip.Core.Domain.Editing.AgentSuggestions+Chip)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ChooseBundledEffectSound(string)

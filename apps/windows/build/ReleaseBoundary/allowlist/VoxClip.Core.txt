@@ -6904,6 +6904,8 @@ member VoxClip.Core.Domain.Editing.AgentChange :: method public set_UndoName(str
 member VoxClip.Core.Domain.Editing.AgentChange :: method public set_Version(System.Nullable`1<int>)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: field public PreviewPadding
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal Display(System.Text.Json.JsonElement)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal EffectSpan(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method internal RenderedPartIds(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private .ctor(VoxClip.Core.Domain.Editing.AgentChangeContext)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private Ids(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method private PrintMembers(System.Text.StringBuilder)
@@ -6915,7 +6917,7 @@ member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public Deconstru
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public Equals(VoxClip.Core.Domain.Editing.AgentChangeContext)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public GetHashCode()
-member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public PreviewSpan(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.VoiceLab.RenderTimeline,string)
+member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public PreviewSpan(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.VoiceLab.RenderTimeline,string,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public ToString()
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public get_After()
 member VoxClip.Core.Domain.Editing.AgentChangeContext :: method public get_Before()
@@ -7509,6 +7511,7 @@ member VoxClip.Core.Domain.Editing.AgentTurnState :: field public Stopped
 member VoxClip.Core.Domain.Editing.AgentTurnState :: field public Undone
 member VoxClip.Core.Domain.Editing.AgentTurnState :: field public value__
 member VoxClip.Core.Domain.Editing.AgentTurns :: field private HandOrderMarker
+member VoxClip.Core.Domain.Editing.AgentTurns :: field public OlderRevisionReason
 member VoxClip.Core.Domain.Editing.AgentTurns :: field public PrunedReason
 member VoxClip.Core.Domain.Editing.AgentTurns :: method internal EffectKeepName(string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method internal ResolveKeptClipChanges(VoxClip.Core.Domain.Editing.AgentTurn)
@@ -7539,6 +7542,7 @@ member VoxClip.Core.Domain.Editing.AgentTurns :: method public RecoveringAfterRe
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Redo(VoxClip.Core.Domain.Shared.Project,string,string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public RetainCheckpoints(VoxClip.Core.Domain.Editing.AgentThread)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Revise(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,string,string,string,System.Func`2<VoxClip.Core.Domain.Shared.Project,string>,VoxClip.Core.Domain.Editing.AgentReviewState,string)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method public RevisionClipId(VoxClip.Core.Domain.Editing.AgentChange,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Undo(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan,bool)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public UndoEffects(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentEffectCard>)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public UndoHandEdit(VoxClip.Core.Domain.Shared.Project,string,int,VoxClip.Core.Domain.Editing.AgentEvent)
@@ -13265,6 +13269,7 @@ member VoxClip.Core.Domain.Shared.ProjectMedia :: method public set_Footage(Syst
 member VoxClip.Core.Domain.Shared.ProjectMedia :: method public set_Source(VoxClip.Core.Domain.Shared.MediaReference)
 member VoxClip.Core.Domain.Shared.ProjectMedia :: method public set_SpokenSources(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.SpokenSource>)
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal AgentThreadVersion
+member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal ChangeClipVersion
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal ColorGradeVersion
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal CurrentVersion
 member VoxClip.Core.Domain.Shared.ProjectSerialization :: field internal FrameVersion
