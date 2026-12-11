@@ -144,6 +144,8 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly HashSet<string> preflightingIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> preflightStoppingIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CancellationTokenSource> entryCancellations = new(StringComparer.Ordinal);
+    // Requests stopped while in neither preflight nor a live run; they must never start.
+    private readonly HashSet<string> cancelledRequestIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CancellationTokenRegistration> requestBindings = new(StringComparer.Ordinal);
     private AgentChatApproval? pendingApproval;
     private SessionStatus lastTerminalStatus = new SessionStatus.Idle();
@@ -441,6 +443,7 @@ public sealed partial class AgentChatSession : IDisposable
             awaitingResume = false;
             scheduler.Close();
             lastTerminalStatus = new SessionStatus.Idle();
+            cancelledRequestIds.Clear();
             bindings = requestBindings.Values.ToArray();
             requestBindings.Clear();
         }
@@ -465,6 +468,11 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 preflightStoppingIds.Add(id);
                 if (entryCancellations.TryGetValue(id, out var cts)) toCancel.Add((null, null, cts));
+            }
+            foreach (var entry in scheduler.Running)
+            {
+                if (preflightingIds.Contains(entry.Id) || activeRuns.ContainsKey(entry.Id)) continue;
+                if (pendingRequests.ContainsKey(entry.Id) || resumingRuns.ContainsKey(entry.Id)) cancelledRequestIds.Add(entry.Id);
             }
             foreach (var live in activeRuns.Values)
             {
@@ -697,6 +705,14 @@ public sealed partial class AgentChatSession : IDisposable
                 runCts = cancelActiveStepToken ? live.RunCancellation : null;
                 changed = true;
             }
+            else if (scheduler.Running.Any(entry => entry.Id == requestId) &&
+                     (pendingRequests.ContainsKey(requestId) || resumingRuns.ContainsKey(requestId)))
+            {
+                // Started but not yet launched, or between its check and its run: it must never start.
+                cancelledRequestIds.Add(requestId);
+                entryCancellations.TryGetValue(requestId, out runCts);
+                changed = true;
+            }
         }
         harnessToDispose?.Dispose();
         try { harnessCts?.Cancel(); } catch (ObjectDisposedException) { }
@@ -864,11 +880,14 @@ public sealed partial class AgentChatSession : IDisposable
         foreach (var entry in entries)
         {
             var cts = new CancellationTokenSource();
+            bool cancelled;
             lock (gate)
             {
                 preflightingIds.Add(entry.Id);
                 entryCancellations[entry.Id] = cts;
+                cancelled = cancelledRequestIds.Contains(entry.Id);
             }
+            if (cancelled) cts.Cancel();
             _ = RunEntryAsync(entry, cts);
         }
     }
@@ -877,16 +896,19 @@ public sealed partial class AgentChatSession : IDisposable
     {
         try
         {
-            SessionStatus? blocker;
-            var cancelledDuringPreflight = false;
-            try { blocker = await PreflightAsync(cts.Token); }
-            catch (OperationCanceledException) { blocker = null; cancelledDuringPreflight = true; }
-            catch (LlmException error) when (error.Error.Kind == LlmErrorKind.Cancelled) { blocker = null; cancelledDuringPreflight = true; }
+            SessionStatus? blocker = null;
+            var cancelledDuringPreflight = cts.IsCancellationRequested;
+            if (!cancelledDuringPreflight)
+            {
+                try { blocker = await PreflightAsync(cts.Token); }
+                catch (OperationCanceledException) { blocker = null; cancelledDuringPreflight = true; }
+                catch (LlmException error) when (error.Error.Kind == LlmErrorKind.Cancelled) { blocker = null; cancelledDuringPreflight = true; }
+            }
 
             bool wasStopping;
             lock (gate)
             {
-                wasStopping = preflightStoppingIds.Remove(entry.Id);
+                wasStopping = preflightStoppingIds.Remove(entry.Id) | cancelledRequestIds.Remove(entry.Id);
                 preflightingIds.Remove(entry.Id);
             }
 
@@ -971,9 +993,23 @@ public sealed partial class AgentChatSession : IDisposable
             LiveRun? live = null;
             AgentTurn? transitionTurn = null;
             IReadOnlyList<AgentChatScheduler.Entry> fallbackNext = [];
+            var refusedAtStart = false;
+            string? refusedTurnId = null;
             lock (gate)
             {
-                if (resumingRuns.Remove(entry.Id, out var resuming))
+                if (cancelledRequestIds.Remove(entry.Id) || cts.IsCancellationRequested)
+                {
+                    // Stopped between its check and its run: never start it.
+                    refusedAtStart = true;
+                    if (pendingApproval is null && !awaitingResume)
+                        fallbackNext = scheduler.Stop(entry.Id);
+                    else
+                        scheduler.StopWithoutScheduling(entry.Id);
+                    if (pendingRequests.Remove(entry.Id, out var refused)) refusedTurnId = refused.TurnId;
+                    resumingRuns.Remove(entry.Id);
+                    entryCancellations.Remove(entry.Id);
+                }
+                else if (resumingRuns.Remove(entry.Id, out var resuming))
                 {
                     resuming.Stopping = false;
                     resuming.RunCancellation = cts;
@@ -1017,6 +1053,12 @@ public sealed partial class AgentChatSession : IDisposable
             if (transitionTurn is not null)
             {
                 try { Save(transitionTurn); } catch (Exception) { }
+            }
+
+            if (refusedAtStart)
+            {
+                if (refusedTurnId is not null) RemovePersistedQueuedTurn(refusedTurnId);
+                SetPreflightStatus(new SessionStatus.Stopped());
             }
 
             if (live is null)

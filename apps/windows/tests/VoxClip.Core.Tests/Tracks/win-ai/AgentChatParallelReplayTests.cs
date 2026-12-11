@@ -1120,6 +1120,28 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task CancellingBetweenSubmitAndLaunchNeverStartsTheTurn()
+    {
+        using var cancelDuringSubmit = new CancellationTokenSource();
+        var rig = GatedTwoClipRig(request =>
+        {
+            if (request.Text == "Tighten clip two") cancelDuringSubmit.Cancel();
+            return 0m;
+        });
+        var first = rig.Session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(rig.Clip1)), Cancellation);
+        await rig.EnteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        await rig.Session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(rig.Clip2)), cancelDuringSubmit.Token).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        rig.ReleaseFirst.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        lock (rig.Calls) Assert.DoesNotContain(rig.Calls, call => call.Contains("Tighten clip two", StringComparison.Ordinal));
+        Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten clip two");
+        Assert.Contains(rig.Session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten clip one" && turn.State == AgentTurnState.Kept);
+    }
+
+    [Fact]
     public async Task CancellingASecondSendLaterStopsOnlyThatTurn()
     {
         var rig = GatedTwoClipRig();
