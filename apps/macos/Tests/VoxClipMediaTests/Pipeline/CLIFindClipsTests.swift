@@ -124,8 +124,10 @@ struct CLIFindClipsTests {
         let windows = try builder.windows(words: words, preset: preset, contextTokens: 4_096, localServer: true)
         #expect(windows.count > 1)
         #expect(try builder.windows(words: words, preset: preset, contextTokens: 128_000, localServer: true).count == 1)
+        // About 1,400 small windows are rendered on the CPU with no connector call; a debug build on a hosted 3-core
+        // runner needs more than the default 20 s watchdog for that, as other CLI tests do.
         let result = try runCLI(["find-clips", "--open", input.path, "--dry-run", "--json", "--preset", "best",
-                                 "--connector", connector.rawValue, "--model", "unknown-local"], directory: directory)
+                                 "--connector", connector.rawValue, "--model", "unknown-local"], directory: directory, timeout: 60)
         #expect(result.status == 0)
         let prompts = try #require(result.json["prompts"] as? [[String: String]])
         #expect(prompts.count == windows.count)
