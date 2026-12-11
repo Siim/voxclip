@@ -49,7 +49,6 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     internal IReadOnlyDictionary<string, string> RowErrors => rowErrors;
     internal IReadOnlySet<string> DeclinedHere => declinedHere;
     internal event Action? Changed;
-    internal Action? SkillsChanged { get; set; }
     internal Func<string, ILlmConnector>? Connector { get; set; }
     /// <summary>Whether a CLI connector is signed in with an API key (null when VoxClip can't tell yet).</summary>
     internal Func<ConnectorId, bool?> CliUsesApiKey { get; set; } = _ => null;
@@ -359,7 +358,6 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         catch (LearningsStore.SupersededException) { }
         catch (SkillEditorStore.EditException error) { rowErrors[id] = error.Message; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { rowErrors[id] = ReplyHeld; }
-        SkillsChanged?.Invoke();
     }
 
     private void Fail(string id, string request, Exception error)

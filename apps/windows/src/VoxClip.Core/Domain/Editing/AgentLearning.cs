@@ -118,7 +118,7 @@ public static partial class AgentLearning
         return Offer.Create(rule, skill, evidence);
     }
 
-    public static JsonObject ToJson(Offer offer) => new()
+    internal static JsonObject ToJson(Offer offer) => new()
     {
         ["rule"] = offer.Rule, ["skill"] = offer.Skill, ["evidence"] = new JsonArray([.. offer.Evidence.Select(ToJson)])
     };
@@ -213,9 +213,9 @@ public static class SkillPassages
         public Failure Failure { get; } = failure;
     }
 
-    public static IReadOnlyList<Failure> Failures { get; } = Enum.GetValues<Failure>();
+    internal static IReadOnlyList<Failure> Failures { get; } = Enum.GetValues<Failure>();
 
-    public static string Wire(Failure failure) => failure switch
+    internal static string Wire(Failure failure) => failure switch
     {
         Failure.NoMatch => "noMatch", Failure.Ambiguous => "ambiguous", Failure.Overlap => "overlap", Failure.Header => "header", Failure.Unchanged => "unchanged", _ => "invalid"
     };

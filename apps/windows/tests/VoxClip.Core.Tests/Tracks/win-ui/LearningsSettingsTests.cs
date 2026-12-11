@@ -162,15 +162,12 @@ public sealed class LearningsSettingsTests
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!;
         using var fixture = Open(false, replay["notSaved"]!["edit"]!, replay["approve"]!["edit"]!);
         var model = fixture.Model;
-        var skillsChanged = 0;
-        model.SkillsChanged = () => skillsChanged++;
         Assert.Null(model.ApproveReason(fixture.Learning));
         await model.ApproveAsync(fixture.Learning, Cancellation);
         Assert.Equal(LearningState.NotSaved, model.Learnings.Single().State);
         Assert.Equal($"Not saved. {replay["notSaved"]!["reason"]!.GetValue<string>()}", LearningsSettingsModel.StatusText(model.Learnings.Single()));
         await model.ApproveAsync(model.Learnings.Single(), Cancellation);
         Assert.Equal(LearningState.Approved, model.Learnings.Single().State);
-        Assert.Equal(2, skillsChanged);
         var skills = new SkillEditorStore(FixtureLoader.SharedRoot, fixture.Root);
         var recipe = skills.Library().Entries.Single(entry => entry.Name == "music-bed");
         Assert.True(recipe.IsOverride);
