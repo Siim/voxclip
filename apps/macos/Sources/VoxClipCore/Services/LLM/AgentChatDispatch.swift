@@ -38,25 +38,30 @@ extension AgentChatSession {
             }
             let aim = turn.request.aim.flatMap { $0.kind == .change && timeline != nil ? $0 : nil }
             let revision = aim?.turnId ?? timeline?.1
-            var basis = snapshot
+            /// The project without the aimed change, where its revision is proposed. The tool runs on the snapshot's basis; the
+            /// proposal is then applied again on the live project's, so a note or hand edit saved during the await survives.
+            func revisionBasis(_ source: Project) throws -> Project {
+                guard let revision, let changeID = aim?.changeId else { return source }
+                var basis = try AgentTurns.undo(source, plan: AgentTurns.planUndo(source, turnId: revision, changeId: changeID))
+                // As on Windows, a clip the inverse removes stays in the tool basis when the revision names it.
+                if let timeline {
+                    let existing = Set(basis.edits.clips.map(\.id))
+                    let targets = Set(try HarnessTimeline.readSeries(timeline.0).map(\.clipId))
+                    basis.edits.clips += source.edits.clips.filter { !existing.contains($0.id) && targets.contains($0.id) }
+                }
+                return basis
+            }
             if let revision {
                 let original = snapshot.agentThread?.turns.first { $0.id == revision }
-                if let changeID = aim?.changeId {
+                if aim?.changeId != nil {
                     guard (timeline?.1 == nil || timeline?.1 == revision), original?.revisionOf != turn.id else {
                         throw HarnessError.invalid("Revise only the aimed change once per request.")
-                    }
-                    basis = try AgentTurns.undo(snapshot, plan: AgentTurns.planUndo(snapshot, turnId: revision, changeId: changeID))
-                    // As on Windows, a clip the inverse removes stays in the tool basis when the revision names it.
-                    if let timeline {
-                        let existing = Set(basis.edits.clips.map(\.id))
-                        let targets = Set(try HarnessTimeline.readSeries(timeline.0).map(\.clipId))
-                        basis.edits.clips += snapshot.edits.clips.filter { !existing.contains($0.id) && targets.contains($0.id) }
                     }
                 } else if original?.isPending != true {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
                 }
             }
-            let result = try await HarnessTools.call(tool, arguments: call.args, project: basis, shared: shared,
+            let result = try await HarnessTools.call(tool, arguments: call.args, project: try revisionBasis(snapshot), shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
                                                      music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit)
             guard !stopping, !Task.isCancelled else { return nil }
@@ -79,7 +84,7 @@ extension AgentChatSession {
             var fields = result.fields
             if let proposal = result.proposal {
                 let change = try apply(proposal, result: result, to: candidate, turn: &turn, revision: revision,
-                                       replacingChangeID: aim?.changeId, basis: aim == nil ? candidate : basis)
+                                       replacingChangeID: aim?.changeId, basis: try revisionBasis(candidate))
                 candidate = change.project
                 fields["clipIds"] = .array(change.clipIDs.map(JSONValue.string))
                 fields["changes"] = .array(change.changes.map { change in

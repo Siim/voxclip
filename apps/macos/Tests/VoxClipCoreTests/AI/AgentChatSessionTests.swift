@@ -186,6 +186,66 @@ import VoxClipTestSupport
         #expect(session.project.edits.cutWordIds == ["w2"] && session.project.music.isEmpty)
     }
 
+    @Test func noteSavedWhileARevisionPreparesItsTrackSurvives() async throws {
+        let vector = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/revision-note.json"))
+        let replay = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/review-decisions.json"))
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay[ai: "project"]))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data().write(to: directory.appendingPathComponent("Calm Piano.wav"))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let preparing = PreparationCount()
+        let music = HarnessMusicLibrary(folder: directory) { track, projectID in
+            // The setup prepares the track at once; the revision waits until the note is saved.
+            if await preparing.next() > 1 {
+                started.yield(())
+                for await _ in released { break }
+            }
+            return ProjectMusic(id: track.id, clipId: nil,
+                                asset: .init(file: "\(projectID)/music-calm.wav", sha256: String(repeating: "a", count: 64), durationSeconds: 15),
+                                source: track.source, title: track.title, license: track.license)
+        }
+        let shared = try SharedResources.locate()
+        let search = try await HarnessTools.call(.findMusic, arguments: .object(["mood": .string("calm piano"), "lengthSeconds": .number(10)]),
+                                                 project: project, shared: shared, music: music)
+        let trackID = try #require(search.fields["tracks"]?.aiArray.first?[ai: "id"].aiString)
+        func reply(_ key: String) throws -> JSONValue {
+            let text = String(decoding: try JSONEncoder().encode(vector[ai: key]), as: UTF8.self).replacingOccurrences(of: "{trackId}", with: trackID)
+            return try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+        }
+        let session = try AgentChatSession(project: project, shared: shared,
+                                           connector: ScriptedConnector(replies: [try reply("setup"), try reply("reply")]), model: "fixture", music: music)
+        await session.send(.init(text: try #require(replay[ai: "request"].aiString)))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        let change = try #require(turn.changes.last)
+        try #require(!session.project.music.isEmpty)
+        let message = try #require(vector[ai: "message"].aiString)
+        let sending = Task {
+            await session.send(.init(text: message, aim: .change(turn.id, change: change.id)))
+            started.finish()
+        }
+        var materializer = entered.makeAsyncIterator()
+        let didEnter = await materializer.next() != nil
+        let fields = vector[ai: "note"]
+        let note = RecordingNote(id: try #require(fields[ai: "id"].aiString), recordingKey: project.media.source.contentKey,
+                                 seconds: try #require(fields[ai: "seconds"].aiDouble), text: try #require(fields[ai: "text"].aiString),
+                                 spoken: false, createdAt: Date(timeIntervalSince1970: 1_764_590_400))
+        if didEnter {
+            var live = session.project
+            live.notes.append(note)
+            session.updateProject(live)
+        }
+        release.finish()
+        await sending.value
+        try #require(didEnter)
+        let step = try #require(session.project.agentThread?.turns.last?.steps.last)
+        #expect(step.ok, "\(step.digest)")
+        #expect(session.project.notes.map(\.id) == [note.id])
+        #expect(session.project.agentThread?.turns.first?.changes.last?.reviewVersion == 2)
+    }
+
     @Test func rangeAimCanTightenSilenceWithoutSelectingNeighboringWords() async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
@@ -1119,5 +1179,14 @@ import VoxClipTestSupport
         #expect(requests[1].instruction.contains("did not match agent_step"))
         #expect(requests[2].instruction.contains("no music change was made"))
         #expect(session.project.agentThread?.turns.last?.check?.lines == ["Claude said it added music, but nothing changed there."])
+    }
+}
+
+/// How many times a test's music library has prepared a track.
+private actor PreparationCount {
+    private var count = 0
+    func next() -> Int {
+        count += 1
+        return count
     }
 }
