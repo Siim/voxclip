@@ -747,7 +747,7 @@ public sealed partial class AgentChatView : UserControl
         if (line.ShowsDeclined)
         {
             grid.Children.Add(Line("Declined.", small: true));
-            actions.Children.Add(ActionButton("Undo", null, () => model.UndoDeclineLearning(line.Id), $"Undo decline for {line.Skill}", $"{prefix}-undo"));
+            actions.Children.Add(ActionButton("Undo", line.Checking, () => model.UndoDeclineLearning(line.Id), $"Undo decline for {line.Skill}", $"{prefix}-undo"));
             grid.Children.Add(actions);
             return grid;
         }
@@ -760,7 +760,7 @@ public sealed partial class AgentChatView : UserControl
         grid.Children.Add(text);
         actions.Children.Add(ActionButton("Review", null, () => model.OpenLearning(line.Id), $"Review the rule for {line.Skill}", $"{prefix}-review"));
         if (line.State != LearningState.Approved)
-            actions.Children.Add(ActionButton("Decline", null, () => model.DeclineLearning(line.Id), $"Decline the rule for {line.Skill}", $"{prefix}-decline"));
+            actions.Children.Add(ActionButton("Decline", line.Checking, () => model.DeclineLearning(line.Id), $"Decline the rule for {line.Skill}", $"{prefix}-decline"));
         grid.Children.Add(actions);
         return grid;
     }

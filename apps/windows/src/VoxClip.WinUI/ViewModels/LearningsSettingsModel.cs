@@ -8,9 +8,9 @@ namespace VoxClip.App.ViewModels;
 
 /// <summary>The quiet line under an agent turn: "💡 Learned for music-bed: “…”" with Review and Decline, or "Declined." with Undo.</summary>
 internal sealed record LearningRowState(string Id, string Skill, LearningState State, DateTimeOffset CreatedAt, string? Status,
-    string? Error, bool Busy, decimal? Price, string? Reason, bool Focused, string Evidence, bool ProjectOpen);
+    string? Error, bool Busy, decimal? Price, string? Reason, bool Focused, string Evidence, bool ProjectOpen, bool Checking);
 
-internal sealed record AgentLearningLine(string Id, string Skill, string Rule, LearningState State, bool DeclinedHere)
+internal sealed record AgentLearningLine(string Id, string Skill, string Rule, LearningState State, bool DeclinedHere, string? Checking = null)
 {
     internal string Text => $"💡 {(State == LearningState.Approved ? "Added to" : "Learned for")} {Skill}: “{Rule}”";
     internal string AccessibleName => LearningsSettingsModel.LineLabel(Skill, Rule);
@@ -97,7 +97,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     {
         if (turn.Kind != AgentTurnKind.Agent || Learnings.LastOrDefault(item => item.ProjectId == project && item.TurnId == turn.Id) is not { } learning ||
             (learning.State == LearningState.Declined && !declinedHere.Contains(learning.Id))) return null;
-        return new(learning.Id, learning.Skill, learning.Rule, learning.State, declinedHere.Contains(learning.Id));
+        return new(learning.Id, learning.Skill, learning.Rule, learning.State, declinedHere.Contains(learning.Id), CheckingReason(learning));
     }
 
     internal void Focus(string? id)
@@ -122,7 +122,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
 
     internal void UndoDecline(string id)
     {
-        Change(id, () => store.Restore(id));
+        Change(id, () => store.Restore(id, Skills));
         declinedHere.Remove(id);
         Changed?.Invoke();
     }
@@ -133,7 +133,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         if (Learnings.FirstOrDefault(item => item.Id == id)?.Rule == rule.Trim()) return false;
         if (Quote?.Id == id) Quote = null;
         held.Remove(id);
-        Change(id, () => store.Reword(id, rule));
+        Change(id, () => store.Reword(id, rule, Skills));
         return true;
     }
 
@@ -146,7 +146,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         Quote is { } quote && quote.Id == learning.Id ? quote.Prepared.MaximumUsd : null,
         Quote?.Id == learning.Id ? PriceReason(learning) : ApproveReason(learning), Focused == learning.Id,
         string.Join("\n", learning.Evidence.Select(evidence => $"{evidence.TurnId}/{evidence.ChangeId}/{EvidenceLabel(evidence)}")),
-        OpenChat(learning.ProjectId) is not null);
+        OpenChat(learning.ProjectId) is not null, CheckingReason(learning) is not null);
 
     /// <summary>
     /// The keyed parts under a row's rule box and skill picker, in order: evidence, error, status, then the actions while the rule can
@@ -218,6 +218,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     internal string? ApproveReason(Learning learning)
     {
         if (learning.State == LearningState.Approved) return $"This rule is already in {learning.Skill}.";
+        if (CheckingReason(learning) is { } checking) return checking;
         if (learning.State == LearningState.Declined) return "Undo Decline to approve this rule.";
         if (Busy is not null) return "VoxClip is working a rule into a skill.";
         if (Quote is not null) return "Answer the price first.";
@@ -235,6 +236,12 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         if (OpenChat(learning.ProjectId) is not { } chat) return OpenProjectReason;
         return chat.KeyApproved(connector) ? null : AgentSkillDraft.KeyApprovalReason;
     }
+
+    /// <summary>
+    /// A rule whose approval may already be in its skill is read-only until recovery has checked that skill: reloading does it when
+    /// Skills are available and learnings.json can be written.
+    /// </summary>
+    internal string? CheckingReason(Learning learning) => learning.Pending is null ? null : LearningsStore.Checking;
 
     internal const string InterruptedText = "Interrupted. The last try may have been charged.";
 
@@ -354,7 +361,7 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         if (Learnings.FirstOrDefault(item => item.Id == id)?.Rule == draft.Trim()) return true;
         if (Quote?.Id == id) Quote = null;
         held.Remove(id);
-        return Change(id, () => store.Reword(id, draft));
+        return Change(id, () => store.Reword(id, draft, Skills));
     }
 
     internal void CancelQuote()

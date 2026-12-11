@@ -324,6 +324,50 @@ public sealed class LearningsSettingsTests
         Assert.Single(skills.History("music-bed"));
     }
 
+    /// <summary>
+    /// P5: a rule whose save may already be in its skill changes only after recovery. While recovery can't finish (here learnings.json
+    /// can't be written), the row and its chat line are read-only with the reason, and Decline and Reword change nothing. Once the file
+    /// is writable again, the next Reword runs recovery first and finds the approval.
+    /// </summary>
+    [Fact]
+    public void ARuleWhoseSaveCantBeCheckedStaysReadOnly()
+    {
+        using var fixture = Open();
+        var skills = CutOffAfterTheSkillWasSaved(fixture);
+        var model = fixture.Model;
+        var id = fixture.Learning.Id;
+        FileStream? locked = null;
+        if (OperatingSystem.IsWindows()) locked = new FileStream(model.Store.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        else File.SetUnixFileMode(fixture.Root, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            model.Reload();
+            var row = model.Learnings.Single();
+            Assert.Equal(LearningState.Approving, row.State);
+            Assert.NotNull(row.Pending);
+            Assert.Equal(LearningsStore.Checking, model.ApproveReason(row));
+            Assert.Equal(LearningsStore.Checking, model.CheckingReason(row));
+            Assert.True(model.RowState(row).Checking);
+            Assert.Equal(LearningsStore.Checking, fixture.Chat.Turns.Single(item => item.Turn.Id == "t1").Learning?.Checking);
+            model.Decline(id);
+            model.Reword(id, "Keep music low under my voice.");
+            var unchanged = model.Learnings.Single();
+            Assert.Equal((LearningState.Approving, fixture.Learning.Rule), (unchanged.State, unchanged.Rule));
+            Assert.NotNull(unchanged.Pending);
+        }
+        finally
+        {
+            locked?.Dispose();
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(fixture.Root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        model.Reword(id, "Keep music low under my voice.");
+        var settled = model.Learnings.Single();
+        Assert.Equal((LearningState.Approved, fixture.Learning.Rule), (settled.State, settled.Rule));
+        Assert.Equal("This rule is already in the skill.", model.RowErrors.GetValueOrDefault(id));
+        Assert.Null(model.CheckingReason(settled));
+        Assert.Single(skills.History("music-bed"));
+    }
+
     /// <summary>N7: reopening Learnings finishes an approval cut off after the skill was saved.</summary>
     [Fact]
     public void ReopeningFinishesAnApprovalCutOffAfterTheSkillWasSaved()

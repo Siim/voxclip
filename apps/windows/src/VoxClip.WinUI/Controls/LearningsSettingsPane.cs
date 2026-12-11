@@ -125,7 +125,7 @@ internal sealed class LearningsSettingsPane : UserControl
         {
             learning = next;
             var editable = next.State != LearningState.Approved;
-            var editing = editable && pane.model.Busy != next.Id;
+            var editing = editable && pane.model.Busy != next.Id && pane.model.CheckingReason(next) is null;
             // The creator's typing wins: the box takes the saved rule only while nobody is editing it.
             if (rule.FocusState == FocusState.Unfocused && rule.Text != next.Rule) rule.Text = next.Rule;
             rule.IsEnabled = editing;
@@ -188,7 +188,11 @@ internal sealed class LearningsSettingsPane : UserControl
                         ? Button("Undo", () => { pane.model.UndoDecline(learning.Id); pane.Refresh(); })
                         : Text("", small: true, live: true), (status, item) =>
                         {
-                            if (status == "undo") AutomationProperties.SetName(item, $"Undo decline for {learning.Skill}");
+                            if (status == "undo")
+                            {
+                                AutomationProperties.SetName(item, $"Undo decline for {learning.Skill}");
+                                ((Button)item).IsEnabled = !state.Checking;
+                            }
                             else Say((TextBlock)item, state.Status!);
                         });
                     break;
@@ -221,7 +225,11 @@ internal sealed class LearningsSettingsPane : UserControl
                     AutomationProperties.SetName(button, $"{verb} the rule for {learning.Skill}{price}");
                     AutomationProperties.SetHelpText(button, state.Reason ?? "");
                     break;
-                case "decline": AutomationProperties.SetName(button, $"Decline the rule for {learning.Skill}"); break;
+                case "decline":
+                    AutomationProperties.SetName(button, $"Decline the rule for {learning.Skill}");
+                    button.IsEnabled = !state.Checking;
+                    AutomationProperties.SetHelpText(button, state.Checking ? state.Reason ?? "" : "");
+                    break;
             }
         }
 
