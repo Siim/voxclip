@@ -1149,7 +1149,9 @@ struct EditorRenderSnapshot {
         if hasSeveralRecordings { return try? EditState(project: project) }
         guard let transcript = project.transcript else { return nil }
         let edits = project.edits
-        return EditState(transcript: transcript, pauses: pauses, pauseThresholdSeconds: edits.pauseThresholdSeconds, pauseKeepSeconds: edits.pauseKeepSeconds, cutWordIds: Set(edits.cutWordIds), cutPauseIds: Set(edits.cutPauseIds), corrections: edits.corrections, clips: edits.clips, activeClipId: edits.activeClipId, cutEdges: edits.cutEdges)
+        var state = EditState(transcript: transcript, pauses: pauses, pauseThresholdSeconds: edits.pauseThresholdSeconds, pauseKeepSeconds: edits.pauseKeepSeconds, cutWordIds: Set(edits.cutWordIds), cutPauseIds: Set(edits.cutPauseIds), corrections: edits.corrections, clips: edits.clips, activeClipId: edits.activeClipId, cutEdges: edits.cutEdges)
+        state.keptPauseIds = Set(edits.keptPauseIds)
+        return state
     }
     func refresh(activeClipAffected: Bool = true) {
         let project = project
@@ -1285,9 +1287,7 @@ struct EditorRenderSnapshot {
             return wordIndex[id].map(scopeBounds.contains) ?? false
         }
         let state = editState()
-        var transcriptState = state
-        transcriptState?.keptPauseIds = Set(edits.keptPauseIds)
-        let markers = transcriptState?.transcriptPauseMarkers() ?? (pauses: [], cutIDs: [])
+        let markers = state?.transcriptPauseMarkers() ?? (pauses: [], cutIDs: [])
         transcriptPauseByAfterIndex = Dictionary(uniqueKeysWithValues: markers.pauses.map { ($0.afterIndex, $0) })
         transcriptPauseIndex = Dictionary(uniqueKeysWithValues: markers.pauses.map { ($0.id, $0) })
         transcriptCutPauseIDs = markers.cutIDs

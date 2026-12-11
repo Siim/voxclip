@@ -2538,4 +2538,72 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(abs(installedDuration - expectedClip1Duration) < 0.01)
         #expect(preview.updateStartControlsCounts.last == 1)
     }
+
+    @Test func chatRangeAimMatchesCorePlanAfterRestoringStoryPacingPause() async throws {
+        // Single-recording transcript with a 0.8s pacing pause inside part 1 of a 2-part story clip.
+        let words: [TimedWord] = [
+            TimedWord(id: "sp-0", text: "One", start: 0.0, end: 0.4),
+            TimedWord(id: "sp-1", text: "two", start: 0.45, end: 0.85),
+            // 0.85 -> 1.65 is an 0.80s pacing pause (auto-cut down to 0.12s when pacingPauseCuts[id] == true).
+            TimedWord(id: "sp-2", text: "three", start: 1.65, end: 2.05),
+            TimedWord(id: "sp-3", text: "four", start: 2.10, end: 2.50),
+            TimedWord(id: "sp-4", text: "five", start: 3.00, end: 3.40),
+            TimedWord(id: "sp-5", text: "six", start: 3.45, end: 3.85),
+        ]
+        let pacingPauses = try detectPauses(words, thresholdSeconds: 0.4)
+        let pause = try #require(pacingPauses.first { $0.afterIndex == 1 })
+        var storyClip = ClipRange(
+            id: "story-1",
+            startWordId: "sp-0",
+            endWordId: "sp-5",
+            parts: [
+                ClipPart(id: "p1", startWordId: "sp-0", endWordId: "sp-3"),
+                ClipPart(id: "p2", startWordId: "sp-4", endWordId: "sp-5"),
+            ],
+            kind: .story
+        )
+        storyClip.pacingPauseCuts = [pause.id: true]
+
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.transcript?.words = words
+        project.transcript?.durationSeconds = 5.0
+        project.media.source.durationSeconds = 5.0
+        project.edits.pauseThresholdSeconds = 1.0
+        project.edits.pauseKeepSeconds = 0.15
+        project.edits.cutWordIds = []
+        project.edits.cutPauseIds = []
+        project.edits.keptPauseIds = []
+        project.edits.corrections = [:]
+        project.edits.clips = [storyClip]
+        project.edits.activeClipId = storyClip.id
+
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        defer { editor.close() }
+
+        let targetSourceRange = 3.00...3.85
+        let beforeDuration = try #require(editor.renderTimeline?.duration)
+
+        // Restore the auto-cut pacing pause and verify cached renderTimeline + chatRangeAim match Core.
+        var restored = editor.project
+        restored.edits.keptPauseIds = [pause.id]
+        editor.document.replaceProject(restored)
+        editor.refresh()
+
+        let editorAim = try #require(editor.chatRangeAim(targetSourceRange, clipID: storyClip.id))
+        let coreTimeline = try RenderCallerInputs.timeline(project: editor.project, clipID: storyClip.id)
+        let coreAim = AgentAim.range(
+            storyClip.id,
+            start: coreTimeline.mapTime(targetSourceRange.lowerBound),
+            end: coreTimeline.mapEndTime(targetSourceRange.upperBound)
+        ).normalized(duration: coreTimeline.duration, frameRate: editor.timelineFrameRate, sampleRate: coreTimeline.sampleRate)
+
+        #expect(coreTimeline.duration > beforeDuration + 0.5)
+        #expect(editorAim == coreAim)
+        #expect(editor.renderTimeline?.duration == coreTimeline.duration)
+    }
 }
