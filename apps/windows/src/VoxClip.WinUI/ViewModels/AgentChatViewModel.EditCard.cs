@@ -75,7 +75,9 @@ internal sealed partial class AgentChatViewModel
     /// <summary>While the row's turn can still publish (running, or parked on a question), its versions can't be chosen:
     /// its next save would bring the others back (#114 S6). The pills and Keep stay visible, disabled with this reason.</summary>
     internal string? VersionWaitReason(ReviewRow row) =>
-        row.Change.HasAlternates && PublishingTurnId == row.Entry.Turn.Id ? AgentTurns.WaitForTurn : null;
+        !row.Change.HasAlternates ? null
+        : PublishingTurnId == row.Entry.Turn.Id ? AgentTurns.WaitForTurn
+        : RevisionWaitReason(row.Entry.Turn.Id, row.Change.Id);
 
     internal void SelectChangeAlternate(ReviewRow row, string alternateId)
     {
@@ -109,9 +111,11 @@ internal sealed partial class AgentChatViewModel
         }
     }
 
+    /// <summary>False when there is nothing to cycle, or cycling waits for a turn (#114 B5): Tab then stays focus
+    /// traversal.</summary>
     internal bool CycleChangeAlternate(ReviewRow row)
     {
-        if (row.Change.Alternates is not { Count: > 1 } alternates) return false;
+        if (row.Change.Alternates is not { Count: > 1 } alternates || VersionWaitReason(row) is not null) return false;
         var current = ActiveAlternateId(row) ?? alternates[0].Id;
         var index = alternates.ToList().FindIndex(item => item.Id == current);
         var next = alternates[(index < 0 ? 0 : index + 1) % alternates.Count];
@@ -135,6 +139,7 @@ internal sealed partial class AgentChatViewModel
 
     internal string? KeepCardReason(ReviewRow row)
     {
+        if (RevisionWaitReason(row.Entry.Turn.Id, row.Change.Id) is { } revising) return revising;
         if (EditReason is { } edit) return edit;
         if (row.State == AgentReviewState.Undone) return "This change is undone.";
         if (row.Change.HasAlternates)
@@ -277,7 +282,7 @@ internal sealed partial class AgentChatViewModel
         if (InputState.IsTextFocus(focusedElement) || OpenChange is not { } row) return false;
         if (key == "tab")
         {
-            if (!focusInCard || !row.Change.HasAlternates) return false;
+            if (!focusInCard || !row.Change.HasAlternates || VersionWaitReason(row) is not null) return false;
             return isRepeat || CycleChangeAlternate(row);
         }
         if (isRepeat && key is not ("up" or "down"))

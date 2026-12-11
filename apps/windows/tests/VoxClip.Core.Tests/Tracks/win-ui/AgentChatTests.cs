@@ -2831,7 +2831,9 @@ public sealed class AgentChatTests
         Assert.Equal(AgentTurns.WaitForTurn, chat.VersionWaitReason(row));
         Assert.Equal(AgentTurns.WaitForTurn, chat.KeepCardReason(row));
         Assert.False(chat.HandleChangeKey("tab"));
-        Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
+        // #114 B5: cycling is unavailable, so Tab stays focus traversal and Next version waits with the same reason.
+        Assert.False(chat.HandleChangeKey("tab", focusInCard: true));
+        Assert.False(chat.CycleChangeAlternate(row));
         Assert.Equal("A", chat.ActiveAlternateId(row));
 
         await session.SendAsync(new(section["answer"]!.GetValue<string>(), []), cancellation);
@@ -2839,6 +2841,47 @@ public sealed class AgentChatTests
         var after = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
         Assert.Null(chat.VersionWaitReason(after));
         Assert.Null(chat.KeepCardReason(after));
+        Assert.True(chat.HandleChangeKey("tab", focusInCard: true));
+    }
+
+    /// <summary>#114 T4: while a Revise turn aimed at a row can still publish (here parked on a question), that row's Keep,
+    /// choose, Undo and Tab wait for it.</summary>
+    [Fact]
+    public async Task ARowBeingRevisedWaitsForItsReviseTurn()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["reviseAfterKeep"]!;
+        var replies = new JsonArray(
+            section["initialReplies"]![0]!.DeepClone(),
+            new JsonObject { ["say"] = "Before I revise it:", ["done"] = false, ["calls"] = new JsonArray(),
+                ["question"] = new JsonObject { ["text"] = "Keep the partner twist?", ["answers"] = new JsonArray("Yes", "No") } },
+            new JsonObject { ["say"] = "Left it as it is.", ["calls"] = new JsonArray(), ["done"] = true });
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        var chat = new AgentChatViewModel(() => session.Project, (_, _) => false);
+        chat.AttachSession(session);
+        var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
+        Assert.Null(chat.KeepCardReason(row));
+        Assert.Null(chat.UndoAction(row.Entry.Turn.Id, row.Change.Id).Reason);
+
+        await session.SendAsync(new(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(row.Entry.Turn.Id, row.Change.Id)),
+            cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
+        chat.UpdateProject();
+        var waiting = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
+        chat.OpenReviewRow(waiting);
+        Assert.Equal(AgentTurns.WaitForTurn, chat.KeepCardReason(waiting));
+        Assert.Equal(AgentTurns.WaitForTurn, chat.VersionWaitReason(waiting));
+        Assert.Equal(AgentTurns.WaitForTurn, chat.UndoAction(waiting.Entry.Turn.Id, waiting.Change.Id).Reason);
+        Assert.False(chat.HandleChangeKey("tab", focusInCard: true));
+
+        await session.SendAsync(new("Yes", []), cancellation);
+        chat.UpdateProject();
+        var after = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
+        Assert.Null(chat.KeepCardReason(after));
+        Assert.Null(chat.UndoAction(after.Entry.Turn.Id, after.Change.Id).Reason);
     }
 
     [Fact]
@@ -3323,8 +3366,40 @@ public sealed class AgentChatTests
         var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
         Assert.Contains("VersionSelectionPanel PillsPanel", editCard);
         Assert.Contains("VersionSelectionPanel VersionsPanel", editCard);
-        Assert.Contains("pill.UpdateSelection(selected);", editCard);
-        Assert.Contains("versionRow.UpdateSelection(selected);", editCard);
+        Assert.Contains("card.PillsPanel.SelectOption(activeId);", editCard);
+        Assert.Contains("card.VersionsPanel.SelectOption(activeId);", editCard);
+        // #114 B4: the peer follows the single-selection, selection-required contract in VersionSelection.
+        Assert.Contains("VersionSelection.Add(owner.Selected, owner.Container?.HasSelection == true)", control);
+        Assert.Contains("VersionSelection.Remove(owner.Selected)", control);
+        Assert.Contains("VersionSelection.Apply(", control);
+    }
+
+    private sealed class FakeVersion(string id, bool selected)
+    {
+        public string Id { get; } = id;
+        public bool Selected { get; set; } = selected;
+    }
+
+    /// <summary>#114 B4: UIA single selection. Select replaces the selection with every state set before any event goes
+    /// out; adding another version or removing the selected one is refused.</summary>
+    [Fact]
+    public void VersionSelectionKeepsExactlyOneVersionSelected()
+    {
+        FakeVersion[] versions = [new("A", true), new("B", false), new("C", false)];
+        var selectedAtEvents = new List<int>();
+        var changed = VersionSelection.Apply(versions, item => item.Id == "B", item => item.Selected,
+            (item, selected) => item.Selected = selected);
+        foreach (var _ in changed) selectedAtEvents.Add(versions.Count(item => item.Selected));
+        Assert.Equal(["A", "B"], changed.Select(item => item.Id));
+        Assert.Equal([1, 1], selectedAtEvents);
+        Assert.Equal(["B"], versions.Where(item => item.Selected).Select(item => item.Id));
+        Assert.Empty(VersionSelection.Apply(versions, item => item.Id == "B", item => item.Selected, (item, selected) => item.Selected = selected));
+
+        Assert.Throws<InvalidOperationException>(() => VersionSelection.Add(itemSelected: false, anySelected: true));
+        Assert.False(VersionSelection.Add(itemSelected: true, anySelected: true));
+        Assert.True(VersionSelection.Add(itemSelected: false, anySelected: false));
+        Assert.Throws<InvalidOperationException>(() => VersionSelection.Remove(itemSelected: true));
+        VersionSelection.Remove(itemSelected: false);
     }
 
     [Fact]

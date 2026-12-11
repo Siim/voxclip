@@ -198,11 +198,11 @@ public sealed partial class EditorPage
                                         UpdateCardButton(card, pill, ChangeCardPresentation.PillAutomationId(alt.Id), alt.Id, spoken,
                                             versionWait, versionWait ?? $"Version {alt.Id} of {altList.Count}",
                                             () => chat.SelectChangeAlternate(row, alt.Id), enabledById, pendingEnabled);
-                                        pill.UpdateSelection(selected);
                                         pill.FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
                                         if (selected) pill.Background = elevatedBrush;
                                         else pill.ClearValue(Control.BackgroundProperty);
                                     });
+                                card.PillsPanel.SelectOption(activeId);
                             }
                             else
                             {
@@ -238,8 +238,8 @@ public sealed partial class EditorPage
                             }
                             RegisterButton(card, versionRow, automationId, spoken, versionWait, versionWait ?? spoken,
                                 () => chat.SelectChangeAlternate(row, alt.Id), enabledById, pendingEnabled);
-                            versionRow.UpdateSelection(selected);
                         });
+                    card.VersionsPanel.SelectOption(activeId);
                     break;
                 case "versionWait":
                     card.VersionWaitText.Text = versionWait!;
@@ -279,7 +279,7 @@ public sealed partial class EditorPage
                                     break;
                                 case "NextVersion":
                                     UpdateCardButton(card, button, ChangeCardPresentation.NextVersionAutomationId,
-                                        "Tab  next version", "Next version, Tab", null, "Switch to the next version (Tab)",
+                                        "Tab  next version", "Next version, Tab", versionWait, versionWait ?? "Switch to the next version (Tab)",
                                         () => chat.CycleChangeAlternate(row), enabledById, pendingEnabled);
                                     break;
                                 case "Revise":
@@ -380,6 +380,7 @@ public sealed partial class EditorPage
             FontSize = 12,
             Padding = new(8, 2, 8, 2),
             CornerRadius = new(12),
+            OptionId = altId,
             Container = card.PillsPanel,
             SelectAction = () => card.Invoke(automationId),
         };
@@ -406,6 +407,7 @@ public sealed partial class EditorPage
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new(4, 2, 4, 2),
+            OptionId = altId,
             Container = card.VersionsPanel,
             SelectAction = () => card.Invoke(automationId),
         };
