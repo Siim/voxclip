@@ -93,16 +93,8 @@ extension EditorModel {
                                     reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
     }
 
-    func changePreviewReason(for cursor: ProposalCursor, alternateID: String? = nil) -> String? {
+    func changePreviewReason(for cursor: ProposalCursor) -> String? {
         if let reason = agentPreviewDisabledReason { return reason }
-        if let alternateID,
-           let turn = project.agentThread?.turns.first(where: { $0.id == cursor.turnID }),
-           let change = turn.changes.first(where: { $0.id == cursor.changeID }),
-           let alt = change.alternates?.first(where: { $0.id == alternateID }),
-           let offerID = alt.offerId, alt.patch.isEmpty,
-           turn.offers.first(where: { $0.id == offerID })?.state != .bought {
-            return "Generate to hear this version first."
-        }
         guard let plan = try? AgentTurns.planUndo(project, turnId: cursor.turnID, changeId: cursor.changeID),
               !plan.requiresConfirmation else { return "This change can't be compared on its own." }
         return nil

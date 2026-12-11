@@ -2317,29 +2317,6 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(turn.events.filter { $0.kind == .bought }.count == 1)
     }
 
-    /// #114 S3: Generate to hear on a voice version opens Rewrite for that version's words, tagged with the turn, the change
-    /// and the version letter, so its Use Takes binds the take to the version.
-    @Test func generateToHearOpensRewriteTaggedWithItsVersion() throws {
-        let editor = try open()
-        defer { editor.close() }
-        let wordIDs = ["w12", "w13"]
-        let offers = ["A", "B"].map { letter in
-            AgentTurn.Offer(id: "t1-o\(letter)", kind: .revoice, label: "Spoken \(letter)", quoteUSD: "0.05", state: .offered,
-                            target: "clip-2f1c", brief: "Spoken \(letter)", words: wordIDs)
-        }
-        var change = AgentChange(id: "t1-c1", label: "Hook voice", undoName: "Agent edit", state: .applied, patch: [],
-                                 review: .needsYou, version: 1,
-                                 alternates: offers.map { .init(id: String($0.id.suffix(1)), label: $0.label, patch: [], offerId: $0.id) },
-                                 chosenAlternate: "A")
-        change.clipId = "clip-2f1c"
-        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Two spoken hooks"),
-                             connector: "fixture", model: "fixture", state: .pending, changes: [change], offers: offers)
-        editor.replace(try AgentTurns.record(turn, in: editor.project, threadId: "fixture"), name: "Chat proposal", fromAgentChat: true)
-        editor.agentChat.openOffer(offers[1])
-        let tag = try #require(editor.openRewrite?.versionTake)
-        #expect([tag.turnID, tag.changeID, tag.alternateID] == ["t1", "t1-c1", "B"])
-    }
-
     @Test func billedRewriteWithoutATakeCanRetryWithFreshCapApproval() async throws {
         let wordIDs = ["w12", "w13"]
         let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("revoice"),
@@ -2351,8 +2328,6 @@ private struct ChatTestKeys: ProviderKeyStore {
         let offer = try #require(editor.agentChat.turns.last?.offers.first)
         editor.agentChat.openOffer(offer)
         let rewrite = try #require(editor.openRewrite)
-        // An offer outside a version set opens an untagged session: Use Takes applies its own edit.
-        #expect(rewrite.versionTake == nil)
         let reserve = try #require(rewrite.reserveChatPurchase)
         let bill = try #require(rewrite.onChatPurchase)
         let budget = MakeItBudget(cap: 0.05)
@@ -2602,9 +2577,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.keepCardReason(after) == nil)
     }
 
-    /// #114 S8: a Rewrite purchase still running for B when the creator keeps A settles against B's declined offer. The
-    /// receipt is recorded by the offer's ID and the asset kept; B does not come back.
-    @Test func lateReceiptForAWithdrawnVersionIsRecorded() throws {
+    /// #114 S8: a Rewrite purchase that settles after its offer was declined is recorded by the offer's ID, and the asset
+    /// is kept.
+    @Test func lateReceiptForADeclinedOfferIsRecorded() throws {
         let editor = try open()
         defer { editor.close() }
         let basis = editor.project
@@ -2614,27 +2589,20 @@ private struct ChatTestKeys: ProviderKeyStore {
         projectA.edits.cutWordIds = [words[0].id]
         let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
         let voiceOffer = AgentTurn.Offer(id: "t1-o1", kind: .revoice, label: "Revoice in Rewrite", quoteUSD: "0.05",
-                                         state: .offered, target: clipID, brief: "Spoken B", words: [words[0].id])
+                                         state: .declined, target: clipID, brief: "Spoken line", words: [words[0].id])
         var change = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
-                                 review: .needsYou, version: 1,
-                                 alternates: [.init(id: "A", label: "First hook", patch: patchA),
-                                              .init(id: "B", label: "Spoken B", patch: [], offerId: voiceOffer.id)],
-                                 chosenAlternate: "A")
+                                 review: .needsYou, version: 1)
         change.clipId = clipID
-        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Pick a hook"),
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Cut the first word"),
                              connector: "fixture", model: "fixture", state: .pending, changes: [change], offers: [voiceOffer])
         editor.replace(try AgentTurns.record(turn, in: projectA, threadId: "fixture"), name: "Chat proposal", fromAgentChat: true)
         let chat = editor.agentChat
-        let row = try #require(chat.waitingReviewRows.first)
-        chat.keepAlternateRow(row, alternateID: "A")
-        #expect(editor.project.agentThread?.turns.first?.offers.first?.state == .declined)
 
         chat.recordPurchase(offerID: voiceOffer.id, assetID: "take-b", title: voiceOffer.label, usd: Decimal(string: "0.04")!, continuing: true)
         let after = try #require(editor.project.agentThread?.turns.first)
         #expect(after.offers.first?.state == .bought)
         #expect(after.offers.first?.assetId == "take-b")
         #expect(after.events.contains { $0.kind == .bought })
-        #expect(after.changes.first?.alternates == nil)
     }
 
     @Test func alternateVersionsCardTabCompareKeepAndDoneRow() throws {
@@ -2746,7 +2714,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.edits.cutWordIds == basis.edits.cutWordIds)
     }
 
-    @Test func claudeModeDoneRowShowsOtherVersionsAndPaidAlternateShowsGenerateToHear() throws {
+    @Test func claudeModeDoneRowShowsOtherVersions() throws {
         let editor = try open()
         defer { editor.close() }
         let basis = editor.project
@@ -2758,20 +2726,20 @@ private struct ChatTestKeys: ProviderKeyStore {
         projectA.edits.cutWordIds = [words[0].id]
         var projectB = basis
         projectB.edits.cutWordIds = [words[1].id]
+        var projectC = basis
+        projectC.edits.cutWordIds = [words[2].id]
         let patchA = try #require(AgentTurns.change(from: basis, to: projectA, id: "a", label: "A", undoName: "Cut")?.patch)
         let patchB = try #require(AgentTurns.change(from: basis, to: projectB, id: "b", label: "B", undoName: "Cut")?.patch)
-
-        let voiceOffer = AgentTurn.Offer(id: "t1-o1", kind: .revoice, label: "Revoice in Rewrite", quoteUSD: "0.05",
-                                         state: .offered, target: clipID, brief: "Spoken C", words: [words[0].id])
+        let patchC = try #require(AgentTurns.change(from: basis, to: projectC, id: "c", label: "C", undoName: "Cut")?.patch)
         var claudeChange = AgentChange(id: "t1-c1", label: "Hook", undoName: "Agent edit", state: .applied, patch: patchA,
                                        review: .kept, version: 1,
                                        alternates: [.init(id: "A", label: "First hook", patch: patchA),
                                                     .init(id: "B", label: "Second hook", patch: patchB),
-                                                    .init(id: "C", label: "Spoken C", patch: [], offerId: voiceOffer.id)],
+                                                    .init(id: "C", label: "Third hook", patch: patchC)],
                                        chosenAlternate: "A")
         claudeChange.clipId = clipID
         var turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Pick a hook"),
-                             connector: "fixture", model: "fixture", state: .kept, changes: [claudeChange], offers: [voiceOffer])
+                             connector: "fixture", model: "fixture", state: .kept, changes: [claudeChange])
         turn.wasKept = true
         let saved = try AgentTurns.record(turn, in: projectA, threadId: "fixture")
         editor.replace(saved, name: "Claude pick", fromAgentChat: true)
@@ -2786,15 +2754,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(doneRow.accessibilityLabel(time: "0:00", marker: chat.reviewMarker(doneRow)) == "0:00, Hook, Kept, 2 other versions")
 
         chat.openReviewRow(doneRow)
-        // Switching to paid ungenerated version C surfaces Generate to hear and guards Keep/Compare.
-        chat.selectChangeAlternate(doneRow, id: "C")
-        let offer = try #require(chat.showingAlternateOffer(for: doneRow))
-        #expect(chat.generateToHearTitle(for: offer) == "Generate to hear · about $0.05")
-        #expect(chat.keepCardReason(doneRow) == "Generate this version before keeping it.")
-        #expect(editor.changePreviewReason(for: doneRow.cursor, alternateID: "C") == "Generate to hear this version first.")
-        let paidHost = NSHostingView(rootView: AgentEditCard(chat: chat, row: doneRow).frame(width: 560))
-        paidHost.layoutSubtreeIfNeeded()
-        #expect(paidHost.fittingSize.height > 0)
+        let host = NSHostingView(rootView: AgentEditCard(chat: chat, row: doneRow).frame(width: 560))
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height > 0)
 
         // Switching to free version B from Done enables Keep B as one undo step.
         chat.selectChangeAlternate(doneRow, id: "B")

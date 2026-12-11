@@ -29,23 +29,6 @@ extension AgentChatViewModel {
         activeAlternate(for: row)?.id
     }
 
-    func showingAlternateOffer(for row: ReviewRow) -> AgentTurn.Offer? {
-        guard let offerID = activeAlternate(for: row)?.offerId,
-              let turn = turns.first(where: { $0.id == row.turnID }),
-              let offer = turn.offers.first(where: { $0.id == offerID }),
-              offer.state != .bought else { return nil }
-        return offer
-    }
-
-    func generateToHearTitle(for offer: AgentTurn.Offer) -> String {
-        let prefix: String = switch offer.kind {
-        case .revoice, .lipSync: "about "
-        case .makeItPostable: "up to "
-        default: ""
-        }
-        return "Generate to hear · \(prefix)$\(offer.quoteUSD)"
-    }
-
     func cardCheckReason(for row: ReviewRow) -> String? {
         if row.change.hasAlternates {
             return activeAlternate(for: row)?.check
@@ -109,7 +92,7 @@ extension AgentChatViewModel {
         showingAlternateID = alternateID
         let alt = alternates[index]
         editor.announce("Version \(alt.id) of \(alternates.count), \(alt.label)")
-        if editor.changePreviewReason(for: row.cursor, alternateID: alternateID) == nil {
+        if editor.changePreviewReason(for: row.cursor) == nil {
             editor.playChangePreview(row.cursor, change: row.change, alternateID: alternateID, forceAfter: true)
         } else if editor.changePreviewCursor == row.cursor {
             editor.endChangePreview()
@@ -165,7 +148,6 @@ extension AgentChatViewModel {
         if row.state == .undone { return "This change is undone." }
         if row.change.hasAlternates {
             if let reason = versionWaitReason(for: row) { return reason }
-            if showingAlternateOffer(for: row) != nil { return "Generate this version before keeping it." }
             if let altID = activeAlternateID(for: row), altID != row.change.chosenAlternate,
                (try? AgentTurns.planUndo(editor.project, turnId: row.turnID, changeId: row.change.id))?.requiresConfirmation == true {
                 return "A later edit overlaps this change."
@@ -192,7 +174,7 @@ extension AgentChatViewModel {
 
     func compareChangeCard(_ row: ReviewRow) {
         let altID = activeAlternateID(for: row)
-        guard editor.changePreviewReason(for: row.cursor, alternateID: altID) == nil else { return }
+        guard editor.changePreviewReason(for: row.cursor) == nil else { return }
         editor.playChangePreview(row.cursor, change: row.change, alternateID: altID)
     }
 
@@ -219,7 +201,7 @@ extension AgentChatViewModel {
 
 @MainActor struct AgentEditCard: View {
     private enum CardFocus: Hashable {
-        case pill(String), row(String), generate, topUp, compare, nextVersion, revise, undo, keep, undoConfirmation
+        case pill(String), row(String), compare, nextVersion, revise, undo, keep, undoConfirmation
     }
 
     let chat: AgentChatViewModel
@@ -232,7 +214,7 @@ extension AgentChatViewModel {
         let activeAlt = chat.activeAlternate(for: row)
         let activeID = activeAlt?.id
         let mode = chat.editor.changePreviewCursor == row.cursor ? chat.editor.agentPreviewMode : .proposed
-        let compareReason = chat.editor.changePreviewReason(for: row.cursor, alternateID: activeID)
+        let compareReason = chat.editor.changePreviewReason(for: row.cursor)
         let checkReason = chat.cardCheckReason(for: row)
         VStack(alignment: .leading, spacing: 5) {
             headerView(alternates: alternates, activeID: activeID)
@@ -334,21 +316,6 @@ extension AgentChatViewModel {
             }
             if let reason = chat.versionWaitReason(for: row) {
                 Text(reason).foregroundStyle(.secondary).accessibilityIdentifier("agent-change-version-wait")
-            }
-            if let offer = chat.showingAlternateOffer(for: row) {
-                let title = chat.generateToHearTitle(for: offer)
-                let reason = chat.offerReason(offer)
-                ChatAction(title: title, reason: reason) { chat.openOffer(offer) }
-                    .focused($focusedControl, equals: .generate)
-                    .accessibilityLabel(title)
-                if let topUp = chat.topUp(for: offer), offer.state == .offered {
-                    let topUpTitle = "Continue · \(EditorModel.makeItDollars(topUp))"
-                    ChatAction(title: topUpTitle, reason: chat.offerReason(offer, ignoringCap: true)) {
-                        chat.approveTopUp(for: offer, amount: topUp, in: chat.editor.app.shell)
-                    }
-                    .focused($focusedControl, equals: .topUp)
-                    .accessibilityLabel(topUpTitle)
-                }
             }
         }
     }
