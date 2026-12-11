@@ -124,6 +124,23 @@ private struct ChatTestKeys: ProviderKeyStore {
         }
     }
 
+    @Test func markCutBeforeItsPictureIsTakenGetsNoPicture() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: SharedResources.locate().root
+            .appendingPathComponent("fixtures/agent-chat/replays/mark.json")))
+        let editor = try open()
+        defer { editor.close() }
+        let mark = try #require(replay.request.aim)
+        var project = editor.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        project.edits.clips[index].startWordId = replay.cut.startWordId
+        editor.replace(project, name: "Trim the opening")
+        // The session drops a cut mark and says so; the picture path must not stand in its stale place.
+        #expect(await editor.agentChat.markedImage(mark) == nil)
+        #expect(editor.agentChat.notice != AgentChatViewModel.pictureUnavailableNotice)
+    }
+
     @Test func restoredMarkOnAnotherClipSendsItsPositionAndSaysSo() async throws {
         let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
         await connector.setImageSupport(true)
@@ -144,14 +161,8 @@ private struct ChatTestKeys: ProviderKeyStore {
     @Test(.timeLimit(.minutes(2))) func restoredMarkOnThePausedActiveClipSendsTheViewersPicture() async throws {
         let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
         await connector.setImageSupport(true)
-        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
-        app.providerKeyStoreOverride = ChatTestKeys()
-        app.connectorOverride = { _ in connector }
-        let project = try await PreviewFailureStageTests.project(source: PreviewFailureStageTests.source())
-        let editor = try await PreviewFailureStageTests.editor(project, preview: PreviewPlayerController(), app: app)
+        let editor = try await openWithViewer(connector)
         defer { editor.close() }
-        app.set("llm.connector", .string(connector.id.rawValue))
-        await editor.updatePreview(load: true)
         let chat = editor.agentChat
         // As after Ask again on the clip the paused viewer shows: the viewer's composition draws the picture again.
         chat.aim = try #require(AgentAim.mark("scope", seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
@@ -178,8 +189,8 @@ private struct ChatTestKeys: ProviderKeyStore {
             { _, model in .init(object: doneStep, model: model, stop: .complete) }
         ])
         await connector.setImageSupport(true)
-        let recording = try SharedResources.locate().root.appendingPathComponent("fixtures/media/fillers-chirp.mp4")
-        let editor = try open(connector, recording: recording)
+        // The paused viewer shows the marks' clip, so each mark's picture can be taken again at Send.
+        let editor = try await openWithViewer(connector)
         defer { editor.close() }
         let chat = editor.agentChat
         let clipID = try #require(editor.renderedActiveClipID)
@@ -338,6 +349,18 @@ private struct ChatTestKeys: ProviderKeyStore {
 
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
+
+    /// An editor on a synthetic 8 s recording with the real viewer loaded and paused on clip "scope".
+    private func openWithViewer(_ connector: ScriptedConnector) async throws -> EditorModel {
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let project = try await PreviewFailureStageTests.project(source: PreviewFailureStageTests.source())
+        let editor = try await PreviewFailureStageTests.editor(project, preview: PreviewPlayerController(), app: app)
+        app.set("llm.connector", .string(connector.id.rawValue))
+        await editor.updatePreview(load: true)
+        return editor
+    }
 
     private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false,
                       recording: URL? = nil) throws -> EditorModel {

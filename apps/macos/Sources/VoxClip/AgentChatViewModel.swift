@@ -96,7 +96,8 @@ import VoxClipMedia
                                 showsAfter: editor.viewerShowsAfter)
         let shown = Self.viewerPlacement(aim, viewer: viewer)
         let recapture = shown.flatMap { editor.nativePreview?.stillCapture(at: $0.rendered) }
-        let placed = shown?.aim ?? aim.resolvingMark(in: editor.project) ?? aim
+        // A mark whose frame was cut gets no picture; the session sends it as the clip aim and says so.
+        guard let placed = shown?.aim ?? aim.resolvingMark(in: editor.project) else { return nil }
         if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
         notice = Self.pictureUnavailableNotice
         return nil
