@@ -333,4 +333,100 @@ public sealed class AgentChatAlternatesTests
         var error = Assert.Throws<AgentTurnException>(() => AgentTurns.ChooseAlternate(session.Project, turn.Id, change.Id, "B"));
         Assert.Equal(AgentTurnError.Unavailable, error.Error);
     }
+
+    private sealed record PaidVoiceSetup(Project Project, string TurnId, string ChangeId, IReadOnlyDictionary<string, AgentOffer> Offers,
+        JsonNode Asset, JsonNode Segment)
+    {
+        public string AssetId => Asset["id"]!.GetValue<string>();
+        public string SegmentId => Segment["id"]!.GetValue<string>();
+
+        /// <summary>The project after Rewrite placed the synthetic take on top of <paramref name="project"/>.</summary>
+        public Project Placed(Project project)
+        {
+            var wire = JsonNode.Parse(ProjectSerialization.Serialize(project))!;
+            wire["voiceLab"]!["assets"]!.AsArray().Add(Asset.DeepClone());
+            wire["voiceLab"]!["segments"]!.AsArray().Add(Segment.DeepClone());
+            return ProjectSerialization.Deserialize(wire.ToJsonString());
+        }
+
+        public Project Buy(string letter, Project project) => AgentOffers.RecordPurchase(project, Offers[letter],
+            new AgentOffers.Receipt(AssetId, decimal.Parse(Offers[letter].QuoteUSD, System.Globalization.CultureInfo.InvariantCulture)),
+            DateTimeOffset.UnixEpoch, continuingRewrite: true);
+    }
+
+    private static async Task<PaidVoiceSetup> PaidVoiceSetupAsync()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["paidVoiceAlternates"]!;
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        var offers = change.Alternates!.ToDictionary(alt => alt.Id, alt => turn.Offers.Single(offer => offer.Id == alt.OfferId));
+        return new PaidVoiceSetup(session.Project, turn.Id, change.Id, offers, section["placedTakeB"]!["asset"]!, section["placedTakeB"]!["segment"]!);
+    }
+
+    /// <summary>#114 S3: Use Takes on version B's tagged Rewrite session binds the placed take as B's patch, without a separate
+    /// edit, so preview, Keep B and per-change Undo play the bought take.</summary>
+    [Fact]
+    public async Task ABoughtVoiceTakeBecomesItsVersionForPreviewKeepAndUndo()
+    {
+        var setup = await PaidVoiceSetupAsync();
+        var bought = setup.Buy("B", setup.Project);
+        var bound = AgentTurns.BindAlternateTake(bought, setup.Placed(bought), setup.TurnId, setup.ChangeId, "B");
+        // A still plays; B holds the take; the asset stays in the project and on the offer.
+        Assert.Empty(bound.VoiceLab.Segments);
+        Assert.Contains(bound.VoiceLab.Assets!, asset => asset.Id == setup.AssetId);
+        var row = bound.AgentThread!.Turns[0].Changes[0];
+        Assert.Equal("A", row.ChosenAlternate);
+        Assert.Empty(row.Patch);
+        Assert.Contains(row.Alternates!.Single(alt => alt.Id == "B").Patch, patch => patch.Path == "/voiceLab/segments[id=vl-alt-b]");
+        var offer = bound.AgentThread.Turns[0].Offers.Single(item => item.Id == setup.Offers["B"].Id);
+        Assert.Equal(AgentOfferState.Bought, offer.State);
+        Assert.Equal(setup.AssetId, offer.AssetId);
+
+        var preview = AgentTurns.PreviewAlternate(bound, setup.TurnId, setup.ChangeId, "B");
+        Assert.Equal([setup.SegmentId], preview.VoiceLab.Segments.Select(segment => segment.Id));
+        var kept = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(
+            AgentTurns.ChooseAlternate(bound, setup.TurnId, setup.ChangeId, "B")));
+        Assert.Equal([setup.SegmentId], kept.VoiceLab.Segments.Select(segment => segment.Id));
+        Assert.Null(kept.AgentThread!.Turns[0].Changes[0].Alternates);
+        var undone = AgentTurns.Undo(kept, AgentTurns.PlanUndo(kept, setup.TurnId, setup.ChangeId));
+        Assert.Empty(undone.VoiceLab.Segments);
+        Assert.Contains(undone.VoiceLab.Assets!, asset => asset.Id == setup.AssetId);
+        Assert.Equal(AgentOfferState.Bought, undone.AgentThread!.Turns[0].Offers.Single(item => item.Id == setup.Offers["B"].Id).State);
+    }
+
+    /// <summary>Binding the version that plays puts its take in the project at once, in the same step.</summary>
+    [Fact]
+    public async Task BindingThePlayingVersionPlaysItsTake()
+    {
+        var setup = await PaidVoiceSetupAsync();
+        var bought = setup.Buy("A", setup.Project);
+        var bound = AgentTurns.BindAlternateTake(bought, setup.Placed(bought), setup.TurnId, setup.ChangeId, "A");
+        Assert.Equal([setup.SegmentId], bound.VoiceLab.Segments.Select(segment => segment.Id));
+        var row = bound.AgentThread!.Turns[0].Changes[0];
+        Assert.Equal(row.Alternates!.Single(alt => alt.Id == "A").Patch, row.Patch);
+        Assert.Contains(row.Patch, patch => patch.Path == "/voiceLab/segments[id=vl-alt-b]");
+        var undone = AgentTurns.Undo(bound, AgentTurns.PlanUndo(bound, setup.TurnId, setup.ChangeId));
+        Assert.Empty(undone.VoiceLab.Segments);
+    }
+
+    /// <summary>S8 with a take: a version withdrawn while its take was made keeps the receipt and asset, and nothing is bound.</summary>
+    [Fact]
+    public async Task ATakeForAWithdrawnVersionIsNotBoundAndKeepsItsReceipt()
+    {
+        var setup = await PaidVoiceSetupAsync();
+        var boughtB = setup.Buy("B", setup.Project);
+        var placed = setup.Placed(boughtB);
+        var bound = AgentTurns.BindAlternateTake(boughtB, placed, setup.TurnId, setup.ChangeId, "B");
+        var keptB = AgentTurns.ChooseAlternate(bound, setup.TurnId, setup.ChangeId, "B");
+        var lateA = setup.Buy("A", keptB);
+        var error = Assert.Throws<AgentTurnException>(() =>
+            AgentTurns.BindAlternateTake(lateA, placed, setup.TurnId, setup.ChangeId, "A"));
+        Assert.Equal(AgentTurnError.Unavailable, error.Error);
+        Assert.Equal(AgentTurns.WithdrawnTake, error.Message);
+        Assert.Equal(AgentOfferState.Bought, lateA.AgentThread!.Turns[0].Offers.Single(item => item.Id == setup.Offers["A"].Id).State);
+    }
 }

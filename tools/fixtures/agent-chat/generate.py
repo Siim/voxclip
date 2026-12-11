@@ -400,6 +400,47 @@ write(ROOT / "agent-chat/check-cases.json", dict(cases=[
     check_case("empty", empty, "empty_clip", "The clip has nothing to play.", "Keep part of the clip"),
 ]))
 
+
+def placed_voice_take(segment_id, asset_id, new_text):
+    """A synthetic take placed over words w1-w3, cut from the recorded voice-lab fixture so both Cores read a real shape."""
+    source = json.loads((ROOT / "voice-lab/recorded-render-v3.voxclip").read_text())["voiceLab"]
+    old_asset = source["assets"][0]["id"]
+
+    def renamed(value):
+        if isinstance(value, dict):
+            return {key: renamed(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [renamed(item) for item in value]
+        if isinstance(value, str):
+            return value.replace(old_asset, asset_id)
+        return value
+    asset = renamed(source["assets"][0])
+    segment = renamed(source["segments"][0])
+    segment["id"] = segment_id
+    segment["candidates"] = segment["candidates"][:1]
+    segment["selectedCandidateIndex"] = 0
+    segment["replace"] = dict(start=0.0, end=1.2, firstWordId="w1", lastWordId="w3")
+    segment["text"] = dict(original="We got two", new=new_text)
+    # Retimed for this project's 48 kHz source: the take fills the 1.2 s the words took, from a 1.4 s, 24 kHz asset.
+    asset["durationSeconds"] = 1.4
+    source_samples, asset_rate = round(1.2 * 48000), asset["sampleRate"]
+    audio = dict(segment["audio"], trimStart=0.1, trimEnd=1.3, stretch=1)
+    words = [dict(text=text, start=start, end=end, synthetic=False)
+             for text, start, end in zip(new_text.split(), (0.05, 0.3, 0.6, 0.85), (0.3, 0.6, 0.85, 1.15))]
+    for holder in (segment, segment["candidates"][0]["recipe"]):
+        holder.update(outDuration=1.2, audio=audio, words=words)
+    recipe = segment["candidates"][0]["recipe"]
+    recipe["video"].update(sourceStartSample=0, sourceEndSample=source_samples, outputSamples=source_samples)
+    # Room tone comes from the half second after the last word (17.5 s to the 18 s end).
+    recipe["roomTone"].update(sourceStartSample=round(17.5 * 48000), sourceEndSample=round(18 * 48000))
+    # The take starts at the clip's first sample, so its in seam is an edge; the out seam is a 20 ms gap fade.
+    recipe["seams"] = {"in": dict(kind="none", fadeSamples=0, sourceHandleSamples=0, assetHandleFrames=0),
+                       "out": dict(kind="gap", fadeSamples=960, sourceHandleSamples=480, assetHandleFrames=240)}
+    for chunk in recipe["chunks"]:
+        chunk.update(sourceStartSample=0, sourceEndSample=source_samples,
+                     assembledStartFrame=round(0.1 * asset_rate), assembledEndFrame=round(1.3 * asset_rate))
+    return dict(asset=asset, segment=segment)
+
 replays = ROOT / "agent-chat/replays"
 if "--check" not in sys.argv:
     replays.mkdir(exist_ok=True)
@@ -918,5 +959,7 @@ write(replays / "alternates.json", dict(
         replies=[step("Two voice options are quoted on the card.",
                       call("propose_timeline", **dict(voice_a, alternates=[voice_b])), done=True)],
         expectedLabels=["Two clients weekly", "One call changed everything"],
+        # A synthetic take Rewrite placed for version B's words (#114 S3): Use Takes on the tagged session binds it to B.
+        placedTakeB=placed_voice_take("vl-alt-b", "asset-alt-b", "One call changed everything"),
     ),
 ))

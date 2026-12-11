@@ -59,6 +59,7 @@ import VoxClipTestSupport
             let request: String
             let replies: [JSONValue]
             let expectedLabels: [String]
+            let placedTakeB: JSONValue
         }
         let project: JSONValue
         let reviseVersionsStayOnChange: JSONValue
@@ -396,5 +397,112 @@ import VoxClipTestSupport
             unavailable = true
         }
         #expect(unavailable)
+    }
+
+    @MainActor private struct PaidVoiceSetup {
+        let project: Project
+        let turnID: String
+        let changeID: String
+        let offers: [String: String]
+        let quotes: [String: Decimal]
+        let asset: VoiceLabAsset
+        let segment: VoiceLabSegment
+
+        /// The project after Rewrite placed the synthetic take on top of `project`.
+        func placed(on project: Project) -> Project {
+            var placed = project
+            placed.voiceLab.assets = (placed.voiceLab.assets ?? []) + [asset]
+            placed.voiceLab.segments.append(segment)
+            return placed
+        }
+
+        func buy(_ letter: String, in project: Project) throws -> Project {
+            try #require(AgentOffers.recordPurchase(project, offerID: offers[letter] ?? "", assetID: asset.id, title: "Version \(letter)",
+                                                    usd: quotes[letter] ?? 0, at: Date(), continuing: true))
+        }
+    }
+
+    private func paidVoiceSetup() async throws -> PaidVoiceSetup {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.paidVoiceAlternates
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: section.replies), model: "fixture")
+        await session.send(.init(text: section.request))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        var offers: [String: String] = [:], quotes: [String: Decimal] = [:]
+        for alternate in change.alternates ?? [] {
+            let offer = try #require(turn.offers.first { $0.id == alternate.offerId })
+            offers[alternate.id] = offer.id
+            quotes[alternate.id] = try #require(Decimal(string: offer.quoteUSD))
+        }
+        func decode<T: Decodable>(_ type: T.Type, _ value: JSONValue) throws -> T {
+            try ProjectJSON.decoder().decode(type, from: JSONEncoder().encode(value))
+        }
+        return PaidVoiceSetup(project: session.project, turnID: turn.id, changeID: change.id, offers: offers, quotes: quotes,
+                              asset: try decode(VoiceLabAsset.self, section.placedTakeB[ai: "asset"]),
+                              segment: try decode(VoiceLabSegment.self, section.placedTakeB[ai: "segment"]))
+    }
+
+    /// #114 S3: Use Takes on version B's tagged Rewrite session binds the placed take as B's patch, without a separate
+    /// edit, so preview, Keep B and per-change Undo play the bought take.
+    @Test func aBoughtVoiceTakeBecomesItsVersionForPreviewKeepAndUndo() async throws {
+        let setup = try await paidVoiceSetup()
+        let bought = try setup.buy("B", in: setup.project)
+        let bound = try AgentTurns.bindAlternateTake(bought, placed: setup.placed(on: bought), turnId: setup.turnID,
+                                                     changeId: setup.changeID, alternateId: "B")
+        // A still plays; B holds the take; the asset stays in the project and on the offer.
+        #expect(bound.voiceLab.segments.isEmpty)
+        #expect(bound.voiceLab.assets?.contains { $0.id == setup.asset.id } == true)
+        let row = try #require(bound.agentThread?.turns.first?.changes.first)
+        #expect(row.chosenAlternate == "A")
+        #expect(row.patch.isEmpty)
+        #expect(row.alternates?.first { $0.id == "B" }?.patch.contains { $0.path == "/voiceLab/segments[id=vl-alt-b]" } == true)
+        let offer = bound.agentThread?.turns.first?.offers.first { $0.id == setup.offers["B"] }
+        #expect(offer?.state == .bought)
+        #expect(offer?.assetId == setup.asset.id)
+
+        let preview = try AgentTurns.previewAlternate(bound, turnId: setup.turnID, changeId: setup.changeID, alternateId: "B")
+        #expect(preview.voiceLab.segments.map(\.id) == [setup.segment.id])
+        let kept = try ProjectJSON.decode(ProjectJSON.encode(
+            AgentTurns.chooseAlternate(bound, turnId: setup.turnID, changeId: setup.changeID, alternateId: "B")))
+        #expect(kept.voiceLab.segments.map(\.id) == [setup.segment.id])
+        #expect(kept.agentThread?.turns.first?.changes.first?.alternates == nil)
+        let undone = try AgentTurns.undo(kept, plan: AgentTurns.planUndo(kept, turnId: setup.turnID, changeId: setup.changeID))
+        #expect(undone.voiceLab.segments.isEmpty)
+        #expect(undone.voiceLab.assets?.contains { $0.id == setup.asset.id } == true)
+        #expect(undone.agentThread?.turns.first?.offers.first { $0.id == setup.offers["B"] }?.state == .bought)
+    }
+
+    /// Binding the version that plays puts its take in the project at once, in the same step.
+    @Test func bindingThePlayingVersionPlaysItsTake() async throws {
+        let setup = try await paidVoiceSetup()
+        let bought = try setup.buy("A", in: setup.project)
+        let placed = setup.placed(on: bought)
+        let bound = try AgentTurns.bindAlternateTake(bought, placed: placed, turnId: setup.turnID, changeId: setup.changeID, alternateId: "A")
+        #expect(bound.voiceLab.segments.map(\.id) == [setup.segment.id])
+        let row = try #require(bound.agentThread?.turns.first?.changes.first)
+        #expect(row.patch == row.alternates?.first { $0.id == "A" }?.patch)
+        #expect(row.patch.contains { $0.path == "/voiceLab/segments[id=vl-alt-b]" })
+        let undone = try AgentTurns.undo(bound, plan: AgentTurns.planUndo(bound, turnId: setup.turnID, changeId: setup.changeID))
+        #expect(undone.voiceLab.segments.isEmpty)
+    }
+
+    /// S8 with a take: a version withdrawn while its take was made keeps the receipt and asset, and nothing is bound.
+    @Test func aTakeForAWithdrawnVersionIsNotBoundAndKeepsItsReceipt() async throws {
+        let setup = try await paidVoiceSetup()
+        let boughtB = try setup.buy("B", in: setup.project)
+        let placed = setup.placed(on: boughtB)
+        let bound = try AgentTurns.bindAlternateTake(boughtB, placed: placed, turnId: setup.turnID, changeId: setup.changeID, alternateId: "B")
+        let keptB = try AgentTurns.chooseAlternate(bound, turnId: setup.turnID, changeId: setup.changeID, alternateId: "B")
+        let lateA = try setup.buy("A", in: keptB)
+        var refusal: AgentTurns.Refusal?
+        do {
+            _ = try AgentTurns.bindAlternateTake(lateA, placed: placed, turnId: setup.turnID,
+                                                 changeId: setup.changeID, alternateId: "A")
+        } catch let error as AgentTurns.Refusal { refusal = error }
+        #expect(refusal == .unavailable(AgentTurns.withdrawnTake))
+        #expect(lateA.agentThread?.turns.first?.offers.first { $0.id == setup.offers["A"] }?.state == .bought)
     }
 }

@@ -279,6 +279,68 @@ public static class AgentTurns
 
     /// <summary>Why a version can't be chosen while its turn can still publish (<c>AgentChatSession.PublishingTurnId</c>).</summary>
     public const string WaitForTurn = "Wait for this turn to finish.";
+    public const string WithdrawnTake = "This version was withdrawn, so its take wasn't placed. The take and its receipt are kept.";
+
+    public const string GenerateBeforeBinding = "Generate this version's take before using it here.";
+
+    /// <summary>Use Takes on a version's tagged Rewrite session (#114 S3). <paramref name="placed"/> is <paramref name="project"/>
+    /// after Rewrite placed the bought take. Its diff against the version's basis (this change undone) becomes that version's
+    /// patch, which preview, Keep and per-change Undo then use. A version that isn't playing leaves the timeline as it is and
+    /// keeps the take's assets for later; the playing version plays the take in this same step. A withdrawn version binds
+    /// nothing: its receipt and asset stay on the offer (S8).</summary>
+    public static Project BindAlternateTake(Project project, Project placed, string turnId, string changeId, string alternateId,
+        string? publishingTurnId = null)
+    {
+        if (publishingTurnId is not null && publishingTurnId == turnId)
+            throw new AgentTurnException(AgentTurnError.Unavailable, WaitForTurn);
+        var thread = Thread(project);
+        var turns = thread.Turns.ToArray();
+        var turnIndex = Index(thread, turnId);
+        var turn = turns[turnIndex];
+        var changes = turn.Changes.ToArray();
+        var changeIndex = Array.FindIndex(changes, item => item.Id == changeId && item.State == AgentChangeState.Applied);
+        var alternates = changeIndex < 0 ? null : changes[changeIndex].Alternates?.ToArray();
+        var alternateIndex = alternates is null ? -1 : Array.FindIndex(alternates, item => item.Id == alternateId);
+        if (alternateIndex < 0) throw new AgentTurnException(AgentTurnError.Unavailable, WithdrawnTake);
+        var change = changes[changeIndex];
+        if (alternates![alternateIndex].OfferId is { } offerId &&
+            turn.Offers.FirstOrDefault(offer => offer.Id == offerId)?.State != AgentOfferState.Bought)
+            throw new AgentTurnException(AgentTurnError.Unavailable, GenerateBeforeBinding);
+        var prepared = PrepareUndo(project, turnId, changeId);
+        if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
+        var patch = Diff(ProjectFrom(prepared.Document), placed);
+        Project next;
+        if (alternateId == change.ChosenAlternate)
+        {
+            var later = turns.Skip(turnIndex + 1).SelectMany(item => item.Changes)
+                .Where(item => item.State == AgentChangeState.Applied).SelectMany(item => item.Patch).ToArray();
+            var conflict = Diff(project, placed).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
+            if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
+            next = placed;
+            change = change with { Patch = patch };
+        }
+        else
+        {
+            // The timeline stays as it plays; what patches don't track (the take's assets and voice) comes from the placed project.
+            var wire = Document(placed);
+            var live = Document(project);
+            foreach (var root in AgentPatchPath.Roots.Where(root => root != "voiceLab")) Copy(live, wire, root);
+            var voice = wire["voiceLab"]!.AsObject();
+            var liveVoice = live["voiceLab"]!.AsObject();
+            foreach (var key in AgentPatchPath.VoiceUses) Copy(liveVoice, voice, key);
+            next = ProjectFrom(wire);
+        }
+        alternates[alternateIndex] = alternates[alternateIndex] with { Patch = patch };
+        changes[changeIndex] = change with { Alternates = alternates };
+        turns[turnIndex] = turn with { Changes = changes };
+        return Finish(next, thread with { Turns = turns });
+
+        static void Copy(JsonObject from, JsonObject to, string key)
+        {
+            if (from.TryGetPropertyValue(key, out var value)) to[key] = value?.DeepClone();
+            else to.Remove(key);
+        }
+    }
 
     public static Project ChooseAlternate(Project project, string turnId, string changeId, string alternateId, string? publishingTurnId = null)
     {

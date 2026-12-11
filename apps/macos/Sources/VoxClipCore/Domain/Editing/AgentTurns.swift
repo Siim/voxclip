@@ -177,6 +177,50 @@ public enum AgentTurns {
 
     /// Why a version can't be chosen while its turn can still publish (`AgentChatSession.publishingTurnID`).
     public static let waitForTurn = "Wait for this turn to finish."
+    public static let withdrawnTake = "This version was withdrawn, so its take wasn't placed. The take and its receipt are kept."
+
+    public static let generateBeforeBinding = "Generate this version's take before using it here."
+
+    /// Use Takes on a version's tagged Rewrite session (#114 S3). `placed` is `project` after Rewrite placed the bought take.
+    /// Its diff against the version's basis (this change undone) becomes that version's patch, which preview, Keep and
+    /// per-change Undo then use. A version that isn't playing leaves the timeline as it is and keeps the take's assets for
+    /// later; the playing version plays the take in this same step. A withdrawn version binds nothing: its receipt and asset
+    /// stay on the offer (S8).
+    public static func bindAlternateTake(_ project: Project, placed: Project, turnId: String, changeId: String, alternateId: String,
+                                         publishingTurnID: String? = nil) throws -> Project {
+        if let publishingTurnID, publishingTurnID == turnId { throw Refusal.unavailable(waitForTurn) }
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        var turn = thread.turns[turnIndex]
+        guard let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId && $0.state == .applied }),
+              let alternateIndex = turn.changes[changeIndex].alternates?.firstIndex(where: { $0.id == alternateId }) else {
+            throw Refusal.unavailable(withdrawnTake)
+        }
+        var change = turn.changes[changeIndex]
+        if let offerId = change.alternates?[alternateIndex].offerId, turn.offers.first(where: { $0.id == offerId })?.state != .bought {
+            throw Refusal.unavailable(generateBeforeBinding)
+        }
+        let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
+        guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
+        let patch = try diff(Self.project(from: prepared.document, basedOn: project), placed)
+        let next: Project
+        if alternateId == change.chosenAlternate {
+            let delta = try diff(project, placed)
+            let later = thread.turns.dropFirst(turnIndex + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
+            if let conflict = delta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
+                throw Refusal.conflict(conflict.path)
+            }
+            next = placed
+            change.patch = patch
+        } else {
+            // The timeline stays as it plays; what patches don't track (the take's assets and voice) comes from `placed`.
+            next = try Self.project(from: document(project), basedOn: placed)
+        }
+        change.alternates?[alternateIndex].patch = patch
+        turn.changes[changeIndex] = change
+        thread.turns[turnIndex] = turn
+        return try finish(next, thread)
+    }
 
     public static func chooseAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String,
                                        publishingTurnID: String? = nil) throws -> Project {
