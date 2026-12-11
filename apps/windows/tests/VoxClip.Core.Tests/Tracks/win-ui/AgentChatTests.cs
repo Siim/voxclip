@@ -73,8 +73,11 @@ public sealed class AgentChatTests
         foreach (var item in vector["cases"]!.AsArray())
         {
             var wire = replay["project"]!.DeepClone();
-            wire["edits"]!["clips"]!.AsArray().Add(vector["clip"]!.DeepClone());
-            wire["edits"]!["cutWordIds"] = item!["cut"]!.DeepClone();
+            var clips = wire["edits"]!["clips"]!.AsArray();
+            clips.Add(vector["clip"]!.DeepClone());
+            foreach (var removed in item!["remove"]?.AsArray().Select(id => id!.GetValue<string>()) ?? [])
+                clips.Remove(clips.Single(clip => clip!["id"]!.GetValue<string>() == removed));
+            wire["edits"]!["cutWordIds"] = item["cut"]!.DeepClone();
             var turn = vector["turn"]!.DeepClone();
             turn["changes"] = new JsonArray(new JsonObject
             {
