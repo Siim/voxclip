@@ -21,8 +21,9 @@ import VoxClipCore
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 if chat.isRunning {
-                    Button("Stop") { chat.stop() }.controlSize(.small)
-                        .help("Stop at the next safe point")
+                    Button(chat.composerStopLabel) { chat.stopFromComposer() }.controlSize(.small)
+                        .help(chat.composerStopHelp)
+                        .accessibilityLabel(chat.composerStopLabel)
                 }
                 Button {
                     send()
@@ -125,7 +126,7 @@ import VoxClipCore
                 if chat.skillPickerOpen { chat.dismissSkills(); return .handled }
                 if chat.dismissMentions() { return .handled }
                 guard chat.isRunning, chat.draft.isEmpty else { return .ignored }
-                chat.stop()
+                chat.stopFromComposer()
                 return .handled
             }
     }

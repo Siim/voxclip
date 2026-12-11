@@ -323,12 +323,25 @@ internal sealed partial class AgentChatViewModel
         return request;
     }
 
+    internal string ComposerStopLabel => WorkingRows.Count > 1 ? $"Stop all ({WorkingRows.Count})" : "Stop";
+    internal string ComposerStopHelp => WorkingRows.Count > 1
+        ? $"Stop all {WorkingRows.Count} running requests at the next safe point"
+        : "Stop at the next safe point";
+
     internal void Stop()
     {
         if (!CanStop || session is not { } current) return;
         stopRequested = true;
         current.Stop();
         Refresh();
+    }
+
+    internal void StopFromComposer()
+    {
+        if (!CanStop || session is null) return;
+        var count = WorkingRows.Count;
+        Stop();
+        Announced?.Invoke(this, new(count > 1 ? $"Stopping all {count} requests." : "Stopping request.", "chat.stop"));
     }
 
     internal static AgentChatKey ComposerKey(string key, bool shift, bool control, bool alt, bool empty, bool running) => key switch

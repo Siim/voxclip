@@ -2686,4 +2686,58 @@ private struct ChatTestKeys: ProviderKeyStore {
         await running.value
         chat.stop()
     }
+
+    @Test func composerStopReadsStopAllAndAnnouncesWhenMultipleRequestsRun() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let clip1In = ParallelGate(), clip2In = ParallelGate()
+        let releaseAll = ParallelGate()
+        let okReply = reply([])
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Clip 1") { clip1In.open() }
+            if message.contains("Clip 2") { clip2In.open() }
+            try await withTaskCancellationHandler {
+                await releaseAll.wait()
+                try Task.checkCancellation()
+            } onCancel: {
+                releaseAll.open()
+            }
+            return .init(object: okReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseAll.open() }
+        let chat = editor.agentChat
+
+        // 1 running request -> plain "Stop".
+        chat.aim = .clip(clip1)
+        let first = Task { await chat.send("Polish Clip 1") }
+        await clip1In.wait()
+        try #require(await TestDeadline.until { chat.workingRows.count == 1 })
+        #expect(chat.composerStopLabel == "Stop")
+        #expect(chat.composerStopHelp == "Stop at the next safe point")
+
+        // 2 running requests -> "Stop all (2)".
+        chat.aim = .clip(clip2)
+        await chat.send("Polish Clip 2")
+        await clip2In.wait()
+        try #require(await TestDeadline.until { chat.workingRows.count == 2 })
+        #expect(chat.composerStopLabel == "Stop all (2)")
+        #expect(chat.composerStopHelp == "Stop all 2 running requests at the next safe point")
+
+        // Composer Stop / Escape stops all running requests and announces it.
+        chat.stopFromComposer()
+        #expect(editor.announcements.contains("Stopping all 2 requests."))
+        await first.value
+        await chat.waitUntilIdle()
+        #expect(chat.workingRows.isEmpty)
+        #expect(chat.composerStopLabel == "Stop")
+
+        // Verify AgentChatComposer wires both the Stop button and Escape to stopFromComposer().
+        let source = try String(contentsOfFile: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxClip/AgentChatComposer.swift").path, encoding: .utf8)
+        #expect(source.contains("Button(chat.composerStopLabel) { chat.stopFromComposer() }"))
+        #expect(source.contains("chat.stopFromComposer()"))
+    }
 }

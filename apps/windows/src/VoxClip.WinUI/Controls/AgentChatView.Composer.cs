@@ -42,7 +42,7 @@ public sealed partial class AgentChatView
         };
         Composer.PreviewKeyDown += ComposerKeyDown;
         SendButton.Click += (_, _) => SubmitDraft(steer: false);
-        StopButton.Click += (_, _) => { FocusComposer(); model.Stop(); };
+        StopButton.Click += (_, _) => { FocusComposer(); model.StopFromComposer(); };
         ModeButton.Click += (_, _) => ToggleModeOptions();
         AgentButton.Click += (_, _) =>
         {
@@ -129,7 +129,7 @@ public sealed partial class AgentChatView
         if (action == AgentChatKey.None) return;
         args.Handled = true;
         if (args.KeyStatus.WasKeyDown) return;
-        if (action == AgentChatKey.Stop) model.Stop();
+        if (action == AgentChatKey.Stop) model.StopFromComposer();
         else SubmitDraft(action == AgentChatKey.Steer);
     }
 
@@ -169,7 +169,8 @@ public sealed partial class AgentChatView
         RefreshDraftActions();
         RefreshSkills();
         StopButton.Visibility = model.IsRunning ? Visibility.Visible : Visibility.Collapsed;
-        SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", "Stop at the next safe point");
+        SetButtonText(StopButton, model.ComposerStopLabel, model.ComposerStopLabel);
+        SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", model.ComposerStopHelp);
         SetLine(CapLine, model.CapLine);
         SetLine(OptionReason, model.OptionReason);
         SetAvailable(ModeButton, model.OptionReason);

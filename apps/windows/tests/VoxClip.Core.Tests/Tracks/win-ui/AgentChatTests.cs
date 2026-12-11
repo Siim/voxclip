@@ -3123,5 +3123,70 @@ public sealed class AgentChatTests
         Assert.Contains("AutomationProperties.SetName(heading, presented.SpokenHeader)", inboxView);
         Assert.Contains("accessibleName: option.SpokenName", inboxView);
     }
+
+    [Fact]
+    public async Task ComposerStopReadsStopAllAndAnnouncesWhenMultipleRequestsRun()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        var clip1In = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip2In = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var okReply = new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Clip 1", StringComparison.Ordinal)) clip1In.TrySetResult();
+            if (message.Contains("Clip 2", StringComparison.Ordinal)) clip2In.TrySetResult();
+            await releaseAll.Task.WaitAsync(token);
+            return new RawCompletion(null, okReply, model, new StopKind.Complete(), null, null);
+        });
+
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var announcements = new List<string>();
+        chat.Announced += (_, item) => announcements.Add(item.Text);
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        try
+        {
+            // 1 running request -> plain "Stop".
+            chat.SetAim(AgentAim.Clip(clip1));
+            var first = chat.SendAsync("Polish Clip 1", ct);
+            await clip1In.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => chat.WorkingRows.Count == 1, ct);
+            Assert.Equal("Stop", chat.ComposerStopLabel);
+            Assert.Equal("Stop at the next safe point", chat.ComposerStopHelp);
+
+            // 2 running requests -> "Stop all (2)".
+            chat.SetAim(AgentAim.Clip(clip2));
+            await chat.SendAsync("Polish Clip 2", ct);
+            await clip2In.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => chat.WorkingRows.Count == 2, ct);
+            Assert.Equal("Stop all (2)", chat.ComposerStopLabel);
+            Assert.Equal("Stop all 2 running requests at the next safe point", chat.ComposerStopHelp);
+
+            // Escape on empty draft maps to Stop, and StopFromComposer stops all & announces it.
+            Assert.Equal(AgentChatKey.Stop, AgentChatViewModel.ComposerKey("Escape", false, false, false, empty: true, running: true));
+            chat.StopFromComposer();
+            Assert.Contains("Stopping all 2 requests.", announcements);
+            Assert.All(chat.WorkingRows, row => Assert.True(row.Stopping));
+            releaseAll.TrySetResult();
+            await first.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+            Assert.Empty(chat.WorkingRows);
+            Assert.Equal(2, chat.Turns.Count(row => row.Turn.State == AgentTurnState.Stopped));
+            Assert.Equal("Stop", chat.ComposerStopLabel);
+
+            var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+            var composerView = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.Composer.cs"));
+            Assert.Contains("model.StopFromComposer()", composerView);
+            Assert.Contains("model.ComposerStopLabel", composerView);
+            Assert.Contains("model.ComposerStopHelp", composerView);
+        }
+        finally { releaseAll.TrySetResult(); }
+    }
 }
 #endif
