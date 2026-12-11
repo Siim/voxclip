@@ -340,13 +340,20 @@ public struct AgentChatScheduler {
         return schedule()
     }
 
+    /// Queues a paused entry first in line to resume. It held nothing while paused, so it takes a fresh hold of
+    /// `holdUSD` (the answer's reply quote; by default its original quote) when it starts.
     @discardableResult
-    public mutating func resume(id: String) -> [Entry] {
+    public mutating func resume(id: String, holdUSD: Decimal? = nil) -> [Entry] {
         guard let index = paused.firstIndex(where: { $0.id == id }) else { return [] }
-        var entry = paused.remove(at: index)
-        entry.isResume = true
-        queued.insert(entry, at: 0)
+        let entry = paused.remove(at: index)
+        queued.insert(Entry(id: entry.id, scope: entry.scope, holdUSD: holdUSD ?? entry.holdUSD, isResume: true), at: 0)
         return schedule()
+    }
+
+    /// True when the cap can hold `usd` more right now.
+    public func canHold(_ usd: Decimal) -> Bool {
+        guard usd > 0, let spendBudget else { return true }
+        return usd <= spendBudget.remaining
     }
 
     @discardableResult
@@ -487,8 +494,12 @@ public struct AgentChatScheduler {
     }
 
     private mutating func tryAcquireHold(for entry: Entry) -> Bool {
-        if holds[entry.id] != nil || entry.holdUSD <= 0 { return true }
-        guard let spendBudget else { return true }
+        guard entry.holdUSD > 0, let spendBudget else { return true }
+        // Only a hold that still covers the quote funds the entry; an empty or spent one never does.
+        if let existing = holds[entry.id] {
+            if existing.held >= entry.holdUSD { return true }
+            holds.removeValue(forKey: entry.id)?.release()
+        }
         guard let hold = spendBudget.reserve(entry.holdUSD) else { return false }
         holds[entry.id] = hold
         return true

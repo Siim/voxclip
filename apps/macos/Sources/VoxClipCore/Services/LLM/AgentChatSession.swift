@@ -350,8 +350,7 @@ import Foundation
 
         if stamped.skill == nil, stamped.styleKit == nil, pendingApproval == nil,
            let paused = matchingPausedQuestion(for: scope) {
-            await answer(turnID: paused.run.turn.id, answer: stamped)
-            return nil
+            return await answer(turnID: paused.run.turn.id, answer: stamped)
         }
 
         let quote = resolveQuote(for: stamped, explicit: spendQuote)
@@ -510,21 +509,32 @@ import Foundation
         }
     }
 
-    public func answer(turnID: String, answer: AgentTurn.Request) async {
+    /// Returns the reason when the answer is refused inline: the question stays open and nothing was sent.
+    @discardableResult
+    public func answer(turnID: String, answer: AgentTurn.Request) async -> String? {
         guard let paused = pausedRuns.values.first(where: { $0.run.turn.id == turnID }),
-              let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return }
+              let current = project.agentThread?.turns.first(where: { $0.id == turnID }) else { return nil }
+        // The answer funds a new reply: quote it and hold that inside the cap, or refuse it and send nothing.
+        let quote = resolveQuote(for: answer)
+        guard scheduler.canHold(quote) else {
+            let state = scheduler.spendState ?? (capUSD: 0, remainingUSD: 0)
+            return AgentChatPricing.capReason(needsUSD: max(0, quote - state.remainingUSD),
+                                              remainingUSD: state.remainingUSD, capUSD: state.capUSD)
+        }
         let shouldWait = !isRunning
         pausedRuns.removeValue(forKey: paused.run.requestID)
         paused.run.turn = current
         paused.pendingQuestion = nil
         paused.pendingSteering.append(answer)
+        paused.spendQuoteUSD = quote
         resumingRuns[paused.run.requestID] = paused
-        let started = scheduler.resume(id: paused.run.requestID)
+        let started = scheduler.resume(id: paused.run.requestID, holdUSD: quote)
         launch(started)
         refreshStatusAndNotify()
         if shouldWait && started.contains(where: { $0.id == paused.run.requestID }) {
             await waitForEntry(requestID: paused.run.requestID, scope: paused.run.scope)
         }
+        return nil
     }
 
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
@@ -573,19 +583,21 @@ import Foundation
         }
     }
 
-    public func resume(with answer: AgentTurn.Request? = nil) async {
+    /// Returns the reason when an answer is refused inline and nothing was sent.
+    @discardableResult
+    public func resume(with answer: AgentTurn.Request? = nil) async -> String? {
         if let paused = openQuestions.first {
-            guard let answer else { return }
-            await self.answer(turnID: paused.turnID, answer: answer)
-            return
+            guard let answer else { return nil }
+            return await self.answer(turnID: paused.turnID, answer: answer)
         }
         guard !isRunning, let live = resumableRun,
-              let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else { return }
-        if case .question = status, answer == nil { return }
+              let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else { return nil }
+        if case .question = status, answer == nil { return nil }
         resumableRun = nil
         live.run.turn = current
         if let answer { live.pendingSteering.append(answer) }
         await resume(live: live)
+        return nil
     }
 
     public func recheckQueue() {

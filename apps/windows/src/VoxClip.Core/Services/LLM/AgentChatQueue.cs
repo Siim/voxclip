@@ -377,11 +377,13 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         return Schedule();
     }
 
-    public IReadOnlyList<Entry> Resume(string id)
+    /// Queues a paused entry first in line to resume. It held nothing while paused, so it takes a fresh hold of
+    /// `holdUsd` (the answer's reply quote; by default its original quote) when it starts.
+    public IReadOnlyList<Entry> Resume(string id, decimal? holdUsd = null)
     {
         var index = paused.FindIndex(entry => entry.Id == id);
         if (index < 0) return [];
-        var entry = paused[index] with { IsResume = true };
+        var entry = paused[index] with { IsResume = true, HoldUsd = Math.Max(0m, holdUsd ?? paused[index].HoldUsd) };
         paused.RemoveAt(index);
         queued.Insert(0, entry);
         return Schedule();
@@ -572,10 +574,19 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
         if (index >= 0) paused.RemoveAt(index);
     }
 
+    /// True when the cap can hold `usd` more right now.
+    public bool CanHold(decimal usd) => usd <= 0m || spendBudget is null || usd <= spendBudget.Remaining;
+
     private bool TryAcquireHold(Entry entry)
     {
-        if (holds.ContainsKey(entry.Id) || entry.HoldUsd <= 0m) return true;
-        if (spendBudget is null) return true;
+        if (entry.HoldUsd <= 0m || spendBudget is null) return true;
+        // Only a hold that still covers the quote funds the entry; an empty or spent one never does.
+        if (holds.TryGetValue(entry.Id, out var existing))
+        {
+            if (existing.Held >= entry.HoldUsd) return true;
+            holds.Remove(entry.Id);
+            existing.Release();
+        }
         var hold = spendBudget.Reserve(entry.HoldUsd);
         if (hold is null) return false;
         holds[entry.Id] = hold;

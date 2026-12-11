@@ -373,11 +373,7 @@ public sealed partial class AgentChatSession : IDisposable
             }
         }
 
-        if (answerTurnId is not null)
-        {
-            await AnswerAsync(answerTurnId, request, ct);
-            return null;
-        }
+        if (answerTurnId is not null) return await AnswerAsync(answerTurnId, request, ct);
         if (refusal is not null)
         {
             Launch(started);
@@ -591,7 +587,8 @@ public sealed partial class AgentChatSession : IDisposable
         if (changed) RefreshStatusAndNotify();
     }
 
-    public async Task AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default)
+    /// Returns the reason when the answer is refused inline: the question stays open and nothing was sent.
+    public async Task<string?> AnswerAsync(string turnId, AgentRequest answer, CancellationToken ct = default)
     {
         bool shouldWait;
         IReadOnlyList<AgentChatScheduler.Entry> started;
@@ -601,7 +598,14 @@ public sealed partial class AgentChatSession : IDisposable
         {
             if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is not { } paused ||
                 project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is not { } current)
-                return;
+                return null;
+            // The answer funds a new reply: quote it and hold that inside the cap, or refuse it and send nothing.
+            var quote = ResolveQuoteLocked(answer);
+            if (!scheduler.CanHold(quote))
+            {
+                var state = scheduler.SpendState ?? (0m, 0m);
+                return AgentChatPricing.CapReason(Math.Max(0m, quote - state.RemainingUsd), state.RemainingUsd, state.CapUsd);
+            }
             shouldWait = !IsRunningLocked;
             ownRequestId = paused.Run.RequestId;
             ownScope = paused.Run.Scope;
@@ -609,13 +613,15 @@ public sealed partial class AgentChatSession : IDisposable
             paused.Run.Turn = current;
             paused.PendingQuestion = null;
             paused.Run.PendingSteering.Add(answer);
+            paused.SpendQuoteUsd = quote;
             resumingRuns[paused.Run.RequestId] = paused;
-            started = scheduler.Resume(paused.Run.RequestId);
+            started = scheduler.Resume(paused.Run.RequestId, quote);
         }
         Launch(started);
         RefreshStatusAndNotify();
         if (shouldWait && started.Any(item => item.Id == ownRequestId))
             await WaitForEntryAsync(ownRequestId, ownScope, ct);
+        return null;
     }
 
     public async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
@@ -693,7 +699,8 @@ public sealed partial class AgentChatSession : IDisposable
             await WaitForEntryAsync(entry.Id, entry.Scope, ct);
     }
 
-    public async Task ResumeAsync(AgentRequest? answer = null, CancellationToken ct = default)
+    /// Returns the reason when an answer is refused inline and nothing was sent.
+    public async Task<string?> ResumeAsync(AgentRequest? answer = null, CancellationToken ct = default)
     {
         string? pausedTurnId = null;
         LiveRun? resumable = null;
@@ -701,7 +708,7 @@ public sealed partial class AgentChatSession : IDisposable
         {
             if (SnapshotOpenQuestionsLocked().FirstOrDefault() is { } firstQuestion)
             {
-                if (answer is null) return;
+                if (answer is null) return null;
                 pausedTurnId = firstQuestion.TurnId;
             }
             else
@@ -709,19 +716,16 @@ public sealed partial class AgentChatSession : IDisposable
                 if (IsRunningLocked || resumableRun is not { } live ||
                     project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current ||
                     (status is SessionStatus.Waiting && answer is null))
-                    return;
+                    return null;
                 resumableRun = null;
                 live.Run.Turn = current;
                 if (answer is not null) live.Run.PendingSteering.Add(answer);
                 resumable = live;
             }
         }
-        if (pausedTurnId is not null && answer is not null)
-        {
-            await AnswerAsync(pausedTurnId, answer, ct);
-            return;
-        }
+        if (pausedTurnId is not null && answer is not null) return await AnswerAsync(pausedTurnId, answer, ct);
         if (resumable is not null) await ResumeLiveAsync(resumable, ct);
+        return null;
     }
 
     public void RecheckQueue()

@@ -1159,6 +1159,56 @@ import VoxClipTestSupport
         #expect(turn.events.filter { $0.kind == .bought }.map(\.undoName) == ["Bought: Chat reply · $0.06"])
     }
 
+    @Test func answeringAPaidQuestionPastTheCapIsRefusedAndNothingIsSent() async throws {
+        let money = try sessionMoney().answerPastTheCap
+        let asking = reply("One question first.", question: shouldTrim)
+        let done = reply("Trimmed.")
+        let (session, pool, connector, clip1, running) = try await approvedPaidTurn(cap: usd(money.capUSD)) { count, model in
+            RawCompletion(object: count == 1 ? asking : done, model: model, stop: .complete)
+        }
+        await running.value
+        await session.waitUntilIdle()
+        let paused = try #require(session.openQuestions.first)
+        #expect(pool.spent == usd(money.spentUSD))
+
+        let refusal = await session.send(.init(text: "Yes", aim: .clip(clip1)))
+        #expect(refusal == money.reason)
+        #expect(await connector.requests.count == 1)
+        #expect(session.openQuestions.map(\.turnID) == [paused.turnID])
+        #expect(pool.spent == usd(money.spentUSD))
+        #expect(pool.reserved == 0)
+        session.stop(turnID: paused.turnID)
+    }
+
+    @Test func answeringAPaidQuestionHoldsAFreshReplyQuoteAndChargesOnlyThatReply() async throws {
+        let money = try sessionMoney().answerFundsANewReply
+        let entered = AsyncGate()
+        let release = AsyncGate()
+        let asking = reply("One question first.", question: shouldTrim)
+        let done = reply("Trimmed.")
+        let (session, pool, _, clip1, running) = try await approvedPaidTurn(cap: usd(money.capUSD)) { count, model in
+            if count == 1 { return RawCompletion(object: asking, model: model, stop: .complete) }
+            entered.open()
+            await release.wait()
+            return RawCompletion(object: done, model: model, stop: .complete)
+        }
+        await running.value
+        await session.waitUntilIdle()
+        let paused = try #require(session.openQuestions.first)
+
+        let answering = Task { await session.send(.init(text: "Yes", aim: .clip(clip1))) }
+        await entered.wait()
+        #expect(pool.remaining == usd(try #require(money.remainingDuringAnswerUSD)))
+        release.open()
+        _ = await answering.value
+        await session.waitUntilIdle()
+
+        #expect(pool.spent == usd(money.spentUSD))
+        #expect(pool.reserved == 0)
+        let turn = try #require(session.project.agentThread?.turns.first { $0.id == paused.turnID })
+        #expect(turn.events.filter { $0.kind == .bought }.map(\.undoName) == money.boughtEvents)
+    }
+
     @Test func queuedSeatRequestIsRequotedAndHeldWhenTheCLISwitchesToAKey() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
