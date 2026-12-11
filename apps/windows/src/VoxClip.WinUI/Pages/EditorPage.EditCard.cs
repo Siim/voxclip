@@ -53,6 +53,7 @@ public sealed partial class EditorPage
         var heading = new TextBlock { Text = title, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
         header.Children.Add(heading);
+        var versionWait = chat.VersionWaitReason(row);
         if (hasAlternates)
         {
             var pills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
@@ -60,12 +61,12 @@ public sealed partial class EditorPage
             {
                 var selected = alt.Id == activeId;
                 var spoken = AgentChatViewModel.VersionSpoken(alt, alternates.Count);
-                var pill = CardButton($"Version.{alt.Id}", alt.Id, spoken, null, () => chat.SelectChangeAlternate(row, alt.Id));
+                var pill = CardButton($"Version.{alt.Id}", alt.Id, spoken, versionWait, () => chat.SelectChangeAlternate(row, alt.Id));
                 pill.CornerRadius = new(12);
                 pill.Padding = new(8, 2, 8, 2);
                 pill.FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
                 if (selected) pill.Background = Ui.ThemeBrush(this, "VcBgElevatedBrush");
-                ToolTipService.SetToolTip(pill, $"Version {alt.Id} of {alternates.Count}");
+                ToolTipService.SetToolTip(pill, versionWait ?? $"Version {alt.Id} of {alternates.Count}");
                 pills.Children.Add(pill);
             }
             Grid.SetColumn(pills, 1);
@@ -101,6 +102,7 @@ public sealed partial class EditorPage
                     HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Left,
                     Padding = new(4, 2, 4, 2),
+                    IsEnabled = versionWait is null,
                 };
                 if (selected) versionRow.Background = Ui.ThemeBrush(this, "VcBgElevatedBrush");
                 AutomationProperties.SetAutomationId(versionRow, $"Chat.ChangeCard.VersionRow.{alt.Id}");
@@ -108,6 +110,12 @@ public sealed partial class EditorPage
                 versionRow.Click += (_, _) => chat.SelectChangeAlternate(row, alt.Id);
                 buttons.Add(versionRow);
                 layout.Children.Add(versionRow);
+            }
+            if (versionWait is not null)
+            {
+                var wait = new TextBlock { Text = versionWait, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Ui.ThemeBrush(this, "VcTextSecondaryBrush") };
+                AutomationProperties.SetAutomationId(wait, "Chat.ChangeCard.VersionWait");
+                layout.Children.Add(wait);
             }
             if (chat.ShowingAlternateOfferRow(row) is { } offerRow)
             {

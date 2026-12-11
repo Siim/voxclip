@@ -2784,6 +2784,33 @@ public sealed class AgentChatTests
         Assert.Contains("AgentEffect-{row.Turn.Id}-", chatView);
     }
 
+    /// <summary>#114 S6: while the turn that published the versions is parked on a question, its pills, Tab and Keep wait
+    /// for it.</summary>
+    [Fact]
+    public async Task VersionsWaitWhileTheirTurnCanStillPublish()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["chooseWhileParked"]!;
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(section["request"]!.GetValue<string>(), []), cancellation);
+        var chat = new AgentChatViewModel(() => session.Project, (_, _) => false);
+        chat.AttachSession(session);
+        var row = Assert.Single(chat.ReviewRows, item => item.Change.HasAlternates);
+        chat.OpenReviewRow(row);
+        Assert.Equal(AgentTurns.WaitForTurn, chat.VersionWaitReason(row));
+        Assert.Equal(AgentTurns.WaitForTurn, chat.KeepCardReason(row));
+        Assert.True(chat.HandleChangeKey("tab"));
+        Assert.Equal("A", chat.ActiveAlternateId(row));
+
+        await session.SendAsync(new(section["answer"]!.GetValue<string>(), []), cancellation);
+        chat.UpdateProject();
+        var after = Assert.Single(chat.ReviewRows, item => item.Change.Id == row.Change.Id);
+        Assert.Null(chat.VersionWaitReason(after));
+        Assert.Null(chat.KeepCardReason(after));
+    }
+
     [Fact]
     public void AlternateVersionsCardTabCompareKeepAndDoneRow()
     {

@@ -92,10 +92,20 @@ internal sealed partial class AgentChatViewModel
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>While the row's turn can still publish (running, or parked on a question), its versions can't be chosen:
+    /// its next save would bring the others back (#114 S6). The pills and Keep stay visible, disabled with this reason.</summary>
+    internal string? VersionWaitReason(ReviewRow row) =>
+        row.Change.HasAlternates && PublishingTurnId == row.Entry.Turn.Id ? AgentTurns.WaitForTurn : null;
+
     internal void SelectChangeAlternate(ReviewRow row, string alternateId)
     {
         if (row.Change.Alternates is not { Count: > 1 } alternates) return;
         if (alternates.FirstOrDefault(item => item.Id == alternateId) is not { } alt) return;
+        if (VersionWaitReason(row) is { } wait)
+        {
+            Announced?.Invoke(this, new(wait, "chat.change.version"));
+            return;
+        }
         showingAlternateId = alternateId;
         Announced?.Invoke(this, new(VersionSpoken(alt, alternates.Count), "chat.change.version"));
         if (ChangeCompareReason(row, alternateId) is null)
@@ -149,6 +159,7 @@ internal sealed partial class AgentChatViewModel
         if (row.State == AgentReviewState.Undone) return "This change is undone.";
         if (row.Change.HasAlternates)
         {
+            if (VersionWaitReason(row) is { } wait) return wait;
             if (ShowingAlternateOffer(row) is not null) return "Generate this version before keeping it.";
             if (ActiveAlternateId(row) is { } altId && altId != row.Change.ChosenAlternate)
             {

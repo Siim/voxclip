@@ -51,7 +51,7 @@ internal sealed partial class AgentChatViewModel
     internal void KeepSafeReviewRows() => Edit("Keep safe changes", AgentTurns.KeepSafe);
     internal void KeepReviewRow(ReviewRow row) => Edit("Keep chat change", current => AgentTurns.KeepChange(current, row.Entry.Turn.Id, row.Change.Id));
     internal void KeepAlternateRow(ReviewRow row, string alternateId) => Edit($"Keep version {alternateId}",
-        current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId),
+        current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId, PublishingTurnId),
         afterEdit: (_, _) => Announced?.Invoke(this, new($"You kept version {alternateId} of {row.Change.Label}.", "chat.change.keep")));
 
     internal (string Time, string Marker) ReviewRowDetails(ReviewRow row)

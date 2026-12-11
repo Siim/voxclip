@@ -209,6 +209,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     }
     internal AgentChatNotice? Notice { get; private set; }
     internal AgentChatSession.Question? Question => (session?.Status as Status.Waiting)?.Question;
+    /// <summary>The turn that can still publish a checkpoint (running, or parked on a question).</summary>
+    internal string? PublishingTurnId => session?.PublishingTurnId;
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;
