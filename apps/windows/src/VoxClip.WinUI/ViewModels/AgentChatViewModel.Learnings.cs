@@ -1,0 +1,67 @@
+using VoxClip.Core.Services.LLM;
+
+namespace VoxClip.App.ViewModels;
+
+/// <summary>Learnings (#113) in the chat: the line under a turn, and what Settings → Learnings needs from this project.</summary>
+internal sealed partial class AgentChatViewModel : ILearningsChat
+{
+    private string? learningsProject;
+
+    internal LearningsSettingsModel? Learnings { get; private set; }
+    /// <summary>Opens Settings → Learnings at a rule.</summary>
+    internal Action<string>? ReviewLearning { get; set; }
+
+    internal void AttachLearnings(LearningsSettingsModel learnings)
+    {
+        DetachLearnings();
+        Learnings = learnings;
+        learningsProject = project().Id;
+        learnings.Register(learningsProject, this);
+        learnings.Changed += Refresh;
+        if (session is not null) session.Learnings = learnings.Store;
+        Refresh();
+    }
+
+    internal void DetachLearnings()
+    {
+        if (Learnings is { } learnings)
+        {
+            learnings.Changed -= Refresh;
+            if (learningsProject is { } id) learnings.Unregister(id, this);
+        }
+        if (session is not null) session.Learnings = null;
+        Learnings = null;
+        learningsProject = null;
+    }
+
+    internal void OpenLearning(string id)
+    {
+        Learnings?.Focus(id);
+        ReviewLearning?.Invoke(id);
+    }
+
+    internal void DeclineLearning(string id) => Learnings?.Decline(id, fromChat: true);
+
+    internal void UndoDeclineLearning(string id) => Learnings?.UndoDecline(id);
+
+    /// <summary>Reloads learnings after a turn ends and announces a new offer: "Learned for &lt;skill&gt;: &lt;rule&gt;".</summary>
+    private void RefreshLearnings()
+    {
+        if (Learnings is not { } learnings) return;
+        var known = learnings.Learnings.Select(item => item.Id).ToHashSet();
+        learnings.Reload();
+        foreach (var learning in learnings.Learnings.Where(item => !known.Contains(item.Id) && item.ProjectId == project().Id))
+            Announced?.Invoke(this, new(LearningsSettingsModel.LineLabel(learning), "chat.learning"));
+    }
+
+    bool ILearningsChat.KeyApproved(ConnectorId connector) => session?.HasKeyApproval(connector) == true;
+    MakeItBudget? ILearningsChat.Cap => cap();
+    bool ILearningsChat.IsRunning => IsRunning;
+
+    bool ILearningsChat.RevealChange(string turnId, string changeId)
+    {
+        if (ReviewRows.FirstOrDefault(row => row.Entry.Turn.Id == turnId && row.Change.Id == changeId) is not { } row) return false;
+        OpenReviewRow(row);
+        return true;
+    }
+}

@@ -270,6 +270,7 @@ public sealed partial class AgentChatView : UserControl
             body.Children.Add(Line($"✦ {row.Agent}", strong: true));
             body.Children.Add(Line(turn.Summary));
         }
+        if (row.Learning is { } learning) body.Children.Add(LearningLine(turn, learning));
         foreach (var link in turn.Links ?? [])
         {
             var button = new HyperlinkButton { Content = link.Label, Padding = new(0) };
@@ -728,6 +729,27 @@ public sealed partial class AgentChatView : UserControl
         foreach (var reason in new[] { clip.KeepReason, clip.UndoReason, clip.PlayReason, clip.ActionReason }.OfType<string>().Distinct())
             card.Children.Add(Line(reason, small: true));
         return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
+    }
+
+    /// <summary>One quiet line under the turn (#113). It never blocks or asks; Review opens Settings → Learnings at the rule.</summary>
+    private StackPanel LearningLine(AgentTurn turn, AgentLearningLine line)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var prefix = $"Chat.{turn.Id}.learning";
+        if (line.ShowsDeclined)
+        {
+            panel.Children.Add(Line("Declined.", small: true));
+            panel.Children.Add(ActionButton("Undo", null, () => model.UndoDeclineLearning(line.Id), $"Undo decline for {line.Skill}", $"{prefix}-undo"));
+            return panel;
+        }
+        var text = Line(line.Text, small: true);
+        text.MaxWidth = 420;
+        AutomationProperties.SetName(text, line.AccessibleName);
+        panel.Children.Add(text);
+        panel.Children.Add(ActionButton("Review", null, () => model.OpenLearning(line.Id), $"Review the rule for {line.Skill}", $"{prefix}-review"));
+        if (line.State != LearningState.Approved)
+            panel.Children.Add(ActionButton("Decline", null, () => model.DeclineLearning(line.Id), $"Decline the rule for {line.Skill}", $"{prefix}-decline"));
+        return panel;
     }
 
     private StackPanel SkillDraftActions(AgentTurn turn, AgentSkillDraftRow skill)

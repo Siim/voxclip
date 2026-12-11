@@ -21,6 +21,7 @@ public sealed partial class SettingsWindow : Window
 {
     private static readonly SkillsSettingsModel skills = new() { LibraryChanged = App.NotifySkillLibraryChanged };
     private SkillsSettingsPane? skillsPane;
+    private LearningsSettingsPane? learningsPane;
     private readonly CancellationTokenSource lifetime = new();
     private readonly InfoBar notice = Ui.Notice();
     private Func<Task>? refreshFalCleanup;
@@ -82,7 +83,9 @@ public sealed partial class SettingsWindow : Window
         // Downloads and removals in the Transcribe dialog or the welcome tour show up on an open Local Models page.
         App.Services.ModelsChanged += ModelsChanged;
         App.Services.FalCleanup.Changed += FalCleanupChanged;
-        Closed += (_, _) => { lifetime.Cancel(); download?.Cancel(); App.Services.SettingsChanged -= SettingsChanged; App.Services.ModelsChanged -= ModelsChanged; App.Services.FalCleanup.Changed -= FalCleanupChanged; };
+        App.Learnings.Changed += LearningsChanged;
+        LearningsChanged();
+        Closed += (_, _) => { lifetime.Cancel(); download?.Cancel(); App.Services.SettingsChanged -= SettingsChanged; App.Services.ModelsChanged -= ModelsChanged; App.Services.FalCleanup.Changed -= FalCleanupChanged; App.Learnings.Changed -= LearningsChanged; };
     }
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr window);
@@ -124,6 +127,7 @@ public sealed partial class SettingsWindow : Window
         Body.Children.Clear(); notice.IsOpen = false;
         voiceLabPane = null; followModels = null;
         skillsPane = null;
+        learningsPane = null;
         if ((string)item.Tag != "Voice Lab") Body.Children.Add(Ui.Text((string)item.Tag, "TitleTextBlockStyle"));
         Body.Children.Add(notice);
         await Ui.RunAsync(notice, async () =>
@@ -144,12 +148,34 @@ public sealed partial class SettingsWindow : Window
                     skillsPane = new(skills);
                     Body.Children.Add(skillsPane);
                     break;
+                case "Learnings":
+                    learningsPane = new(App.Learnings, lifetime.Token);
+                    Body.Children.Add(learningsPane);
+                    learningsPane.Refresh();
+                    break;
                 case "About": await AboutAsync(); break;
             }
         }, "Settings");
         }
         finally { navigating = false; Navigation.IsEnabled = !preparing; }
     }
+    /// <summary>Settings → Learnings at one rule (Review on the chat line).</summary>
+    internal void ShowLearning(string id)
+    {
+        App.Learnings.Focus(id);
+        if (learningsPane is { } pane) pane.Refresh();
+        else ShowSection("Learnings");
+    }
+
+    /// <summary>The count badge for new offers, and the open Learnings pane.</summary>
+    private void LearningsChanged()
+    {
+        var count = App.Learnings.OfferedCount;
+        LearningsItem.InfoBadge = count > 0 ? new InfoBadge { Value = count } : null;
+        AutomationProperties.SetName(LearningsItem, App.Learnings.TabName);
+        learningsPane?.Refresh();
+    }
+
     internal void ShowSkillDraft(string markdown)
     {
         skills.OpenDraft(markdown);

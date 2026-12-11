@@ -1,0 +1,167 @@
+#if WIN_UI_TESTS
+using System.Text.Json.Nodes;
+using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Settings;
+using VoxClip.Core.Tests.Tracks.WinAi;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinUi;
+
+/// <summary>#113: the learning line under an agent turn and Settings → Learnings.</summary>
+public sealed class LearningsSettingsTests
+{
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    private sealed record Fixture(string Root, Project Project, AgentChatViewModel Chat, LearningsSettingsModel Model, Learning Learning) : IDisposable
+    {
+        public void Dispose()
+        {
+            Chat.DetachLearnings();
+            if (Directory.Exists(Root)) Directory.Delete(Root, true);
+        }
+    }
+
+    private static Fixture Open(bool? usesApiKey = false, params JsonNode[] edits)
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var thread = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/learnings/project.voxclip")).AgentThread;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip")) with { AgentThread = thread };
+        var store = new LearningsStore(root);
+        var offer = AgentLearning.Offer.Create("Keep music at least 12 dB under my voice.", "music-bed", [
+            new(LearningEvidenceKind.Said, "t1", null, "From now on keep the music at least 12 dB under my voice."),
+            new(LearningEvidenceKind.Undid, "t2", "t2-c1", "Music · louder bed")])!;
+        var learning = store.Add(offer, project.Id, "t1", "claude-code", "fixture", DateTimeOffset.UtcNow);
+        var queue = new Queue<JsonNode>(edits);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            Assert.Equal("learn-into-skill-v1", request.Tag);
+            return Task.FromResult(new RawCompletion(null, queue.Dequeue().DeepClone().AsObject(), model, new StopKind.Complete(), null, null));
+        });
+        var model = new LearningsSettingsModel(store, FixtureLoader.SharedRoot) { Connector = _ => connector, CliUsesApiKey = _ => usesApiKey };
+        model.Reload();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        chat.AttachLearnings(model);
+        return new(root, project, chat, model, learning);
+    }
+
+    [Fact]
+    public void TheLineUnderTheTurnReviewsDeclinesAndUndoes()
+    {
+        using var fixture = Open();
+        var row = fixture.Chat.Turns.Single(item => item.Turn.Id == "t1");
+        var line = Assert.IsType<AgentLearningLine>(row.Learning);
+        Assert.Equal("💡 Learned for music-bed: “Keep music at least 12 dB under my voice.”", line.Text);
+        Assert.Equal("Learned for music-bed: Keep music at least 12 dB under my voice.", line.AccessibleName);
+        Assert.Null(fixture.Chat.Turns.Single(item => item.Turn.Id == "t2").Learning);
+
+        string? reviewed = null;
+        fixture.Chat.ReviewLearning = id => reviewed = id;
+        fixture.Chat.OpenLearning(line.Id);
+        Assert.Equal((fixture.Learning.Id, fixture.Learning.Id), (reviewed, fixture.Model.Focused));
+
+        fixture.Chat.DeclineLearning(line.Id);
+        var declined = Assert.IsType<AgentLearningLine>(fixture.Chat.Turns.Single(item => item.Turn.Id == "t1").Learning);
+        Assert.True(declined.ShowsDeclined);
+        fixture.Chat.UndoDeclineLearning(line.Id);
+        Assert.False(fixture.Chat.Turns.Single(item => item.Turn.Id == "t1").Learning!.ShowsDeclined);
+        Assert.Equal(LearningState.Offered, fixture.Model.Learnings.Single().State);
+
+        fixture.Model.Decline(line.Id);
+        fixture.Chat.Refresh();
+        Assert.Null(fixture.Chat.Turns.Single(item => item.Turn.Id == "t1").Learning);
+        Assert.DoesNotContain(fixture.Learning.Rule, ProjectSerialization.Serialize(fixture.Project));
+    }
+
+    [Fact]
+    public void TheLearningsTabShowsRowsBadgeAndEvidence()
+    {
+        using var fixture = Open();
+        var model = fixture.Model;
+        Assert.Equal(("Learnings 1", "Learnings, 1 new"), (model.TabTitle, model.TabName));
+        Assert.Contains("music-bed", model.SkillNames);
+        Assert.Contains("captions", model.SkillNames);
+        Assert.Same(fixture.Chat, model.OpenChat(fixture.Project.Id));
+        Assert.Equal(["You said: “From now on keep the music at least 12 dB under my voice.”", "You undid: Music · louder bed"],
+            fixture.Learning.Evidence.Select(LearningsSettingsModel.EvidenceLabel));
+        Assert.True(((ILearningsChat)fixture.Chat).RevealChange("t2", "t2-c1"));
+        Assert.False(((ILearningsChat)fixture.Chat).RevealChange("t2", "missing"));
+
+        model.Reword(fixture.Learning.Id, "  Keep music at least 15 dB under my voice. ");
+        Assert.Equal("Keep music at least 15 dB under my voice.", model.Learnings.Single().Rule);
+        model.Reword(fixture.Learning.Id, new string('x', 201));
+        Assert.True(model.RowErrors.ContainsKey(fixture.Learning.Id));
+        model.Retarget(fixture.Learning.Id, "captions");
+        Assert.Equal("captions", model.Learnings.Single().Skill);
+        Assert.False(model.RowErrors.ContainsKey(fixture.Learning.Id));
+        model.Decline(fixture.Learning.Id);
+        Assert.Equal(("Learnings", 0), (model.TabTitle, model.OfferedCount));
+        Assert.Equal("Declined.", LearningsSettingsModel.StatusText(model.Learnings.Single()));
+
+        fixture.Chat.DetachLearnings();
+        Assert.Null(model.OpenChat(fixture.Project.Id));
+    }
+
+    [Fact]
+    public async Task ApproveWorksTheRuleIntoTheSkillOrSaysWhyNot()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!;
+        using var fixture = Open(false, replay["notSaved"]!["edit"]!, replay["approve"]!["edit"]!);
+        var model = fixture.Model;
+        var skillsChanged = 0;
+        model.SkillsChanged = () => skillsChanged++;
+        Assert.Null(model.ApproveReason(fixture.Learning));
+        await model.ApproveAsync(fixture.Learning, Cancellation);
+        Assert.Equal(LearningState.NotSaved, model.Learnings.Single().State);
+        Assert.Equal($"Not saved. {replay["notSaved"]!["reason"]!.GetValue<string>()}", LearningsSettingsModel.StatusText(model.Learnings.Single()));
+        await model.ApproveAsync(model.Learnings.Single(), Cancellation);
+        Assert.Equal(LearningState.Approved, model.Learnings.Single().State);
+        Assert.Equal(2, skillsChanged);
+        var skills = new SkillEditorStore(FixtureLoader.SharedRoot, fixture.Root);
+        var recipe = skills.Library().Entries.Single(entry => entry.Name == "music-bed");
+        Assert.True(recipe.IsOverride);
+        Assert.Contains(replay["approve"]!["expectedContains"]!.GetValue<string>(), recipe.Markdown);
+        Assert.Single(skills.History("music-bed"));
+        Assert.NotNull(model.ApproveReason(model.Learnings.Single()));
+    }
+
+    [Fact]
+    public void ApproveWithAnApiKeyNeedsTheProjectAndKeyApproval()
+    {
+        using var fixture = Open(usesApiKey: true);
+        Assert.Equal(AgentSkillDraft.KeyApprovalReason, fixture.Model.ApproveReason(fixture.Learning));
+        fixture.Chat.DetachLearnings();
+        Assert.Equal(LearningsSettingsModel.OpenProjectReason, fixture.Model.ApproveReason(fixture.Learning));
+        fixture.Model.CliUsesApiKey = _ => null;
+        Assert.Equal("Select this agent in the chat to check how it’s signed in.", fixture.Model.ApproveReason(fixture.Learning));
+    }
+
+    [Fact]
+    public void BothPlatformsNameTheLineAndItsActions()
+    {
+        var repo = Path.Combine(FixtureLoader.SharedRoot, "..");
+        var windowsLine = File.ReadAllText(Path.Combine(repo, "apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.xaml.cs"));
+        var windowsPane = File.ReadAllText(Path.Combine(repo, "apps/windows/src/VoxClip.WinUI/Controls/LearningsSettingsPane.cs"));
+        var mac = File.ReadAllText(Path.Combine(repo, "apps/macos/Sources/VoxClip/Learnings.swift"));
+        foreach (var source in new[] { windowsLine, mac })
+        {
+            Assert.Contains("Review the rule for", source);
+            Assert.Contains("Decline the rule for", source);
+            Assert.Contains("Undo decline for", source);
+        }
+        Assert.Contains("line.AccessibleName", windowsLine);
+        Assert.Contains("LearningsModel.lineLabel(learning)", mac);
+        foreach (var source in new[] { windowsPane, mac })
+        {
+            Assert.Contains("\"Approve\"", source);
+            Assert.Contains("\"Decline\"", source);
+            Assert.Contains("\"Not now\"", source);
+        }
+        var settings = File.ReadAllText(Path.Combine(repo, "apps/windows/src/VoxClip.WinUI/SettingsWindow.xaml"));
+        Assert.Contains("Tag=\"Learnings\"", settings);
+    }
+}
+#endif

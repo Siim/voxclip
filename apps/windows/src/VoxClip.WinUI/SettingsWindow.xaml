@@ -16,6 +16,9 @@
                 <NavigationViewItem Content="Accounts" Tag="Accounts" Icon="Contact"/>
                 <NavigationViewItem Content="Voice Lab" Tag="Voice Lab" x:Name="VoiceLabItem" Icon="Audio" Visibility="Collapsed"/>
                 <NavigationViewItem Content="Skills" Tag="Skills" Icon="Document"/>
+                <NavigationViewItem Content="Learnings" Tag="Learnings" x:Name="LearningsItem">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE82F;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="About" Tag="About" Icon="Help"/>
             </NavigationView.MenuItems>
             <ScrollViewer x:Name="SettingsContent" HorizontalScrollBarVisibility="Disabled">

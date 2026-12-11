@@ -1,0 +1,258 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Settings;
+
+namespace VoxClip.App.ViewModels;
+
+/// <summary>The quiet line under an agent turn: "💡 Learned for music-bed: “…”" with Review and Decline, or "Declined." with Undo.</summary>
+internal sealed record AgentLearningLine(string Id, string Skill, string Rule, LearningState State, bool DeclinedHere)
+{
+    internal string Text => $"💡 {(State == LearningState.Approved ? "Added to" : "Learned for")} {Skill}: “{Rule}”";
+    internal string AccessibleName => LearningsSettingsModel.LineLabel(Skill, Rule);
+    internal bool ShowsDeclined => DeclinedHere && State == LearningState.Declined;
+}
+
+/// <summary>What Approve needs from the open project's chat: key approval, the video's cap, and the evidence's change card.</summary>
+internal interface ILearningsChat
+{
+    bool KeyApproved(ConnectorId connector);
+    MakeItBudget? Cap { get; }
+    bool IsRunning { get; }
+    bool RevealChange(string turnId, string changeId);
+}
+
+/// <summary>The creator's learnings (#113): the line under an agent turn and Settings → Learnings.</summary>
+internal sealed class LearningsSettingsModel(LearningsStore store, string? sharedRoot)
+{
+    internal const string OpenProjectReason = "Open the project this rule came from to approve it with an API key.";
+    private readonly Dictionary<string, WeakReference<ILearningsChat>> chats = [];
+    private readonly Dictionary<string, string> rowErrors = [];
+    private readonly HashSet<string> declinedHere = [];
+
+    internal LearningsStore Store => store;
+    internal IReadOnlyList<Learning> Learnings { get; private set; } = [];
+    internal string? LoadError { get; private set; }
+    internal string? Focused { get; private set; }
+    internal string? Busy { get; private set; }
+    internal (string Id, AgentSkillDraft.Prepared Prepared)? Quote { get; private set; }
+    internal IReadOnlyDictionary<string, string> RowErrors => rowErrors;
+    internal IReadOnlySet<string> DeclinedHere => declinedHere;
+    internal event Action? Changed;
+    internal Action? SkillsChanged { get; set; }
+    internal Func<string, ILlmConnector>? Connector { get; set; }
+    /// <summary>Whether a CLI connector is signed in with an API key (null when VoxClip can't tell yet).</summary>
+    internal Func<ConnectorId, bool?> CliUsesApiKey { get; set; } = _ => null;
+
+    internal int OfferedCount => LearningsStore.OfferedCount(Learnings);
+    internal string TabTitle => OfferedCount > 0 ? $"Learnings {OfferedCount}" : "Learnings";
+    internal string TabName => OfferedCount > 0 ? $"Learnings, {OfferedCount} new" : "Learnings";
+
+    internal static string LineLabel(string skill, string rule) => $"Learned for {skill}: {rule}";
+    internal static string LineLabel(Learning learning) => LineLabel(learning.Skill, learning.Rule);
+
+    internal void Reload()
+    {
+        try
+        {
+            Learnings = store.Load();
+            LoadError = null;
+        }
+        catch (LearningsStore.ReadException)
+        {
+            Learnings = [];
+            LoadError = LearningsStore.ReadFailure;
+        }
+        Changed?.Invoke();
+    }
+
+    internal void Register(string project, ILearningsChat chat) => chats[project] = new(chat);
+
+    internal void Unregister(string project, ILearningsChat chat)
+    {
+        if (chats.TryGetValue(project, out var current) && (!current.TryGetTarget(out var open) || ReferenceEquals(open, chat))) chats.Remove(project);
+    }
+
+    internal ILearningsChat? OpenChat(string project) => chats.TryGetValue(project, out var chat) && chat.TryGetTarget(out var open) ? open : null;
+
+    internal AgentLearningLine? Line(string project, AgentTurn turn)
+    {
+        if (turn.Kind != AgentTurnKind.Agent || Learnings.LastOrDefault(item => item.ProjectId == project && item.TurnId == turn.Id) is not { } learning ||
+            (learning.State == LearningState.Declined && !declinedHere.Contains(learning.Id))) return null;
+        return new(learning.Id, learning.Skill, learning.Rule, learning.State, declinedHere.Contains(learning.Id));
+    }
+
+    internal void Focus(string? id)
+    {
+        Focused = id;
+        Changed?.Invoke();
+    }
+
+    internal IReadOnlyList<string> SkillNames => sharedRoot is null ? [] :
+        [.. new SkillEditorStore(sharedRoot, store.Data).Library().Entries.Where(entry => entry.Reason is null).Select(entry => entry.Name)
+            .Order(StringComparer.Ordinal)];
+
+    internal void Decline(string id, bool fromChat = false)
+    {
+        Change(id, () => store.Decline(id));
+        if (fromChat) declinedHere.Add(id);
+        if (Quote?.Id == id) Quote = null;
+        Changed?.Invoke();
+    }
+
+    internal void UndoDecline(string id)
+    {
+        Change(id, () => store.Restore(id));
+        declinedHere.Remove(id);
+        Changed?.Invoke();
+    }
+
+    internal void Reword(string id, string rule)
+    {
+        if (Learnings.FirstOrDefault(item => item.Id == id)?.Rule == rule.Trim()) return;
+        Change(id, () => store.Reword(id, rule));
+    }
+
+    internal void Retarget(string id, string skill)
+    {
+        if (sharedRoot is null) return;
+        Change(id, () => store.Retarget(id, skill, new SkillEditorStore(sharedRoot, store.Data).Library()));
+    }
+
+    private void Change(string id, Func<Learning> apply)
+    {
+        try
+        {
+            apply();
+            rowErrors.Remove(id);
+        }
+        catch (IOException error) { rowErrors[id] = error.Message; }
+        Reload();
+    }
+
+    /// <summary>Why Approve can't run for this rule, or null. The open project's chat supplies key approval and the cap for paid connectors.</summary>
+    internal string? ApproveReason(Learning learning)
+    {
+        if (learning.State == LearningState.Approved) return $"This rule is already in {learning.Skill}.";
+        if (Busy is not null) return "VoxClip is working a rule into a skill.";
+        if (Quote is not null) return "Answer the price first.";
+        if (sharedRoot is null || Connector is null) return "The skill library is unavailable.";
+        if (!Enum.TryParse<ConnectorId>(learning.Connector.Replace("-", ""), true, out var connector))
+            return "The connector that offered this rule is unavailable.";
+        bool? usesKey = connector switch
+        {
+            ConnectorId.ClaudeCode or ConnectorId.Codex => CliUsesApiKey(connector),
+            ConnectorId.Ollama or ConnectorId.LmStudio or ConnectorId.AppleFoundation => false,
+            _ => true
+        };
+        if (usesKey is null) return "Select this agent in the chat to check how it’s signed in.";
+        if (usesKey == false) return null;
+        if (OpenChat(learning.ProjectId) is not { } chat) return OpenProjectReason;
+        return chat.KeyApproved(connector) ? null : AgentSkillDraft.KeyApprovalReason;
+    }
+
+    internal string? PriceReason(Learning learning)
+    {
+        if (Quote is not { } quote || quote.Id != learning.Id || quote.Prepared.MaximumUsd is not { } amount) return null;
+        if (OpenChat(learning.ProjectId) is not { } chat) return OpenProjectReason;
+        if (!chat.KeyApproved(quote.Prepared.ConnectorId)) return AgentSkillDraft.KeyApprovalReason;
+        if (chat.Cap?.Remaining is not { } left || left < amount) return "This request would exceed the video's cap.";
+        return chat.IsRunning ? "Wait until the running turn finishes." : null;
+    }
+
+    internal static string Price(decimal amount) => "$" + amount.ToString("0.00", CultureInfo.InvariantCulture);
+
+    internal async Task ApproveAsync(Learning learning, CancellationToken cancellationToken)
+    {
+        if (ApproveReason(learning) is not null || sharedRoot is null || Connector is not { } connector) return;
+        var skills = new SkillEditorStore(sharedRoot, store.Data);
+        Busy = learning.Id;
+        rowErrors.Remove(learning.Id);
+        Changed?.Invoke();
+        try
+        {
+            var prepared = await AgentSkillDraft.PrepareLearningAsync(learning, skills, sharedRoot, connector(learning.Connector), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (prepared.MaximumUsd is not null) Quote = (learning.Id, prepared);
+            else Finish(learning.Id, await prepared.SendEditAsync(false, cancellationToken), skills);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception error) { Fail(learning.Id, error); }
+        finally
+        {
+            Busy = null;
+            Reload();
+        }
+    }
+
+    internal void CancelQuote()
+    {
+        Quote = null;
+        Changed?.Invoke();
+    }
+
+    internal async Task ConfirmQuoteAsync(CancellationToken cancellationToken)
+    {
+        if (Quote is not { } quote || Learnings.FirstOrDefault(item => item.Id == quote.Id) is not { } learning || PriceReason(learning) is not null ||
+            quote.Prepared.MaximumUsd is not { } amount || sharedRoot is null || OpenChat(learning.ProjectId) is not { } chat ||
+            chat.Cap?.ReservePurchase(amount) is not { } hold) return;
+        var skills = new SkillEditorStore(sharedRoot, store.Data);
+        var keyApproved = chat.KeyApproved(quote.Prepared.ConnectorId);
+        Quote = null;
+        Busy = learning.Id;
+        Changed?.Invoke();
+        using (hold)
+        {
+            var ui = SynchronizationContext.Current;
+            var captured = 0;
+            void Capture()
+            {
+                if (Interlocked.Exchange(ref captured, 1) == 0) hold.Capture(amount);
+            }
+            var dispatch = new AgentSkillDraft.Dispatch(() =>
+            {
+                if (ui is null) Capture();
+                else ui.Post(_ => Capture(), null);
+            });
+            try { Finish(learning.Id, await quote.Prepared.SendEditAsync(true, cancellationToken, dispatch, keyApproved), skills); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            catch (Exception error) { Fail(learning.Id, error); }
+            finally
+            {
+                if (dispatch.WasSent) Capture();
+                Busy = null;
+                Reload();
+            }
+        }
+    }
+
+    private void Finish(string id, JsonObject edit, SkillEditorStore skills)
+    {
+        try { store.Approve(id, edit, skills); }
+        catch (IOException error) { rowErrors[id] = error.Message; }
+        SkillsChanged?.Invoke();
+    }
+
+    private void Fail(string id, Exception error)
+    {
+        var reason = error is SkillEditorStore.EditException edit ? edit.Message : "VoxClip couldn’t reach the connector. The skill is unchanged.";
+        try { store.NotSaved(id, reason); }
+        catch (IOException) { rowErrors[id] = reason; }
+    }
+
+    internal static string EvidenceLabel(LearningEvidence evidence) => evidence.Kind switch
+    {
+        LearningEvidenceKind.Said => $"You said: “{evidence.Summary}”",
+        LearningEvidenceKind.Undid => $"You undid: {evidence.Summary}",
+        _ => $"You kept: {evidence.Summary}"
+    };
+
+    internal static string? StatusText(Learning learning) => learning.State switch
+    {
+        LearningState.Approved => $"Approved. It’s in {learning.Skill} as a new version.",
+        LearningState.Declined => "Declined.",
+        LearningState.NotSaved => $"{SkillPassages.NotSavedPrefix} {learning.Reason}",
+        _ => null
+    };
+}

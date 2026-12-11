@@ -46,6 +46,12 @@ public sealed partial class EditorPage
             PrepareSkill = PrepareSkillAsync,
             OpenSkill = OpenSkillDraft
         };
+        chat.ReviewLearning = id =>
+        {
+            App.OpenSettings();
+            App.Settings?.ShowLearning(id);
+        };
+        chat.AttachLearnings(App.Learnings);
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
         chat.ReadReviewLevel = () => Enum.TryParse<AgentReviewLevel>(App.Services.Get("llm.reviewLevel", "balanced"), true, out var level)
