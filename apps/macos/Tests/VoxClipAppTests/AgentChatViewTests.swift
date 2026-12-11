@@ -2255,9 +2255,9 @@ private struct ChatTestKeys: ProviderKeyStore {
 
         let editor = try openFiveQuestions(connector)
         defer { editor.close(); release.open() }
-        await editor.start()
         editor.setScope(clip1)
-        await editor.waitForPendingPreviewForAudit()
+        editor.cancelPendingPreviewUpdate()
+        await editor.start()
         try #require(editor.preview.installedTimeline != nil)
         editor.isPlaying = true
 
