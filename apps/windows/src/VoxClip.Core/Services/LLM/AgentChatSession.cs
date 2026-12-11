@@ -1037,7 +1037,18 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     if (blocker is SessionStatus.ApprovalRequired approval)
                     {
-                        if (resumingRuns.Remove(entry.Id, out var resuming))
+                        if (cancelledRequestIds.Remove(entry.Id) || cts.IsCancellationRequested)
+                        {
+                            // Stopped while it waited for this gate: never save it for approval or keep it to resume.
+                            if (pendingApproval is null && !awaitingResume)
+                                nextEntries = scheduler.Stop(entry.Id);
+                            else
+                                scheduler.StopWithoutScheduling(entry.Id);
+                            if (pendingRequests.Remove(entry.Id, out var cancelled)) removedTurnId = cancelled.TurnId;
+                            resumingRuns.Remove(entry.Id);
+                            shown = new SessionStatus.Stopped();
+                        }
+                        else if (resumingRuns.Remove(entry.Id, out var resuming))
                         {
                             resumableRun = resuming;
                             scheduler.StopWithoutScheduling(entry.Id);

@@ -686,6 +686,60 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task CancellingAPreflightWaitingBehindAnotherClipsSaveNeverSavesItForApproval()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var reply1 = Reply(two["clip1Say"]!.GetValue<string>(), true, [two["clip1Proposal"]!]);
+        var calls = new List<string>();
+        var releaseClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            lock (calls) calls.Add(CurrentMessage(request.Instruction));
+            await releaseClip1.Task.WaitAsync(ct);
+            return new RawCompletion(null, reply1.DeepClone(), model, new StopKind.Complete(), null, null);
+        }) { AuthMethod = "plan" };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var clip1InSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseSave1 = new ManualResetEventSlim(false);
+        session.SaveProposal = next =>
+        {
+            clip1InSave.TrySetResult();
+            releaseSave1.Wait(TimeSpan.FromSeconds(5));
+            return next;
+        };
+
+        // Clip 2's preflight waits at the start hook until Clip 1 holds the commit gate in its proposal save.
+        var releaseClip2Preflight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var starts = 0;
+        session.BeforeStartAsync = ct => Interlocked.Increment(ref starts) == 2 ? releaseClip2Preflight.Task.WaitAsync(ct) : Task.CompletedTask;
+
+        var running1 = session.SendAsync(new(two["clip1Request"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), Cancellation);
+        using var stopClip2 = new CancellationTokenSource();
+        Assert.Null(await session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(clip2)), stopClip2.Token)
+            .WaitAsync(TimeSpan.FromSeconds(5), Cancellation));
+        releaseClip1.SetResult();
+        await clip1InSave.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        // The CLI switched to a key, so Clip 2's preflight needs spending approval, then waits behind Clip 1's save.
+        connector.AuthMethod = "api_key";
+        releaseClip2Preflight.SetResult();
+        await Task.Delay(300, Cancellation); // let Clip 2 finish its preflight and reach the commit gate
+        stopClip2.Cancel();
+        releaseSave1.Set();
+
+        await running1.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        lock (calls) Assert.DoesNotContain(calls, call => call.Contains("Tighten clip two", StringComparison.Ordinal));
+        Assert.DoesNotContain(session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Tighten clip two");
+        Assert.Empty(session.QueuedRequests);
+        Assert.IsNotType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+    }
+
+    [Fact]
     public async Task RejectedSaveProposalRollsOutOfMemoryBeforeOtherClipSaves()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
