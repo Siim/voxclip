@@ -51,7 +51,10 @@ public enum ProjectJSON {
     }
 
     public static func encode(_ project: Project) throws -> Data {
-        let project = try ProjectMigrations.forWriting(project)
+        try encodePrepared(ProjectMigrations.forWriting(project))
+    }
+
+    static func encodePrepared(_ project: Project) throws -> Data {
         for (index, source) in (project.media.spokenSources ?? []).enumerated() {
             try ProjectValidation.validateTranscript(source.transcript, at: "media/spokenSources/\(index)/transcript")
         }
@@ -79,7 +82,6 @@ public enum ProjectJSON {
         }
         try ProjectClock.validate(project)
         try ProjectValidation.require(project.agentThread == nil || project.schemaVersion >= ProjectMigrations.frameVersion, "Agent threads require project version 8")
-        try ProjectValidation.require(project.agentThread?.turns.contains(where: { $0.state == .queued }) != true || project.schemaVersion >= ProjectMigrations.queuedTurnsVersion, "Queued chat turns require project version 10")
         try CutEdges.validate(project)
         if let thread = project.agentThread { try AgentThreadWire.validate(thread) }
         try VoiceLabProject.validate(project)

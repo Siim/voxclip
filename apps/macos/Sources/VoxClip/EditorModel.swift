@@ -188,8 +188,19 @@ struct EditorRenderSnapshot {
         active?.decline()
     }
     var agentPreviewChoice = AgentPreviewMode.proposed
+    var changePreviewCursor: ProposalCursor?
     var agentPreviewNote: String?
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
+    /// The viewer shows the After state: After is chosen and no Before composition is still installed.
+    var viewerShowsAfter: Bool { agentPreviewMode == .proposed && beforePreviewTimeline == nil }
+    /// The project of the After composition this editor last installed, with the viewer's install count at that moment.
+    @ObservationIgnored private var viewerInstall: (project: Project, install: Int)?
+    /// The project whose After composition the viewer shows now; nil once anything else is installed (a Before composition,
+    /// a Rewrite preview) or the viewer closed. A restored mark's picture and its time both come from it (ADR-R48).
+    var viewerProject: Project? {
+        guard let viewerInstall, let native = nativePreview, native.installs == viewerInstall.install else { return nil }
+        return viewerInstall.project
+    }
     private var beforePlaybackPosition: (time: Double, duration: Double)?
     @ObservationIgnored var agentPreviewScopes: [String: AgentPreviewScope] = [:]
     /// The Rewrite thread's input, request and fold for the focused change (design.md §6.3 "Talk back to Claude").
@@ -229,6 +240,7 @@ struct EditorRenderSnapshot {
     /// One undo step over several project changes (Make it postable's run): `replace` registers nothing while a group
     /// owns the edits, and the group registers one step back to where it began.
     @ObservationIgnored var undoGroup: EditorUndoGroup?
+    @ObservationIgnored var noteUndoEventName: String?
     @ObservationIgnored var pendingRewriteFinish: RewriteFinishUndo?
     @ObservationIgnored var seriesLookHistory: MakeItSeriesLookHistory?
     var voiceChange: VoiceChangeSession?
@@ -598,6 +610,8 @@ struct EditorRenderSnapshot {
     /// "Answered by {fallback} because {model} was busy." after a Find Clips run that
     /// used the fallback model (ai.md §4.3), shown under the Suggested header.
     var fallbackNote: String?
+    var findNotices = SkillRunNotices()
+    var findSkillNotices: [String] { findNotices.lines }
     /// The suggestion that has keyboard focus after Find Clips, without being selected
     /// (design §6.2): Return keeps it and ⌫ dismisses it.
     var focusedSuggestion: String? {
@@ -839,6 +853,8 @@ struct EditorRenderSnapshot {
     /// `previewInputRetryLimit` the editor installs the latest complete render and builds once more.
     @ObservationIgnored private var previewInputRetries = 0
     static let previewInputRetryLimit = 3
+    /// Moves each time the preview installs a new render, so overlays that read its picture mapping read it again.
+    private(set) var previewInstalls = 0
     var stagedTimelineDucking: (revision: Int, contour: TimelineDuckingContour)?
     @ObservationIgnored var workTask: Task<Void, Never>?
     @ObservationIgnored var exportTask: Task<Void, Never>?
@@ -915,6 +931,7 @@ struct EditorRenderSnapshot {
     var project: Project { document.project }
     private(set) var recordingClock: ProjectClock?
     var recordingTranscriptChoice: RecordingTranscriptChoice?
+    var recordingNotesMode: RecordingNotesMode?
     var recordingOpenLineID: String?
     var recordingSelectedVersionKey: String?
     var partPickKey: String?
@@ -1135,7 +1152,7 @@ struct EditorRenderSnapshot {
         app.openProjectKeys[previousProjectID] = nil
         // The project stays open while its video is checked again, even if it is missing (architecture §8.2).
         holdCacheEntry()
-        claudeMode.cancelFindContinuation()
+        claudeMode.reset()
         workTask?.cancel(); exportTask?.cancel(); findTask?.cancel(); cancelPendingPreviewUpdate()
         preview.pause(); isPlaying = false; previewStop = nil
         history = nil
@@ -1143,7 +1160,7 @@ struct EditorRenderSnapshot {
         renderedClipEffects = []; renderedAgentThread = nil
         planningSegments = nil; planningWordIndex = [:]; summaryCache.removeAll()
         correctionID = nil; selectedWordIDs = []; selectedPauseIDs = []; timelineRange = nil
-        fallbackNote = nil; focusedSuggestion = nil; clipError = nil; error = nil; previewError = nil
+        fallbackNote = nil; findNotices = SkillRunNotices(); focusedSuggestion = nil; clipError = nil; error = nil; previewError = nil
         mediaResolved = document.demo; mediaChecked = false
         refresh()
         updateTask = Task { [weak self] in
@@ -1412,8 +1429,13 @@ struct EditorRenderSnapshot {
     @discardableResult
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
                  joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil) -> Project? {
+        var noteEdit = project
+        noteEdit.notes = newProject.notes
+        noteEdit.modifiedAt = newProject.modifiedAt
+        noteEdit.title = newProject.title
+        let notesOnly = project.notes != newProject.notes && noteEdit == newProject
         // A Versions-browser version is read-only.
-        guard capabilities.writable, capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return nil }
+        guard capabilities.writable, notesOnly || capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return nil }
         // The title follows the document's name, not the edit history (design §2), so
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
@@ -1423,20 +1445,20 @@ struct EditorRenderSnapshot {
         if restoringSnapshot, !restoresRecordingScope { newProject.edits.activeClipId = scopeKept(in: newProject) }
         // A new cut's edges move into the quiet in this same step (editing §5.10); Undo and Redo restore snapshots as
         // they were.
-        if !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
-        if !restoringSnapshot { newProject.clearListenThroughAfterVoiceEdit(from: project) }
+        if !notesOnly, !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
+        if !notesOnly, !restoringSnapshot { newProject.clearListenThroughAfterVoiceEdit(from: project) }
         if !restoringSnapshot, name == "Find clips" || name == "Make it postable" {
             newProject.recordClipProposal(addedSince: project, title: name == "Find clips" ? "Find Clips" : name, mode: agentChat.mode)
         }
-        if !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
+        if !notesOnly, !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
            newProject.agentThread == project.agentThread, newProject != project {
             let target = trimmedPart.flatMap { trimmedPartTarget($0, in: newProject) } ?? scopeName(renderedActiveClipID)
             newProject = (try? AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
                 target: target, at: Date(), openClipID: renderedActiveClipID)) ?? newProject
         }
         guard newProject != project else { return project }
-        let previewAffected = !fromAgentChat || beforePreviewTimeline != nil || agentPreviewMode == .before
-            || !AgentChatSession.clipInputsMatch(project, newProject, clipID: renderedActiveClipID)
+        let previewAffected = !notesOnly && (!fromAgentChat || beforePreviewTimeline != nil || agentPreviewMode == .before
+            || !AgentChatSession.clipInputsMatch(project, newProject, clipID: renderedActiveClipID))
         if previewAffected {
             preview.pause(); isPlaying = false
         }
@@ -1447,7 +1469,7 @@ struct EditorRenderSnapshot {
             group.interrupted = true; group.base = nil
         }
         if !joinsEarlierUndo {
-            if !restoringSnapshot, let group = undoGroup, group.ownsEdits {
+            if !notesOnly, !restoringSnapshot, let group = undoGroup, group.ownsEdits {
                 if group.base == nil {
                     group.base = EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish)
                     if let look = group.deferredLook, !look.hasUndoStep {
@@ -1457,8 +1479,12 @@ struct EditorRenderSnapshot {
                 }
             } else {
                 if !restoringSnapshot, let group = undoGroup { flush(group) }
-                registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish),
-                             name: name, restoresRecordingScope: restoresRecordingScope)
+                let snapshot = EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish)
+                if notesOnly && !restoringSnapshot {
+                    registerNoteUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope)
+                } else {
+                    registerUndo(snapshot, name: name, restoresRecordingScope: restoresRecordingScope)
+                }
                 #if DEBUG
                 undoSteps += 1
                 #endif
@@ -1476,9 +1502,11 @@ struct EditorRenderSnapshot {
         #endif
         }
         document.replaceProject(changed)
+        if let mode = recordingNotesMode, let saved = mode.saved,
+           !changed.notes.contains(where: { $0.id == saved.id }) { mode.saved = nil }
         agentChat.clearEffectEditRedo()
         // The open Rewrite session follows: an edit outside its scope moves it on, one inside shows R3 (design.md R3).
-        openRewrite?.follow(changed, name: name)
+        if !notesOnly { openRewrite?.follow(changed, name: name) }
         // A relink, or its undo or redo, may change the content key: the lease moves with the project.
         if mediaChanged { holdCacheEntry() }
         if let onCardProjectChange { onCardProjectChange(changed) } else { recordDocumentChange() }
@@ -1717,6 +1745,7 @@ struct EditorRenderSnapshot {
         return fallback
     }
     func cutSelection(restore: Bool = false) {
+        guard recordingNotesMode == nil else { return }
         // An exact range cuts nothing yet: the words under it are only its highlight (issue #41).
         if timelineRange != nil { announce(Self.timelineCutRangeReason); return }
         let selected = selectedIDs + selectedPauseIDs.sorted()
@@ -1727,6 +1756,7 @@ struct EditorRenderSnapshot {
         apply(restore ? .restoreSelection(ids: ids) : .cutSelection(ids: ids), name: restore ? "Restore selection" : "Cut selection")
     }
     func toggleSelectionCut() {
+        guard recordingNotesMode == nil else { return }
         let ids = selectedIDs + selectedPauseIDs.sorted()
         let restore: Bool = !ids.isEmpty && ids.allSatisfy { (id: String) -> Bool in cutWordIDs.contains(id) || transcriptCutPauseIDs.contains(id) }
         cutSelection(restore: restore)
@@ -1754,6 +1784,7 @@ struct EditorRenderSnapshot {
         apply(.updateClip(id: clip.id, startIndex: start ? min(upper, max(0, lower + offset)) : lower, endIndex: start ? upper : max(lower, min(words.count - 1, upper + offset))), name: "Nudge clip edge")
     }
     func setClipEdge(start: Bool) {
+        guard recordingNotesMode == nil else { return }
         if activeClip?.parts != nil {
             if let id = selectedIDs.first, let caret = index(id) { trimStoryPart(start: start, at: caret) }
             return
@@ -2075,6 +2106,47 @@ struct EditorRenderSnapshot {
         }
     }
 
+    func playChangePreview(_ cursor: ProposalCursor, change: AgentChange) {
+        let before = changePreviewCursor != cursor || agentPreviewChoice != .before
+        preview.pause()
+        isPlaying = false
+        previewStop = nil
+        changePreviewCursor = cursor
+        agentPreviewChoice = before ? .before : .proposed
+        schedulePreviewUpdate(mediaChanged: false)
+        seekIntent &+= 1
+        let intent = seekIntent
+        let update = updateTask
+        Task { [weak self] in
+            await update?.value
+            guard let self, isCurrentSeek(intent), changePreviewCursor == cursor,
+                  agentPreviewChoice == (before ? .before : .proposed),
+                  let timeline = before ? beforePreviewTimeline : renderTimeline else { return }
+            let span = changePreviewSpan(cursor, change: change, before: before, on: timeline)
+            let start = span.lowerBound, end = span.upperBound
+            guard end > start else { return }
+            seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
+        }
+    }
+
+    /// Core's Before/After span, given the version that plays and the project before the change (its checkpoint), so a deleted
+    /// item plays where it was.
+    func changePreviewSpan(_ cursor: ProposalCursor, change: AgentChange, before: Bool, on timeline: RenderTimeline) -> ClosedRange<Double> {
+        let checkpoint = try? AgentTurns.undo(project, plan: AgentTurns.planUndo(project, turnId: cursor.turnID, changeId: change.id))
+        return AgentChangeContext.previewSpan(change, in: before ? checkpoint ?? project : project, before: checkpoint, on: timeline,
+                                              clipID: project.edits.activeClipId)
+    }
+
+    func endChangePreview() {
+        guard changePreviewCursor != nil else { return }
+        seekIntent &+= 1
+        preview.pause()
+        isPlaying = false
+        previewStop = nil
+        resetAgentPreviewMode()
+        schedulePreviewUpdate(mediaChanged: false)
+    }
+
     func playEffectRange(clipID: String?, start sourceStart: Double, end sourceEnd: Double) {
         setAgentPreviewMode(.proposed)
         if project.edits.activeClipId != clipID { _ = setScope(clipID) }
@@ -2126,7 +2198,15 @@ struct EditorRenderSnapshot {
         previewStopArmed = armed
         return previewStop
     }
+    func pauseForRecordingNotes() {
+        if recordingAuditionTask != nil { stopRecordingAudition() }
+        seekIntent &+= 1
+        preview.pause()
+        isPlaying = false
+    }
+
     func transport(_ key: String, shift: Bool = false) {
+        guard recordingNotesMode == nil else { return }
         if recordingAuditionTask != nil { stopRecordingAudition(); return }
         let startsPlayback = [" ", "l", "p"].contains(key.lowercased())
         if startsPlayback, playbackRecordingHold != nil { return }
@@ -2427,6 +2507,7 @@ struct EditorRenderSnapshot {
                 let stale = installsStale()
                 guard isCurrent() || stale else { rescheduleIfInvalidated(); return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
+                viewerInstall = mode == .proposed ? nativePreview.map { (snapshot.project, $0.installs) } : nil
                 if mode == .proposed {
                     beforePreviewTimeline = nil
                     beforePlaybackPosition = nil
@@ -2437,6 +2518,7 @@ struct EditorRenderSnapshot {
                 previewRecordingRebinding = false
                 previewError = nil
                 previewInputRetries = 0
+                previewInstalls &+= 1
                 #if DEBUG
                 previewInstallCountForAudit += 1
                 #endif
@@ -2524,7 +2606,7 @@ extension EditorModel {
         findClips(compareVersions: lastFindRequest?.compareVersions == true, instruction: lastFindRequest?.instruction,
                   storyCount: storyCount ?? lastFindRequest?.storyCount,
                   postAfterFind: storyCount == nil && lastFindRequest?.postAfterFind == true, allowThinTranscript: allowThinTranscript,
-                  fromHook: storyCount == nil && lastFindRequest?.fromHook == true)
+                  fromHook: storyCount == nil && lastFindRequest?.fromHook == true, retrying: true)
     }
 
     struct ClaudeDraft {
@@ -2548,7 +2630,8 @@ extension EditorModel {
     /// Asks the chosen connector for clips with `preset` and `instruction`, the inline form's when nil. They arrive as
     /// suggestions in one undo step.
     func findClips(compareVersions: Bool = false, instruction requestedInstruction: String? = nil, draft: ClaudeDraft? = nil,
-                   storyCount: Int? = nil, postAfterFind: Bool = false, allowThinTranscript: Bool = false, fromHook: Bool = false) {
+                   storyCount: Int? = nil, postAfterFind: Bool = false, allowThinTranscript: Bool = false, fromHook: Bool = false,
+                   retrying: Bool = false) {
         if sendConfirmation.isPresented {
             let pending = findTask, session = openRewrite
             let approvedTranscript = allowThinTranscript ? project.transcript : nil
@@ -2557,7 +2640,8 @@ extension EditorModel {
                 await pending?.value; await session?.waitForSend()
                 guard !Task.isCancelled else { return }
                 self?.findClips(compareVersions: compareVersions, instruction: requestedInstruction, storyCount: storyCount, postAfterFind: postAfterFind,
-                                allowThinTranscript: approvedTranscript != nil && self?.project.transcript == approvedTranscript, fromHook: fromHook)
+                                allowThinTranscript: approvedTranscript != nil && self?.project.transcript == approvedTranscript,
+                                fromHook: fromHook, retrying: retrying)
             }
             return
         }
@@ -2569,7 +2653,7 @@ extension EditorModel {
                 pendingThinFind = { [weak self] in
                     guard let self, project.transcript == transcript else { return }
                     findClips(compareVersions: compareVersions, instruction: requestedInstruction, storyCount: storyCount,
-                              postAfterFind: postAfterFind, allowThinTranscript: true, fromHook: fromHook)
+                              postAfterFind: postAfterFind, allowThinTranscript: true, fromHook: fromHook, retrying: retrying)
                 }
             }
             return
@@ -2603,6 +2687,9 @@ extension EditorModel {
             }
             claudeMode.findNeedsAction = false
             self.findTask?.cancel(); self.showAISetup = false
+            let inClaudeMode = storyCount != nil && !postAfterFind
+            let notices = inClaudeMode ? claudeMode.notices : (retrying ? findNotices : SkillRunNotices())
+            if !inClaudeMode { findNotices = notices }
             if draft != nil { claudeMode.clock?.begin(.find) }
             self.findTask = Task { [self] in
                 var outcome = ClaudeModeFindOutcome.cancelled
@@ -2613,10 +2700,10 @@ extension EditorModel {
                     findProgressLine = "Finding clips…"
                     runs.release(lease)
                     if postAfterFind, !Task.isCancelled, let picked {
-                        makeStoryPostable(picked)
+                        makeStoryPostable(picked, notices: notices)
                     } else if postAfterFind, !Task.isCancelled, let storyCount, case .finished = outcome,
                               let fallbackClipIDs, !fallbackClipIDs.isEmpty {
-                        makeTopPostable(storyCount, budget: nil, only: fallbackClipIDs)
+                        makeTopPostable(storyCount, budget: nil, only: fallbackClipIDs, notices: notices)
                     } else {
                         claudeModeFindEnded(outcome, story: picked, fallbackClipIDs: fallbackClipIDs)
                     }
@@ -2637,16 +2724,22 @@ extension EditorModel {
                             return
                         }
                     finding = true; clipError = nil; fallbackNote = nil
+                    let reportSkillNotice: @Sendable (SkillLibrary.FallbackNotice) async -> Void = { notice in
+                        await notices.merge([notice.name: notice.text])
+                    }
                     onNeedsSidebar?()
                     announce("Finding clips")
                     let catalog = LLMCatalog(document: try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("catalog/llm-providers.json"))))
                     if !comparesRecordings {
                         do {
-                            let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
-                            var input = makeStoryRequest(transcript, findNote: storyCount == nil ? instructions : nil)
+                            let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared,
+                                                               data: app.locations.root)
+                            var input = makeStoryRequest(transcript, findNote: storyCount == nil ? instructions : nil,
+                                                         claudeRun: storyCount != nil && !postAfterFind)
                             input.edits = edits
                             input.edits.cutWordIds = requestCuts.sorted()
-                            let selection = try await service.pickMoments(input, connector: connector, model: selectedModel)
+                            let selection = try await service.pickMoments(input, connector: connector, model: selectedModel, skillNotice: reportSkillNotice)
+                            notices.merge(selection.result.skillNotices)
                             var moments = selection.result.series.moments
                             var answeredModel = selection.result.model, usedFallback = selection.result.usedFallback
                             var digest = selection.inputSHA256
@@ -2666,7 +2759,8 @@ extension EditorModel {
                                 if moments.isEmpty {
                                     guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
                                     claudeMode.clock?.begin(.find)
-                                    let retry = try await service.pickMoments(input, connector: connector, model: selectedModel)
+                                    let retry = try await service.pickMoments(input, connector: connector, model: selectedModel, skillNotice: reportSkillNotice)
+                                    notices.merge(retry.result.skillNotices)
                                     moments = retry.result.series.moments; answeredModel = retry.result.model
                                     usedFallback = retry.result.usedFallback; digest = retry.inputSHA256
                                 }
@@ -2685,10 +2779,14 @@ extension EditorModel {
                             announce(findProgressLine)
                         }
                     }
-                    let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
+                    let discovery = inClaudeMode ? app.string(ClipsMode.claudeSkillKey) : ""
+                    let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared,
+                                            skillRun: inClaudeMode ? .claudeMode : .findClips, preferredSkill: discovery.isEmpty ? nil : discovery)
                     let presets = try await finder.presets()
                     guard let preset = presets.first(where: { $0.id == selectedPreset }) else { throw ClipFinderGateError.needInstructions(message: "Choose a clip preset.") }
-                    let found = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison), connector: connector, model: selectedModel)
+                    let notes = project.notes.isEmpty ? nil : RecordingNotes.RequestContext(project)
+                    let found = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison, recordingNotes: notes), connector: connector, model: selectedModel, skillNotice: reportSkillNotice)
+                    notices.merge(found.skillNotices)
                     var result = found.result
                     if let draft {
                         claudeMode.clock?.end(.find)
@@ -2703,10 +2801,12 @@ extension EditorModel {
                         if result.clips.isEmpty {
                             guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
                             claudeMode.clock?.begin(.find)
-                            result = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions), connector: connector, model: selectedModel, deadline: found.deadline).result
+                            let retry = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions, recordingNotes: notes), connector: connector, model: selectedModel, deadline: found.deadline, skillNotice: reportSkillNotice)
+                            notices.merge(retry.skillNotices)
+                            result = retry.result
                         } else {
                             let confirmedRequest = ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts,
-                                preset: preset, instruction: instructions, snap: false)
+                                preset: preset, instruction: instructions, snap: false, recordingNotes: notes)
                             result = try await finder.checkRemapped(result, request: confirmedRequest,
                                 connector: connector, model: selectedModel, allowed: canSearchClaudeDraft(provider), deadline: found.deadline,
                                 contextTokens: found.contextTokens)

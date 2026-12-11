@@ -339,7 +339,13 @@ import VoxClipTestSupport
         #expect(skillTurn.request.text == fixture.skillMessage)
         #expect(skillTurn.request.skill == skill)
         let skillInstruction = try #require(await connector.requests.last?.instruction)
-        #expect(skillInstruction.contains("The creator's skill for this request: \(skill.name)\n\(skill.text)"))
+        // The skill goes as data on the message's JSON line (#113, ADR-R57), never as prompt prose.
+        #expect(!skillInstruction.contains("The creator's skill for this request:"))
+        let skillLines = skillInstruction.components(separatedBy: "\n")
+        let dataLine = try #require(skillLines.firstIndex(of: "CURRENT USER MESSAGE AND CONTEXT (data)"))
+        let message = try JSONDecoder().decode(JSONValue.self, from: Data(skillLines[dataLine + 1].utf8))
+        #expect(message[ai: "skill"][ai: "name"].aiString == skill.name)
+        #expect(message[ai: "skill"][ai: "text"].aiString == skill.text)
         #expect(!skillInstruction.contains("The user added while you worked:"))
     }
 
@@ -628,9 +634,13 @@ import VoxClipTestSupport
         #expect(throws: VoxClipError.projectTooNew) {
             try ProjectMigrations.checkVersion(raw, maximumSupportedVersion: 9)
         }
-        var downgraded = try ProjectJSON.decode(encoded)
-        downgraded.schemaVersion = 8
-        #expect(throws: (any Error).self) { try ProjectJSON.validate(downgraded) }
+        // A reader refuses a queued turn below v10 with the other v10 fields.
+        var downgraded = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        downgraded["schemaVersion"] = 9
+        let downgradedData = try JSONSerialization.data(withJSONObject: downgraded)
+        #expect(throws: VoxClipError.projectUnreadable("agentThread: queued chat turns need schema version 10")) {
+            try ProjectJSON.decode(downgradedData)
+        }
 
         // Close and reopen: project loader recovers interrupted turns but preserves queued turns, and nothing runs.
         let reopenedProject = AgentTurns.recoveringAfterRelaunch(try ProjectJSON.decode(encoded))

@@ -198,8 +198,13 @@ public sealed partial class TimelineView
     }
 
     private ProposalGhost[] proposalGhosts = [];
+    private readonly TimelineReviewGesture reviewGesture = new();
+    private readonly Dictionary<(string Turn, string Change), Button> reviewMarkerNodes = [];
+    private (string Turn, string Change)? focusedProposal;
+    internal event Action<AgentProposalChange>? ReviewMarkerRequested;
     internal void FocusProposal(ProposalGhost? ghost)
     {
+        focusedProposal = ghost is null ? null : (ghost.Entry.Turn.Id, ghost.Entry.Change.Id);
         SetItemSelection(ghost is { Entry.Undone: false, Historical: false, Item: { } id } && itemLayout?.Items.Any(item => item.Id == id) == true ? [id] : []);
         if (ghost is not null)
         {
@@ -210,12 +215,14 @@ public sealed partial class TimelineView
                 var start = ItemToScreen(mark.Range.Start);
                 if (start < view.Start || start >= view.End) ChangeWindow(new(start - view.Duration / 4, start + view.Duration * .75));
             }
-            RedrawItems();
         }
+        RedrawItems();
     }
 
     private void DrawProposalGhosts(double width)
     {
+        reviewGesture.Targets.Clear();
+        HashSet<(string Turn, string Change)> visibleMarkers = [];
         HashSet<AgentProposalChange> captionEntries = [];
         foreach (var ghost in proposalGhosts)
         {
@@ -228,6 +235,11 @@ public sealed partial class TimelineView
             }
             else Draw(ghost, ItemX(ghost.Range.Start, width), ItemX(ghost.Range.End, width));
         }
+        foreach (var key in reviewMarkerNodes.Keys.Where(key => !visibleMarkers.Contains(key)).ToArray())
+        {
+            itemPeers.Children.Remove(reviewMarkerNodes[key]);
+            reviewMarkerNodes.Remove(key);
+        }
         void Draw(ProposalGhost ghost, double start, double end)
         {
             if (end <= 0 || start >= width || end <= start) return;
@@ -235,12 +247,34 @@ public sealed partial class TimelineView
             var extent = Math.Min(width, end) - left;
             var row = metrics.RowHeight(ghost.Lane);
             var top = metrics.Top(ghost.Lane) + Math.Min(ghost.Row * row, metrics.LaneHeight(ghost.Lane) - row) + 2;
-            var outline = new Rectangle { Width = extent, Height = Math.Max(1, row - 4), Stroke = Brush("VcAiTintBrush"),
-                StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 4, 3 }, IsHitTestVisible = false };
+            var height = Math.Max(1, row - 4);
+            var focused = focusedProposal == (ghost.Entry.Turn.Id, ghost.Entry.Change.Id);
+            var outline = new Rectangle { Width = extent, Height = height, Stroke = Brush("VcAiTintBrush"),
+                StrokeThickness = focused ? 2 : 1, StrokeDashArray = new DoubleCollection { 4, 3 }, IsHitTestVisible = false };
+            reviewGesture.Targets.Add((ghost.Entry, new RectD(left - 3, top, extent + 6, height)));
             Canvas.SetLeft(outline, left); Canvas.SetTop(outline, top);
-            AutomationProperties.SetName(outline, ghost.Entry.Hint);
-            AutomationProperties.SetAccessibilityView(outline, AccessibilityView.Content);
             itemDrawing.Children.Add(outline);
+            var key = (ghost.Entry.Turn.Id, ghost.Entry.Change.Id);
+            if (visibleMarkers.Add(key))
+            {
+                if (!reviewMarkerNodes.TryGetValue(key, out var button))
+                {
+                    button = new Button { IsTabStop = true, IsHitTestVisible = false, UseSystemFocusVisuals = true,
+                        MinWidth = 0, MinHeight = 0, Padding = new Thickness(0), BorderThickness = new Thickness(0), Background = null };
+                    button.Click += (sender, _) =>
+                    {
+                        if (sender is Button { Tag: AgentProposalChange entry }) ReviewMarkerRequested?.Invoke(entry);
+                    };
+                    reviewMarkerNodes.Add(key, button);
+                    itemPeers.Children.Add(button);
+                }
+                button.Tag = ghost.Entry;
+                button.Width = extent;
+                button.Height = height;
+                Canvas.SetLeft(button, left);
+                Canvas.SetTop(button, top);
+                AutomationProperties.SetName(button, "Review " + ghost.Entry.Hint);
+            }
             if (ghost.Entry.Undone || ghost.Historical) ItemText(itemDrawing, ghost.Entry.Undone ? "undone" : "removed", left + 2, top, extent - 4, "VcAiTintBrush");
         }
     }
@@ -361,8 +395,11 @@ public sealed partial class TimelineView
     {
         if (model is null) return false;
         var ctrl = InputState.Down(VirtualKey.Control); var shift = InputState.Down(VirtualKey.Shift); var alt = InputState.Down(VirtualKey.Menu);
+        var mayReview = !ctrl && !shift && !alt && ReviewMarkerRequested is not null;
+        reviewGesture.Cancel();
         if (HitItem(point) is not { } hit)
         {
+            if (mayReview) reviewGesture.Begin(point.X, point.Y);
             if (point.Y < metrics.Top(TimelineLane.T1) || point.Y >= metrics.Top(TimelineLane.M1) + metrics.MusicHeight ||
                 point.Y >= metrics.VideoTop && point.Y < metrics.Top(TimelineLane.S1) ||
                 ctrl && shift && point.Y >= metrics.EffectsTop && point.Y < metrics.EffectsTop + metrics.EffectsHeight) return false;
@@ -404,6 +441,7 @@ public sealed partial class TimelineView
             else if (selected && TimelineItemEditing.CanSlip(hit.Item) && Math.Abs(point.X - (hit.Rect.Left + hit.Rect.Width / 2)) <= 8 && point.Y >= hit.Rect.Bottom - 12)
                 gesture = TimelineItemGesture.Slip;
             else if (selected && audio && local > hit.Rect.Height / 2) band = true;
+            if (mayReview) reviewGesture.Begin(point.X, point.Y, gesture);
             var ids = gesture is TimelineItemGesture.Move or TimelineItemGesture.Duplicate ? new[] { hit.Item.Id }.Concat(selectedItems.Where(id => id != hit.Item.Id)).ToArray() : [hit.Item.Id];
             if (CanEditItems && TimelineItemEditing.Editable(hit.Item))
                 itemDrag = new(new(model, model.Project.Edits.ActiveClipId), hit, gesture, point, ids, key, add, band, audioBand, audioBandItem);
@@ -416,6 +454,7 @@ public sealed partial class TimelineView
     private bool ItemMoved(PointerRoutedEventArgs args)
     {
         var position = args.GetCurrentPoint(track).Position;
+        reviewGesture.Move(position.X, position.Y);
         if (marquee is { } origin)
         {
             var rect = DragRect(origin, position);
@@ -479,6 +518,13 @@ public sealed partial class TimelineView
 
     private bool ItemReleased(PointerRoutedEventArgs args)
     {
+        var position = args.GetCurrentPoint(track).Position;
+        if (reviewGesture.Release(position.X, position.Y) is { } entry)
+        {
+            EndTimelineCapture(); slider.ReleasePointerCapture(args.Pointer); Draw(); args.Handled = true;
+            ReviewMarkerRequested?.Invoke(entry);
+            return true;
+        }
         if (itemDrag is { } drag)
         {
             ItemMoved(args);
@@ -518,6 +564,7 @@ public sealed partial class TimelineView
 
     private void EndTimelineCapture()
     {
+        reviewGesture.Cancel();
         var active = itemDrag is not null || marquee is not null || gestureReadout is not null;
         if (marquee is not null) SetItemSelection(previousMarqueeSelection);
         if (itemDrag is { Band: true } band) { audioBand = band.PreviousBand; audioBandItem = band.PreviousBandItem; }

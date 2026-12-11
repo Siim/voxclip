@@ -77,6 +77,18 @@ LLMResult {                      // what the runner returns to features
 }
 ```
 
+Agent chat (including Claude mode), Make it postable, and Find clips carry saved recording notes under `The creator's notes on the recordings:`. Notes are rendered only from structured project data, with one JSON object per line; obsolete preformatted input is ignored. The file name (without its path), source-local `m:ss` time or range, and creator text are JSON strings, not prompt sections. Best Takes also quotes recording labels and file names as JSON strings. Saving a note does not make a request. Notes are not transcript lines and do not themselves make cuts.
+
+Each request includes at most 500 characters of text per note and 4,000 characters in the whole notes block. The notes closest to the requested time range or transcript window come first; ties keep project order. If notes do not fit, the block ends with `and N more notes`.
+
+Agent chat prompt v6 puts the notes immediately after the aim, as a separate data block, in both the step loop and the live Claude Code session. A moment, range, or word selection ranks notes by its source time. Make it postable prompt v22 carries the notes alongside the story-join instructions.
+
+Find Clips counts each window's rendered notes before sending. If ranking produces a larger block than the plan allowed for, it repacks the transcript with the larger reserve.
+
+Each note includes its `recordingKey` and `offsetSeconds` on the take clock. Add that offset to a source-local time to find the corresponding point in the combined transcript. An unattached recording has a null offset.
+
+Listen Through carries the same bounded notes section as data in Find Clips and Make it postable. Initial and repair checks rank notes by the proposed clip's bounds, not the wider planner scope.
+
 ### 2.2 Canonical schema subset
 
 Every schema in `shared/prompts/` and the catalog's `testRequest` uses only these keywords: `type` (`object`, `array`, `string`, `integer`, `number`, `boolean`), `properties`, `required`, `additionalProperties: false`, `items`, and `enum` on strings. Every object sets `additionalProperties: false`; `required` is a subset of its properties, allowing optional additive fields such as Rewrite's `audioTags`. Supplied optional fields are structurally validated; absence is valid. Numeric ranges, string lengths, formats, `$ref`, `anyOf`, nullable types and defaults are not allowed.
@@ -720,7 +732,7 @@ The response and errors are parsed as for xAI (§6.3). An error message containi
 - `.unavailable(.deviceNotEligible)`, `.unavailable(.appleIntelligenceNotEnabled)` and `.unavailable(.modelNotReady)` each map to `unavailable` with the matching message in §5.
 
 **Locale gate (before every run, no model call).**
-1. `lang = request.language`. If nil, use the dominant language from `NLLanguageRecognizer` over the first 2,000 words of the transcript.
+1. `lang = request.language`. If nil, use the dominant language from `NLLanguageRecognizer` over the first 2,000 words of the transcript. For clip requests, sample the transcript before adding any skill text or recording metadata.
 2. If `lang` is nil, or `SystemLanguageModel.default.supportsLocale(Locale(identifier: lang))` is false, raise `unsupportedLanguage(lang)`.
 
 Estonian is not supported (measured on macOS 27.0.1). The UI then points to API keys, CLIs or local servers.
@@ -1186,8 +1198,11 @@ Both platforms follow architecture §9's flattened JSON-object convention, not a
 - each clip is `{title: string, reason: string, score: integer, startWordId: string,
   endWordId: string}`. `clips` may be empty; nullable fields are present as JSON null.
 
-With `--dry-run --json`, the complete object is instead `{ok: true,
-command: "find-clips", version: string, prompts: array}`. In window order, each
+With `--dry-run --json`, the object is instead `{ok: true,
+command: "find-clips", version: string, prompts: array}`. A recipe
+fallback adds `skillNotices`, an object keyed by skill name. Dry runs use the
+same quarter-context recipe limit as live sends, with catalog-only context.
+In window order, each
 prompt is `{system: string, cachedBlock: string, instruction: string}`; an absent
 cached block is the empty string. No run metadata or clips are emitted, no provider
 is contacted, and the project is unchanged. Failures use architecture §9's common
@@ -1317,7 +1332,8 @@ context       = connector.contextTokens(model) ?? selected model metadata ?? cur
                 (cloud API and CLI 128000; Ollama from /api/show, else 4096; LM Studio §6.6, else 4096; Apple runtime)
 outputReserve = min(generation.maxOutputTokens, connector.maxOutputTokensCap ?? generation.maxOutputTokens)
                 Ollama and LM Studio only: outputReserve = min(outputReserve, max(1024, floor(context / 4)))
-overhead      = est(system) + est(instruction rendered with the longest window lines, k = 99) + est(compact schema) + 64
+envelopeReserve = 256 for Ollama or LM Studio, 64 otherwise
+overhead      = est(system) + est(instruction rendered with the longest window lines, k = 99) + est(compact schema) + est(bound skill taste) + envelopeReserve
 budget        = floor((context - overhead - outputReserve) * 0.9)
 if budget < 600: contextTooLong
 ```
@@ -2003,6 +2019,26 @@ Planner v2 evaluation (Claude Code 2.1.318, Opus, plan sign-in, three prompt rou
 
 ### 16.11 Claude mode's whole-clip switch (ADR-R46)
 
+Settings › Clips remembers the skill Claude mode uses to find clips, and the
+skill Make it postable uses to write post text. Each list shows only recipes
+bound to that action in their `runs` header (ADR-R57). Default uses the shipped
+binding or its creator override. A valid creator override of a shipped skill
+replaces that name everywhere and binds only its own `runs`; actions it drops
+run with no recipe from that name and no notice. With no choice, a creator recipe
+bound to the action runs ahead of the shipped default. A chosen recipe that moved
+to other actions counts as no choice. If a chosen recipe or override is off,
+invalid, deleted, or too long for the model, the app falls back and says so
+inline, naming the recipe whose text was sent. The outline uses the same
+discovery taste as the clip search. No new question interrupts Claude mode.
+Fallback notices appear once per skill in the run's results, including notices
+from discovery, planning, Listen Through repairs and Change. Confirming a
+transcript, retrying or revising keeps the notices until a new run starts.
+Reloading the project from disk clears the card and its notices. On Mac each run
+carries a generation that a reload or a new start bumps, so a queue that finishes
+later cannot bring the old card back or overwrite a newer run's card.
+On Mac, Change on a Claude mode proposal keeps the original recipe selection.
+The recipe changes taste, not the output schema, best-take safety, or spending.
+
 Before a clip's rewrites are voiced one by one, a Claude-mode run (one with the video's spend pool) asks whether patching would sound stitched. `MakeItServices.wholeClipQuote` opens Rewrite over the whole clip with every planned rewrite in place. That gives the rule's reason (`WholeClipRevoice.reason`) and the whole clip's price from the tables. `WholeClipRevoice.autoChoice` then decides:
 
 - **Patch:** no reason, or no price. Nothing is offered.
@@ -2182,8 +2218,9 @@ In v6, effects can write `fadeInSeconds` and `fadeOutSeconds` (0…5 s), except 
 the asset) and optional `gainPoints`. In v6, a sound's `end − start` is its played length on the edited clock, at least
 0.05 s and no greater than the asset's remaining duration after the offset (default 0). Before v6, a sound spans its full
 asset. Gain points follow [ADR-R53](../adr/R53-edit-connected-items-on-the-timeline.md). Companion `media.footage` entries
-may write fades of 0…2 s. These fields are omitted when unset, not written as null; the first edit using them promotes
-the project to v6. Trimming and splitting illustrations preserves the shared `imageFile`; deleting an item removes only
+may write fades of 0…2 s, and a B-roll entry may write a mark `region` (a `clipEffectRect`). A `motionCues` entry may
+also write a mark `region`. These fields are omitted when unset, not written as null; the first edit using fades promotes
+the project to v6, and the first using a mark `region` promotes it to v10 ([ADR-R61](../adr/R61-agent-fields-need-v10.md)). Trimming and splitting illustrations preserves the shared `imageFile`; deleting an item removes only
 its reference.
 
 At most 500 entries, unique ids. The JSON Schema `$defs` (`clipEffect`, `clipEffectRect`, `clipEffectTrackSample`,

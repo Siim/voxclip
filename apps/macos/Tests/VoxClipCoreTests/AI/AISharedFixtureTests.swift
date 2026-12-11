@@ -280,6 +280,7 @@ private func aiGoldenWindows(_ input: JSONValue, expected: JSONValue) throws {
     let windows: [ClipWindow]
     let sample: LLMRequest
     let requests: [LLMRequest]
+    var tasteTokens = 0
     if input[ai: "feature"].aiString == "aiTighten" {
         let builder = try TightenRequestBuilder(document: FixtureLoader.decode(JSONValue.self, at: "prompts/ai-tighten.json"))
         windows = try builder.windows(entries: entries, strength: input[ai: "choice"].aiString ?? "normal", contextTokens: input[ai: "context"].aiInt ?? 0, maxOutputTokensCap: input[ai: "maxOutputTokensCap"].aiInt, localServer: input[ai: "localServer"].aiBool ?? false)
@@ -288,7 +289,8 @@ private func aiGoldenWindows(_ input: JSONValue, expected: JSONValue) throws {
         }
         sample = try builder.request(entries: entries, window: ClipWindow(lines: AIWindowPacking.longestTimeLines(lines), estimatedTokens: 0, tokenBudget: 0, maxClips: 99), strength: input[ai: "choice"].aiString ?? "normal", windowCount: 2, timeout: .seconds(180))
     } else {
-        let builder = ClipRequestBuilder(prompt: try AIClipTestData.prompt())
+        let builder = ClipRequestBuilder(prompt: try AIClipTestData.prompt(), skills: SkillLibrary.load(shared: try FixtureLoader.sharedRoot(), data: nil))
+        tasteTokens = AIText.estimate(builder.taste)
         let preset = try AIClipTestData.preset(#require(ClipPresetID(rawValue: input[ai: "choice"].aiString ?? "")))
         windows = try builder.windows(words: entries, preset: preset, contextTokens: input[ai: "context"].aiInt ?? 0, maxOutputTokensCap: input[ai: "maxOutputTokensCap"].aiInt, localServer: input[ai: "localServer"].aiBool ?? false)
         requests = windows.enumerated().map { index, window in
@@ -296,7 +298,8 @@ private func aiGoldenWindows(_ input: JSONValue, expected: JSONValue) throws {
         }
         sample = builder.request(words: entries, window: ClipWindow(lines: AIWindowPacking.longestTimeLines(lines), estimatedTokens: 0, tokenBudget: 0, maxClips: 99), preset: preset, windowIndex: 1, windowCount: 2, lastTopicEnd: entries.last?.index, timeout: .seconds(180))
     }
-    let overhead = AIText.estimate(sample.system) + AIText.estimate(sample.instruction) + AIText.estimate(try sample.schema.aiCompact()) + 64
+    let envelopeTokens = input[ai: "feature"].aiString != "aiTighten" && input[ai: "localServer"].aiBool == true ? 256 : 64
+    let overhead = AIText.estimate(sample.system) + AIText.estimate(sample.instruction) + AIText.estimate(try sample.schema.aiCompact()) + tasteTokens + envelopeTokens
     #expect(overhead == expected[ai: "overhead"].aiInt)
     #expect(windows.first?.tokenBudget == expected[ai: "budget"].aiInt)
     #expect(windows.allSatisfy { $0.maxOutputTokens == expected[ai: "outputReserve"].aiInt })
@@ -337,7 +340,7 @@ private func aiGoldenRequest(_ vector: AIGoldenVector) async throws {
     if vector.file == "ai-tighten-requests" {
         request = try TightenRequestBuilder(document: FixtureLoader.decode(JSONValue.self, at: "prompts/ai-tighten.json")).request(entries: entries, window: window, strength: input[ai: "choice"].aiString ?? "normal", instruction: input[ai: "instructions"].aiString, windowIndex: selection[ai: "index"].aiInt ?? 0, windowCount: selection[ai: "count"].aiInt ?? 1, timeout: .seconds(180), language: input[ai: "language"].aiString)
     } else {
-        let builder = ClipRequestBuilder(prompt: try AIClipTestData.prompt())
+        let builder = ClipRequestBuilder(prompt: try AIClipTestData.prompt(), skills: SkillLibrary.load(shared: try FixtureLoader.sharedRoot(), data: nil))
         let preset = try AIClipTestData.preset(#require(ClipPresetID(rawValue: input[ai: "choice"].aiString ?? "")))
         if expected[ai: "error"].aiString != nil {
             #expect(preset.requiresInstructions && builder.instructions(input[ai: "instructions"].aiString).isEmpty)

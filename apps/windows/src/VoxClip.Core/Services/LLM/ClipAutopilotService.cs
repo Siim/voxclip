@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +17,8 @@ namespace VoxClip.Core.Services.LLM;
 /// <summary>A checked plan and where it came from (ai.md §16).</summary>
 public sealed record ClipAutopilotResult(ClipAutopilotSeries Series, string Model, bool UsedFallback, int DroppedItems, LlmUsage? Usage, int PromptVersion, string PromptSha256)
 {
+    /// <summary>Fallback notices from all sends, keyed by skill name.</summary>
+    public ImmutableDictionary<string, string> SkillNotices { get; init; } = ImmutableDictionary<string, string>.Empty;
     /// <summary>The clip request's plan, or the best clip of a series.</summary>
     public ClipAutopilotPlan? Plan => Series.Plans.FirstOrDefault();
 }
@@ -23,6 +27,8 @@ public sealed record ClipAutopilotResult(ClipAutopilotSeries Series, string Mode
 /// moments of a series or the spans of a <c>clips</c> request, and is 0 of 1 for a single clip.</summary>
 public abstract record ClipAutopilotProgress
 {
+    /// <summary>A bound recipe was replaced by the shipped recipe.</summary>
+    public sealed record SkillNotice(SkillLibrary.FallbackNotice Notice) : ClipAutopilotProgress;
     /// <summary>The series' first stage was sent.</summary>
     public sealed record PickingMoments : ClipAutopilotProgress;
     /// <summary>The first stage's checked moments.</summary>
@@ -46,7 +52,7 @@ public abstract record ClipAutopilotProgress
 /// checks the reply item by item. A clip is one send at extra high effort; a series picks its moments at high effort, then plans
 /// each one, at most <see cref="MaxParallelPlans"/> at once. It never applies, generates or bills anything. Twin of the Mac
 /// <c>ClipAutopilotService</c>.</summary>
-public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, string sharedRoot)
+public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, string sharedRoot, DataLocations? data = null)
 {
     /// <summary>A clip plan's effort.</summary>
     public const Effort PlanEffort = Effort.XHigh;
@@ -59,21 +65,26 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
     internal Func<TimeSpan, CancellationToken, Task> WaitForSeriesRetry { get; init; } = Task.Delay;
 
     /// <summary>A send and what it was prepared from, so the clip's frames can be added when they arrive.</summary>
-    private sealed record Prepared(LlmRequest Request, ClipAutopilotContext Context, ClipAutopilotRequest Input, ConnectorId Connector, ClipAutopilotMomentBrief? Moment);
+    private sealed record Prepared(LlmRequest Request, ClipAutopilotContext Context, ClipAutopilotRequest Input, ConnectorId Connector,
+        ClipAutopilotMomentBrief? Moment, string DiscoveryTaste, IReadOnlyList<SkillLibrary.FallbackNotice> SkillNotices);
 
     private sealed class Resources
     {
-        internal Resources(string root)
+        internal Resources(string root, DataLocations? data, int? modelContext = null)
         {
             Prompt = ClipAutopilotPrompt.Load(root);
             ListenThrough = ClipListenThrough.Load(root);
             Styles = CaptionStyleLibrary.Load(root).Styles;
             Fonts = ClipAutopilotFonts.Load(root);
+            Skills = data is null ? SkillLibrary.ForRequests(root) : SkillLibrary.Load(root, data.Root);
+            ModelContext = modelContext;
         }
         internal ClipAutopilotPrompt Prompt { get; }
         internal ClipListenThrough? ListenThrough { get; }
         internal IReadOnlyList<CaptionStyle> Styles { get; }
         internal IReadOnlyDictionary<ClipAutopilotFont, string> Fonts { get; }
+        internal SkillLibrary Skills { get; }
+        internal int? ModelContext { get; }
     }
 
     /// <summary>The first request a plan sends: the clip's plan, the series' moments, or the first span's plan of a clips request, with
@@ -85,7 +96,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
     private Prepared First(ClipAutopilotRequest input, ConnectorId connector, ClipAutopilotFrames? frames)
     {
-        var resources = new Resources(sharedRoot);
+        var resources = new Resources(sharedRoot, data);
         if (input.Mode is ClipAutopilotMode.Clips clips)
         {
             if (clips.Spans.Count == 0) throw ClipAutopilotRequestBuilder.Invalid();
@@ -102,15 +113,18 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
     /// <summary>Picks and checks the moments without planning them, and returns the digest of the submitted transcript block.</summary>
     public async Task<(ClipAutopilotResult Result, string InputSha256)> PickMomentsAsync(ClipAutopilotRequest input, ILlmConnector connector, string model,
-        CancellationToken ct = default)
+        CancellationToken ct = default, Action<SkillLibrary.FallbackNotice>? skillNotice = null)
     {
         if (!input.IsSeries || !VoiceLabLlmChecks.IsValidModel(model)) throw ClipAutopilotRequestBuilder.Invalid();
-        var resources = new Resources(sharedRoot);
+        var resources = new Resources(sharedRoot, data, await catalog.ResolveContextTokensAsync(connector, model, ct).ConfigureAwait(false));
         var prepared = Prepare(input, resources, connector.Id);
+        var notices = prepared.SkillNotices.DistinctBy(notice => notice.Name, StringComparer.Ordinal).ToArray();
+        foreach (var notice in notices) skillNotice?.Invoke(notice);
         var (reply, replies) = await SendMomentsAsync(prepared, connector, model, ct).ConfigureAwait(false);
         var (moments, repairs) = ClipAutopilotValidator.Moments(reply.Object, prepared.Context);
         var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(prepared.Request.CachedBlock ?? "")));
-        return (Result(new ClipAutopilotSeries([], moments, repairs), replies, reply.Model, resources), digest);
+        return (Result(new ClipAutopilotSeries([], moments, repairs), replies, reply.Model, resources,
+            notices.ToImmutableDictionary(notice => notice.Name, notice => notice.Text, StringComparer.Ordinal)), digest);
     }
 
     /// <summary>Plans <paramref name="input"/>. <paramref name="lanes"/> are extra connectors of the same kind, one per parallel clip
@@ -122,22 +136,31 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
     {
         lanes ??= [];
         if (!VoiceLabLlmChecks.IsValidModel(model) || lanes.Any(lane => lane.Id != connector.Id)) throw ClipAutopilotRequestBuilder.Invalid();
-        var resources = new Resources(sharedRoot);
+        var resources = new Resources(sharedRoot, data, await catalog.ResolveContextTokensAsync(connector, model, ct).ConfigureAwait(false));
+        var reported = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        void Report(Prepared item)
+        {
+            foreach (var notice in item.SkillNotices)
+                if (reported.TryAdd(notice.Name, notice.Text)) progress?.Invoke(new ClipAutopilotProgress.SkillNotice(notice));
+        }
+        ClipAutopilotResult Completed(ClipAutopilotSeries series, IReadOnlyList<LlmResult> replies, string answeredModel) =>
+            Result(series, replies, answeredModel, resources, reported.ToImmutableDictionary(StringComparer.Ordinal));
         var all = new[] { connector }.Concat(lanes.Take(MaxParallelPlans - 1)).ToArray();
         switch (input.Mode)
         {
             case ClipAutopilotMode.Clip:
             {
                 var text = Prepare(input, resources, connector.Id);
+                Report(text);
                 progress?.Invoke(new ClipAutopilotProgress.Planning(0, 1));
                 var prepared = await ShowingAsync(text, frames, 0, resources, ct).ConfigureAwait(false);
                 var reply = await SendAsync(prepared, all[0], model, ct).ConfigureAwait(false);
                 var plan = ClipAutopilotValidator.Plan(reply.Object, prepared.Context, out var failure)
                     ?? throw LlmErrors.Create(LlmErrorKind.InvalidOutput, "", model, LlmFeature.ClipAutopilot, detail: failure ?? "The plan has no words of the clip.");
                 progress?.Invoke(new ClipAutopilotProgress.Checking(0));
-                plan = await ListenThroughAsync(plan, prepared, all[0], model, resources, ct).ConfigureAwait(false);
+                plan = await ListenThroughAsync(plan, prepared, all[0], model, resources, Report, ct).ConfigureAwait(false);
                 progress?.Invoke(new ClipAutopilotProgress.Planned(0, 1));
-                return Result(new ClipAutopilotSeries([plan]), [reply], reply.Model, resources);
+                return Completed(new ClipAutopilotSeries([plan]), [reply], reply.Model);
             }
             case ClipAutopilotMode.Clips clips:
             {
@@ -146,11 +169,12 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 // With Find Clips' moments each plan knows its rank and the other clips, as a series' second stage does.
                 var briefs = input.Moments.Count == 0 ? null : Briefs(input.Moments);
                 var items = clips.Spans.Select((span, index) => Prepare(input.ForClip(span), resources, connector.Id, briefs?[index])).ToArray();
-                var outcome = await PlanAllAsync(items, all, model, resources, frames, progress, ct).ConfigureAwait(false);
+                foreach (var item in items) Report(item);
+                var outcome = await PlanAllAsync(items, all, model, resources, frames, progress, Report, ct).ConfigureAwait(false);
                 // Told they are moments of one series, Find Clips' clips share one look (looks spec §9.2); spans alone are planned on their own.
                 var series = ClipAutopilotValidator.Series(outcome.Plans, [], outcome.Failures, [], input.Moments.Count == 0 ? null : resources.Prompt.Library,
                     outcome.DimFaces);
-                return Result(series, outcome.Replies, outcome.Replies.FirstOrDefault()?.Model ?? model, resources);
+                return Completed(series, outcome.Replies, outcome.Replies.FirstOrDefault()?.Model ?? model);
             }
             default:
             {
@@ -161,18 +185,20 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 if (moments.Count == 0)
                 {
                     var prepared = Prepare(input, resources, connector.Id);
+                    Report(prepared);
                     progress?.Invoke(new ClipAutopilotProgress.PickingMoments());
                     (selection, selectionReplies) = await SendMomentsAsync(prepared, all[0], model, ct).ConfigureAwait(false);
                     (moments, repairs) = ClipAutopilotValidator.Moments(selection.Object, prepared.Context);
                     progress?.Invoke(new ClipAutopilotProgress.Picked(moments));
-                    if (moments.Count == 0) return Result(new ClipAutopilotSeries([], [], repairs), selectionReplies, selection.Model, resources);
+                    if (moments.Count == 0) return Completed(new ClipAutopilotSeries([], [], repairs), selectionReplies, selection.Model);
                 }
                 if (moments.Count > resources.Prompt.Limits.MaxClips) throw ClipAutopilotRequestBuilder.Invalid();
                 var items = Briefs(moments).Select(brief => Prepare(input.ForClip(new(brief.Moment.StartWord, brief.Moment.EndWord)), resources, connector.Id, brief)).ToArray();
-                var outcome = await PlanAllAsync(items, all, model, resources, frames, progress, ct).ConfigureAwait(false);
+                foreach (var item in items) Report(item);
+                var outcome = await PlanAllAsync(items, all, model, resources, frames, progress, Report, ct).ConfigureAwait(false);
                 var series = ClipAutopilotValidator.Series(outcome.Plans, moments, outcome.Failures, repairs, resources.Prompt.Library, outcome.DimFaces);
-                return Result(series, [.. selectionReplies, .. outcome.Replies],
-                    outcome.Replies.FirstOrDefault()?.Model ?? selection?.Model ?? model, resources);
+                return Completed(series, [.. selectionReplies, .. outcome.Replies],
+                    outcome.Replies.FirstOrDefault()?.Model ?? selection?.Model ?? model);
             }
         }
     }
@@ -225,12 +251,13 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
         var (prompt, promptText) = loaded;
         var block = ClipAutopilotRequestBuilder.TranscriptBlock(context.Words, context.Scope.Indices.Where(context.IsListed).ToArray(),
-            context.Corrections, context.Pauses.Where(pause => !context.CutPauseIds.Contains(pause.Id)).ToArray(), context.Prompt);
+            context.Corrections, context.Pauses.Where(pause => !context.CutPauseIds.Contains(pause.Id)).ToArray(), context.Prompt)
+            + prepared.Input.NotesBlock(new(context.Scope.Start, context.Scope.End)) + prepared.DiscoveryTaste;
         static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
         var key = Hash($"{prompt.PromptVersion}\n{Hash(promptText)}\n{prepared.Request.Language}\n{block}");
         var schema = prompt.Schema;
-        var cache = TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR"))
-            ? Path.GetDirectoryName(TestProcess.Logs)! : DataLocations.Resolve().Cache;
+        var cache = data?.Cache ?? (TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR"))
+            ? Path.GetDirectoryName(TestProcess.Logs)! : DataLocations.Resolve().Cache);
         var file = Path.Combine(cache, "AutopilotOutlines", key + ".json");
         JsonObject? outline = null;
         try
@@ -306,7 +333,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
     /// <summary>The clip plans of <paramref name="items"/>, each lane sending one at a time, in item order as lanes free up.</summary>
     private async Task<(ClipAutopilotPlan?[] Plans, IReadOnlyList<LlmResult> Replies, IReadOnlyDictionary<int, string> Failures, IReadOnlySet<int> DimFaces)> PlanAllAsync(
         IReadOnlyList<Prepared> items, IReadOnlyList<ILlmConnector> lanes, string model, Resources resources, ClipAutopilotFrameSource? frames,
-        Action<ClipAutopilotProgress>? progress, CancellationToken ct)
+        Action<ClipAutopilotProgress>? progress, Action<Prepared> report, CancellationToken ct)
     {
         var plans = new ClipAutopilotPlan?[items.Count];
         var replies = new LlmResult?[items.Count];
@@ -339,7 +366,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                     Report(new ClipAutopilotProgress.Checking(item));
                     var plan = ClipAutopilotValidator.Plan(reply.Object, shown.Context, out var failure);
                     if (plan is not null)
-                        plan = await ListenThroughAsync(plan, shown, connector, model, resources, linked.Token).ConfigureAwait(false);
+                        plan = await ListenThroughAsync(plan, shown, connector, model, resources, report, linked.Token).ConfigureAwait(false);
                     var dimFace = ClipAutopilotValidator.DimFace(shown.Context);
                     if (plan is not null && dimFace) plan = plan with { HasDimFace = true };
                     lock (gate)
@@ -378,7 +405,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
     }
 
     private async Task<ClipAutopilotPlan> ListenThroughAsync(ClipAutopilotPlan plan, Prepared prepared, ILlmConnector connector,
-        string model, Resources resources, CancellationToken ct)
+        string model, Resources resources, Action<Prepared> report, CancellationToken ct)
     {
         if (resources.ListenThrough is not { } check) return plan with { ListenThrough = ClipListenThrough.Unavailable };
         IReadOnlyList<string> Heard(ClipAutopilotPlan candidate, ClipAutopilotContext source)
@@ -388,11 +415,11 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 index => !context.IsListed(index) || (!context.Words[index].IsUnclearSpeech &&
                     candidate.Cuts.Any(cut => cut.StartWord <= index && index <= cut.EndWord)), context.Text, prepared.Input.VoiceSegments);
         }
-        Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts) => check.CheckAsync(parts, LlmFeature.ClipAutopilot,
-            runner, connector, model, prepared.Request.Timeout, prepared.Request.Language, ct);
+        Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts, ClipAutopilotPlan candidate) => check.CheckAsync(parts, LlmFeature.ClipAutopilot,
+            runner, connector, model, prepared.Request.Timeout, prepared.Request.Language, ct, prepared.Input.NotesBlock(candidate.Span));
 
         var playback = Heard(plan, prepared.Context);
-        plan = plan with { ListenThrough = await Verdict(playback).ConfigureAwait(false) };
+        plan = plan with { ListenThrough = await Verdict(playback, plan).ConfigureAwait(false) };
         if (plan.ListenThrough is not { HasProblems: true } failure || ClipListenThrough.Skipped(connector) is not null) return plan;
         try
         {
@@ -400,7 +427,8 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             var edge = check.RepairContextWords;
             var input = prepared.Input.ForClip(new(Math.Max(0, scope.Start - edge), Math.Min(prepared.Context.Words.Count - 1, scope.End + edge)))
                 with { SelectedParts = null };
-            var repair = Prepare(input, resources, connector.Id, frames: prepared.Context.Frames);
+            var repair = Prepare(input, resources, connector.Id, frames: prepared.Context.Frames, mayChooseShape: true);
+            report(repair);
             var context = repair.Context with { MayChooseShape = true };
             var schema = repair.Request.Schema;
             schema["properties"]!["kind"] = context.Prompt.MomentsSchema["properties"]!["clips"]!["items"]!["properties"]!["kind"]!.DeepClone();
@@ -408,7 +436,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             var request = repair.Request with { Instruction = repair.Request.Instruction + check.Feedback(playback, failure) };
             var reply = await runner.RunAsync(request, connector, model, ct).ConfigureAwait(false);
             if (ClipAutopilotValidator.Plan(reply.Object, context, out _) is not { } revised) return plan;
-            var result = await Verdict(Heard(revised, context)).ConfigureAwait(false);
+            var result = await Verdict(Heard(revised, context), revised).ConfigureAwait(false);
             return result is not { NotChecked: null } ? plan : revised with { ListenThrough = result };
         }
         catch (LlmException error) when (error.Error.Kind != LlmErrorKind.Cancelled && !ct.IsCancellationRequested) { return plan; }
@@ -446,11 +474,12 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         return new LlmUsage(Sum(item => item.Input), Sum(item => item.Output), Sum(item => item.CacheRead), Sum(item => item.CacheWrite));
     }
 
-    private static ClipAutopilotResult Result(ClipAutopilotSeries series, IReadOnlyList<LlmResult> replies, string model, Resources resources)
+    private static ClipAutopilotResult Result(ClipAutopilotSeries series, IReadOnlyList<LlmResult> replies, string model, Resources resources,
+        ImmutableDictionary<string, string> notices)
     {
         var usage = SumUsage(replies.Select(reply => reply.Usage).OfType<LlmUsage>().ToArray());
         return new(series, model, replies.Any(reply => reply.UsedFallback), replies.Sum(reply => reply.DroppedItems), usage,
-            resources.Prompt.PromptVersion, resources.Prompt.Sha256);
+            resources.Prompt.PromptVersion, resources.Prompt.Sha256) { SkillNotices = notices };
     }
 
     /// <summary>The second stage's briefs: each moment's rank, the caption styles of the others and the others themselves.</summary>
@@ -467,7 +496,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         ConnectorId.AppleFoundation => "appleFoundation", _ => "cloud"
     };
 
-    private Prepared Prepare(ClipAutopilotRequest input, Resources resources, ConnectorId connector, ClipAutopilotMomentBrief? moment = null, ClipAutopilotFrames? frames = null)
+    private Prepared Prepare(ClipAutopilotRequest input, Resources resources, ConnectorId connector, ClipAutopilotMomentBrief? moment = null, ClipAutopilotFrames? frames = null, bool mayChooseShape = false)
     {
         var prompt = resources.Prompt;
         var pauses = EditingAlgorithms.DetectPauses(input.Transcript.Words, input.Edits.PauseThresholdSeconds);
@@ -476,8 +505,29 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         var moments = input.IsSeries;
         var takes = moments && input.Recordings?.CanCompare == true && prompt.TakesSystem.Length > 0;
         var system = moments ? prompt.MomentsSystem + (takes ? "\n\n" + prompt.TakesSystem : "") : prompt.System;
-        var block = rendered.CachedBlock + (takes ? "\n\n" + input.Recordings!.Block("words", range => range, new(rendered.Scope.Start, rendered.Scope.End)) : "");
         var offered = moments ? [] : input.FootageSources.Where(source => source.Video is not null).Take(32).ToArray();
+        List<string> runs = (moment?.Moment.Kind ?? input.SelectedKind) switch
+        {
+            "story" => [input.DiscoveryRun],
+            var kind when string.Equals(kind, nameof(StoryClipKind.Showreel), StringComparison.OrdinalIgnoreCase) => [SkillLibrary.ShowreelShape],
+            "stretch" => [SkillLibrary.SingleStretchShape],
+            _ => moments || mayChooseShape ? [input.DiscoveryRun, SkillLibrary.SingleStretchShape, SkillLibrary.ShowreelShape] : [SkillLibrary.SingleStretchShape]
+        };
+        if (input.DiscoveryRun == SkillLibrary.ClaudeMode && !runs.Contains(SkillLibrary.ClaudeMode)) runs.Add(SkillLibrary.ClaudeMode);
+        if (!moments)
+        {
+            runs.AddRange([SkillLibrary.MakeItPostable, SkillLibrary.LookChoices]);
+            if (offered.Length > 0) runs.Add(SkillLibrary.BRollChoices);
+        }
+        var bindings = runs.Select(run => (Run: run, Binding: resources.Skills.Bind(run,
+            run == input.DiscoveryRun ? input.DiscoverySkill : run == SkillLibrary.MakeItPostable ? input.PostSkill : null,
+            resources.ModelContext, catalog.Estimate))).ToArray();
+        var discovery = bindings.FirstOrDefault(pair => pair.Run == input.DiscoveryRun).Binding?.Skill;
+        var notices = bindings.Select(pair => pair.Binding?.Fallback).OfType<SkillLibrary.FallbackNotice>().ToArray();
+        var taste = string.Concat(bindings.Select(pair => pair.Binding?.Skill).OfType<ResolvedSkill>()
+            .DistinctBy(skill => skill.Name, StringComparer.Ordinal).Select(skill => "\n\n" + skill.TasteBlock()));
+        var block = rendered.CachedBlock + (takes ? "\n\n" + input.Recordings!.Block("words", range => range, new(rendered.Scope.Start, rendered.Scope.End)) : "")
+            + input.NotesBlock(new(rendered.Scope.Start, rendered.Scope.End)) + taste;
         var tracks = new SortedDictionary<string, string>(StringComparer.Ordinal);
         if (!moments)
             foreach (var track in input.MusicTracks.OrderBy(item => item.Key, StringComparer.Ordinal).Take(32))
@@ -519,6 +569,6 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             FootageSources = offered.GroupBy(source => source.FootageKey, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First().DurationSeconds, StringComparer.Ordinal),
             MusicTrackIds = tracks.Keys.ToHashSet(StringComparer.Ordinal)
         };
-        return new(request, context, input, connector, moment);
+        return new(request, context, input, connector, moment, discovery is null ? "" : "\n\n" + discovery.TasteBlock(), notices);
     }
 }

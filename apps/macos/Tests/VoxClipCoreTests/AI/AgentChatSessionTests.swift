@@ -5,6 +5,125 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    @Test func sharedMarkMapping() throws {
+        struct Vector: Decodable {
+            let rotation: Int
+            let flipped: Bool
+            let crop: ClipEffect.Rect
+            let marks: [FrameMark]
+        }
+        let vectors = try JSONDecoder().decode([Vector].self, from: FixtureLoader.data("fixtures/agent-chat/mark-mapping.json"))
+        for vector in vectors {
+            let controls = ProjectClipControls(clipId: "c1", flipHorizontal: vector.flipped, rotationDegrees: vector.rotation)
+            for mark in vector.marks {
+                let source = mark.unmapped(controls: controls, crop: vector.crop)
+                #expect(source.region != nil)
+                let shown = source.mapped(controls: controls, crop: vector.crop)
+                #expect(shown.vertices.count == mark.vertices.count)
+                for (actual, expected) in zip(shown.vertices, mark.vertices) {
+                    #expect(abs(actual.x - expected.x) < 1e-9)
+                    #expect(abs(actual.y - expected.y) < 1e-9)
+                }
+            }
+        }
+        let mark = vectors[7].marks[1]
+        let controls = ProjectClipControls(clipId: "c1", rotationDegrees: 90)
+        let source = mark.unmapped(controls: controls, crop: .init(x: 0.2, y: 0, width: 0.5, height: 1))
+        #expect(abs(source.vertices[0].x - 0.26) < 1e-9)
+        #expect(abs(source.vertices[0].y - 0.675) < 1e-9)
+    }
+
+    @Test func preparesAnUnsavedSkillFromAFinishedTurn() async throws {
+        struct Replay: Decodable {
+            let message: String; let reply: String; let recipe: String; let invalid: String
+            let paidConnectors: [ConnectorID]
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/save-as-skill.json")
+        let connector = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: .object(["say": .string(replay.reply), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { request, model in
+                #expect(request.instruction.contains(replay.message))
+                #expect(!request.system.contains(replay.message))
+                return RawCompletion(object: .object(["markdown": .string(replay.recipe)]), model: model, stop: .complete)
+            },
+            { _, model in RawCompletion(object: .object(["markdown": .string(replay.invalid)]), model: model, stop: .complete) }
+        ])
+        let session = try syntheticSession(connector)
+        await session.send(.init(text: replay.message))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        let shared = try SharedResources.locate()
+        let data = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let store = SkillEditorStore(shared: shared.root, data: data)
+        let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: connector)
+        #expect(prepared.maximumUSD == nil)
+        #expect(try await prepared.send(approved: false) == replay.recipe)
+        #expect(!FileManager.default.fileExists(atPath: data.path))
+        #expect(try store.validate(replay.recipe, creating: true) == "trim-quiet-tail")
+        await #expect(throws: SkillEditorStore.EditError.self) { _ = try await prepared.send(approved: false) }
+        #expect(session.project.agentThread?.turns.last == turn)
+
+        let billed = ScriptedConnector(authMethod: "api_key", script: [{ request, model in
+            #expect(request.agentChatKeyApproved && request.exactSingleSend && (request.claudeBudgetUSD ?? 0) > 0)
+            return RawCompletion(object: .object(["markdown": .string(replay.recipe)]), model: model, stop: .complete)
+        }])
+        let quote = try await AgentSkillDraft.prepare(turn, shared: shared, connector: billed)
+        #expect((quote.maximumUSD ?? 0) > 0)
+        await #expect(throws: SkillEditorStore.EditError.self) { _ = try await quote.send(approved: false) }
+        #expect(await billed.requests.isEmpty)
+        await #expect(throws: SkillEditorStore.EditError.self) { _ = try await quote.send(approved: true) }
+        #expect(try await quote.send(approved: true, keyApproved: true) == replay.recipe)
+
+        var codexTurn = turn
+        codexTurn.connector = ConnectorID.codex.rawValue
+        let codex = ScriptedConnector(id: .codex, authMethod: "api_key", script: [])
+        let uncapped = await #expect(throws: SkillEditorStore.EditError.self) {
+            _ = try await AgentSkillDraft.prepare(codexTurn, shared: shared, connector: codex)
+        }
+        #expect(uncapped?.message == "VoxClip can’t cap this request with a Codex API key.")
+        #expect(await codex.requests.isEmpty)
+
+        for id in replay.paidConnectors {
+            let charges = Mutex(0)
+            let refused = AgentSkillDraft.Dispatch { charges.withLock { $0 += 1 } }
+            let started = AgentSkillDraft.Dispatch { charges.withLock { $0 += 1 } }
+            let paid = ScriptedConnector(id: id, authMethod: "api_key", script: [{ _, _ in
+                #expect(!refused.wasSent)
+                throw LLMError.cancelled
+            }, { request, model in
+                #expect(!started.wasSent)
+                #expect(request.skillDraftDispatch === started)
+                request.skillDraftDispatch?.markSent()
+                request.skillDraftDispatch?.markSent()
+                #expect(started.wasSent)
+                #expect(charges.withLock { $0 } == 1)
+                return RawCompletion(object: .object(["markdown": .string(replay.recipe)]), model: model, stop: .complete)
+            }])
+            var paidTurn = turn
+            paidTurn.connector = id.rawValue
+            let prepared = try await AgentSkillDraft.prepare(paidTurn, shared: shared, connector: paid)
+            await #expect(throws: LLMError.self) { _ = try await prepared.send(approved: true, keyApproved: true, dispatch: refused) }
+            #expect(!refused.wasSent)
+            #expect(charges.withLock { $0 } == 0)
+            #expect(try await prepared.send(approved: true, keyApproved: true, dispatch: started) == replay.recipe)
+        }
+    }
+
+    @Test func noteRequestStartsANewTurnWhileWaiting() async throws {
+        struct Replay: Decodable {
+            let firstMessage: String
+            let waitingReply: JSONValue
+            let skillReply: String
+        }
+        let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/skill-while-waiting.json")
+        let connector = ScriptedConnector(replies: [replay.waitingReply, reply(replay.skillReply)])
+        let session = try syntheticSession(connector)
+        let note = "At 0:00 in DJI_0010.MOV: Use the lantern payoff."
+        await session.send(.init(text: replay.firstMessage))
+        guard case .question = session.status else { Issue.record("Expected a question"); return }
+        await session.send(.init(text: note), startsNewTurn: true)
+        #expect(session.project.agentThread?.turns.map(\.request.text) == [replay.firstMessage, note])
+    }
+
     @Test func sharedAimValidationAndLabels() throws {
         struct Vector: Decodable {
             let aim: AgentAim
@@ -14,12 +133,16 @@ import VoxClipTestSupport
             let clip: String?
             let words: String?
             let change: String?
+            let region: ClipEffect.Rect?
         }
-        let vectors = try JSONDecoder().decode([Vector].self, from: FixtureLoader.data("fixtures/agent-chat/aim-cases.json"))
+        let vectors = try ["aim-cases", "mark-cases"].flatMap { fixture in
+            try JSONDecoder().decode([Vector].self, from: FixtureLoader.data("fixtures/agent-chat/\(fixture).json"))
+        }
         for vector in vectors {
             let aim = vector.aim.normalized(duration: vector.duration, frameRate: 30)
             #expect((aim != nil) == vector.valid)
             #expect(aim?.label(clip: vector.clip, words: vector.words ?? "", change: vector.change) == vector.label)
+            if let region = vector.region { #expect(aim?.shape?.region == region) }
         }
     }
 
@@ -47,6 +170,254 @@ import VoxClipTestSupport
         #expect(wordBlock?.contains("\"id\":\"w12\"") == false)
         let changeBlock = prompts[4].instruction.components(separatedBy: "The creator is pointing at:\n").last?.components(separatedBy: "\n\n")[0]
         #expect(changeBlock?.contains("\"before\":") == true && changeBlock?.contains("\"after\":\"orbit\"") == true)
+    }
+
+    @Test func markedFrameReachesOnlyImageCapableSelectedConnector() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let call: JSONValue }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let selected = ScriptedConnector(replies: [reply("Blurred. The blur holds still.", calls: [replay.call])])
+        await selected.setImageSupport(true)
+        let session = try syntheticSession(selected)
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { aim in aim.isSameMark(replay.request.aim) ? image : nil }
+        let placed = try #require(replay.request.aim?.resolvingMark(in: session.project)?.seconds)
+        #expect(placed != replay.request.aim?.seconds)
+        await session.send(replay.request)
+        let prompt = try #require(await selected.requests.first, "Chat stopped at \(session.status)")
+        #expect(prompt.instruction.contains("\"kind\":\"mark\""))
+        #expect(!prompt.instruction.contains("\"seconds\":9.9"))
+        #expect(session.project.agentThread?.turns.last?.request.aim?.seconds == placed)
+        #expect(prompt.instruction.contains("\"shape\":{\"h\":0.25"))
+        #expect(prompt.images == [image])
+        #expect(session.project.clipEffects.first(where: { $0.kind == .blur })?.rect == replay.region)
+        let persisted = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(persisted.agentThread?.turns.last?.request.aim?.isSameMark(replay.request.aim) == true)
+
+        let fallback = ScriptedConnector(id: .ollama, replies: [reply("I see the coordinates.")])
+        let textSession = try syntheticSession(fallback)
+        textSession.markedFrame = { _ in Issue.record("Text-only connector should not read a marked frame"); return image }
+        await textSession.send(replay.request)
+        let text = try #require(await fallback.requests.first)
+        #expect(text.images.isEmpty)
+        #expect(text.instruction.contains("\"region\":"))
+    }
+
+    @Test func steeredMarkSendsItsPictureWithTheSteer() async throws {
+        struct Replay: Decodable { let request: AgentTurn.Request }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let readStep = reply("Reading the clip.", done: false, calls: [read])
+        let doneStep = reply("Blurred the marked screen.")
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: readStep, model: model, stop: .complete) },
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: doneStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { aim in aim.isSameMark(replay.request.aim) ? image : nil }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.request.aim?.clipId))) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        release.yield(())
+        await sending.value
+        let requests = await connector.requests
+        #expect(requests.count == 3, "Chat stopped at \(session.status)")
+        let images = requests.map(\.images)
+        #expect(images == [[], [], [image]])
+        let steered = requests.last?.instruction ?? ""
+        #expect(steered.contains("\"kind\":\"mark\""))
+    }
+
+    @Test func markOnASpedUpClipNamesOneFrameAndItsEditedTime() throws {
+        struct Vector: Decodable {
+            let project: String, clipId: String, speed: Double, seconds: Double, shape: FrameMark
+            let edited: Double, rendered: Double, clip: String, label: String
+        }
+        let vector = try JSONDecoder().decode(Vector.self, from: FixtureLoader.data("fixtures/agent-chat/mark-speed.json"))
+        var project = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(FixtureLoader.data("fixtures/\(vector.project)")))
+        project.clipControls = [ProjectClipControls(clipId: vector.clipId, speed: vector.speed)]
+        let mark = try #require(AgentAim.mark(vector.clipId, seconds: vector.seconds, shape: vector.shape, project: project))
+        let time = try #require(mark.markFrameTime(in: project))
+        #expect(abs(time.edited - vector.edited) < 1e-6)
+        #expect(abs(time.rendered - vector.rendered) < 1e-6)
+        let timeline = try RenderCallerInputs.timeline(project: project, clipID: vector.clipId)
+        let timing = ClipSpeedTiming(speed: vector.speed, timeline: timeline, effects: ClipEffects.rendered(in: project, clipID: vector.clipId))
+        let clock = try #require(ProjectClock.build(project).clockTime(key: mark.recordingKey ?? "", localSeconds: mark.sourceSeconds ?? -1))
+        #expect(abs(timeline.sourceTime(timing.edited(time.rendered)) - clock) < 0.002)
+        #expect(mark.resolvingMark(in: project)?.label(clip: vector.clip, words: "", change: nil) == vector.label)
+    }
+
+    @Test func markedSteersInOneStepEachSendTheirPictureInOrder() async throws {
+        struct Case: Decodable { let steers: Int; let pictures: Int; let capped: Bool; let again: [Int]; let againPictures: [Int] }
+        struct Replay: Decodable { let maxPictures: Int; let steers: [AgentTurn.Request]; let cases: [Case] }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark-steers.json"))
+        #expect(AgentChatSession.maxMarkPictures == replay.maxPictures)
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let readStep = reply("Reading the clip.", done: false, calls: [read])
+        let doneStep = reply("Blurred the marked parts.")
+        func label(_ aim: AgentAim?) -> String { "Marked \(aim?.shape?.region?.x ?? -1)" }
+        for vector in replay.cases {
+            let (entered, started) = AsyncStream<Void>.makeStream()
+            let (released, release) = AsyncStream<Void>.makeStream()
+            // Steps 2 and 3 each wait while the test steers: the batch, then the same marks again.
+            let held: ScriptedConnector.Reply = { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            }
+            let connector = ScriptedConnector(script: [
+                { _, model in .init(object: readStep, model: model, stop: .complete) }, held, held,
+                { _, model in .init(object: doneStep, model: model, stop: .complete) }
+            ])
+            await connector.setImageSupport(true)
+            let session = try syntheticSession(connector)
+            session.markedFrame = { aim in LLMImage(label: label(aim), mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180) }
+            var capped = 0
+            session.onPicturesCapped = { capped += 1 }
+            let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.steers[0].aim?.clipId))) }
+            var waits = entered.makeAsyncIterator()
+            _ = await waits.next()
+            for steer in replay.steers.prefix(vector.steers) { await session.steer(steer) }
+            release.yield(())
+            _ = await waits.next()
+            for index in vector.again { await session.steer(replay.steers[index]) }
+            release.yield(())
+            await sending.value
+            let requests = await connector.requests
+            #expect(requests.count == 4, "Chat stopped at \(session.status)")
+            #expect(requests.dropFirst(2).first?.images.map(\.label) == replay.steers.prefix(vector.pictures).map { label($0.aim) })
+            #expect(requests.last?.images.map(\.label) == vector.againPictures.map { label(replay.steers[$0].aim) })
+            #expect((capped == 1) == vector.capped && capped <= 1)
+        }
+    }
+
+    @Test func queuedSteerRechecksItsMarkWhenItGoesOut() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let readStep = reply("Reading the clip.", done: false, calls: [read])
+        let askStep = reply("Which part should I blur?")
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: readStep, model: model, stop: .complete) },
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: askStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        session.markedFrame = { _ in Issue.record("A cut mark should not read a frame"); return nil }
+        var cuts = 0
+        session.onMarkCut = { cuts += 1 }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.cut.clipId))) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        var project = session.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        project.edits.clips[index].startWordId = replay.cut.startWordId
+        session.updateProject(project)
+        release.yield(())
+        await sending.value
+        let requests = await connector.requests
+        #expect(requests.count == 3, "Chat stopped at \(session.status)")
+        let steered = requests.last?.instruction ?? ""
+        #expect(requests.last?.images.isEmpty == true)
+        let steer = steered.components(separatedBy: "The user added while you worked:\n").last?.components(separatedBy: "\n\n").first ?? ""
+        #expect(!steered.contains("\"kind\":\"mark\""))
+        #expect(steer.contains("Blur this."))
+        #expect(!steer.contains("\"shape\""))
+        #expect(!steer.contains("\"sourceSeconds\""))
+        #expect(cuts == 1)
+    }
+
+    @Test func markCutDuringANetworkRetryIsDroppedFromTheRetry() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let askStep = reply("Which part should I blur?")
+        let connector = ScriptedConnector(script: [
+            { _, _ in throw LLMError.network },
+            { _, model in .init(object: askStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let (waiting, wait) = AsyncStream<Void>.makeStream()
+        let (resumed, resume) = AsyncStream<Void>.makeStream()
+        let session = try syntheticSession(connector) { _ in
+            wait.yield(())
+            for await _ in resumed { break }
+        }
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in image }
+        var cuts = 0
+        session.onMarkCut = { cuts += 1 }
+        let sending = Task { await session.send(replay.request) }
+        // The first request fails on the network; the marked frame is cut while chat waits to try again.
+        for await _ in waiting { break }
+        var project = session.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        project.edits.clips[index].startWordId = replay.cut.startWordId
+        session.updateProject(project)
+        resume.yield(())
+        await sending.value
+        let requests = await connector.requests
+        #expect(requests.count == 2, "Chat stopped at \(session.status)")
+        #expect(requests.first?.images == [image])
+        #expect(requests.last?.images.isEmpty == true)
+        #expect(requests.last?.instruction.contains("\"kind\":\"mark\"") == false)
+        #expect(requests.last?.instruction.contains("\"sourceSeconds\"") == false)
+        #expect(cuts == 1)
+    }
+
+    @Test func markWhoseFrameWasCutIsDroppedAndNoImageGoesOut() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let connector = ScriptedConnector(replies: [reply("Which part should I blur?")])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        var project = session.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        project.edits.clips[index].startWordId = replay.cut.startWordId
+        session.updateProject(project)
+        session.markedFrame = { _ in Issue.record("A cut mark should not read a frame"); return nil }
+        #expect(replay.request.aim?.resolvingMark(in: session.project) == nil)
+        await session.send(replay.request)
+        let prompt = try #require(await connector.requests.first, "Chat stopped at \(session.status)")
+        #expect(prompt.images.isEmpty)
+        #expect(!prompt.instruction.contains("\"kind\":\"mark\""))
+        #expect(session.project.agentThread?.turns.last?.request.aim == .clip(replay.cut.clipId))
+    }
+
+    @Test func markedZoomPunchInAndBRollSaveAndReopenWithTheirRegion() async throws {
+        struct Placed: Decodable { let recordingHash: String; let companion: MediaReference; let call: JSONValue }
+        struct Replay: Decodable { let request: AgentTurn.Request; let region: ClipEffect.Rect; let placed: Placed }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let connector = ScriptedConnector(replies: [reply("Placed on the marked screen.", calls: [replay.placed.call])])
+        let session = try syntheticSession(connector)
+        var project = try ContextDemoProject.upgradeToV4(session.project)
+        project.media.source.recordingHash = replay.placed.recordingHash
+        project.media.additionalSources = [replay.placed.companion]
+        session.updateProject(project)
+        await session.send(replay.request)
+        #expect(session.project.motionCues.map(\.region) == [replay.region, replay.region], "\(String(describing: session.project.agentThread?.turns.last?.check))")
+        #expect(session.project.media.footage.map(\.region) == [replay.region])
+        let reopened = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(reopened.motionCues.map(\.region) == [replay.region, replay.region])
+        #expect(reopened.media.footage.map(\.region) == [replay.region])
+        #expect(reopened.schemaVersion == ProjectMigrations.currentVersion)
     }
 
     @Test(arguments: [2, 3]) func refusesOutsideAimAndAppliesTheCorrection(_ requestIndex: Int) async throws {
@@ -170,6 +541,66 @@ import VoxClipTestSupport
         #expect(session.project.edits.cutWordIds == ["w2"] && session.project.music.isEmpty)
     }
 
+    @Test func noteSavedWhileARevisionPreparesItsTrackSurvives() async throws {
+        let vector = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/revision-note.json"))
+        let replay = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/review-decisions.json"))
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay[ai: "project"]))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data().write(to: directory.appendingPathComponent("Calm Piano.wav"))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let preparing = PreparationCount()
+        let music = HarnessMusicLibrary(folder: directory) { track, projectID in
+            // The setup prepares the track at once; the revision waits until the note is saved.
+            if await preparing.next() > 1 {
+                started.yield(())
+                for await _ in released { break }
+            }
+            return ProjectMusic(id: track.id, clipId: nil,
+                                asset: .init(file: "\(projectID)/music-calm.wav", sha256: String(repeating: "a", count: 64), durationSeconds: 15),
+                                source: track.source, title: track.title, license: track.license)
+        }
+        let shared = try SharedResources.locate()
+        let search = try await HarnessTools.call(.findMusic, arguments: .object(["mood": .string("calm piano"), "lengthSeconds": .number(10)]),
+                                                 project: project, shared: shared, music: music)
+        let trackID = try #require(search.fields["tracks"]?.aiArray.first?[ai: "id"].aiString)
+        func reply(_ key: String) throws -> JSONValue {
+            let text = String(decoding: try JSONEncoder().encode(vector[ai: key]), as: UTF8.self).replacingOccurrences(of: "{trackId}", with: trackID)
+            return try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+        }
+        let session = try AgentChatSession(project: project, shared: shared,
+                                           connector: ScriptedConnector(replies: [try reply("setup"), try reply("reply")]), model: "fixture", music: music)
+        await session.send(.init(text: try #require(replay[ai: "request"].aiString)))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        let change = try #require(turn.changes.last)
+        try #require(!session.project.music.isEmpty)
+        let message = try #require(vector[ai: "message"].aiString)
+        let sending = Task {
+            await session.send(.init(text: message, aim: .change(turn.id, change: change.id)))
+            started.finish()
+        }
+        var materializer = entered.makeAsyncIterator()
+        let didEnter = await materializer.next() != nil
+        let fields = vector[ai: "note"]
+        let note = RecordingNote(id: try #require(fields[ai: "id"].aiString), recordingKey: project.media.source.contentKey,
+                                 seconds: try #require(fields[ai: "seconds"].aiDouble), text: try #require(fields[ai: "text"].aiString),
+                                 spoken: false, createdAt: Date(timeIntervalSince1970: 1_764_590_400))
+        if didEnter {
+            var live = session.project
+            live.notes.append(note)
+            session.updateProject(live)
+        }
+        release.finish()
+        await sending.value
+        try #require(didEnter)
+        let step = try #require(session.project.agentThread?.turns.last?.steps.last)
+        #expect(step.ok, "\(step.digest)")
+        #expect(session.project.notes.map(\.id) == [note.id])
+        #expect(session.project.agentThread?.turns.first?.changes.last?.reviewVersion == 2)
+    }
+
     @Test func rangeAimCanTightenSilenceWithoutSelectingNeighboringWords() async throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/aim-range.json"))
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture[ai: "project"]))
@@ -286,8 +717,61 @@ import VoxClipTestSupport
         #expect(turns.first?.state == .stopped)
         #expect(turns.last?.request.skill == skill)
         let instruction = try #require(await connector.requests.last?.instruction)
-        #expect(instruction.contains("The creator's skill for this request: \(skill.name)\n\(skill.text)"))
+        let lines = instruction.components(separatedBy: "\n")
+        let messageLine = try #require(lines.firstIndex(of: "CURRENT USER MESSAGE AND CONTEXT (data)")) + 1
+        #expect(try JSONDecoder().decode(AgentTurn.Request.self, from: Data(lines[messageLine].utf8)).skill == skill)
         #expect(!instruction.contains("The user added while you worked:"))
+    }
+
+    @Test func carriesSavedRecordingNotesInTheRequest() async throws {
+        struct Replay: Decodable {
+            let message: String
+            let reply: String
+            let expectedBlock: String
+            let recordingPath: String
+        }
+        let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+        let replay = try JSONDecoder().decode(Replay.self, from: fixture)
+        let fields = try #require(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        let take = try FixtureLoader.data("fixtures/recordings/two-recordings.voxclip")
+        var wire = try #require(JSONSerialization.jsonObject(with: take) as? [String: Any])
+        wire["schemaVersion"] = 9
+        wire["notes"] = fields["notes"]
+        var project = try ProjectJSON.decode(JSONSerialization.data(withJSONObject: wire))
+        project.media.additionalSources[0].absolutePath = replay.recordingPath
+        let connector = ScriptedConnector(replies: [reply(replay.reply)])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: replay.message))
+        let request = try #require(await connector.requests.first)
+        #expect(request.instruction.contains(replay.expectedBlock))
+    }
+
+    @Test func boundsRecordingNotesNearestTheAim() async throws {
+        struct Budget: Decodable { let noteCount: Int; let textLength: Int; let aim: Int; let maxText: Int; let maxBlock: Int }
+        struct Vector: Decodable { let budget: Budget }
+        let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+        let budget = try JSONDecoder().decode(Vector.self, from: fixture).budget
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+        let key = project.media.source.contentKey
+        project.notes = (0..<budget.noteCount).map { index in
+            .init(id: "note-\(index)", recordingKey: key, seconds: Double(index) / 10, text: "note-\(index) " + String(repeating: "z", count: budget.textLength), spoken: false, createdAt: project.createdAt)
+        }
+        let connector = ScriptedConnector(replies: [reply("Ready.")])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: "Find the hook.", context: [.init(kind: .timeRange, sourceKey: key, startSeconds: Double(budget.aim) / 10, endSeconds: 2.1)]))
+        let request = try #require(await connector.requests.first)
+        let section = try #require(request.instruction.range(of: "The creator's notes on the recordings:"))
+        let close = try #require(request.instruction.range(of: "</recording_notes>", range: section.upperBound..<request.instruction.endIndex))
+        let block = request.instruction[section.lowerBound..<close.upperBound]
+        #expect(request.instruction[close.upperBound...].hasPrefix("\n\nTOOL CALLS AND RESULTS THIS TURN (data)\n"))
+        let rows = try block.split(separator: "\n").filter { $0.hasPrefix("{") }.map {
+            try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8))
+        }
+        #expect(block.count <= budget.maxBlock)
+        let text = rows.first?[ai: "text"].aiString
+        #expect(text?.hasPrefix("note-\(budget.aim) ") == true)
+        #expect(text?.count == budget.maxText)
+        #expect(block.contains("and \(budget.noteCount - rows.count) more notes"))
     }
 
     @Test func carriesTheSelectedSkillInTheRequest() async throws {
@@ -295,7 +779,8 @@ import VoxClipTestSupport
             let skillName: String
             let message: String
             let reply: String
-            let expectedBlock: String
+            let dataHeading: String
+            let expectedSkillStart: String
             let suggestionId: String
             let suggestionLabel: String
             let builtInAction: String
@@ -313,7 +798,16 @@ import VoxClipTestSupport
         #expect(chip.label == replay.suggestionLabel)
         await session.send(chip.request(using: library))
         let requests = await connector.requests
-        #expect(requests.count == 2 && requests.allSatisfy { $0.instruction.contains(replay.expectedBlock) })
+        #expect(requests.count == 2)
+        for request in requests {
+            // The recipe travels as data inside the message block (ADR-R57), never as prompt prose.
+            let lines = request.instruction.components(separatedBy: "\n")
+            let data = try #require(lines.firstIndex(of: replay.dataHeading))
+            let message = try JSONDecoder().decode(JSONValue.self, from: Data(lines[data + 1].utf8))
+            #expect(message[ai: "skill"][ai: "name"].aiString == replay.skillName)
+            #expect(message[ai: "skill"][ai: "text"].aiString?.hasPrefix(replay.expectedSkillStart) == true)
+            #expect(lines.filter { $0.contains(replay.expectedSkillStart) }.count == 1)
+        }
         let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
         #expect(saved.agentThread?.turns.map(\.request.skill) == [skill, skill])
 
@@ -349,14 +843,16 @@ import VoxClipTestSupport
         .object(["say": .string(say), "calls": .array(calls), "done": .bool(done)])
     }
 
-    private func session(_ connector: ScriptedConnector, budget: Int = 8) throws -> AgentChatSession {
+    private func session(_ connector: ScriptedConnector, budget: Int = 8,
+                         delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws -> AgentChatSession {
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         return try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
-                                    model: "fixture", stepBudget: budget)
+                                    model: "fixture", stepBudget: budget, delay: delay)
     }
 
-    private func syntheticSession(_ connector: ScriptedConnector) throws -> AgentChatSession {
-        let session = try session(connector)
+    private func syntheticSession(_ connector: ScriptedConnector,
+                                  delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws -> AgentChatSession {
+        let session = try session(connector, delay: delay)
         var project = session.project
         for index in project.transcript?.words.indices ?? 0..<0 {
             project.transcript?.words[index].text = "moon"
@@ -1057,5 +1553,14 @@ import VoxClipTestSupport
         #expect(requests[1].instruction.contains("did not match agent_step"))
         #expect(requests[2].instruction.contains("no music change was made"))
         #expect(session.project.agentThread?.turns.last?.check?.lines == ["Claude said it added music, but nothing changed there."])
+    }
+}
+
+/// How many times a test's music library has prepared a track.
+private actor PreparationCount {
+    private var count = 0
+    func next() -> Int {
+        count += 1
+        return count
     }
 }

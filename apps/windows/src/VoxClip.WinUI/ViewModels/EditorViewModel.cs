@@ -610,6 +610,7 @@ public sealed partial class EditorViewModel : ObservableObject
 
     public void CutSelection(bool restore = false)
     {
+        if (NotesMode is not null) return;
         // An exact range cuts nothing yet: the words under it are only its highlight (issue #41).
         if (exactRange is not null) { Announce(TimelineCutRangeReason); return; }
         if (!HasSelection) return;
@@ -851,6 +852,7 @@ public sealed partial class EditorViewModel : ObservableObject
     }
     public void SetClipEdgeAtCaret(bool start)
     {
+        if (NotesMode is not null) return;
         if (!HasSelection || state?.ActiveClipId is not { } active || Clips.FirstOrDefault(clip => clip.Id == active) is not { } row) return;
         if (row.Clip.Parts is not null)
         {
@@ -909,7 +911,7 @@ public sealed partial class EditorViewModel : ObservableObject
             next.Project.Media.Source.SizeBytes == project.Media.Source.SizeBytes;
         project = project with { Edits = next.Project.Edits, Captions = next.Project.Captions, ClipStyle = next.Project.ClipStyle, VoiceLab = next.Project.VoiceLab,
             StyleKit = next.Project.StyleKit,
-            AgentThread = thread,
+            AgentThread = thread, Notes = next.Project.Notes,
             Transcript = sameSource ? next.Project.Transcript : project.Transcript,
             Media = sameSource ? next.Project.Media with { Source = project.Media.Source } : project.Media,
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],

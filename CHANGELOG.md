@@ -5,6 +5,30 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 
 - Keep chatting while Claude works: queue follow-ups that survive reopening with inline Resume or × to cancel, and run up to three different clips in parallel, each with its own Working row and Stop, or Stop all. Paid purchases in each turn stay inside the video's spend cap, a chat too full to keep a request says why on the composer with your text restored, and Change… after Undo reuses a paid voice instead of charging twice.
+- Find Clips with a local model on the Mac gets its long transcripts ready to send about twice as fast.
+- Keeping or undoing one change from its card counts as your decision when Claude offers a rule for a skill; Claude mode's own keeps don't.
+- Claude can offer a rule for one of your skills when you state a preference or keep undoing the same change; review, reword, approve or decline it in Settings → Learnings, and the skill editor marks each approved rule "← learned, approved <day>".
+- An interrupted learning approval says it may have been charged and offers a priced Try again instead of resending, and a learned rule is saved only into the skill text Claude was shown.
+- An interrupted learning approval still counts against the video's cap after you reopen it, a reply already paid for survives a draft that won't save, and a rule whose save is still being checked stays read-only until Skills are available.
+- Your own recipe for an action now runs ahead of the shipped one, fallback notices name the recipe that was actually used, and a skill picked in chat sends its latest saved text.
+- Recipe fallback notices stay with the clips they affected, even after a retry or revision.
+- Claude mode uses your chosen recipe even when it starts from clips you already found.
+- Choose the recipes Claude mode and Make it postable use in Settings › Clips; chat’s shape chips show which skill they run.
+- Open a chat change above the timeline to hear it before and after, then keep, revise, or undo just that change.
+- Keep a revised chat change and still see its version in Changes.
+- Revise a chat change and only that change moves: no extra titles, no clip, title or zoom sent somewhere else, and notes you add meanwhile stay.
+- Revise a chat change to swap its music track, or to replace one of its effects with a new one in about the same place.
+- Revise one title of a chat proposal with several titles without moving the others.
+- Revise a chat change that moved an earlier title and added another, and both titles move in place.
+- Draw a box, arrow or freehand mark on a paused frame to show chat exactly which part of the picture you mean.
+- A saved mark sends its picture again only while the viewer is paused on that clip's edited picture; otherwise Claude gets the mark's position, so cropped or blurred parts never go out.
+- Recover skill history after an interrupted save without losing the current recipe.
+- Keep Save as skill disabled until the turn’s API key is approved in the current thread, including after reopening or declining.
+- Charge a paid Save as skill request only once the connector starts it.
+- Keep an action's shipped recipe available when a custom override is off or invalid.
+- Keep all skill versions if saving a recipe fails.
+- Take timestamped notes while watching a raw recording. Claude reads them when you ask for an edit, spoken notes stay on your device, and **Edit now instead** starts a separate request at the saved moment.
+- Clip requests keep recording names and notes separate from instructions, even when a name or note contains a line break.
 - Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
 - A style kit's caption choice affects only the clip you apply it to.
 - Name a clip style, pick it with `@` in chat, and save effects you like back to the kit.
@@ -33,6 +57,8 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Claude Code can reread your word edits and retry a proposal without restarting the chat.
 - On Mac, the transcript selection bar no longer disappears on a narrow Stage: when even its compact form doesn't fit, Ask Claude and the selection edits move into its ••• menu.
 - Type `/` in agent chat to choose an editing skill and send it as a new request, even when chat is waiting for an answer.
+- Edit, star, switch off, and restore recipes in Settings → Skills, or draft a new recipe from a finished chat turn.
+- Unsaved skill drafts stay in Settings when you open another recipe, and version history shows when each revision was saved.
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.
 - Mac and Windows agent chat can suggest next steps based on the recordings, clip edits and export status.
 - Paid voice and lip sync go stale when a shared cut-edge key moves their clip, and ignore keys that do not change its audio. Windows can still resume earlier whole-clip checkpoints.

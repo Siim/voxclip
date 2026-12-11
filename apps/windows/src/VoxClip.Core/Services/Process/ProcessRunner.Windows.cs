@@ -24,7 +24,7 @@ public sealed partial class ProcessRunner
         }
 
         [SupportedOSPlatform("windows")]
-        internal static Child Start(ProcessRequest request)
+        internal static Child Start(ProcessRequest request, Action? checkLaunchDeadline)
         {
             var launchLock = ManagedCreateProcessLock ?? throw new IOException("Could not safely launch a Windows process with redirected pipes.");
             var commandLine = new StringBuilder();
@@ -35,6 +35,7 @@ public sealed partial class ProcessRunner
             // Share .NET's CreateProcess lock so another Process.Start cannot inherit these pipe ends.
             lock (launchLock)
             {
+                checkLaunchDeadline?.Invoke();
                 var job = CreateJob();
                 AnonymousPipeServerStream? input = null, output = null, error = null;
                 try
@@ -44,7 +45,7 @@ public sealed partial class ProcessRunner
                     error = new(PipeDirection.In, HandleInheritability.Inheritable);
                     var handles = new[] { input.ClientSafePipeHandle.DangerousGetHandle(), output.ClientSafePipeHandle.DangerousGetHandle(),
                         error.ClientSafePipeHandle.DangerousGetHandle() };
-                    var process = Launch(request, commandLine, environment, handles, job);
+                    var process = Launch(request, commandLine, environment, handles, job, checkLaunchDeadline);
                     return new(input, output, error, 0, null, process, job);
                 }
                 catch
@@ -61,7 +62,8 @@ public sealed partial class ProcessRunner
             }
         }
 
-        private static SafeFileHandle Launch(ProcessRequest request, StringBuilder commandLine, string? environment, nint[] handles, SafeFileHandle job)
+        private static SafeFileHandle Launch(ProcessRequest request, StringBuilder commandLine, string? environment, nint[] handles,
+            SafeFileHandle job, Action? checkLaunchDeadline)
         {
             nuint size = 0;
             InitializeProcThreadAttributeList(0, 2, 0, ref size);
@@ -85,6 +87,7 @@ public sealed partial class ProcessRunner
                     AttributeList = attributes
                 };
                 if (environment is not null) block = Marshal.StringToHGlobalUni(environment);
+                checkLaunchDeadline?.Invoke();
                 if (!CreateProcessW(request.Executable, commandLine, 0, 0, true,
                     ExtendedStartupInfoPresent | CreateNoWindow | CreateUnicodeEnvironment, block, request.WorkingDirectory, ref startup, out var process))
                     throw new IOException("Could not start the process.");

@@ -1,0 +1,147 @@
+{
+  "agentThread" : {
+    "id" : "th-example",
+    "mode" : "propose",
+    "turns" : [
+      {
+        "changes" : [
+          {
+            "id" : "captions",
+            "label" : "Captions · Vox Bold",
+            "patch" : [
+              {
+                "after" : "vox-bold",
+                "before" : "vox-highlight",
+                "path" : "/captions/styleId"
+              }
+            ],
+            "state" : "applied",
+            "undoName" : "Change caption style"
+          }
+        ],
+        "check" : {
+          "lines" : [
+            "Caption style is installed"
+          ],
+          "ok" : true
+        },
+        "connector" : "claude-code",
+        "createdAt" : "2026-11-27T14:12:03.000Z",
+        "events" : [
+
+        ],
+        "id" : "t1",
+        "kind" : "agent",
+        "model" : "default",
+        "offers" : [
+
+        ],
+        "request" : {
+          "context" : [
+
+          ],
+          "text" : "Try bold captions"
+        },
+        "state" : "pending",
+        "steps" : [
+          {
+            "digest" : "Changed caption style",
+            "ms" : 120,
+            "ok" : true,
+            "tool" : "propose_timeline"
+          }
+        ],
+        "summary" : "Switched captions to Vox Bold."
+      }
+    ]
+  },
+  "ai" : {
+    "results" : [
+
+    ]
+  },
+  "captions" : {
+    "overrides" : {
+
+    },
+    "position" : null,
+    "positionByAspect" : {
+
+    },
+    "styleId" : "vox-bold"
+  },
+  "createdAt" : "2026-11-27T13:00:00.000Z",
+  "edits" : {
+    "activeClipId" : null,
+    "clips" : [
+
+    ],
+    "corrections" : {
+
+    },
+    "cutPauseIds" : [
+
+    ],
+    "cutWordIds" : [
+
+    ],
+    "pauseKeepSeconds" : 0.05,
+    "pauseThresholdSeconds" : 0.8
+  },
+  "export" : {
+    "aspect" : "9:16",
+    "folder" : null,
+    "quality" : "standard",
+    "srt" : false
+  },
+  "format" : "voxclip-project",
+  "id" : "b26a915e-d840-48db-8ef0-1e64897f911e",
+  "media" : {
+    "source" : {
+      "absolutePath" : "/synthetic/take.mov",
+      "audio" : null,
+      "contentKey" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "durationSeconds" : 5,
+      "relativePath" : "take.mov",
+      "sizeBytes" : 1024,
+      "video" : {
+        "frameRate" : 30,
+        "height" : 1080,
+        "rotationDegrees" : 0,
+        "width" : 1920
+      }
+    }
+  },
+  "modifiedAt" : "2026-11-27T14:12:03.000Z",
+  "savedBy" : {
+    "app" : "VoxClip",
+    "platform" : "macos",
+    "version" : "0.1.0"
+  },
+  "schemaVersion" : 8,
+  "share" : {
+    "captions" : {
+
+    }
+  },
+  "transcript" : null,
+  "voiceLab" : {
+    "assets" : [
+
+    ],
+    "cleanAudio" : {
+      "assetId" : null,
+      "mix" : null,
+      "mode" : "off"
+    },
+    "segments" : [
+
+    ],
+    "videoAssets" : [
+
+    ],
+    "voices" : [
+
+    ]
+  }
+}

@@ -3,7 +3,9 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
 
 namespace VoxClip.Core.Services.LLM;
@@ -114,6 +116,11 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>Runs before each request's preflight, however it started (send, queue, budget, answer, resume). The app takes
     /// the project's AI lease here or waits for it inline; a Stop cancels the wait like any preflight.</summary>
     public Func<CancellationToken, Task>? BeforeStartAsync { get; set; }
+    /// <summary>
+    /// The creator's learnings (#113). When set, each request carries the skills and recent decisions, and a valid
+    /// <c>learn</c> offer on a finished turn is added here. Null sends neither and drops every offer.
+    /// </summary>
+    public LearningsStore? Learnings { get; set; }
 
     private readonly string sharedRoot;
     private readonly ILlmConnector connector;
@@ -124,6 +131,15 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly string? projectPath;
     private readonly string? cache;
     private readonly Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames;
+    public Func<AgentAim, CancellationToken, Task<LlmImage?>>? MarkedFrame { get; set; }
+    /// <summary>Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile; the
+    /// composer then asks the creator to mark it again.</summary>
+    public Action? MarkCut { get; set; }
+    /// <summary>Called when more marked messages go out in one request than it can carry pictures for; the rest go as their
+    /// positions, and the composer says so.</summary>
+    public Action? PicturesCapped { get; set; }
+    /// <summary>The most marked pictures one request carries (ADR-R48).</summary>
+    public const int MaxMarkPictures = 3;
     private readonly HarnessMusicLibrary? music;
     private readonly Func<ClipProject, string, IReadOnlyList<string>, JsonElement>? check;
     private readonly Func<DateTimeOffset> now;
@@ -183,7 +199,8 @@ public sealed partial class AgentChatSession : IDisposable
         internal (ClipProject Project, string ClipId, IReadOnlyList<string> Targets)? Checked;
         internal JsonArray Results { get; } = [];
         internal IReadOnlyList<LlmImage> Images = [];
-        internal JsonArray Steering { get; } = [];
+        /// <summary>The steers that went out in this run, rendered into each request after their marks are checked again.</summary>
+        internal List<AgentRequest> Steering { get; } = [];
         internal List<AgentRequest> PendingSteering { get; } = [];
         internal string? Feedback;
         internal string? Refusal;
@@ -191,6 +208,10 @@ public sealed partial class AgentChatSession : IDisposable
         internal bool DidMatchRetry;
         internal List<string> Claims { get; } = [];
         internal bool Asked;
+        /// <summary>The marks whose pictures already went out in this run; a steer with a new mark sends its own (ADR-R48).</summary>
+        internal List<AgentAim> SentMarks { get; } = [];
+        /// <summary>The marks on the messages going out with the next request, in order: the turn's own, then each steer's.</summary>
+        internal List<AgentAim> OutgoingMarks { get; } = [];
     }
 
     private sealed class LiveRun(Run run, DateTimeOffset startedAt)
@@ -283,8 +304,12 @@ public sealed partial class AgentChatSession : IDisposable
         }
     }
 
-    /// Returns the reason when the request is refused inline and nothing was queued or sent.
-    public async Task<string?> SendAsync(AgentRequest request, CancellationToken ct = default)
+    /// <summary>
+    /// Returns the reason when the request is refused inline and nothing was queued or sent. <paramref name="startsNewTurn"/>
+    /// (an edit sent from Notes) never answers a waiting question: it is its own request, like a skill.
+    /// <paramref name="onAccepted"/> runs once the request is admitted, queued or started.
+    /// </summary>
+    public async Task<string?> SendAsync(AgentRequest request, CancellationToken ct = default, bool startsNewTurn = false, Action? onAccepted = null)
     {
         if (ct.IsCancellationRequested) return null;
         bool shouldWait;
@@ -305,7 +330,7 @@ public sealed partial class AgentChatSession : IDisposable
             var stamped = request with { Aim = request.Aim ?? AgentAim.Clip(open) };
             var scope = AgentChatScope.Resolve(stamped, project, open);
 
-            if (stamped.Skill is null && stamped.StyleKit is null && pendingApproval is null &&
+            if (!startsNewTurn && stamped.Skill is null && stamped.StyleKit is null && pendingApproval is null &&
                 MatchingPausedQuestionLocked(scope) is { } paused)
             {
                 answerTurnId = paused.Run.Turn.Id;
@@ -357,6 +382,7 @@ public sealed partial class AgentChatSession : IDisposable
         if (ownRequestId is not null) BindCancellation(ownRequestId, ct);
         Launch(started);
         RefreshStatusAndNotify();
+        onAccepted?.Invoke();
         if (shouldWait && ownRequestId is not null && ownScope is not null && started.Any(item => item.Id == ownRequestId))
             await WaitForEntryAsync(ownRequestId, ownScope, ct);
         return null;
@@ -1035,6 +1061,7 @@ public sealed partial class AgentChatSession : IDisposable
 
             LiveRun? live = null;
             AgentTurn? transitionTurn = null;
+            var markCut = false;
             IReadOnlyList<AgentChatScheduler.Entry> fallbackNext = [];
             var refusedAtStart = false;
             var staleResume = false;
@@ -1087,10 +1114,12 @@ public sealed partial class AgentChatSession : IDisposable
                     var createdAt = pending.TurnId is { } persistedId
                         ? project.AgentThread?.Turns.FirstOrDefault(item => item.Id == persistedId)?.CreatedAt ?? now()
                         : now();
-                    var turn = new AgentTurn(turnId, AgentTurnKind.Agent, createdAt, pending.Request,
+                    // A queued request re-checks its mark when it goes out, not when it was queued (ADR-R48).
+                    (var request, markCut) = RecheckMark(pending.Request);
+                    var turn = new AgentTurn(turnId, AgentTurnKind.Agent, createdAt, request,
                         LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Running, [], [], []);
                     if (pending.TurnId is not null) transitionTurn = turn;
-                    var run = new Run(turn, AgentAimBounds.ResolveRange(pending.Request.Aim, project), entry.Id, entry.Scope);
+                    var run = new Run(turn, AgentAimBounds.ResolveRange(request.Aim, project), entry.Id, entry.Scope);
                     live = new LiveRun(run, now()) { RunCancellation = cts };
                 }
                 else
@@ -1104,6 +1133,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (live is not null) activeRuns[entry.Id] = live;
             }
 
+            if (markCut) MarkCut?.Invoke();
             if (transitionTurn is not null)
             {
                 try { Save(transitionTurn); } catch (Exception) { }
@@ -1138,6 +1168,8 @@ public sealed partial class AgentChatSession : IDisposable
 
     private async Task ExecuteAsync(LiveRun live, CancellationToken ct)
     {
+        var run = live.Run;
+        if (run.SentMarks.Count == 0 && run.OutgoingMarks.Count == 0 && run.Turn.Request.Aim is { Kind: AgentAimKind.Mark } own) run.OutgoingMarks.Add(own);
         var harness = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex && connector is LlmConnector;
         var harnessName = connector.Id == ConnectorId.Codex ? "Codex" : "Claude Code";
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -1170,13 +1202,20 @@ public sealed partial class AgentChatSession : IDisposable
                     return;
                 }
                 Retarget(live.Run);
+                AgentRequest[] pendingSteers;
                 lock (gate)
                 {
-                    foreach (var addition in live.Run.PendingSteering)
-                        live.Run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
+                    pendingSteers = [.. live.Run.PendingSteering];
                     live.Run.PendingSteering.Clear();
                     live.Progress = live.Run.Turn.Summary;
                     live.Step = index + 1;
+                }
+                // Each steer re-checks its mark as it goes out; the composer hears about a cut mark outside the lock.
+                var steers = pendingSteers.Select(Outgoing).ToArray();
+                lock (gate)
+                {
+                    live.Run.Steering.AddRange(steers);
+                    live.Run.OutgoingMarks.AddRange(steers.Select(addition => addition.Aim).OfType<AgentAim>().Where(aim => aim.Kind == AgentAimKind.Mark));
                 }
                 RefreshStatusAndNotify();
                 var expectedProposalInputs = Project;
@@ -1188,9 +1227,14 @@ public sealed partial class AgentChatSession : IDisposable
                     if (harness) raw = await CompleteHarnessAsync(live, ct);
                     else
                     {
-                        var request = await MakeRequestAsync(live.Run, ct);
+                        var marked = await NewMarkImagesAsync(live, ct);
                         if (live.Stopping || ct.IsCancellationRequested) break;
-                        raw = await CompleteAsync(request, live, ct);
+                        raw = await CompleteAsync(async () =>
+                        {
+                            marked = RecheckMarks(live.Run, marked);
+                            var request = await MakeRequestAsync(live.Run, ct);
+                            return marked.Count > 0 ? request with { Images = marked.Select(picture => picture.Image).ToArray() } : request;
+                        }, live, ct);
                     }
                     usage.Add(raw.Usage);
                     if (live.Stopping || ct.IsCancellationRequested) break;
@@ -1275,6 +1319,7 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 if (mismatch is not null) AppendCheck(live.Run, $"Claude said it added {mismatch}, but nothing changed there.");
                 if (live.Run.Refusal is not null) AppendCheck(live.Run, $"Couldn't make this change: {live.Run.Refusal}");
+                if (reply.Learn is not null) RecordLearning(reply.Learn, live.Run.Turn);
                 outcome = new SessionStatus.Finished();
                 Finish(live, outcome);
                 return;
@@ -1437,17 +1482,21 @@ public sealed partial class AgentChatSession : IDisposable
         }
         try
         {
+            var marked = RecheckMarks(live.Run, await NewMarkImagesAsync(live, turnToken));
+            var learnings = LearningsBlock(live.Run.Turn);
             bool keyApproved;
             string instruction;
             lock (gate)
             {
                 keyApproved = keyApprovedThreads.Contains(ThreadIdLocked);
-                instruction = prompt.HarnessInstruction(live.Run.Turn, History(live.Run.Turn.Id), AimContext(live.Run), live.Run.Steering,
-                    ReviewLevel, ModeLocked == AgentMode.Claude, project.StyleKit);
+                var aim = AimContext(live.Run);
+                instruction = prompt.HarnessInstruction(live.Run.Turn, History(live.Run.Turn.Id), aim, SteeringJson(live.Run),
+                    ReviewLevel, ModeLocked == AgentMode.Claude, NotesBlock(live.Run.Turn.Request, aim), project.StyleKit, learnings);
             }
             var request = new LlmRequest(LlmFeature.AgentChat, prompt.HarnessSystem, null, instruction, "agent_turn",
                 prompt.HarnessSchema, 4096, effort, TimeSpan.FromSeconds(120), null, "agent-chat-session-v1")
                 { AgentChatKeyApproved = keyApproved, HarnessConnection = host.Connection };
+            if (marked.Count > 0) request = request with { Images = marked.Select(picture => picture.Image).ToArray() };
             var answer = await SendWithThoughtsAsync(request, live, turnToken);
             if (!rpc.HasListedTools) throw new HarnessToolDiscoveryException();
             return answer;
@@ -1511,11 +1560,13 @@ public sealed partial class AgentChatSession : IDisposable
         }
     }
 
-    private async Task<RawCompletion> CompleteAsync(LlmRequest request, LiveRun live, CancellationToken ct)
+    /// <summary>Sends the step's request, trying again after a network error or timeout. Each attempt builds the request again,
+    /// so a mark whose frame was cut during the wait goes without it.</summary>
+    private async Task<RawCompletion> CompleteAsync(Func<Task<LlmRequest>> build, LiveRun live, CancellationToken ct)
     {
         lock (gate) live.ActiveStep = new(0, null, "connector", null, now());
         RefreshStatusAndNotify();
-        try { return await CompleteWithRetriesAsync(request, live, ct); }
+        try { return await CompleteWithRetriesAsync(build, live, ct); }
         finally
         {
             lock (gate) live.ActiveStep = null;
@@ -1523,11 +1574,11 @@ public sealed partial class AgentChatSession : IDisposable
         }
     }
 
-    private async Task<RawCompletion> CompleteWithRetriesAsync(LlmRequest request, LiveRun live, CancellationToken ct)
+    private async Task<RawCompletion> CompleteWithRetriesAsync(Func<Task<LlmRequest>> build, LiveRun live, CancellationToken ct)
     {
         foreach (var seconds in new[] { 2, 8, 30 })
         {
-            try { return await SendWithThoughtsAsync(request, live, ct); }
+            try { return await SendWithThoughtsAsync(await build(), live, ct); }
             catch (LlmException error) when (error.Error.Kind is LlmErrorKind.Network or LlmErrorKind.Timeout)
             {
                 if (live.Stopping) throw new OperationCanceledException();
@@ -1535,7 +1586,7 @@ public sealed partial class AgentChatSession : IDisposable
                 if (live.Stopping) throw new OperationCanceledException();
             }
         }
-        return await SendWithThoughtsAsync(request, live, ct);
+        return await SendWithThoughtsAsync(await build(), live, ct);
     }
 
     private async Task<RawCompletion> SendWithThoughtsAsync(LlmRequest request, LiveRun live, CancellationToken ct)
@@ -1599,10 +1650,11 @@ public sealed partial class AgentChatSession : IDisposable
 
     private async Task<SessionStatus?> PreflightAsync(CancellationToken ct)
     {
-        if (connector.Id is not (ConnectorId.ClaudeCode or ConnectorId.Codex or ConnectorId.Anthropic or ConnectorId.OpenAI))
+        if (connector.Id is not (ConnectorId.ClaudeCode or ConnectorId.Codex or ConnectorId.Anthropic or ConnectorId.OpenAI or ConnectorId.Ollama or ConnectorId.LmStudio))
             return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("This connector isn't available for agent chat."));
         var availability = await connector.GetStatusAsync(ct);
         if (availability is not ConnectorStatus.Ready) return new SessionStatus.Unavailable(availability);
+        if (connector.Id is ConnectorId.Ollama or ConnectorId.LmStudio) return null;
         var usesKey = connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex ? AgentChatApproval.UsesKey(connector.KnownCliAuthMethod, connector.Id) : true;
         if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
         lock (gate)
@@ -1728,6 +1780,12 @@ public sealed partial class AgentChatSession : IDisposable
     private AgentMode Mode { get { lock (gate) return ModeLocked; } }
     private AgentMode ModeLocked => project.AgentThread?.Mode ?? defaultMode;
     private string ThreadIdLocked => project.AgentThread?.Id ?? $"agent-{project.Id}";
+
+    public bool HasKeyApproval(ConnectorId id)
+    {
+        lock (gate) return connector.Id == id && keyApprovedThreads.Contains(ThreadIdLocked);
+    }
+
     private string? OpenClipId { get { lock (gate) return OpenClipIdLocked; } }
     private string? OpenClipIdLocked => LiveContext.ClipId ?? project.Edits.Clips.FirstOrDefault(clip => clip.Selected)?.Id;
 
@@ -1832,8 +1890,9 @@ public sealed partial class AgentChatSession : IDisposable
         ClipProject snapshot;
         lock (gate)
         {
-            aim = run.PendingSteering.LastOrDefault(addition => addition.Aim is not null)?.Aim;
-            if (aim is null || aim == run.Turn.Request.Aim) return;
+            if (run.PendingSteering.LastOrDefault(addition => addition.Aim is not null)?.Aim is not { } steered) return;
+            aim = Sendable(steered);
+            if (aim == run.Turn.Request.Aim) return;
             snapshot = project;
         }
         run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = aim } };
@@ -1841,10 +1900,126 @@ public sealed partial class AgentChatSession : IDisposable
         if (publish) Save(run.Turn);
     }
 
+    /// <summary>A mark goes out at its source frame's place on the clip clock; a mark whose frame was cut goes out as the
+    /// clip aim, with no image or coordinates (ADR-R48).</summary>
+    private AgentAim Sendable(AgentAim aim) =>
+        aim.Kind != AgentAimKind.Mark ? aim : aim.ResolvingMark(Project) ?? AgentAim.Clip(aim.ClipId);
+
+    /// <summary>A queued message or steer re-checks its mark when it goes out, not when it was queued: a mark whose frame was cut
+    /// meanwhile goes as the clip aim, with no image or coordinates, and the composer says so.</summary>
+    private AgentRequest Outgoing(AgentRequest request)
+    {
+        var (outgoing, cut) = RecheckMark(request);
+        if (cut) MarkCut?.Invoke();
+        return outgoing;
+    }
+
+    /// <summary>The request as it goes out, and whether its mark's frame was cut since. Raises nothing, so it can run under
+    /// the session's lock.</summary>
+    private (AgentRequest Request, bool Cut) RecheckMark(AgentRequest request)
+    {
+        if (request.Aim is not { Kind: AgentAimKind.Mark } aim) return (request, false);
+        var sendable = Sendable(aim);
+        return (request with { Aim = sendable }, sendable.Kind != AgentAimKind.Mark);
+    }
+
     private JsonNode AimContext(Run run) =>
         run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(run.Scope.TargetClipId ?? OpenClipId), Project);
 
+    private static JsonArray SteeringJson(Run run) =>
+        new(run.Steering.Select(addition => JsonSerializer.SerializeToNode(addition, Wire.AgentRequest)).ToArray());
+
+    /// <summary>Every request checks the run's marks again as it goes out, retries included: the turn's own, each steer's and
+    /// each picture's. A mark whose frame was cut since goes as its clip aim, with no picture or coordinates, and the composer
+    /// says so (ADR-R48).</summary>
+    private IReadOnlyList<(AgentAim Aim, LlmImage Image)> RecheckMarks(Run run, IReadOnlyList<(AgentAim Aim, LlmImage Image)> pictures)
+    {
+        var cut = false;
+        AgentAim? Recheck(AgentAim? aim)
+        {
+            if (aim is not { Kind: AgentAimKind.Mark } mark) return aim;
+            var sendable = Sendable(mark);
+            cut |= sendable.Kind != AgentAimKind.Mark;
+            return sendable;
+        }
+        if (Recheck(run.Turn.Request.Aim) is var own && own != run.Turn.Request.Aim)
+            run.Turn = run.Turn with { Request = run.Turn.Request with { Aim = own } };
+        for (var index = 0; index < run.Steering.Count; index++)
+            if (Recheck(run.Steering[index].Aim) is var aim && aim != run.Steering[index].Aim) run.Steering[index] = run.Steering[index] with { Aim = aim };
+        var kept = pictures.Where(picture => Sendable(picture.Aim).Kind == AgentAimKind.Mark).ToArray();
+        cut |= kept.Length != pictures.Count;
+        if (cut) MarkCut?.Invoke();
+        return kept;
+    }
+
     public AgentReviewLevel ReviewLevel { get; set; } = AgentReviewLevel.Balanced;
+
+    /// <summary>Each marked picture travels with the message that carried the mark: the first message or a steer, at any step,
+    /// in order, at most <see cref="MaxMarkPictures"/> per request. Each picture goes once per run. Without an image, the step's prompt
+    /// still carries the mark's time and coordinates; marks past the cap go that way and the composer says so.</summary>
+    private async Task<IReadOnlyList<(AgentAim Aim, LlmImage Image)>> NewMarkImagesAsync(LiveRun live, CancellationToken ct)
+    {
+        var run = live.Run;
+        var marks = new List<AgentAim>();
+        foreach (var aim in run.OutgoingMarks)
+            if (!run.SentMarks.Any(aim.IsSameMark) && !marks.Any(aim.IsSameMark)) marks.Add(aim);
+        run.OutgoingMarks.Clear();
+        if (marks.Count == 0) return [];
+        var images = new List<(AgentAim Aim, LlmImage Image)>();
+        foreach (var aim in marks.Take(MaxMarkPictures))
+            if (Sendable(aim).Kind == AgentAimKind.Mark && await MarkImageAsync(aim, live, ct) is { } image) images.Add((aim, image));
+        // Only a mark whose picture goes out counts as sent: one past the cap sends its picture when it is steered again.
+        run.SentMarks.AddRange(images.Select(picture => picture.Aim));
+        if (marks.Count > MaxMarkPictures) PicturesCapped?.Invoke();
+        return images;
+    }
+
+    private async Task<LlmImage?> MarkImageAsync(AgentAim? aim, LiveRun live, CancellationToken ct)
+    {
+        if (aim is not { Kind: AgentAimKind.Mark, Shape: { } shape } || shape.Region() is null ||
+            !connector.SupportsImages || MarkedFrame is not { } capture || live.Stopping || ct.IsCancellationRequested) return null;
+        var image = await capture(aim, ct);
+        return !live.Stopping && !ct.IsCancellationRequested && image is { MediaType: "image/jpeg", Width: > 0 and <= 320, Height: > 0 and <= 320 } ? image : null;
+    }
+
+    private string NotesBlock(AgentRequest request, JsonNode aim)
+    {
+        if (Project.Notes is not { Count: > 0 }) return "";
+        if (request.Aim?.Kind == AgentAimKind.Words && aim["words"] is JsonArray { Count: > 0 } words)
+            return RecordingNotes.RequestBlock(Project, (words.Min(word => word!["start"]!.GetValue<double>()),
+                words.Max(word => word!["end"]!.GetValue<double>())));
+        var aimStart = aim["start"]?.GetValue<double>() ?? aim["seconds"]?.GetValue<double>();
+        if (aimStart is { } edited && request.Aim is { } target && AgentAimContext.Timeline(Project, target.ClipId) is { } timeline)
+        {
+            var first = timeline.SourceTime(edited);
+            var last = timeline.SourceTime(aim["end"]?.GetValue<double>() ?? edited);
+            return RecordingNotes.RequestBlock(Project, (Math.Min(first, last), Math.Max(first, last)));
+        }
+        var attached = request.Context.FirstOrDefault(context => context.Kind == AgentContextKind.TimeRange);
+        (double, double)? range = (attached?.StartSeconds ?? LiveContext.Playhead) is { } start && double.IsFinite(start)
+            ? (start, Math.Max(start, attached?.EndSeconds is { } end && double.IsFinite(end) ? end : start)) : null;
+        return RecordingNotes.RequestBlock(Project, range);
+    }
+
+    private IReadOnlyList<string> SkillNames(LearningsStore store) =>
+        [.. SkillLibrary.Load(sharedRoot, store.Data).Entries.Where(entry => entry.Reason is null).Select(entry => entry.Name)];
+
+    private JsonObject? LearningsBlock(AgentTurn turn) =>
+        Learnings is { } store ? AgentLearning.RequestBlock(turn.Id, SkillNames(store), Project.AgentThread) : null;
+
+    /// <summary>Stores a valid offer from the turn's final step. An invalid offer, or a learnings file VoxClip can't read, drops it.</summary>
+    private void RecordLearning(JsonNode learn, AgentTurn turn)
+    {
+        if (Learnings is not { } store) return;
+        var turns = (Project.AgentThread?.Turns ?? []).ToList();
+        var index = turns.FindIndex(item => item.Id == turn.Id);
+        if (index >= 0) turns[index] = turn;
+        else turns.Add(turn);
+        if (AgentLearning.Read(learn, SkillNames(store).ToHashSet(StringComparer.Ordinal), turns) is not { } offer) return;
+        try { store.Add(offer, Project.Id, turn.Id, turn.Connector, turn.Model, now()); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
 
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
@@ -1853,8 +2028,10 @@ public sealed partial class AgentChatSession : IDisposable
         var digest = await DigestAsync(run, ct);
         bool keyApproved;
         lock (gate) keyApproved = keyApprovedThreads.Contains(ThreadIdLocked);
+        var aim = AimContext(run);
         var instruction = prompt.Instruction(digest, History(run.Turn.Id), message,
-            AimContext(run), run.Results, run.Steering, run.Feedback, ReviewLevel, Mode == AgentMode.Claude);
+            aim, run.Results, SteeringJson(run), run.Feedback, ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim),
+            LearningsBlock(run.Turn));
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v3") { Images = run.Images, AgentChatKeyApproved = keyApproved };
     }

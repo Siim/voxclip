@@ -107,6 +107,9 @@ import VoxClipTestSupport
         #expect(AgentChatScope.resolve(request: .init(text: "Tighten", aim: .clip(clipID)), in: project) == .clip(clipID))
         #expect(AgentChatScope.resolve(request: .init(text: "Tighten", aim: .moment(clipID, seconds: 2)), in: project) == .clip(clipID))
         #expect(AgentChatScope.resolve(request: .init(text: "Tighten", aim: .range(clipID, start: 1, end: 3)), in: project) == .clip(clipID))
+        // A picture mark (#111) sits on one clip, like a moment.
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        #expect(AgentChatScope.resolve(request: .init(text: "Brighten this", aim: .mark(clipID, seconds: 2, shape: shape)), in: project) == .clip(clipID))
         #expect(AgentChatScope.resolve(request: .init(text: "Find clips", aim: .clip(nil)), in: project) == .wholeProject)
         #expect(AgentChatScope.resolve(request: .init(text: "Apply kit", aim: .clip(clipID), styleKit: kit), in: project) == .wholeProject)
         #expect(AgentChatScope.resolve(request: .init(text: "Cut words", aim: .words("source", ids: ["w1"])), in: project) == .wholeProject)

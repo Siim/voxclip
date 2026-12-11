@@ -2065,6 +2065,12 @@ The Director will run an AI session that proposes cuts, clips, rewrites and capt
 
 ### 6.6 Clip style ("How should clips be made?")
 
+Settings › Clips also shows **Claude mode skill** and **Make it postable skill**
+as inline choices. Default follows the shipped binding and its available
+override. If a preference can’t run, one inline line names the shipped recipe
+being used. Chat shape chips show the recipe alongside the shape, such as
+**Story · story-clip**; tapping one sends its recipe with the request.
+
 **Style kits.** Settings › Style kits lists named kits with Search and **+ New kit**. Open a row to see its parts, rename or duplicate it, set it as the default, export it or delete it. **Import…** opens one `.voxclipkit`; a bad field is named inline. In chat, `@` shows **STYLE KITS** above the composer. A dot marks the current kit, and the selected kit appears as a removable `@name` tag next to any skill. Eligible effect cards offer **Save this to my style** and confirm “Saved to {name}” inline. The clip style card shows **Update to latest kit** when a project has a snapshot, disabled with an explanation until a newer version is available.
 
 One small card decides how clips are made: who makes them (the mode), caption type, music, length, shapes and rewording. Claude fills in what is left on Auto. The choices are data in `shared/data/clip-styles.json`, a project stores them as `clipStyle` (project schema), and Settings keeps the last choice as `clipStyle.default`. Both Cores expose `ClipStyle` and `ClipStyleCatalog`, so the clip autopilot planner reads the same values the card writes.
@@ -2292,7 +2298,7 @@ The user points at part of the video and says what they want in plain words ("bl
 
 At the start of a turn, a range is resolved to the source it covers. An earlier cut in the turn never brings more words into scope. Steering with a new aim switches the rest of the turn to that aim and updates the turn's tag.
 To tighten an untouched pause, aim at the silence itself; the words on either side need not be in the range. If the pause has already been shortened, aiming at the remaining silence alone is refused: “This pause is already tightened. Point at the words around it, or ask.”
-If the aimed words disappear, Chat returns to the clip and shows “The words you pointed at are gone. Aiming at the clip.” On Windows, session notices such as **Try Again** and **Continue** take priority, and the aim-reset note clears on the next send.
+If the aimed words disappear, Chat returns to the clip and shows “The words you pointed at are gone. Aiming at the clip.” If a trim or delete cuts a marked frame, Chat returns to the clip and shows “The marked frame was cut. Mark it again.” A queued message or steer checks its mark when it goes out: if the frame was cut meanwhile, it goes without the mark (no picture or coordinates) and the composer shows the same line. If a mark's picture can't be read at Send, Chat sends its position and shows “Picture not available, so Claude gets the mark’s position.” If more than 3 marked messages go out in one request, the first 3 carry pictures and Chat shows “Only 3 pictures go at once, so Claude gets the other marks’ positions.” On Windows, session notices such as **Try Again** and **Continue** take priority, and the aim-reset note clears on the next send.
 In Full Take, a selection across recordings leaves **✦ Ask Claude** visible but disabled: “Select words from one recording”.
 **Ask again** restores the turn's saved aim before focusing the message box. It does not bring back attachments from that turn.
 
@@ -2713,6 +2719,12 @@ Step 3 of 3   Five keys to know
 ## 10. Settings
 
 macOS: one retained native Settings window hosting a toolbar-style SwiftUI `TabView` with `.formStyle(.grouped)`, minimum 600×480, resizable. The Settings command reopens that window after close; appearance updates while it is open and follows System when selected. Closing it preserves app-owned model downloads and text-field drafts. Windows: a separate Settings window on Mica with a left `NavigationView` (inside the Settings window only) and `SettingsCard` / `SettingsExpander` rows (Windows Community Toolkit); default 760×600, min 560×480.
+
+**Skills** has **Search skills** and **New skill**, then the library grouped by recipe category. Each row shows the on/off switch, then name, version and description, then the star and the time last changed. Opening a row expands its Markdown, inheritance, version history, **Reset to shipped**, and **Save** inline. **Save as skill** under a finished chat turn opens a draft here. API-key sends ask for one priced confirmation under the turn; opening a draft does not save it.
+
+In the skill editor, each passage an approved learning added gets a quiet monospaced note under the text, beside its line number: "Line 7: Keep music at least 12 dB under my voice.  ← learned, approved today" ("yesterday", or a date such as "Dec 3"). VoiceOver and Narrator read "Line 7: Keep music at least 12 dB under my voice. Learned, approved today."
+
+**Learnings** follows Skills. Its tab reads **Learnings 2** while two rules are new (Windows: an info badge; Narrator and VoiceOver hear "Learnings, 2 new"). Rules are listed newest first. Each row has the rule as an editable line (Return or leaving the field saves it, only when the text changed; the row updates in place, so focus and the next click are kept), a **Skill** picker over the creator's and shipped skills, and the evidence: "You said: “…”", "You undid: <change>" or "You kept: <change>". Evidence for a change opens that change in its project's chat while the project is open; otherwise it is plain text. **Approve** and **Decline** come last. An API-key connector shows "Billed to your key." with **Approve · up to $0.02** and **Not now**, inside the video's cap. States read "Working the rule into <skill>…", "Approved. It’s in <skill> as a new version.", "Declined." with **Undo**, "Not saved. <reason>", and "Interrupted. The last try may have been charged." with **Try again** in place of Approve (**Try again · up to $0.02** once priced). A rule whose save may already be in its skill, until VoxClip has checked that skill, is read-only: its actions, rule box and skill picker are disabled with "Checking the saved skill. Try again when Skills are available." Approve saves the rule box first; if it can't, the row says why and nothing is sent. Without the project open, a paid Approve is disabled with "Open the project this rule came from to approve it with an API key." The empty list says "No learnings yet. When you state a preference, or keep undoing the same kind of change, Claude may offer a rule for one of your skills here."
 
 ```text
 macOS                                                    Windows
@@ -3159,6 +3171,7 @@ Rules:
 | Gallery | `LazyVGrid` with a `Picker` accessibility representation | `GridView` over a grouped `CollectionViewSource` |
 | Timeline | `Canvas` + `Slider` accessibility representation | `Canvas` shapes or Composition visuals with a `RangeValue` peer |
 | Find Clips | Inline Stage form | Inline right-column job |
+| Notes mode | Raw Stage, a single read-only timeline with note dots, and timestamped notes in the Chat column | Same; clip edits and editing shortcuts stay off until Back or Esc. View → Show timeline stays visible and disabled: “Notes mode shows the recording's own timeline”. |
 | Rewrite scope bar field | `TextField` with `textInputSuggestions` | `AutoSuggestBox` |
 | AI picker | `Menu` | `DropDownButton` with a `MenuFlyout` of `RadioMenuFlyoutItem`s |
 | Rewrite change list | rows with `Toggle(.checkbox)` | `ListView` with `CheckBox` templates |
@@ -3170,6 +3183,10 @@ Rules:
 | Key field / storage | `SecureField` / Keychain | `PasswordBox` / DPAPI |
 | Shortcuts | `.keyboardShortcut`, menus, `onKeyPress` | `KeyboardAccelerator` |
 | Progress | `ProgressView` (fixed width) | fixed-width `ProgressBar` / `ProgressRing` |
+
+Back and Esc restore the layout from before Notes, including the selected Transcript or Viewer tab in Two-Pane Focus. On Mac, opening Notes pauses the edit without changing its playback speed or range stop.
+
+On Windows, pressing the Notes microphone requests access if needed. If access is still off, the composer shows **Open Microphone Settings** inline. The microphone announces **Record a spoken note** or **Stop recording the note**, matching its current action. Each timeline note dot has a named seek action in the keyboard tab order. A long recording name ends in an ellipsis so **Back to your edit** and its Esc hint stay visible at the minimum Notes pane width.
 
 Custom drawing is budgeted and pixel-tested on both platforms: the transcript decorations, the timeline, the trim handles and the selection bar.
 

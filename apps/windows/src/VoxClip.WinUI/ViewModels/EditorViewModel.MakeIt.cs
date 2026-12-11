@@ -128,11 +128,11 @@ public sealed partial class EditorViewModel
     internal string? UndoGroupName => undoGroup?.Name;
 
     /// <summary>Every recorded change goes through here: inside an owning group it joins the group's step while that step is on top.</summary>
-    private void PushHistory(string? actionName = null, AgentThread? replacedThread = null)
+    private void PushHistory(string? actionName = null, AgentThread? replacedThread = null, bool independent = false)
     {
         foreach (var entry in redo) entry.RewriteFinish?.ReleaseTakes();
         redo.Clear();
-        if (replacedThread is null && undoGroup is { OwnsEdits: true } group)
+        if (!independent && replacedThread is null && undoGroup is { OwnsEdits: true } group)
         {
             if (group.Top is not null && undo.TryPeek(out var top) && ReferenceEquals(top, group.Top)) return;
             var entry = CaptureHistory(group.Name);
@@ -186,6 +186,7 @@ public sealed partial class EditorViewModel
     private Project? CommitProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false, bool fromAgentChat = false)
     {
         if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return null;
+        var notesOnly = !ReferenceEquals(next.Notes, project.Notes) && next with { Notes = project.Notes } == project;
         next = CommittingCutEdges(project, next);
         next = ListenThroughEdits.AfterVoiceEdit(project, next);
         var previewAffected = !fromAgentChat || !AgentChatSession.ClipInputsMatch(project, next, project.Edits.ActiveClipId);
@@ -210,7 +211,7 @@ public sealed partial class EditorViewModel
             }
             if (undoGroup is not null) undoGroup.Interrupted = true;
         }
-        else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread);
+        else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread, independent: notesOnly);
         state = nextState;
         var switchedProject = next.Id != project.Id;
         var saved = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
@@ -286,6 +287,10 @@ public sealed partial class EditorViewModel
     /// cap shown on the button; the run never spends past it.</summary>
     public bool MakeItPostable(string clipId) => MakeItPostable(clipId, beginsGroup: true);
 
+    internal bool RetryMakeItPostable(MakeItRun run) =>
+        run.Phase == MakeItPhase.Failed && ReferenceEquals(MakeIt.Run(run.ClipId), run) &&
+        StartMakeIt(run.ClipId, beginsGroup: true, notices: run.Notices) is not null;
+
     /// <summary>Starts a run. <paramref name="beginsGroup"/> false continues the undo group the caller opened (the tone row's Change,
     /// which took the clip's decisions back first), so the whole change is one step.</summary>
     internal bool MakeItPostable(string clipId, bool beginsGroup) => StartMakeIt(clipId, beginsGroup) is not null;
@@ -314,12 +319,12 @@ public sealed partial class EditorViewModel
         return run.Spent > 0 ? new(run.PurchasedAssetId ?? run.ClipId, run.Spent) : null;
     }
 
-    private MakeItRun? StartMakeIt(string clipId, bool beginsGroup, MakeItBudget? approved = null)
+    private MakeItRun? StartMakeIt(string clipId, bool beginsGroup, MakeItBudget? approved = null, SkillRunNotices? notices = null)
     {
         if (!CanMakeItPostable(clipId) || MakeIt.Services is not { } services) return null;
         // Build the run before holding the project, so a setup failure can never leave the leave guard held.
         var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved,
-            videoBudget: approved is null ? VideoSpendBudget : null) { ChatApproved = approved is not null };
+            videoBudget: approved is null ? VideoSpendBudget : null) { ChatApproved = approved is not null, Notices = notices ?? new() };
         var hold = TryHoldProjectWork();
         if (hold is null) return null;
         run.Task = PerformAndSaveMakeItAsync(hold, () =>
@@ -358,9 +363,11 @@ public sealed partial class EditorViewModel
     public bool MakeTopPostable(int count = 3, MakeItBudget? budget = null, ClaudeModeClock? clock = null)
         => MakeTopPostable(count, budget, clock, onlyClipIds: null);
 
-    internal bool MakeFoundClipsPostable(int count, IReadOnlyList<string> clipIds) => MakeTopPostable(count, null, null, clipIds);
+    internal bool MakeFoundClipsPostable(int count, IReadOnlyList<string> clipIds, SkillRunNotices? notices = null) =>
+        MakeTopPostable(count, null, null, clipIds, notices);
 
-    private bool MakeTopPostable(int count, MakeItBudget? budget, ClaudeModeClock? clock, IReadOnlyList<string>? onlyClipIds)
+    private bool MakeTopPostable(int count, MakeItBudget? budget, ClaudeModeClock? clock, IReadOnlyList<string>? onlyClipIds,
+        SkillRunNotices? notices = null)
     {
         if (count <= 0 || !CanMakeTopPostable || MakeIt.Services is null || project.Transcript is not { } transcript) return false;
         if (onlyClipIds is null && budget is null && clock is null && MakeIt.Services.FindStory is { } findStory) return findStory(count);
@@ -372,7 +379,7 @@ public sealed partial class EditorViewModel
             OrderedParts = MakeItParts(item.Row.Clip, transcript.Words),
             Shape = item.Row.Clip.Kind == StoryClipKind.Showreel ? "showreel" : null
         })).ToArray();
-        return LaunchPostableSeries(moments, budget, clock, storyFirst: false);
+        return LaunchPostableSeries(moments, budget, clock, storyFirst: false, notices);
     }
 
     internal const int FindClipsNoteLimit = 500;
@@ -385,16 +392,21 @@ public sealed partial class EditorViewModel
         return trimmed[..length];
     }
 
-    internal ClipAutopilotRequest MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript transcript, string? findNote = null) =>
+    internal ClipAutopilotRequest MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript transcript, string? findNote = null, bool claudeRun = false) =>
         new(transcript, EditsForStoryTranscript(transcript), new ClipAutopilotMode.Series(null))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = findNote is null ? MakeItNoteText() : NormalizeFindClipsNote(findNote), Tone = MakeItPlannerTone(),
-            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments
+            Notes = new RecordingNotes.RequestContext(project),
+            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments,
+            DiscoveryRun = claudeRun ? SkillLibrary.ClaudeMode : SkillLibrary.FindClips,
+            DiscoverySkill = claudeRun ? ClipsAutopilot.ClaudeSkill : null, PostSkill = ClipsAutopilot.PostSkill
         };
 
-    internal IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> InstallStoryMoments(IReadOnlyList<ClipAutopilotMoment> moments,
-        string provider, string model, string digest)
+    internal IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> InstallStoryMoments(ClipAutopilotResult discovery, int? count,
+        string provider, string digest, SkillRunNotices notices)
     {
+        notices.Merge(discovery.SkillNotices);
+        var moments = count is { } limit ? discovery.Series.Moments.Take(limit).ToArray() : discovery.Series.Moments;
         if (moments.Count == 0 || project.Transcript is not { } transcript) return [];
         var words = transcript.Words;
         var clips = moments.Select(moment => new AiClip(moment.Title, moment.Idea, moment.Score,
@@ -404,7 +416,7 @@ public sealed partial class EditorViewModel
         {
             "showreel" => StoryClipKind.Showreel, "story" => StoryClipKind.Story, _ => null
         }).ToArray();
-        AddAiResult(new(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, provider, model, ClipPreset.Best, null, transcript.Language, digest, clips), kinds, "Make it postable");
+        AddAiResult(new(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, provider, discovery.Model, ClipPreset.Best, null, transcript.Language, digest, clips), kinds, "Make it postable");
         var eligible = SuggestedClips;
         var picked = new List<(string Id, ClipAutopilotMoment Moment)>();
         foreach (var moment in moments)
@@ -416,15 +428,18 @@ public sealed partial class EditorViewModel
         return picked;
     }
 
-    internal bool MakeStoryPostable(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> story, MakeItBudget? budget = null, ClaudeModeClock? clock = null) =>
-        LaunchPostableSeries(story.Where(item => CanMakeItPostable(item.Id)).ToArray(), budget, clock, storyFirst: true);
+    internal bool MakeStoryPostable(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> story, MakeItBudget? budget = null,
+        ClaudeModeClock? clock = null, SkillRunNotices? notices = null) =>
+        LaunchPostableSeries(story.Where(item => CanMakeItPostable(item.Id)).ToArray(), budget, clock, storyFirst: true, notices);
 
-    private bool LaunchPostableSeries(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> ranked, MakeItBudget? budget, ClaudeModeClock? clock, bool storyFirst)
+    private bool LaunchPostableSeries(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> ranked, MakeItBudget? budget, ClaudeModeClock? clock,
+        bool storyFirst, SkillRunNotices? notices)
     {
         if (ranked.Count == 0 || MakeIt.Services is not { } services || project.Transcript is not { } transcript) return false;
         var spans = ranked.Select(item => new WordSpan(item.Moment.StartWord, item.Moment.EndWord)).ToArray();
+        notices ??= new();
         var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget,
-            videoBudget: budget is null ? VideoSpendBudget : null)).ToArray();
+            videoBudget: budget is null ? VideoSpendBudget : null) { Notices = notices }).ToArray();
         var hold = TryHoldProjectWork();
         if (hold is null) return false;
         var task = PerformAndSaveMakeItAsync(hold, () =>
@@ -434,7 +449,7 @@ public sealed partial class EditorViewModel
             MakeItShown?.Invoke(this, EventArgs.Empty);
             MakeItNotify();
             var offerTracks = MakeItStyle.Music || ranked.Any(item => item.Moment.Kind == "showreel");
-            var request = MakeStoryRequest(transcript) with
+            var request = MakeStoryRequest(transcript, claudeRun: clock is not null) with
             {
                 Mode = storyFirst ? new ClipAutopilotMode.Series(null) : new ClipAutopilotMode.Clips(spans),
                 Moments = ranked.Select(item => item.Moment).ToArray()
@@ -683,6 +698,9 @@ public sealed partial class EditorViewModel
     {
         switch (progress)
         {
+            case ClipAutopilotProgress.SkillNotice notice:
+                runs[0].Notices.Merge(notice.Notice.Name, notice.Notice.Text);
+                break;
             case ClipAutopilotProgress.PickingMoments: runs[0].Line("Finding the best moments…"); break;
             case ClipAutopilotProgress.Picked picked: runs[0].Line($"Picked {picked.Moments.Count} {(picked.Moments.Count == 1 ? "moment" : "moments")}…"); break;
             case ClipAutopilotProgress.Planning planning when planning.Clip < runs.Count:
@@ -776,8 +794,11 @@ public sealed partial class EditorViewModel
         return new(transcript, project.Edits with { ActiveClipId = clipId }, new ClipAutopilotMode.Clip(new(span.First, span.Last)))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
+            Notes = new RecordingNotes.RequestContext(project),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments,
-            SelectedParts = MakeItParts(clip, transcript.Words), SelectedKind = clip.Kind == StoryClipKind.Showreel ? "showreel" : null
+            SelectedParts = MakeItParts(clip, transcript.Words),
+            SelectedKind = clip.Kind == StoryClipKind.Showreel ? "showreel" : clip.Kind == StoryClipKind.Story ? "story" : null,
+            PostSkill = ClipsAutopilot.PostSkill
         };
     }
 

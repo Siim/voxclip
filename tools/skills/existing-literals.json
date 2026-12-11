@@ -15,12 +15,22 @@
   "apps/macos/Sources/VoxClip/DebugRightColumn.swift": {
     "captions": 1
   },
+  "apps/macos/Sources/VoxClip/EditorialIllustrationSuggestions.swift": {
+    "looks": 1
+  },
   "apps/macos/Sources/VoxClipCore/Domain/Autopilot/ClipAutopilotOperations.swift": {
     "captions": 1,
     "hook": 1
   },
+  "apps/macos/Sources/VoxClipCore/Domain/Autopilot/ClipAutopilotPrompt.swift": {
+    "looks": 2
+  },
   "apps/macos/Sources/VoxClipCore/Domain/Autopilot/ClipAutopilotValidator.swift": {
-    "hook": 4
+    "hook": 4,
+    "showreel": 1
+  },
+  "apps/macos/Sources/VoxClipCore/Domain/Clips/ClipLooks.swift": {
+    "looks": 2
   },
   "apps/macos/Sources/VoxClipCore/Domain/Clips/ClipStyle.swift": {
     "captions": 2
@@ -44,24 +54,34 @@
     "hook": 1
   },
   "apps/macos/Sources/VoxClipCore/Services/Project/ProjectValidation.swift": {
-    "captions": 3
+    "captions": 3,
+    "showreel": 1
   },
   "apps/windows/src/VoxClip.Cli/CaptionRendering.cs": {
     "captions": 1
   },
   "apps/windows/src/VoxClip.Core/Domain/Autopilot/ClipAutopilotOperations.cs": {
     "captions": 1,
-    "hook": 1
+    "hook": 1,
+    "looks": 1,
+    "showreel": 2
   },
   "apps/windows/src/VoxClip.Core/Domain/Autopilot/ClipAutopilotPlan.cs": {
     "hook": 2,
     "captions": 2
   },
+  "apps/windows/src/VoxClip.Core/Domain/Autopilot/ClipAutopilotPrompt.cs": {
+    "looks": 2
+  },
   "apps/windows/src/VoxClip.Core/Domain/Autopilot/ClipAutopilotValidator.cs": {
-    "hook": 4
+    "hook": 4,
+    "showreel": 10
   },
   "apps/windows/src/VoxClip.Core/Domain/Captions/CaptionTranslations.cs": {
     "captions": 1
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Clips/ClipLooks.cs": {
+    "looks": 4
   },
   "apps/windows/src/VoxClip.Core/Domain/Clips/ClipStyle.cs": {
     "captions": 2,
@@ -75,6 +95,9 @@
   },
   "apps/windows/src/VoxClip.Core/Domain/Editing/AgentTurns.cs": {
     "captions": 1
+  },
+  "apps/windows/src/VoxClip.Core/Domain/Editing/EditingModels.cs": {
+    "showreel": 1
   },
   "apps/windows/src/VoxClip.Core/Domain/Effects/ClipHookTitle.cs": {
     "hook": 1
@@ -92,11 +115,16 @@
     "captions": 1
   },
   "apps/windows/src/VoxClip.Core/Services/Project/HarnessProposal.cs": {
+    "captions": 3,
     "hook": 2,
-    "captions": 3
+    "showreel": 1
+  },
+  "apps/windows/src/VoxClip.Core/Services/Project/HarnessTools.cs": {
+    "showreel": 1
   },
   "apps/windows/src/VoxClip.Core/Services/Project/ProjectValidation.cs": {
     "captions": 5,
+    "showreel": 1,
     "tighten": 1
   },
   "apps/windows/src/VoxClip.Core/Services/Settings/SettingsValidation.cs": {
@@ -114,11 +142,15 @@
   "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.AgentChat.cs": {
     "captions": 1
   },
+  "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Picture.cs": {
+    "looks": 1
+  },
   "apps/windows/src/VoxClip.WinUI/ViewModels/AgentProposalMarks.cs": {
     "captions": 2
   },
   "apps/windows/src/VoxClip.WinUI/ViewModels/EditorViewModel.MakeIt.cs": {
-    "hook": 1
+    "hook": 1,
+    "showreel": 9
   },
   "apps/windows/src/VoxClip.WinUI/ViewModels/MakeItPostable.cs": {
     "tighten": 1

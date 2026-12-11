@@ -44,7 +44,11 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
 
 @Test func aiFinderKeepsOriginalWhenRepairOverlapsAnotherSuggestion() async throws {
     let (finder, _) = try aiIntegrationSetup()
-    let request = try aiIntegrationRequest(count: 105, preset: .topics)
+    let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+    let replay = try JSONDecoder().decode(JSONValue.self, from: fixture)
+    let block = try #require(replay[ai: "expectedBlock"].aiString)
+    var request = try aiIntegrationRequest(count: 105, preset: .topics)
+    request.recordingNotes = try replayRecordingNotes()
     let connector = AIIntegrationConnector(id: .ollama)
     await connector.setResponse { request in
         if request.schemaName == "clip_listen_through" {
@@ -61,6 +65,8 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
     #expect(result.clips.first?.listenThrough?.reason == "Introduce the lantern.")
     #expect(await connector.requests.filter { $0.instruction.contains("Introduce the lantern.") }.count == 1)
     #expect(await connector.requests.map(\.schemaName) == ["clips", "clip_listen_through", "clip_listen_through", "clips"])
+    let checks = await connector.requests.filter { $0.schemaName == "clip_listen_through" }
+    #expect(checks.allSatisfy { $0.cachedBlock?.contains(block) == true })
 }
 
 @Test func aiFinderRemappedClipsUseRemainingCheckBudget() async throws {
@@ -171,6 +177,71 @@ func aiFinderTitleAndProvenance() async throws {
     #expect(result.id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"#, options: .regularExpression) != nil)
     #expect(clips.first?.startWordId == "w0" && clips.first?.endWordId == "w59")
     #expect(clips.first?.score == 8 && clips.first?.reason == "reason")
+}
+
+@Test func aiFinderIncludesRecordingNotes() async throws {
+    let fixture = try FixtureLoader.decode(JSONValue.self, at: "fixtures/projects/recording-notes.json")
+    let expectedBlock = try #require(fixture[ai: "expectedBlock"].aiString)
+    let (finder, _) = try aiIntegrationSetup()
+    var request = try aiIntegrationRequest()
+    request.recordingNotes = try replayRecordingNotes()
+    let connector = AIIntegrationConnector(replies: [aiIntegrationReply(start: 1, end: 4)])
+    _ = try await finder.find(request, connector: connector, model: "chosen")
+    let sent = try #require(await connector.requests.first { $0.schemaName == "clips" })
+    #expect(sent.cachedBlock?.contains(expectedBlock) == true)
+}
+
+func replayRecordingNotes() throws -> RecordingNotes.RequestContext {
+    let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+    struct Replay: Decodable { let notes: [RecordingNote]; let recordingPath: String }
+    let replay = try ProjectJSON.decoder().decode(Replay.self, from: fixture)
+    var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+    project.media.additionalSources[0].absolutePath = replay.recordingPath
+    project.notes = replay.notes
+    return .init(project)
+}
+
+@Test func aiFinderIgnoresLegacyRawNotes() async throws {
+    let fixture = try FixtureLoader.decode(JSONValue.self, at: "fixtures/projects/recording-notes.json")
+    let encoded = try JSONEncoder().encode(aiIntegrationRequest())
+    var wire = try #require(JSONDecoder().decode(JSONValue.self, from: encoded).aiObject)
+    wire["recordingNotesBlock"] = fixture[ai: "legacyBlock"]
+    let request = try JSONDecoder().decode(ClipFinderRequest.self, from: JSONValue.object(wire).aiEncoded())
+    let (finder, _) = try aiIntegrationSetup()
+    let connector = AIIntegrationConnector(replies: [aiIntegrationReply(start: 1, end: 4)])
+    _ = try await finder.find(request, connector: connector, model: "chosen")
+    let sent = try #require(await connector.requests.first)
+    #expect(sent.cachedBlock?.contains("<recording_notes>") == false)
+}
+
+@Test func aiFinderFitsRankedNotesIntoEachWindow() async throws {
+    let fixture = try FixtureLoader.decode(JSONValue.self, at: "fixtures/projects/recording-notes.json")[ai: "windowBudget"]
+    let context = try #require(fixture[ai: "context"].aiInt)
+    let wordCount = try #require(fixture[ai: "wordCount"].aiInt)
+    let lateSeconds = try #require(fixture[ai: "lateSeconds"].aiDouble)
+    let notesPerGroup = try #require(fixture[ai: "notesPerGroup"].aiInt)
+    let textLength = try #require(fixture[ai: "textLength"].aiInt)
+    let early = try #require(fixture[ai: "earlyCharacter"].aiString)
+    let late = try #require(fixture[ai: "lateCharacter"].aiString)
+    var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+    let key = project.media.source.contentKey
+    project.notes = [(0.0, early), (lateSeconds, late)].flatMap { seconds, character in
+        (0..<notesPerGroup).map { index in
+            RecordingNote(id: "\(character)\(index)", recordingKey: key, seconds: seconds,
+                          text: String(repeating: character, count: textLength), spoken: false, createdAt: project.createdAt)
+        }
+    }
+    var request = try aiIntegrationRequest(count: wordCount)
+    request.recordingNotes = .init(project)
+    let (finder, builder) = try aiIntegrationSetup()
+    let connector = AIIntegrationConnector(id: .ollama, context: context)
+    let sent = try await finder.prepare(request, connector: connector, model: "fixture")
+    #expect(sent.contains { $0.cachedBlock?.contains(late) == true })
+    for window in sent {
+        let cost = builder.tokenPolicy.estimate(window.system) + builder.tokenPolicy.estimate(aiUserContent(window))
+            + builder.tokenPolicy.estimate(try window.schema.aiCompact()) + window.maxOutputTokens
+        #expect(cost <= context)
+    }
 }
 
 @Test("Custom Finder keeps the requested playback order and drops an invented quote")

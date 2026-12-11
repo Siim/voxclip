@@ -16,6 +16,8 @@ import VoxClipCore
             if app.voiceLabSettingsVisible {
                 VoiceLabSettings(app: app, session: app.voiceLabSession).tabItem { Label("Voice Lab", systemImage: "waveform.badge.mic") }.tag("voiceLab")
             }
+            SkillsSettings(app: app).tabItem { Label("Skills", systemImage: "book") }.tag("skills")
+            LearningsSettings(app: app).tabItem { Label(app.learnings.tabTitle, systemImage: "lightbulb") }.tag("learnings")
             AboutSettings(app: app).tabItem { Label("About", systemImage: "info.circle") }.tag("about")
         }
         .frame(minWidth: 600, minHeight: 480)

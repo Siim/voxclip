@@ -16,6 +16,7 @@ public sealed partial class EditorPage
     private void RefreshProposalBar()
     {
         if (agentChat is not { } chat || disposed) return;
+        RefreshChangeCard(chat);
         var newest = chat.Turns.LastOrDefault(row => row.Turn.IsPending);
         var chatLabel = !ChatOn && newest is not null ? $"Chat ({chat.PendingCount})" : "Chat";
         ChatToggle.Label = chat.CapRemainingLabel is { } cap ? $"{chatLabel} · {cap}" : chatLabel;

@@ -419,8 +419,11 @@ import VoxClipCore
         let key = VoiceLabFingerprint.bytes(pcm.withUnsafeBufferPointer { Data(buffer: $0) } + Data("\(rate)".utf8)).prefix(16)
         let destination = root.appendingPathComponent("smoke-source-\(key).mov")
         if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        // Written under a private name and moved into place when complete: the writer creates its file as soon as it
+        // starts, so a caller asking for the same samples meanwhile would otherwise get a half-written movie.
+        let staging = root.appendingPathComponent("smoke-source-\(key)-\(UUID().uuidString).writing.mov")
         let (width, height) = sourceVideoSize
-        let writer = try AVAssetWriter(outputURL: destination, fileType: .mov)
+        let writer = try AVAssetWriter(outputURL: staging, fileType: .mov)
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width, AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 40_000, AVVideoMaxKeyFrameIntervalKey: 30, AVVideoExpectedSourceFrameRateKey: 30]])
@@ -464,8 +467,13 @@ import VoxClipCore
         writer.endSession(atSourceTime: CMTime(value: Int64(seconds), timescale: 1))
         if fed { await writer.finishWriting() } else { writer.cancelWriting() }
         guard fed, writer.status == .completed else {
-            try? FileManager.default.removeItem(at: destination)
+            try? FileManager.default.removeItem(at: staging)
             throw writer.error ?? CocoaError(.fileWriteUnknown)
+        }
+        do { try FileManager.default.moveItem(at: staging, to: destination) } catch {
+            // Another caller finished the same movie first: keep theirs.
+            try? FileManager.default.removeItem(at: staging)
+            guard FileManager.default.fileExists(atPath: destination.path) else { throw error }
         }
         return destination
     }

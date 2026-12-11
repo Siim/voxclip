@@ -58,7 +58,7 @@ public actor JSONProjectStore: ProjectStore {
         snapshot.modifiedAt = Date()
         snapshot.savedBy = ProjectWriter(version: appVersion)
         snapshot.media.source.relativePath = Self.relativePath(source: URL(fileURLWithPath: snapshot.media.source.absolutePath), projectURL: url)
-        let data = try Self.encode(snapshot)
+        let data = try Self.encodeForSave(snapshot)
         do { try AtomicJSON.write(data, to: url, overwrite: overwrite) }
         catch let error as CocoaError where !overwrite && error.code == .fileWriteFileExists { throw error }
         catch { throw VoxClipError.projectUnreadable("Could not save project; existing edits are safe") }
@@ -120,14 +120,22 @@ public actor JSONProjectStore: ProjectStore {
     }
 
     public static func encode(_ project: Project) throws -> Data {
-        var snapshot = try ProjectMigrations.forWriting(pruneAIResults(cleanReferences(project).project))
+        try encode(project, minimumVersion: 1)
+    }
+
+    package static func encodeForSave(_ project: Project) throws -> Data {
+        try encode(project, minimumVersion: ProjectMigrations.frameVersion)
+    }
+
+    private static func encode(_ project: Project, minimumVersion: Int) throws -> Data {
+        var snapshot = try ProjectMigrations.forWriting(pruneAIResults(cleanReferences(project).project), minimumVersion: minimumVersion)
         let clock = ProjectClock.build(snapshot)
         let words = clock.words
         let pauses = try clock.pauses(thresholdSeconds: snapshot.edits.pauseThresholdSeconds)
         let cutWords = Set(snapshot.edits.cutWordIds), cutPauses = Set(snapshot.edits.cutPauseIds)
         snapshot.edits.cutWordIds = words.map(\.id).filter { cutWords.contains($0) }
         snapshot.edits.cutPauseIds = pauses.map(\.id).filter { cutPauses.contains($0) }
-        var encoded = try ProjectJSON.encode(snapshot)
+        var encoded = try minimumVersion == 1 ? ProjectJSON.encode(snapshot) : ProjectJSON.encodePrepared(snapshot)
         let raw = try JSONDecoder().decode(JSONValue.self, from: encoded)
         try ProjectValidation.validate(raw)
         try ProjectValidation.validateModel(snapshot)
@@ -226,6 +234,9 @@ public actor JSONProjectStore: ProjectStore {
         var result = project
         result.media.source.absolutePath = sourceURL.path
         if decision == .different {
+            for index in result.notes.indices where result.notes[index].recordingKey == source.contentKey {
+                result.notes[index].recordingKey = key
+            }
             result.media.source.sizeBytes = size
             result.media.source.contentKey = key
             result.media.source.video = probe.video

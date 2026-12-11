@@ -1,0 +1,44 @@
+{
+  "cases": [
+    {
+      "name": "middle parts swap",
+      "parts": [
+        {"id":"opening","startWordId":"w1","endWordId":"w9"},
+        {"id":"middle-a","startWordId":"w10","endWordId":"w11"},
+        {"id":"middle-b","startWordId":"w12","endWordId":"w13"},
+        {"id":"ending","startWordId":"w14","endWordId":"w15"}
+      ],
+      "cut": [],
+      "after": [0, 2, 1, 3],
+      "start": 3.0,
+      "end": 6.0
+    },
+    {
+      "name": "an empty first part does not shift the seam",
+      "parts": [
+        {"id":"a","startWordId":"w1","endWordId":"w2"},
+        {"id":"b","startWordId":"w3","endWordId":"w6"},
+        {"id":"c","startWordId":"w7","endWordId":"w10"},
+        {"id":"d","startWordId":"w11","endWordId":"w15"}
+      ],
+      "cut": ["w1", "w2"],
+      "after": [0, 1, 3, 2],
+      "start": 0.5,
+      "end": 3.5
+    },
+    {
+      "name": "an empty part that moves is not the changed join",
+      "parts": [
+        {"id":"a","startWordId":"w1","endWordId":"w2"},
+        {"id":"b","startWordId":"w3","endWordId":"w4"},
+        {"id":"c","startWordId":"w5","endWordId":"w9"},
+        {"id":"d","startWordId":"w10","endWordId":"w12"},
+        {"id":"e","startWordId":"w13","endWordId":"w15"}
+      ],
+      "cut": ["w3", "w4"],
+      "after": [0, 2, 1, 4, 3],
+      "start": 2.0,
+      "end": 5.0
+    }
+  ]
+}

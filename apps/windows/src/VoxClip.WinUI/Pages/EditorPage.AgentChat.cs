@@ -36,14 +36,22 @@ public sealed partial class EditorPage
             editReason: () => ViewModel.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null,
             offerReason: ChatOfferReason, openOffer: OpenChatOfferAsync,
             duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ViewModel.VideoSpendBudget, sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp,
-            saveProposal: ViewModel.SaveChatProposal)
+            saveProposal: ViewModel.SaveChatProposal, data: App.Services.Data)
         {
             WorkspaceEditor = ViewModel,
             OpenStyleKits = MainWindow.OpenStyleKitLibrary,
             StyleKitSaved = owner.RefreshClipStyle,
             WorkspaceJobReason = ChatWorkspaceJobReason,
-            RunWorkspaceJob = RunChatWorkspaceJobAsync
+            RunWorkspaceJob = RunChatWorkspaceJobAsync,
+            PrepareSkill = PrepareSkillAsync,
+            OpenSkill = OpenSkillDraft
         };
+        chat.ReviewLearning = id =>
+        {
+            App.OpenSettings();
+            App.Settings?.ShowLearning(id);
+        };
+        chat.AttachLearnings(App.Learnings);
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
         chat.ReadReviewLevel = () => Enum.TryParse<AgentReviewLevel>(App.Services.Get("llm.reviewLevel", "balanced"), true, out var level)
@@ -56,7 +64,9 @@ public sealed partial class EditorPage
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
         ViewModel.MakeItWorkerActivityChanged += (_, snapshot) => DispatcherQueue.TryEnqueue(() => chat.UpdateWorkerActivity(snapshot));
         ViewModel.OpenAskClaudeInChat = AskInChat;
-        chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, AnswerChatQuestionAsync, ChatActionAsync, RespondToChatAsync,
+        chat.UndoPictureMark = () => chat.UndoMark(markComposer);
+        chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, (request, steer) => SendChatAsync(request, steer), AnswerChatQuestionAsync,
+            ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
         ChatHost.Content = chatView;
         UpdateViewerChat(preview?.Position.IsPlaying);
@@ -65,10 +75,19 @@ public sealed partial class EditorPage
         chat.Changed += (_, _) =>
         {
             Timeline.SetChatAim(chat.CurrentAim);
+            UpdateMarkTools(preview?.Position.IsPlaying);
             Timeline.SetWorkingClips(chat.ActiveWorkerClipIds);
             RefreshProposalBar();
         };
-        chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
+        chat.ReviewRequested += (entry, play) =>
+        {
+            if (chat.OpenChange is not null && !TimelineShown) ToggleShellTimeline();
+            _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
+        };
+        chat.ChangeComposerRequested += () => RevealChat();
+        chat.ChangePreviewEnded += () => RefreshComparisonPreview(stopEarlier: true);
+        chat.ChangePreviewRequested += entry => _ = RunAsync(() => PlayChangePreviewAsync(entry), "Preview");
+        Timeline.ReviewMarkerRequested += entry => chat.OpenTimelineChangeCard(entry.Change.Id);
         chat.ClipPlayRequested += id => _ = RunAsync(() => PlayChatClipAsync(id), "Preview");
         chat.EffectPlayRequested += card => _ = RunAsync(() => PlayChatEffectAsync(card), "Preview");
         chat.EffectAdjustRevealRequested += card => _ = RunAsync(() => RevealChatEffectAsync(card), "Preview");
@@ -99,14 +118,15 @@ public sealed partial class EditorPage
         ? chatProviders.FirstOrDefault(entry => entry.Id == selected)?.WireId ?? ""
         : App.Services.Get("llm.connector", "");
     private ProviderEntry? ChatProvider => chatProviders.FirstOrDefault(entry => entry.WireId == ChatSelection);
-    private static bool SupportsChat(ProviderEntry provider) => provider.Id is ConnectorId.ClaudeCode or ConnectorId.Codex or ConnectorId.Anthropic or ConnectorId.OpenAI;
+    private static bool SupportsChat(ProviderEntry provider) => provider.Id is ConnectorId.ClaudeCode or ConnectorId.Codex or ConnectorId.Anthropic or ConnectorId.OpenAI or ConnectorId.Ollama or ConnectorId.LmStudio;
     private string ChatModel(ProviderEntry provider) => App.Services.Get("llm.model." + provider.WireId, provider.DefaultModel);
-    private string ChatProviderKey(ProviderEntry provider) => string.Join('\n', provider.WireId, ChatModel(provider), App.Services.Get("llm.cliPath." + provider.WireId, ""));
+    private string ChatProviderKey(ProviderEntry provider) => string.Join('\n', provider.WireId, ChatModel(provider),
+        App.Services.Get("llm.cliPath." + provider.WireId, ""), App.Services.Get("llm.baseUrl." + provider.WireId, ""));
 
     private string? ChatConnectorReason()
     {
         if (ChatProvider is { } provider && !SupportsChat(provider))
-            return $"The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Find Clips still uses {ChatModel(provider)}.";
+            return $"Choose a chat connector in {SettingsSections.ProviderSettingsPath}. Find Clips still uses {ChatModel(provider)}.";
         return chatAvailability is { } availability ? AgentChatViewModel.ConnectorReason(availability, agentChat?.Provider) : null;
     }
 
@@ -209,24 +229,24 @@ public sealed partial class EditorPage
         };
         string? Hint(string key) => provider.Metadata.TryGetProperty("cli", out var cli) && cli.TryGetProperty(key, out var hint) ? hint.GetString() : null;
         var name = provider.Id switch { ConnectorId.Anthropic => "Anthropic key", ConnectorId.OpenAI => "OpenAI key", _ => provider.ShortName };
-        return new(provider.Id, name, billing, Hint("installHint"), Hint("signInHint"));
+        return new(provider.Id, name, billing, Hint("installHint"), Hint("signInHint"), AgentChatApproval.UsesKey(connector?.KnownCliAuthMethod, provider.Id));
     }
 
-    private Task SendChatAsync(AgentRequest request, bool steer)
+    private Task SendChatAsync(AgentRequest request, bool steer, bool startsNewTurn = false, Action? onAccepted = null)
     {
         if (disposed || agentChat is not { } chat || chat.SendReason is not null) return Task.CompletedTask;
         if (sendingChat)
         {
             if (chat.Session is null) return Task.CompletedTask;
             UpdateChatContext(chat);
-            return chat.SendAsync(request, steer, lifetime.Token);
+            return chat.SendAsync(request, steer, lifetime.Token, startsNewTurn, onAccepted);
         }
         return RunChatAsync((current, ct) =>
         {
             if (current.OpenQuestions.Count == 0 && current.Question is null && !EnsureChatSession(current))
                 return Task.CompletedTask;
             UpdateChatContext(current);
-            return current.SendAsync(request, steer, ct);
+            return current.SendAsync(request, steer, ct, startsNewTurn, onAccepted);
         });
     }
 
@@ -237,10 +257,9 @@ public sealed partial class EditorPage
         var key = ChatProviderKey(provider);
         if (current.Session is null || agentChatProvider != key)
         {
-            var connector = App.Services.Connector(provider.Id);
             (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
-            current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
-                estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers), root);
+            current.AttachSession(current.NewSession(ViewModel.Project, root, id => App.Services.Connector(id), provider.Id, model,
+                estimate, owner.ProjectPath, ViewModel.MakeIt.AgentWorkers, markComposer, RecaptureMark), root);
             agentChatProvider = key;
         }
         return true;
@@ -269,6 +288,23 @@ public sealed partial class EditorPage
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception) { if (!disposed) chat.SetNotice("Couldn't finish the chat step. Your project and paid output are intact."); }
+    }
+
+    private static Task<AgentSkillDraft.Prepared> PrepareSkillAsync(AgentTurn turn, CancellationToken cancellationToken)
+    {
+        if (App.Services.SharedRoot is not { } shared || !Enum.TryParse<ConnectorId>(turn.Connector.Replace("-", ""), true, out var connector))
+            throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The connector that ran this turn is unavailable.");
+        return AgentSkillDraft.PrepareAsync(turn, shared, App.Services.Connector(connector), cancellationToken);
+    }
+
+    private static void OpenSkillDraft(string markdown)
+    {
+        if (App.Services.SharedRoot is not { } shared)
+            throw new VoxClip.Core.Services.Settings.SkillEditorStore.EditException("The skill library is unavailable.");
+        var store = new VoxClip.Core.Services.Settings.SkillEditorStore(shared, VoxClip.Core.Services.Project.DataLocations.Resolve().Root);
+        store.Validate(markdown);
+        App.OpenSettings();
+        App.Settings?.ShowSkillDraft(markdown);
     }
 
     private Task RespondToChatAsync(AgentChatApproval approval, bool allow) => RunChatAsync((chat, ct) =>
@@ -371,6 +407,7 @@ public sealed partial class EditorPage
         PreviewAskClaude.IsEnabled = reason is null;
         ToolTipService.SetToolTip(PreviewAskClaude, reason ?? "Ask Claude about this moment");
         AutomationProperties.SetHelpText(PreviewAskClaude, reason ?? "");
+        UpdateMarkTools(playing);
     }
 
     private void AimAtTimelineSelection()

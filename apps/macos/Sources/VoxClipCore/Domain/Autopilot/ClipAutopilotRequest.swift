@@ -66,7 +66,19 @@ public struct ClipAutopilotRequest: Sendable, Equatable {
     public var musicTracks: [String: String] = [:]
     public var selectedParts: [ClipProposal.Part]?
     public var recordings: RecordingProposalContext?
+    public var recordingNotes: RecordingNotes.RequestContext?
+
+    public func notesBlock(in scope: ClosedRange<Int>? = nil) -> String {
+        guard let recordingNotes else { return "" }
+        let words = transcript.words
+        guard let scope, words.indices.contains(scope.lowerBound), words.indices.contains(scope.upperBound) else { return recordingNotes.block() }
+        let start = words[scope.lowerBound].start
+        return recordingNotes.block(near: start...max(start, words[scope.upperBound].end))
+    }
     public var selectedKind: ClipProposal.NewClip.Kind?
+    public var discoveryRun: SkillLibrary.Run = .findClips
+    public var discoverySkill: String?
+    public var postSkill: String?
     public var creativeShapes = false
     public var revision: Revision?
 
@@ -217,6 +229,7 @@ public enum ClipAutopilotRequestBuilder {
     /// The rendered `cachedBlock` and `instruction`, and the scope they cover.
     public struct Rendered: Sendable, Equatable {
         public let cachedBlock: String
+        let transcriptBlock: String
         public let instruction: String
         public let scope: ClosedRange<Int>
         public let listedWords: Int
@@ -340,7 +353,7 @@ public enum ClipAutopilotRequestBuilder {
             let change = String(decoding: try encoder.encode(revision.instruction), as: UTF8.self)
             instruction += "\n\n" + (try prompt.request("revise", ["instruction": change, "plan": plan]))
         }
-        return Rendered(cachedBlock: block, instruction: instruction, scope: scope, listedWords: listed.count)
+        return Rendered(cachedBlock: block, transcriptBlock: transcriptText, instruction: instruction, scope: scope, listedWords: listed.count)
     }
 
     /// Names written elsewhere in the recording, for a clip's corrections (ai.md §16.3): each word outside `scope` that

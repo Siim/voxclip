@@ -134,7 +134,7 @@ public sealed class EditorVoiceLabHistoryTests
             await store.SaveAsync(editor.Project, path, TestContext.Current.CancellationToken);
             var written = await File.ReadAllBytesAsync(path, TestContext.Current.CancellationToken);
             var reopened = await store.LoadAsync(path, TestContext.Current.CancellationToken);
-            Assert.Equal(written, Canonical(reopened.Project));
+            Assert.Equal(written, Encoding.UTF8.GetBytes(ProjectSerialization.SerializeForSave(reopened.Project)));
             Ai(Editor(reopened.Project), afterAi);
         }
         finally { Directory.Delete(directory, true); }

@@ -21,7 +21,7 @@ struct CLIConnectorTests {
 
     /// Claude Code replays every scenario; the Codex fake covers the shared session scenarios.
     static let liveToolCases: [(ConnectorID, String)] =
-        ["", "staleRead", "noConnection", "partial", "rangeAim", "review", "aimReview"].map { (ConnectorID.claudeCode, $0) }
+        ["", "staleRead", "noConnection", "partial", "rangeAim", "review", "aimReview", "markSteer"].map { (ConnectorID.claudeCode, $0) }
         + ["", "staleRead", "noConnection", "partial"].map { (ConnectorID.codex, $0) }
 
     @Test(arguments: liveToolCases)
@@ -32,20 +32,33 @@ struct CLIConnectorTests {
         case "rangeAim": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-range-aim.json"))
         case "review": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-review.json"))
         case "aimReview": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-aim-review.json"))
+        case "markSteer": try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/replays/harness-mark-steer.json"))
         default: scenario.isEmpty ? fixture : fixture[ai: scenario]
         }
         let calls = (replay[ai: "calls"].aiArray.isEmpty ? fixture : replay)[ai: "calls"].aiArray
         let (entered, ready) = AsyncStream<Void>.makeStream()
         let (released, proceed) = AsyncStream<Void>.makeStream()
         let process = try await harnessRunner(id, catalog: catalog) {
-            guard scenario == "rangeAim" else { return }
+            guard scenario == "rangeAim" || scenario == "markSteer" else { return }
             ready.yield(())
             ready.finish()
             for await _ in released {}
         }
+        // This Claude Code lists no image input, so the live session can only take a mark as text.
+        if scenario == "markSteer" { await process.omit(["--input-format"]) }
         let connector = cliTestConnector(id, runner: process, catalog: catalog)
-        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        if let key = replay[ai: "initialAim"][ai: "recordingKey"].aiString {
+            project.notes = try replay[ai: "notes"].aiArray.map { note in
+                RecordingNote(id: try #require(note[ai: "id"].aiString), recordingKey: key,
+                              seconds: try #require(note[ai: "seconds"].aiDouble), text: try #require(note[ai: "text"].aiString),
+                              spoken: false, createdAt: Date(timeIntervalSince1970: 0))
+            }
+        }
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "default")
+        if scenario == "markSteer" {
+            session.markedFrame = { _ in LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180) }
+        }
         if replay[ai: "check"].aiString != nil { session.reviewLevel = .more }
         var thoughts: [String] = []
         if scenario == "partial" {
@@ -64,7 +77,7 @@ struct CLIConnectorTests {
             }
         }
         let message = try #require(replay[ai: "message"].aiString)
-        let aim = scenario == "rangeAim" ? try JSONDecoder().decode(AgentAim.self, from: replay[ai: "aim"].aiEncoded()) : nil
+        let aim = scenario == "rangeAim" || scenario == "markSteer" ? try JSONDecoder().decode(AgentAim.self, from: replay[ai: "aim"].aiEncoded()) : nil
         let initialAim = replay[ai: "initialAim"].aiObject == nil ? nil : try JSONDecoder().decode(AgentAim.self, from: replay[ai: "initialAim"].aiEncoded())
         let sending = Task {
             defer { ready.finish() }
@@ -83,6 +96,16 @@ struct CLIConnectorTests {
             // file. It never ran, so no turn is left behind and the edit is untouched.
             #expect(session.project.agentThread?.turns.isEmpty ?? true)
             #expect(session.project.edits == project.edits)
+            return
+        }
+        if scenario == "markSteer" {
+            // The steer reaches the live session with its next request; without image input it carries the mark as text.
+            let turns = session.project.agentThread?.turns ?? []
+            #expect(session.status == .finished)
+            #expect(turns.count == 2 && turns.last?.request.aim?.isSameMark(aim) == true)
+            let stdin = String(decoding: await process.requests.last?.stdin ?? Data(), as: UTF8.self)
+            #expect(stdin.contains("Point at what I marked.") && stdin.contains(#""kind":"mark""#) && stdin.contains(#""region":"#))
+            #expect(!stdin.contains("image/jpeg"))
             return
         }
         let turn = try #require(aim == nil ? session.project.agentThread?.turns.last : session.project.agentThread?.turns.first)
@@ -176,7 +199,9 @@ struct CLIConnectorTests {
             await session.send(.init(text: "Stop the fixture."))
             if case .approvalRequired(let approval) = session.status { await session.respond(to: approval, allow: true) }
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        // A hosted 3-core runner can take well over 5 s to start the fake CLI under a full parallel run. Only the wait for
+        // its first thought is long; the stop itself must still land within 1.5 s.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while session.activity.thoughtSummary.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         #expect(!session.activity.thoughtSummary.isEmpty)
         let stoppedAt = ContinuousClock.now
@@ -268,6 +293,12 @@ struct CLIConnectorTests {
         #expect(turns.allSatisfy { $0.state == .pending })
         #expect(session.project.clipControls.first { $0.clipId == clip1 }?.speed == 1.2)
         #expect(session.project.clipControls.first { $0.clipId == clip2 } != nil)
+    }
+
+    static func revisionScopeConnector() async throws -> any LLMConnector {
+        let catalog = try cliTestCatalog()
+        let runner = try await Self().harnessRunner(.claudeCode, catalog: catalog)
+        return cliTestConnector(.claudeCode, runner: runner, catalog: catalog)
     }
 
     private func harnessRunner(_ id: ConnectorID, catalog: LLMCatalog, timeoutExitCode: Int? = nil,
@@ -660,6 +691,27 @@ struct CLIConnectorTests {
         let generation = try #require(await runner.requests.first { $0.arguments.first == "-p" })
         // ai.md §12.8: the quoted model answers or the send fails; there is no fallback.
         #expect(generation.arguments.contains("haiku") && !generation.arguments.contains("--fallback-model"))
+    }
+
+    @Test(arguments: [true, false])
+    func claudeDraftRequiresTheApprovedBudgetFlag(_ supportsBudget: Bool) async throws {
+        let catalog = try cliTestCatalog()
+        let runner = CLIFakeRunner(id: .claudeCode, catalog: catalog, extraFlags: supportsBudget ? ["--max-budget-usd"] : [])
+        let connector = cliTestConnector(.claudeCode, runner: runner, catalog: catalog)
+        var request = cliTestRequest()
+        request.claudeBudgetUSD = Decimal(string: "0.03")
+        let dispatch = AgentSkillDraft.Dispatch()
+        request.skillDraftDispatch = dispatch
+        if supportsBudget {
+            _ = try await connector.send(request, model: "haiku")
+            let generation = try #require(await runner.requests.first { $0.arguments.first == "-p" })
+            let budget = try #require(generation.arguments.firstIndex(of: "--max-budget-usd"))
+            #expect(generation.arguments.dropFirst(budget + 1).first == "0.03")
+        } else {
+            await #expect(throws: LLMError.self) { _ = try await connector.send(request, model: "haiku") }
+            #expect(await runner.requests.allSatisfy { $0.arguments.first != "-p" })
+        }
+        #expect(dispatch.wasSent == supportsBudget)
     }
 
     @Test func claudeDefaultAndUnsupportedOptionalFlags() async throws {
@@ -1645,11 +1697,11 @@ private actor CLIFakeRunner: ProcessRunner {
     private var probeFailures: [[String]: LLMError] = [:]
     var versionCount: Int { requests.filter { $0.arguments == ["--version"] }.count }
 
-    init(id: ConnectorID, catalog: LLMCatalog,
+    init(id: ConnectorID, catalog: LLMCatalog, extraFlags: [String] = [],
          generation: (@Sendable (ProcessRequest) async throws -> ProcessResult)? = nil) {
         self.id = id
         let help = cliTestProvider(catalog, id)["cli"]?.testObject?["detect"]?.testObject?["help"]?.testObject ?? [:]
-        self.flags = (help["requiredFlags"]?.testStrings ?? []) + (help["optionalFlags"]?.testStrings ?? [])
+        self.flags = (help["requiredFlags"]?.testStrings ?? []) + (help["optionalFlags"]?.testStrings ?? []) + extraFlags
         self.generation = generation ?? { _ in cliTestResult(id == .claudeCode ? cliClaudeSuccess : cliCodexSuccess) }
     }
     func omit(_ flags: Set<String>) { omittedFlags = flags }
@@ -1691,6 +1743,7 @@ private actor CLIFakeRunner: ProcessRunner {
             return cliTestResult(#"{"id":1,"result":{}}"# + "\n" + #"{"id":2,"result":{"data":[{"id":"listed","displayName":"Listed model","isDefault":true,"hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"}]},{"id":"hidden","hidden":true},{"id":"listed","displayName":"duplicate"}]}}"# + "\n")
         }
         generationCount += 1
+        request.skillDraftDispatch?.markSent()
         if let schemaIndex = request.arguments.firstIndex(of: "--output-schema") {
             let schemaPath = request.arguments[schemaIndex + 1]
             schemasWereOutsideCWD = schemasWereOutsideCWD && !schemaPath.hasPrefix(request.workingDirectory.path + "/")

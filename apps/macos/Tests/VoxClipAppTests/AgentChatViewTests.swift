@@ -14,6 +14,265 @@ private struct ChatTestKeys: ProviderKeyStore {
 }
 
 @MainActor final class AgentChatViewTests {
+    @Test func keptClaudeRevisionShowsItsVersion() async throws {
+        struct Replay: Decodable {
+            let project: JSONValue
+            let request: String
+            let replies: [JSONValue]
+            let aimedRevisionReply: JSONValue
+        }
+        let shared = try SharedResources.locate()
+        let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: shared.root
+            .appendingPathComponent("fixtures/agent-chat/replays/review-decisions.json")))
+        let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let session = try AgentChatSession(project: project, shared: shared,
+            connector: ScriptedConnector(replies: replay.replies + [replay.aimedRevisionReply]), model: "fixture", defaultMode: .claude)
+        await session.send(.init(text: replay.request))
+        let original = try #require(session.project.agentThread?.turns.last)
+        let selected = try #require(original.changes.last)
+        await session.send(.init(text: "Reconsider this word.", aim: .change(original.id, change: selected.id)))
+        let kept = try AgentTurns.keepChange(session.project, turnId: original.id, changeId: selected.id)
+        let editor = try open()
+        defer { editor.close() }
+        editor.replace(kept, name: "Fixture kept revision")
+        let chat = editor.agentChat
+        let row = try #require(chat.reviewRows.first { $0.change.id == selected.id })
+        #expect(row.change.reviewVersion == 2)
+        #expect(chat.reviewMarker(row) == "Kept · v2")
+    }
+
+    @Test func pictureMarkPausesMovesResizesAndClearsInComposer() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        #expect(FrameMarkComposer.showsTool(playing: false, hasPicture: true))
+        #expect(!FrameMarkComposer.showsTool(playing: true, hasPicture: true))
+        #expect(!FrameMarkComposer.showsTool(playing: false, hasPicture: false))
+        let centered = FrameMarkComposer.keyboardBox
+        let moved = FrameMarkComposer.nudge(centered, dx: 0.02, dy: 0, resize: false)
+        let resized = FrameMarkComposer.nudge(moved, dx: 0.02, dy: 0, resize: true)
+        let source = try #require(resized.region)
+        #expect(abs(source.x - 0.395) < 1e-9)
+        #expect(abs(source.width - 0.27) < 1e-9)
+        let mark = AgentAim.mark(editor.renderedActiveClipID, seconds: 12, shape: resized)
+        let previous = AgentAim.moment(editor.renderedActiveClipID, seconds: 12)
+        chat.frameMarks.remember(.init(aim: mark, previous: previous, capture: { throw CancellationError() }))
+        chat.aim = mark
+        #expect(chat.aimLabel(chat.currentAim)?.hasPrefix("Mark at 0:12 · ") == true)
+        chat.undoMark()
+        #expect(chat.currentAim == previous)
+        chat.aim = mark
+        chat.clearAim()
+        #expect(chat.currentAim == .clip(editor.renderedActiveClipID))
+    }
+
+    @Test func markGoesOnlyToTheChosenConnector() async throws {
+        let done = JSONValue.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])
+        let chosen = ScriptedConnector(replies: [done])
+        let unchosen = ScriptedConnector(id: .codex, replies: [done])
+        await chosen.setImageSupport(true)
+        await unchosen.setImageSupport(true)
+        let editor = try open(chosen)
+        defer { editor.close() }
+        // Both are registered, so a Send that picked the wrong one would reach it.
+        editor.app.connectorOverride = { id in id == ConnectorID.codex.rawValue ? unchosen : chosen }
+        let chat = editor.agentChat
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        chat.aim = try #require(AgentAim.mark(editor.renderedActiveClipID, seconds: 1, shape: shape, project: editor.project))
+        await chat.send("Blur this.")
+        let sent = await chosen.requests
+        #expect(sent.count == 1 && sent.first?.instruction.contains("\"kind\":\"mark\"") == true)
+        #expect(await unchosen.requests.isEmpty)
+    }
+
+    @Test func steerWhoseMarkedFrameWasCutAsksToMarkAgain() async throws {
+        let read = JSONValue.object(["tool": .string("read_clips"), "args": .object([:])])
+        let readStep = JSONValue.object(["say": .string("Reading the clip."), "calls": .array([read]), "done": .bool(false)])
+        let askStep = JSONValue.object(["say": .string("Which part should I blur?"), "calls": .array([]), "done": .bool(true)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: readStep, model: model, stop: .complete) },
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: askStep, model: model, stop: .complete) }
+        ])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let clipID = try #require(editor.renderedActiveClipID)
+        let sending = Task { await chat.send("Tidy this clip.") }
+        for await _ in entered { break }
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        let mark = try #require(AgentAim.mark(clipID, seconds: 1, shape: shape, project: editor.project))
+        chat.aim = mark
+        await chat.send("Blur this.", steer: true)
+        chat.clearAim()
+        var project = editor.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == clipID })
+        let source = try #require(mark.sourceSeconds)
+        let later = try #require(editor.words.first { $0.start > source + 0.5 })
+        project.edits.clips[index].startWordId = later.id
+        editor.replace(project, name: "Trim the opening")
+        chat.syncProject()
+        #expect(chat.notice == nil)
+        release.yield(())
+        await sending.value
+        #expect(await connector.requests.count == 3)
+        #expect(chat.notice == AgentChatViewModel.markCutNotice)
+    }
+
+    @Test func restoredMarkOnASpedUpClipRecapturesAtItsRenderedTime() throws {
+        struct Vector: Decodable { let project: String, clipId: String, speed: Double, seconds: Double, shape: FrameMark, rendered: Double }
+        let shared = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        let vector = try JSONDecoder().decode(Vector.self, from: Data(contentsOf: shared.appendingPathComponent("agent-chat/mark-speed.json")))
+        var unspeeded = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(vector.project))))
+        unspeeded.edits.activeClipId = vector.clipId
+        var project = unspeeded
+        project.clipControls = [ProjectClipControls(clipId: vector.clipId, speed: vector.speed)]
+        let mark = try #require(AgentAim.mark(vector.clipId, seconds: vector.seconds, shape: vector.shape, project: project))
+        // After shows the 2× clip: the frame where that composition shows it, labelled with the edited time.
+        let viewer = AgentChatViewModel.MarkViewer(project: project, paused: true, showsAfter: true)
+        let placed = try #require(AgentChatViewModel.viewerPlacement(mark, viewer: viewer))
+        #expect(abs(placed.rendered - vector.rendered) < 1e-6)
+        #expect(placed.aim.seconds.map(AgentAim.time) == AgentAim.time(vector.seconds))
+        // While a 2× update is still pending, the installed composition is unspeeded: time and frame both come from it.
+        let pending = try #require(AgentChatViewModel.viewerPlacement(mark, viewer: .init(project: unspeeded, paused: true, showsAfter: true)))
+        #expect(abs(pending.rendered - vector.seconds) < 1e-6)
+        #expect(pending.aim.seconds.map(AgentAim.time) == AgentAim.time(vector.seconds))
+        // Only the paused viewer showing the mark's clip in its After state takes the picture again: Before sends text.
+        var otherClip = project
+        otherClip.edits.activeClipId = "another-clip"
+        for other in [AgentChatViewModel.MarkViewer(project: otherClip, paused: true, showsAfter: true), .init(project: nil, paused: true, showsAfter: true),
+                      .init(project: project, paused: false, showsAfter: true), .init(project: project, paused: true, showsAfter: false)] {
+            #expect(AgentChatViewModel.viewerPlacement(mark, viewer: other) == nil)
+        }
+    }
+
+    @Test func markCutBeforeItsPictureIsTakenGetsNoPicture() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: SharedResources.locate().root
+            .appendingPathComponent("fixtures/agent-chat/replays/mark.json")))
+        let editor = try open()
+        defer { editor.close() }
+        let mark = try #require(replay.request.aim)
+        var project = editor.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        project.edits.clips[index].startWordId = replay.cut.startWordId
+        editor.replace(project, name: "Trim the opening")
+        // The session drops a cut mark and says so; the picture path must not stand in its stale place.
+        #expect(await editor.agentChat.markedImage(mark) == nil)
+        #expect(editor.agentChat.notice != AgentChatViewModel.pictureUnavailableNotice)
+    }
+
+    @Test func restoredMarkOnAnotherClipSendsItsPositionAndSaysSo() async throws {
+        let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
+        await connector.setImageSupport(true)
+        let recording = try SharedResources.locate().root.appendingPathComponent("fixtures/media/fillers-chirp.mp4")
+        let editor = try open(connector, recording: recording)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let other = try #require(editor.project.edits.clips.first { $0.id != editor.renderedActiveClipID })
+        // As after Ask again: no capture from this session, and the viewer shows another clip. The recording is there, but
+        // its raw frame would skip the clip's crop, blur and look, so Claude gets the mark's position (ADR-R48).
+        chat.aim = try #require(AgentAim.mark(other.id, seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
+        await chat.send("Blur this.")
+        let sent = try #require(await connector.requests.first)
+        #expect(sent.images.isEmpty)
+        #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+    }
+
+    #if DEBUG
+    @Test(.timeLimit(.minutes(2))) func restoredMarkOnThePausedActiveClipSendsTheViewersPicture() async throws {
+        let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
+        await connector.setImageSupport(true)
+        let editor = try await openWithViewer(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        // As after Ask again on the clip the paused viewer shows: the viewer's composition draws the picture again.
+        chat.aim = try #require(AgentAim.mark("scope", seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
+        await chat.send("Blur this.")
+        let sent = try #require(await connector.requests.first)
+        #expect(sent.images.count == 1)
+        #expect(sent.images.first?.label == "Marked frame at 0:01")
+        #expect(chat.notice != AgentChatViewModel.pictureUnavailableNotice)
+    }
+
+    @Test func moreMarkedSteersThanPicturesSaySoInTheComposer() async throws {
+        let read = JSONValue.object(["tool": .string("read_clips"), "args": .object([:])])
+        let readStep = JSONValue.object(["say": .string("Reading the clip."), "calls": .array([read]), "done": .bool(false)])
+        let doneStep = JSONValue.object(["say": .string("Blurred the marked parts."), "calls": .array([]), "done": .bool(true)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: readStep, model: model, stop: .complete) },
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: doneStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        // The paused viewer shows the marks' clip, so each mark's picture can be taken again at Send.
+        let editor = try await openWithViewer(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let clipID = try #require(editor.renderedActiveClipID)
+        let sending = Task { await chat.send("Tidy this clip.") }
+        for await _ in entered { break }
+        for index in 1...(AgentChatSession.maxMarkPictures + 1) {
+            let shape = FrameMark.box(.init(x: 0.1 * Double(index), y: 0.25, width: 0.2, height: 0.25))
+            chat.aim = try #require(AgentAim.mark(clipID, seconds: 1, shape: shape, project: editor.project))
+            await chat.send("And this one.", steer: true)
+        }
+        release.yield(())
+        await sending.value
+        #expect(await connector.requests.last?.images.count == AgentChatSession.maxMarkPictures)
+        #expect(chat.notice == AgentChatViewModel.picturesCappedNotice)
+    }
+    #endif
+
+    @Test func markOverlayFollowsTheViewerMapping() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let clip = editor.renderedActiveClipID
+        let mark = try #require(AgentAim.mark(clip, seconds: 2, shape: .box(.init(x: 0.1, y: 0.4, width: 0.2, height: 0.2)), project: editor.project))
+        let time = try #require(mark.seconds)
+        let whole = ClipEffect.Rect(x: 0, y: 0, width: 1, height: 1)
+        let plain = FrameMarkComposer.shown(mark, clip: clip, time: time, framing: (nil, whole))?.region
+        #expect(abs((plain?.x ?? 0) - 0.1) < 1e-9)
+        var flipped = ProjectClipControls(clipId: clip ?? "")
+        flipped.flipHorizontal = true
+        let shown = FrameMarkComposer.shown(mark, clip: clip, time: time, framing: (flipped, whole))?.region
+        #expect(abs((shown?.x ?? 0) - 0.7) < 1e-9)
+        #expect(FrameMarkComposer.shown(mark, clip: clip, time: time + 1, framing: (flipped, whole)) == nil)
+    }
+
+    @Test func restoredMarkWithoutAPictureSendsItsPositionAndUndoes() async throws {
+        let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
+        await connector.setImageSupport(true)
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let shape = FrameMark.box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        // As after Ask again or a reopened project: the mark has no capture from this session.
+        let restored = try #require(AgentAim.mark(editor.renderedActiveClipID, seconds: 1, shape: shape, project: editor.project))
+        chat.aim = restored
+        await chat.send("Blur this.")
+        let request = try #require(await connector.requests.first)
+        #expect(request.images.isEmpty)
+        #expect(request.instruction.contains("\"kind\":\"mark\"") && request.instruction.contains("\"region\":"))
+        #expect(chat.notice == "Picture not available, so Claude gets the mark’s position.")
+        chat.aim = restored
+        chat.undoMark()
+        #expect(chat.currentAim == .clip(editor.renderedActiveClipID))
+    }
+
     @Test func changesViewKeepsItsSelectionAndKeepsOnlySafeRows() throws {
         let editor = try open(withThreeTakes: true)
         defer { editor.close() }
@@ -29,6 +288,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         flagged.id = "flagged"
         flagged.check = "Listen for a rough join."
         flagged.review = .needsYou
+        // A current row names its clip; an older row in this clipless project could not be revised (olderRevisionReason).
+        flagged.clipId = "clip-flagged"
         thread.turns[0].changes.append(flagged)
         var project = editor.project
         project.schemaVersion = 8
@@ -40,8 +301,71 @@ private struct ChatTestKeys: ProviderKeyStore {
         let row = try #require(chat.reviewRows.first { $0.change.id == "flagged" })
         chat.openReviewRow(row)
         #expect(chat.proposalCursor?.changeID == flagged.id)
+        #expect(chat.openChange?.change.id == flagged.id)
+        #expect(chat.handleChangeKey("down"))
+        #expect(chat.openChange?.change.id == chat.safeReviewRows.first?.change.id)
+        #expect(chat.handleChangeKey("up"))
+        #expect(chat.openChange?.change.id == flagged.id)
+        #expect(!chat.handleChangeKey("r", editingText: true))
+        #expect(chat.handleChangeKey("r"))
+        #expect(chat.aim == .change(row.turnID, change: row.change.id))
+        #expect(chat.handleChangeKey("escape"))
+        #expect(chat.openChange == nil)
+        chat.openChangeCard(turnID: row.turnID, changeID: row.change.id, from: .turn)
+        #expect(chat.handleChangeKey("up"))
+        #expect(chat.openChange?.change.id == thread.turns[0].changes[0].id)
+        #expect(chat.handleChangeKey("down"))
+        #expect(chat.openChange?.change.id == flagged.id)
         chat.keepSafeReviewRows()
         #expect(chat.reviewRows.map(\.state) == [.kept, .needsYou])
+        #expect(chat.handleChangeKey("k"))
+        #expect(chat.openChange == nil)
+        #expect(chat.reviewRows.map(\.state) == [.kept, .kept])
+    }
+
+    @Test func readOnlyChangeDisablesUndoAndReviseWithTheKeepReason() throws {
+        let editor = try open(withThreeTakes: true)
+        defer { editor.close() }
+        let url = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/pending-turn.voxclip")
+        let fixture = try ProjectJSON.decode(Data(contentsOf: url))
+        var project = editor.project
+        project.schemaVersion = 8
+        project.agentThread = fixture.agentThread
+        editor.replace(project, name: "Fixture review row")
+        let chat = editor.agentChat
+        let row = try #require(chat.reviewRows.first)
+        chat.openReviewRow(row)
+        #expect(chat.undoReason(row.turnID, change: row.change.id) == nil)
+        editor.mediaResolved = false
+        let reason = try #require(chat.keepCardReason(row))
+        #expect(reason == "This project can't be edited.")
+        #expect(chat.undoReason(row.turnID, change: row.change.id) == reason)
+        #expect(chat.reviseCardReason(row) == reason)
+    }
+
+    @Test func olderChangeRowWithoutOneOwningClipDisablesReviseWithAReason() throws {
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat")
+        let vector = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: fixtures.appendingPathComponent("change-owner-cases.json")))
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: fixtures.appendingPathComponent("replays/review-decisions.json")))
+        let editor = try open()
+        defer { editor.close() }
+        for item in vector[ai: "cases"].aiArray {
+            var wire = try #require(replay[ai: "project"].aiObject)
+            var edits = try #require(wire["edits"]?.aiObject)
+            let removed = Set(item[ai: "remove"].aiArray.compactMap(\.aiString))
+            edits["clips"] = .array(((edits["clips"]?.aiArray ?? []) + [vector[ai: "clip"]]).filter { !removed.contains($0[ai: "id"].aiString ?? "") })
+            edits["cutWordIds"] = item[ai: "cut"]
+            wire["edits"] = .object(edits)
+            var turn = try #require(vector[ai: "turn"].aiObject)
+            turn["changes"] = .array([.object(["id": .string("t1-c1"), "label": .string("Cut a word."), "undoName": .string("Cut"),
+                "state": .string("applied"), "patch": .array([.object(["path": .string("/edits/cutWordIds"), "before": .array([]), "after": item[ai: "cut"]])])])])
+            wire["agentThread"] = .object(["id": .string("thread"), "mode": .string("propose"), "turns": .array([.object(turn)])])
+            wire["schemaVersion"] = .number(8)
+            editor.replace(try ProjectJSON.decode(JSONEncoder().encode(JSONValue.object(wire))), name: "Fixture older row")
+            let row = try #require(editor.agentChat.reviewRows.first { $0.change.id == "t1-c1" })
+            let expected: String? = item[ai: "owner"].aiString == nil ? vector[ai: "reason"].aiString : nil
+            #expect(editor.agentChat.reviseCardReason(row) == expected, "\(item[ai: "name"].aiString ?? "")")
+        }
     }
 
     @Test func openingAWordCutSeeksTheJoinAndRevealsItsWord() async throws {
@@ -58,7 +382,11 @@ private struct ChatTestKeys: ProviderKeyStore {
         after.edits.cutWordIds.append(word.id)
         let change = try #require(try AgentTurns.change(from: before, to: after, id: "cut-word",
                                                         label: "Cut an aside", undoName: "Cut word"))
-        editor.replace(after, name: "Chat proposal", fromAgentChat: true)
+        let request = AgentTurn.Request(text: "Cut an aside", context: [])
+        let turn = AgentTurn(id: "fixture", kind: .agent, createdAt: Date(), request: request,
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change])
+        let proposed = try AgentTurns.record(turn, in: after, threadId: "fixture")
+        editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
         editor.showsCuts = false
         let timeline = try #require(editor.renderTimeline)
         try #require(await TestDeadline.until { editor.preview.installedTimeline == timeline })
@@ -66,13 +394,23 @@ private struct ChatTestKeys: ProviderKeyStore {
         try #require(join > 0 && join < word.start)
         let scroll = editor.scopeScrollRevision
 
-        editor.agentChat.openReviewRow(.init(turnID: "fixture", change: change, state: .applied))
+        let chat = editor.agentChat
+        chat.openTimelineChange(change.id)
+        #expect(chat.openChange?.change.id == change.id)
 
         #expect(editor.agentChat.proposalFocus?.time == join)
         #expect(await TestDeadline.until(timeout: .seconds(2)) { abs(editor.preview.editedTime - join) < 0.001 })
         #expect(editor.selectedWordIDs == [word.id])
         #expect(editor.scopeScrollRevision > scroll)
         #expect(editor.outlineScrollWordID == word.id)
+        #expect(chat.handleChangeKey("\\"))
+        #expect(editor.agentPreviewMode == .before)
+        #expect(try editor.agentBeforeSnapshot().project.edits.cutWordIds == before.edits.cutWordIds)
+        #expect(chat.handleChangeKey("\\"))
+        #expect(editor.agentPreviewMode == .proposed)
+        #expect(editor.project.edits.cutWordIds == after.edits.cutWordIds)
+        #expect(chat.handleChangeKey("x"))
+        #expect(editor.project.edits.cutWordIds == before.edits.cutWordIds)
     }
 
     @Test func changesRowsAnnounceStateSeparatelyFromTheMarker() {
@@ -121,7 +459,22 @@ private struct ChatTestKeys: ProviderKeyStore {
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
 
-    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false) throws -> EditorModel {
+    #if DEBUG
+    /// An editor on a synthetic 8 s recording with the real viewer loaded and paused on clip "scope".
+    private func openWithViewer(_ connector: ScriptedConnector) async throws -> EditorModel {
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let project = try await PreviewFailureStageTests.project(source: PreviewFailureStageTests.source())
+        let editor = try await PreviewFailureStageTests.editor(project, preview: PreviewPlayerController(), app: app)
+        app.set("llm.connector", .string(connector.id.rawValue))
+        await editor.updatePreview(load: true)
+        return editor
+    }
+    #endif
+
+    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false,
+                      recording: URL? = nil, savedThread: AgentThread? = nil) throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
         app.providerKeyStoreOverride = ChatTestKeys()
         app.connectorOverride = { _ in connector ?? ScriptedConnector(replies: []) }
@@ -144,6 +497,8 @@ private struct ChatTestKeys: ProviderKeyStore {
                 TimedWord(id: "last", text: "lanterns", start: 12, end: 12.4)
             ]
         }
+        if let recording { project.media.source.absolutePath = recording.path }
+        if let savedThread { project.agentThread = savedThread }
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
         editor.refresh()
@@ -201,7 +556,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         #expect(chat.turns.isEmpty)
         #expect(chat.chips.filter { !$0.prompt.isEmpty && !$0.id.hasPrefix("shape-") }.count == 4)
-        #expect(chat.chips.filter { $0.id.hasPrefix("shape-") }.count == 4)
+        #expect(chat.chips.filter { $0.id.hasPrefix("shape-") }.count == 5)
         #expect(chat.disabledReason == "Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one.")
         #expect(editor.project == before)
         #expect(!editor.document.isDocumentEdited)
@@ -515,7 +870,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         let ideas = catalog[ai: "ideas"].aiArray
         let chips = chat.chips.filter { $0.id.hasPrefix("shape-") }
         #expect(chips.map(\.id) == ideas.compactMap { $0[ai: "id"].aiString })
-        #expect(chips.map(\.label) == ideas.compactMap { $0[ai: "label"].aiString })
+        #expect(chips.first { $0.id == "shape-story" }?.label == "Story · story-clip")
+        #expect(chips.first { $0.id == "shape-showreel" }?.label == "Showreel · showreel")
+        #expect(chips.first { $0.id == "shape-single" }?.label == "Single stretch · single-stretch")
         #expect(chips.allSatisfy { !$0.enabled && $0.reason?.hasPrefix("Choose an AI") == true })
 
         editor.app.connectorOverride = { _ in connector }
@@ -523,7 +880,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         let story = try #require(chat.chips.first { $0.id == "shape-story" })
         #expect(story.enabled)
         await chat.useChip(story)
-        #expect(chat.turns.last?.request.text == story.label)
+        #expect(chat.turns.last?.request.text == "Make a story from the whole take")
+        #expect(chat.turns.last?.request.skill?.name == "story-clip")
+        #expect(chat.turns.last?.request.skill?.text.contains("Use a transition only where time or place changes between parts.") == true)
 
         var empty = editor.project
         empty.transcript?.words = []
@@ -1394,6 +1753,104 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.pendingCount == (keep ? 0 : 1))
     }
 
+    @Test func everyUndoConfirmChecksTheConflictAgain() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let basis = editor.project
+        let word = try #require(basis.transcript?.words[3].id)
+        var proposed = basis
+        proposed.edits.corrections[word] = "agent"
+        let change = try #require(try AgentTurns.change(from: basis, to: proposed, id: "t1-c1", label: "Correct a word", undoName: "Correct"))
+        proposed.schemaVersion = max(proposed.schemaVersion, 8)
+        proposed.agentThread = AgentThread(id: "thread", turns: [AgentTurn(id: "t1", createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            request: .init(text: "Fix the word."), connector: "fixture", model: "fixture", state: .kept, changes: [change])])
+        editor.replace(proposed, name: "Fixture correction")
+        func correct(_ text: String) {
+            var project = editor.project
+            project.edits.corrections[word] = text
+            editor.replace(project, name: "Correct word")
+        }
+        let chat = editor.agentChat
+        correct("manual A")
+        chat.undo("t1", change: "t1-c1")
+        let shown = try #require(chat.undoConfirmation)
+        #expect(shown.requiresConfirmation)
+        correct("agent")
+        chat.applyUndo(shown)
+        let clear = try #require(chat.undoConfirmation)
+        #expect(!clear.requiresConfirmation)
+        correct("manual B")
+        chat.applyUndo(clear)
+        #expect(editor.project.edits.corrections[word] == "manual B")
+        #expect(chat.undoConfirmation?.requiresConfirmation == true)
+    }
+
+    @Test func deletedOverlayChangePlaysWhereTheOverlayWas() throws {
+        let shared = try SharedResources.locate().root
+        let vector = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.appendingPathComponent("fixtures/agent-chat/deleted-item-preview.json")))
+        let path = try #require(vector[ai: "project"].aiString)
+        var prior = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(path))))
+        prior.clipEffects = [try JSONDecoder().decode(ClipEffect.self, from: vector[ai: "effect"].aiEncoded())]
+        var after = prior
+        after.clipEffects = []
+        let change = try #require(try AgentTurns.change(from: prior, to: after, id: "t1-c1", label: "Remove title", undoName: "Remove title"))
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                             request: .init(text: "Remove the title."), connector: "fixture", model: "fixture", summary: "Removed the title.",
+                             steps: [], state: .pending, changes: [change], offers: [], events: [])
+        after.schemaVersion = 8
+        after.agentThread = AgentThread(id: "thread", mode: .propose, turns: [turn])
+        let editor = try open()
+        defer { editor.close() }
+        editor.replace(after, name: "Fixture deleted overlay")
+        let at = try #require(vector[ai: "at"].aiDouble), within = try #require(vector[ai: "within"].aiDouble)
+        for before in [true, false] {
+            let timeline = try RenderCallerInputs.timeline(project: before ? prior : editor.project, clipID: nil)
+            let span = editor.changePreviewSpan(ProposalCursor(turnID: "t1", changeID: "t1-c1"), change: change, before: before, on: timeline)
+            let mapped = timeline.mapTime(at)
+            #expect(span.contains(mapped) && span.lowerBound >= mapped - within, "\(before) \(span)")
+        }
+    }
+
+    /// A title deleted in clip A, opened from Changes while clip B is active, previews in clip A where the title was.
+    @Test func deletedOverlayFromAnotherClipPreviewsInItsOwnClip() throws {
+        let shared = try SharedResources.locate().root
+        let vector = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.appendingPathComponent("fixtures/agent-chat/deleted-item-preview.json")))
+        var prior = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(try #require(vector[ai: "project"].aiString)))))
+        var effect = try JSONDecoder().decode(ClipEffect.self, from: vector[ai: "effect"].aiEncoded())
+        let at = try #require(vector[ai: "at"].aiDouble), within = try #require(vector[ai: "within"].aiDouble)
+        let words = try #require(prior.transcript?.words)
+        let owner = try #require(prior.edits.clips.first { clip in
+            words.firstIndex { $0.id == clip.startWordId }.map { words[$0].start <= at } == true &&
+                words.firstIndex { $0.id == clip.endWordId }.map { words[$0].end >= at } == true
+        })
+        let other = try #require(prior.edits.clips.last { $0.id != owner.id })
+        effect.clipId = owner.id
+        prior.clipEffects = [effect]
+        var after = prior
+        after.clipEffects = []
+        var change = try #require(try AgentTurns.change(from: prior, to: after, id: "t1-c1", label: "Remove title", undoName: "Remove title"))
+        change.clipId = owner.id
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+                             request: .init(text: "Remove the title."), connector: "fixture", model: "fixture", summary: "Removed the title.",
+                             steps: [], state: .pending, changes: [change], offers: [], events: [])
+        after.schemaVersion = 10
+        after.agentThread = AgentThread(id: "thread", mode: .propose, turns: [turn])
+        let editor = try open()
+        defer { editor.close() }
+        editor.replace(after, name: "Fixture deleted overlay in another clip")
+        editor.activate(other)
+        try #require(editor.activeClip?.id == other.id)
+
+        editor.agentChat.revealProposal(turnID: turn.id, change: change)
+        #expect(editor.activeClip?.id == owner.id)
+        for before in [true, false] {
+            let timeline = try RenderCallerInputs.timeline(project: before ? prior : editor.project, clipID: owner.id)
+            let span = editor.changePreviewSpan(ProposalCursor(turnID: turn.id, changeID: change.id), change: change, before: before, on: timeline)
+            let mapped = timeline.mapTime(at)
+            #expect(span.contains(mapped) && span.lowerBound >= mapped - within, "\(before) \(span)")
+        }
+    }
+
     @Test func changePlaybackStartsBeforeTheAffectedTime() async throws {
         let editor = try open()
         defer { editor.close() }
@@ -1730,6 +2187,24 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(!chat.skillPickerOpen && chat.draft == "/")
     }
 
+    @Test func pickedSkillSendsTheTextSavedAfterItWasPicked() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.draft = "/stakes"
+        chat.pickHighlightedSkill()
+        try #require(chat.chosenSkill?.name == "hook")
+        let shared = try #require(editor.app.shared?.root)
+        let store = SkillEditorStore(shared: shared, data: editor.app.locations.root)
+        let shipped = try String(contentsOf: shared.appending(path: "skills/hook/SKILL.md"), encoding: .utf8)
+        let header = try #require(shipped.range(of: "\n---\n", range: shipped.index(after: shipped.startIndex)..<shipped.endIndex))
+        let body = "Open on the invented crash, then the fix."
+        _ = try store.save(String(shipped[..<header.upperBound]) + body + "\n", editing: "hook")
+        await chat.submitDraft()
+        #expect(chat.turns.last?.request.skill?.name == "hook")
+        #expect(chat.turns.last?.request.skill?.text == body)
+    }
+
     @Test func slashDraftSendsUnchangedAfterDismissingSkillPicker() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
         defer { editor.close() }
@@ -1941,6 +2416,12 @@ private struct ChatTestKeys: ProviderKeyStore {
         let chat = editor.agentChat
         await chat.send("First attempt")
         guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+        var finished = AgentTurn(id: "previous", createdAt: Date(timeIntervalSince1970: 0),
+                                 request: .init(text: "Keep the first invented beat."), connector: ConnectorID.anthropic.rawValue,
+                                 model: "claude-sonnet-5-5", summary: "Kept the first invented beat.", state: .kept)
+        finished.completedAt = finished.createdAt
+        try #require(chat.skillDraftReason(for: finished) != nil)
+        #expect(chat.prepareSkillDraft(finished) == nil)
         #expect(approval.estimatedUSD == (Decimal(2) / 100)...(Decimal(6) / 100))
         #expect(await connector.requests.isEmpty)
         await chat.respond(approval, allow: false)
@@ -1948,9 +2429,34 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.send("First approved request")
         guard case .approvalRequired(let nextApproval) = chat.status else { Issue.record("Declining must not approve the key"); return }
         await chat.respond(nextApproval, allow: true)
+        #expect(chat.skillDraftReason(for: finished) == nil)
         await chat.send("Second approved request")
         #expect(await connector.requests.count == 2)
         #expect(chat.turns.map(\.request.text) == ["First approved request", "Second approved request"])
+    }
+
+    @Test func declinedKeyKeepsTheReopenedSkillDraftDisabled() async throws {
+        let model = "claude-sonnet-5-5"
+        var finished = AgentTurn(id: "previous", createdAt: Date(timeIntervalSince1970: 0),
+                                 request: .init(text: "Keep the first invented beat."), connector: ConnectorID.anthropic.rawValue,
+                                 model: model, summary: "Kept the first invented beat.", state: .kept)
+        finished.completedAt = finished.createdAt
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply([])])
+        let editor = try open(connector, savedThread: .init(id: "reopened", turns: [finished]))
+        defer { editor.close() }
+        editor.app.set("llm.model.anthropic", .string(model))
+        let chat = editor.agentChat
+        await chat.send("Keep the next invented beat.")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+        await chat.respond(approval, allow: false)
+        let reason = chat.skillDraftReason(for: finished)
+        let attempt = chat.prepareSkillDraft(finished)
+        await attempt?.value
+        let quoted = chat.skillDraftQuote != nil
+        chat.confirmSkillDraft()
+        #expect(reason == "Approve this key for the thread to draft a skill.")
+        #expect(!quoted)
+        #expect(await connector.requests.isEmpty)
     }
 
     @Test func reselectingTheCurrentAgentKeepsKeyApproval() async throws {

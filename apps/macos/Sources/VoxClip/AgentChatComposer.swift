@@ -45,6 +45,7 @@ import VoxClipCore
             if let menu { options(menu) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
+        .onChange(of: chat.editor.app.skillsSettings.revision) { _, _ in chat.refreshSkills() }
         .onChange(of: chat.focusRevision, initial: true) { _, revision in
             if revision != 0 { focused = true }
         }
@@ -74,6 +75,14 @@ import VoxClipCore
                 }
                 .lineLimit(1)
                 .padding([.top, .horizontal], 6)
+            }
+            if let note = chat.markSendNote {
+                Text(note).font(.caption2).foregroundStyle(.secondary)
+                    .padding([.top, .horizontal], 6)
+            }
+            if chat.currentAim.kind == .mark {
+                Button("Undo mark") { chat.undoMark() }.buttonStyle(.plain).font(.caption2)
+                    .padding([.top, .horizontal], 6)
             }
             field
         }
@@ -134,13 +143,14 @@ import VoxClipCore
     private func aimTag(_ label: String) -> some View {
         let icon = switch chat.currentAim.kind {
         case .moment: "clock"
+        case .mark: "rectangle.dashed"
         case .range: "arrow.left.and.right"
         case .words: "quote.opening"
         case .change: "scope"
         case .clip: "film"
         }
         return Button {
-            chat.aim = nil
+            chat.clearAim()
             focused = true
         } label: {
             HStack(spacing: 4) {
@@ -155,6 +165,7 @@ import VoxClipCore
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Clear aim: \(label)")
+        .accessibilityAction(named: Text("Undo mark")) { chat.undoMark() }
         .accessibilityIdentifier("voxclip.chat.aim")
     }
 
@@ -163,8 +174,13 @@ import VoxClipCore
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
                     if chat.skillMatches.isEmpty { Text("No matching skills").font(.caption).foregroundStyle(.secondary) }
+                    let favorites = chat.skillMatches.filter(\.preference.starred)
+                    if !favorites.isEmpty {
+                        Text("Starred").font(.caption).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+                        ForEach(favorites) { entry in skillRow(entry).id(entry.name) }
+                    }
                     ForEach(SkillLibrary.Category.allCases, id: \.self) { category in
-                        let entries = chat.skillMatches.filter { $0.category == category }
+                        let entries = chat.skillMatches.filter { $0.category == category && !$0.preference.starred }
                         if !entries.isEmpty {
                             Text(category.rawValue).font(.caption).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
                             ForEach(entries) { entry in skillRow(entry).id(entry.name) }

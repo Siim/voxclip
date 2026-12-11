@@ -9,6 +9,9 @@ package actor ScriptedConnector: LLMConnector {
     private var script: [Reply]
     private let availability: @Sendable () async -> ConnectorStatus
     private let contextSize: Int?
+    private var imageSupport = false
+    package func setImageSupport(_ supported: Bool) { imageSupport = supported }
+    package func supportsImages() async -> Bool { imageSupport }
     package private(set) var requests: [LLMRequest] = []
     private var signInOverride: String??
 

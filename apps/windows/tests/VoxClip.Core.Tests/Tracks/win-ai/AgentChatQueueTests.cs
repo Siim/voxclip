@@ -115,6 +115,9 @@ public sealed class AgentChatQueueTests
         Assert.Equal(new AgentChatScope.Clip(clipId), AgentChatScope.Resolve(new("Tighten", [], AgentAim.Clip(clipId)), project));
         Assert.Equal(new AgentChatScope.Clip(clipId), AgentChatScope.Resolve(new("Tighten", [], AgentAim.Moment(clipId, 2)), project));
         Assert.Equal(new AgentChatScope.Clip(clipId), AgentChatScope.Resolve(new("Tighten", [], AgentAim.Range(clipId, 1, 3)), project));
+        // A picture mark (#111) sits on one clip, like a moment.
+        Assert.Equal(new AgentChatScope.Clip(clipId),
+            AgentChatScope.Resolve(new("Brighten this", [], AgentAim.Mark(clipId, 2, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)))), project));
         Assert.Equal(new AgentChatScope.WholeProject(), AgentChatScope.Resolve(new("Find clips", [], AgentAim.Clip(null)), project));
         Assert.Equal(new AgentChatScope.WholeProject(), AgentChatScope.Resolve(new("Apply kit", [], AgentAim.Clip(clipId), StyleKit: kit), project));
         Assert.Equal(new AgentChatScope.WholeProject(), AgentChatScope.Resolve(new("Cut words", [], AgentAim.Words("source", ["w1"])), project));

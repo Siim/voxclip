@@ -41,15 +41,69 @@ import VoxClipMedia
     private(set) var undoConfirmation: AgentTurns.UndoPlan?
     var proposalCursor: ProposalCursor?
     var proposalFocus: ProposalFocus?
+    var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
+    var reviewDoneOpen = false
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
     private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
+    static let markCutNotice = "The marked frame was cut. Mark it again."
+    static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
+    static let picturesCappedNotice = "Only \(AgentChatSession.maxMarkPictures) pictures go at once, so Claude gets the other marks’ positions."
+    private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
     var aim: AgentAim? {
         didSet {
-            if aim != oldValue, notice == Self.missingWordsNotice { notice = nil }
+            if aim != oldValue, aimNotice { notice = nil }
         }
     }
     var currentAim: AgentAim { aim ?? .clip(editor.renderedActiveClipID) }
+    let frameMarks = FrameMarkComposer()
+
+    var markSendNote: String? {
+        guard currentAim.kind == .mark, let provider, let shared = editor.app.shared,
+              let id = ConnectorID(rawValue: provider.id), let catalogue = try? LLMCatalog(shared: shared) else { return nil }
+        guard catalogue.supportsImages(for: id) else { return "On send: only the mark’s time and coordinates go to this connector." }
+        return "On send: one small marked frame goes to this connector if it accepts images. Otherwise, only the time and coordinates go."
+    }
+
+    func clearAim() { aim = nil }
+
+    func undoMark() {
+        if let entry = frameMarks.undo(current: aim) { aim = entry.previous }
+        else if aim?.kind == .mark { aim = nil } // A mark restored from a saved turn has no earlier aim here.
+    }
+
+    /// What the viewer shows when a restored mark goes out: the project of the composition it has installed (nil when that
+    /// isn't known), whether it is paused, and whether it shows the After state rather than Before.
+    struct MarkViewer {
+        var project: Project?
+        var paused: Bool
+        var showsAfter: Bool
+    }
+
+    /// A restored mark placed on the viewer's installed composition: the mark with the edited time its label says, and the
+    /// rendered time, after the clip's speed, where that same composition shows its source frame. Only the paused viewer
+    /// showing the mark's clip in its After state takes the picture again (ADR-R48), through the same pipeline and look as
+    /// the first capture; otherwise nil, and the mark goes as text.
+    static func viewerPlacement(_ aim: AgentAim, viewer: MarkViewer) -> (aim: AgentAim, rendered: Double)? {
+        guard viewer.paused, viewer.showsAfter, let shown = viewer.project, aim.clipId == shown.edits.activeClipId,
+              let placed = aim.resolvingMark(in: shown), let time = aim.markFrameTime(in: shown) else { return nil }
+        return (placed, time.rendered)
+    }
+
+    /// The JPEG for a mark at Send: the drawn mark's own, or for a restored mark the paused viewer's frame when it shows the
+    /// mark's clip in its After state (ADR-R48). Otherwise Claude gets the mark's time and coordinates, and the composer
+    /// says so. A restored mark never reads its recording file directly: that frame would skip the clip's crop, blur and look.
+    func markedImage(_ aim: AgentAim) async -> LLMImage? {
+        let viewer = MarkViewer(project: editor.viewerProject, paused: editor.nativePreview?.isPlaying == false,
+                                showsAfter: editor.viewerShowsAfter)
+        let shown = Self.viewerPlacement(aim, viewer: viewer)
+        let recapture = shown.flatMap { editor.nativePreview?.stillCapture(at: $0.rendered) }
+        // A mark whose frame was cut gets no picture; the session sends it as the clip aim and says so.
+        guard let placed = shown?.aim ?? aim.resolvingMark(in: editor.project) else { return nil }
+        if let image = await frameMarks.image(for: placed, recapture: recapture) { return image }
+        notice = Self.pictureUnavailableNotice
+        return nil
+    }
     var draftSelection: NSRange?
     private(set) var timeInsertionRevision = 0
     var draft = "" {
@@ -70,6 +124,11 @@ import VoxClipMedia
     private var styleKitIndex = 0
     private var mentionsDismissed = false
     private(set) var chosenSkill: ResolvedSkill?
+    private(set) var skillDraftTurn: String?
+    private(set) var skillDraftError: String?
+    private(set) var skillDraftQuote: AgentSkillDraft.Prepared?
+    private(set) var skillDraftBusy = false
+    @ObservationIgnored private var skillDraftTask: Task<Void, Never>?
     private(set) var chosenStyleKit: StyleKit?
     private(set) var attachments: [AgentTurn.Context] = []
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
@@ -86,7 +145,27 @@ import VoxClipMedia
     @ObservationIgnored private var sessionKey: String?
     @ObservationIgnored private var syncedSessionProjectRevision: UInt64 = 0
 
-    init(editor: EditorModel) { self.editor = editor }
+    init(editor: EditorModel) {
+        self.editor = editor
+        learningProject = editor.project.id
+        editor.app.registerChat(self, project: learningProject)
+    }
+
+    @ObservationIgnored private let learningProject: String
+
+    /// Whether this thread approved the connector's API key; Approve for a learning needs it, as Save as skill does.
+    func learningKeyApproved(_ connector: ConnectorID) -> Bool { session?.hasKeyApproval(for: connector) == true }
+
+    func learning(for turn: AgentTurn) -> Learning? {
+        guard turn.kind == .agent, let learning = editor.app.learnings.learning(project: editor.project.id, turn: turn.id) else { return nil }
+        if learning.state == .declined && !editor.app.learnings.declinedHere.contains(learning.id) { return nil }
+        return learning
+    }
+
+    func reviewLearning(_ learning: Learning) {
+        editor.app.learnings.review(learning.id)
+        showSkillSettings()
+    }
 
     var turns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state != .queued } }
     var persistedQueuedTurns: [AgentTurn] { _ = editor.projectRevision; return (editor.project.agentThread?.turns ?? []).filter { $0.state == .queued } }
@@ -163,6 +242,7 @@ import VoxClipMedia
     var placeholder: String {
         switch currentAim.kind {
         case .moment: return "Ask about this moment…"
+        case .mark: return "Ask about this mark…"
         case .range: return "Ask about this range…"
         case .words: return "Say this more simply…"
         case .change: return "Ask about this change…"
@@ -183,8 +263,10 @@ import VoxClipMedia
     var skillPickerOpen: Bool { skillQuery != nil && !skillsDismissed }
     var skillMatches: [SkillLibrary.Entry] { skillPickerOpen ? skillLibrary.matching(skillQuery ?? "") : [] }
     private var enabledSkills: [SkillLibrary.Entry] {
-        let matches = skillMatches
-        return SkillLibrary.Category.allCases.flatMap { category in matches.filter { $0.category == category && $0.resolved != nil } }
+        let matches = skillMatches.filter { $0.resolved != nil }
+        return matches.filter(\.preference.starred) + SkillLibrary.Category.allCases.flatMap { category in
+            matches.filter { $0.category == category && !$0.preference.starred }
+        }
     }
     var highlightedSkill: SkillLibrary.Entry? { enabledSkills.dropFirst(skillIndex).first }
 
@@ -200,6 +282,131 @@ import VoxClipMedia
     }
     func dismissSkills() { skillsDismissed = true }
     func removeSkill() { chosenSkill = nil }
+
+    /// Reloads learnings after a turn ends and announces a new offer: "Learned for <skill>: <rule>".
+    private func refreshLearnings() {
+        let learnings = editor.app.learnings
+        let known = Set(learnings.learnings.map(\.id))
+        learnings.reload()
+        for learning in learnings.learnings where !known.contains(learning.id) && learning.projectId == editor.project.id {
+            editor.announce(LearningsModel.lineLabel(learning))
+        }
+    }
+
+    func refreshSkills() {
+        if skillPickerOpen || chosenSkill != nil {
+            skillLibrary = loadSkills()
+            skillIndex = 0
+            if let chosenSkill { self.chosenSkill = skillLibrary.enabledSkill(named: chosenSkill.name) }
+        }
+    }
+
+    var skillDraftReason: String? {
+        if isRunning { return "Wait until the running turn finishes." }
+        if skillDraftBusy { return "VoxClip is drafting a skill." }
+        if skillDraftQuote != nil { return "Answer the skill price first." }
+        return editor.app.shared == nil ? "The skill library is unavailable." : nil
+    }
+
+    func skillDraftReason(for turn: AgentTurn) -> String? {
+        guard AgentSkillDraft.canDraft(turn) else { return "Only finished turns can be saved as a skill." }
+        guard let connector = ConnectorID(rawValue: turn.connector) else { return "The connector that ran this turn is unavailable." }
+        switch connector {
+        case .claudeCode, .codex:
+            if case .approvalRequired(let approval) = status, approval.connector == connector { return AgentSkillDraft.keyApprovalReason }
+            guard let signIn = editor.app.cliSignIn(connector) else { return "Select this agent to check how it’s signed in." }
+            if signIn == .apiKey && session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
+        case .ollama, .lmstudio, .appleFoundation: break
+        default:
+            if session?.hasKeyApproval(for: connector) != true { return AgentSkillDraft.keyApprovalReason }
+        }
+        return skillDraftReason
+    }
+
+    var skillDraftPriceReason: String? {
+        if let prepared = skillDraftQuote, session?.hasKeyApproval(for: prepared.connectorID) != true {
+            return AgentSkillDraft.keyApprovalReason
+        }
+        guard let amount = skillDraftQuote?.maximumUSD, let left = capLeft, left >= amount else {
+            return "This request would exceed the video's cap."
+        }
+        return isRunning ? "Wait until the running turn finishes." : nil
+    }
+
+    @ObservationIgnored var showSkillSettings: @MainActor () -> Void = { openVoxClipSettings() }
+
+    @discardableResult
+    func prepareSkillDraft(_ turn: AgentTurn) -> Task<Void, Never>? {
+        guard !closed, skillDraftReason(for: turn) == nil, let shared = editor.app.shared else { return nil }
+        skillDraftTurn = turn.id
+        skillDraftError = nil
+        skillDraftBusy = true
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { skillDraftBusy = false; skillDraftTask = nil }
+            do {
+                let prepared = try await AgentSkillDraft.prepare(turn, shared: shared, connector: editor.app.connector(turn.connector))
+                try Task.checkCancellation()
+                if prepared.maximumUSD != nil {
+                    guard session?.hasKeyApproval(for: prepared.connectorID) == true else {
+                        skillDraftError = AgentSkillDraft.keyApprovalReason
+                        return
+                    }
+                    skillDraftQuote = prepared
+                } else { try await openSkillDraft(prepared, approved: false) }
+            } catch { showSkillDraftError(error) }
+        }
+        skillDraftTask = task
+        return task
+    }
+
+    func confirmSkillDraft() {
+        guard !closed, !skillDraftBusy, skillDraftPriceReason == nil, let prepared = skillDraftQuote,
+              let amount = prepared.maximumUSD, let hold = editor.videoSpendBudget.reservePurchase(amount, extra: 0) else { return }
+        skillDraftQuote = nil
+        skillDraftBusy = true
+        skillDraftTask = Task { [weak self] in
+            guard let self else { hold.release(); return }
+            var captured = false
+            let capture: @MainActor @Sendable () -> Void = {
+                guard !captured else { return }
+                captured = true
+                _ = hold.capture(amount)
+            }
+            let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
+            defer {
+                if dispatch.wasSent { capture() }
+                hold.release()
+                skillDraftBusy = false
+                skillDraftTask = nil
+            }
+            do {
+                try Task.checkCancellation()
+                try await openSkillDraft(prepared, approved: true, dispatch: dispatch)
+            } catch { showSkillDraftError(error) }
+        }
+    }
+
+    func cancelSkillDraftQuote() { skillDraftQuote = nil }
+
+    private func openSkillDraft(_ prepared: AgentSkillDraft.Prepared, approved: Bool, dispatch: AgentSkillDraft.Dispatch? = nil) async throws {
+        let markdown = try await prepared.send(approved: approved, keyApproved: session?.hasKeyApproval(for: prepared.connectorID) == true,
+                                               dispatch: dispatch)
+        try Task.checkCancellation()
+        guard !closed, let shared = editor.app.shared else { return }
+        let store = SkillEditorStore(shared: shared.root, data: editor.app.locations.root)
+        _ = try store.validate(markdown)
+        editor.app.skillsSettings.load(store)
+        editor.app.skillsSettings.openDraft(markdown)
+        editor.app.settingsPane = "skills"
+        skillDraftTurn = nil
+        showSkillSettings()
+    }
+
+    private func showSkillDraftError(_ error: Error) {
+        guard !closed, !(error is CancellationError) else { return }
+        skillDraftError = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn't draft the skill. Your turn is unchanged."
+    }
 
     var mentionQuery: String? { mentionQuery(in: draft) }
 
@@ -281,7 +488,7 @@ import VoxClipMedia
     }
 
     func providerReason(_ provider: ProviderChoice) -> String? {
-        optionReason ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+        optionReason ?? localChatReason(provider) ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
     }
 
     func billing(_ provider: ProviderChoice) -> String {
@@ -291,6 +498,7 @@ import VoxClipMedia
         case .claudeCode: return "on your plan"
         case .codex: return "on your ChatGPT plan"
         case .anthropic, .openai: return "billed to your key"
+        case .ollama, .lmstudio: return "on this Mac"
         default: return ""
         }
     }
@@ -324,15 +532,20 @@ import VoxClipMedia
     var connectorDisabledReason: String? {
         guard let provider else { return nil }
         guard Self.supports(provider) else {
-            return "The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Find Clips still uses \(editor.app.harnessModelName(provider))."
+            return "Choose a chat connector in Settings › AI. Find Clips still uses \(editor.app.harnessModelName(provider))."
         }
+        if let reason = localChatReason(provider) { return reason }
         if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
         if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
         return nil
     }
 
     static func supports(_ provider: ProviderChoice) -> Bool {
-        [ConnectorID.claudeCode, .codex, .anthropic, .openai].contains { $0.rawValue == provider.id }
+        [ConnectorID.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains { $0.rawValue == provider.id }
+    }
+
+    private func localChatReason(_ provider: ProviderChoice) -> String? {
+        editor.app.localServerHost(provider) == nil ? nil : "For chat, use a server on this Mac or choose another connector."
     }
 
     func connectorReason(_ status: ConnectorStatus, provider: ProviderChoice) -> String? {
@@ -356,7 +569,7 @@ import VoxClipMedia
     }
 
     private struct ShapeIdeas: Decodable {
-        struct Idea: Decodable { let id: String; let label: String }
+        struct Idea: Decodable { let id: String; let label: String; let prompt: String?; let runs: SkillLibrary.Run? }
         let noWordsReason: String
         let ideas: [Idea]
     }
@@ -380,7 +593,12 @@ import VoxClipMedia
                                                        transcribing: transcription, next: next), skillBindings: skillBindings)
         if let shapeIdeas {
             let reason = shapeReason(shapeIdeas)
-            chips += shapeIdeas.ideas.map { AgentSuggestions.chip($0.id, $0.label, reason: reason) }
+            let library = loadSkills()
+            chips += shapeIdeas.ideas.map { idea in
+                let skill = idea.runs.flatMap { library.binding(for: $0)?.skill }
+                let label = skill.map { "\(idea.label) · \($0.name)" } ?? idea.label
+                return AgentSuggestions.chip(idea.id, label, prompt: idea.prompt ?? idea.label, reason: reason, skill: skill?.name)
+            }
         }
         for action in AgentSuggestions.WorkspaceAction.allCases {
             let chip = action.chip(reason: workspaceActionReason(action))
@@ -405,6 +623,12 @@ import VoxClipMedia
     func useChip(_ chip: AgentSuggestions.Chip) async {
         guard !closed, chipReason(chip) == nil else { return }
         guard let action = AgentSuggestions.WorkspaceAction(rawValue: chip.id) else {
+            if let run = shapeIdeas?.ideas.first(where: { $0.id == chip.id })?.runs {
+                let binding = loadSkills().binding(for: run)
+                await send(chip.prompt, skill: binding?.skill)
+                notice = binding?.notice
+                return
+            }
             let request = chip.request(using: loadSkills())
             await send(request.text, skill: request.skill)
             return
@@ -454,6 +678,7 @@ import VoxClipMedia
 
     func syncProject() {
         validateWordAim()
+        validateMarkAim()
         session?.updateProject(editor.project)
         if effectAdjustment != nil && adjustingEffectCard == nil { endEffectAdjustment() }
     }
@@ -463,6 +688,17 @@ import VoxClipMedia
         if let available = editor.chatWordAim(aim.wordIds ?? []), available.recordingKey == aim.recordingKey { return }
         self.aim = nil
         notice = Self.missingWordsNotice
+    }
+
+    /// A mark follows its source frame on the clip clock; a trim or delete that cuts the frame drops it (ADR-R48).
+    private func validateMarkAim() {
+        guard let aim, aim.kind == .mark else { return }
+        if let placed = aim.resolvingMark(in: editor.project) {
+            if placed != aim { self.aim = placed }
+            return
+        }
+        self.aim = nil
+        notice = Self.markCutNotice
     }
 
     func resetOnReload() {
@@ -475,18 +711,25 @@ import VoxClipMedia
         effectEditRedo = nil
     }
 
-    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], skill: ResolvedSkill? = nil,
-              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil) async {
+    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = [], aim: AgentAim? = nil, skill: ResolvedSkill? = nil,
+              preserveWhitespace: Bool = false, styleKit: StyleKit? = nil, startsNewTurn: Bool = false, onAccepted: () -> Void = {}) async {
         let text = preserveWhitespace ? text : text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         session.reviewLevel = editor.app.agentReviewLevel
         syncProject()
         session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft)
-        if notice != Self.missingWordsNotice { notice = nil }
+        if !aimNotice { notice = nil }
         sending += 1
         defer { sending -= 1 }
-        let request = AgentTurn.Request(text: text, context: context, aim: currentAim, skill: skill, styleKit: styleKit)
-        let refusal = steer ? await session.steer(request) : await session.send(request)
+        let request = AgentTurn.Request(text: text, context: context, aim: aim ?? currentAim, skill: skill, styleKit: styleKit)
+        let refusal: String?
+        if steer { refusal = await session.steer(request) }
+        else {
+            refusal = await session.send(request, startsNewTurn: startsNewTurn) {
+                onAccepted()
+                syncProject()
+            }
+        }
         if let refusal {
             notice = refusal
             editor.announce(refusal)
@@ -521,8 +764,13 @@ import VoxClipMedia
     }
 
     func submitDraft(steer: Bool = false) async {
+        // The draft keeps the skill's name; its effective text is read at send, so a Save or Restore in Settings reaches it.
+        let skill = chosenSkill.flatMap { loadSkills().enabledSkill(named: $0.name) }
+        if chosenSkill != nil, skill == nil {
+            chosenSkill = nil
+            return
+        }
         guard !closed, draftReason == nil else { return }
-        let skill = chosenSkill
         let kit = chosenStyleKit
         let preserveWhitespace = skillQuery != nil
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? kit.map { "Apply @\($0.mentionName)." } ?? "" : draft
@@ -554,7 +802,7 @@ import VoxClipMedia
 
     func aimLabel(_ aim: AgentAim) -> String? {
         switch aim.kind {
-        case .range:
+        case .range, .mark:
             return aim.label(clip: aim.clipId.flatMap(editor.clipNumber).map { "Clip \($0)" })
         case .words:
             let ids = Set(aim.wordIds ?? [])
@@ -669,6 +917,8 @@ import VoxClipMedia
     }
 
     func close() {
+        skillDraftTask?.cancel()
+        editor.app.unregisterChat(self, project: learningProject)
         closed = true
         endEffectAdjustment()
         session?.close()
@@ -768,9 +1018,9 @@ import VoxClipMedia
 
     private func currentSession() -> AgentChatSession? {
         if isRunning || status.isApprovalRequired || !openQuestions.isEmpty { return session }
-        guard let shared = editor.app.shared, let provider else { return nil }
+        guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil else { return nil }
         let model = editor.app.effectiveModel(for: provider)
-        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)")].joined(separator: "\n")
+        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)"), editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
         if sessionKey == key { return session }
         do {
             let connector = editor.app.connector(provider.id)
@@ -783,6 +1033,10 @@ import VoxClipMedia
                     await MediaTimelineCheck.run(project: project, clipID: clipID, names: names, shared: shared, projectURL: projectURL)
                 }, agentWorkers: editor.makeIt.agentWorkers)
             self.syncedSessionProjectRevision = session.projectRevision
+            session.learnings = editor.app.learnings.store
+            session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
+            session.onMarkCut = { [weak self] in self?.notice = Self.markCutNotice }
+            session.onPicturesCapped = { [weak self] in self?.notice = Self.picturesCappedNotice }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 self.syncedSessionProjectRevision = session.projectRevision
@@ -796,10 +1050,13 @@ import VoxClipMedia
                 self.refreshActivity()
                 self.next = session.next
                 for refused in session.takeRefusedRequests() { self.showRefusal(refused) }
-                if session.projectRevision != self.syncedSessionProjectRevision {
+                let projectChanged = session.projectRevision != self.syncedSessionProjectRevision
+                if projectChanged {
                     self.syncedSessionProjectRevision = session.projectRevision
                     self.update(session.project, name: "Chat proposal")
                 }
+                // A turn that finishes while another clip's turn still runs saves the project: its learning shows then.
+                if case .running = session.status, !projectChanged {} else { self.refreshLearnings() }
                 if let turn = self.turns.last {
                     self.announceProgress(turn, from: previousStatus)
                     for offer in turn.offers where offer.state == .offered && !knownOffers.contains(offer.id) {
@@ -846,13 +1103,13 @@ import VoxClipMedia
     }
     func keepAll() {
         let count = pendingCount
-        if change("Keep all turns", resolvesProposal: true, AgentTurns.keepAll) {
+        if change("Keep all turns", resolvesProposal: true, { try AgentTurns.keepAll($0) }) {
             editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
         }
     }
     func keepSafeReviewRows() {
         let count = safeReviewRows.count
-        if change("Keep safe changes", AgentTurns.keepSafe) { editor.announce("You kept \(count) changes.") }
+        if change("Keep safe changes", { try AgentTurns.keepSafe($0) }) { editor.announce("You kept \(count) changes.") }
     }
 
     func keepReviewRow(_ row: ReviewRow) {
@@ -876,6 +1133,7 @@ import VoxClipMedia
 
     func undoReason(_ id: String, change: String? = nil) -> String? {
         if isRunning { return "Stop the running turn to undo a change." }
+        if let reason = reviewEditReason { return reason }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }
         catch { return reason(for: error) }
     }
@@ -888,7 +1146,7 @@ import VoxClipMedia
     }
 
     func undo(_ id: String, change changeID: String? = nil) {
-        guard !isRunning else { return }
+        guard reviewEditReason == nil else { return }
         do {
             let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
             if plan.requiresConfirmation { undoConfirmation = plan }
@@ -911,6 +1169,12 @@ import VoxClipMedia
 
     func cancelUndo() { undoConfirmation = nil }
     func applyUndo(_ plan: AgentTurns.UndoPlan) {
+        // Every confirm checks the conflict again, whatever the shown plan said, and reopens with the new values.
+        if let refreshed = try? AgentTurns.planUndo(editor.project, turnId: plan.turnId, changeId: plan.changeId),
+           refreshed != plan {
+            undoConfirmation = refreshed
+            return
+        }
         undoConfirmation = nil
         let turn = turns.first { $0.id == plan.turnId }
         let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"
@@ -1019,6 +1283,7 @@ import VoxClipMedia
     func askAgain(for turn: AgentTurn, in shell: WorkspaceShell) {
         aim = turn.request.aim
         validateWordAim()
+        validateMarkAim()
         shell.focusChat(for: editor, includeSelection: false)
     }
 
@@ -1275,6 +1540,18 @@ import VoxClipMedia
         thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: Date()))
         let extra = allowedTopUps[offerID] ?? 0
         allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
+        var project = editor.project
+        project.agentThread = thread
+        update(project, name: "Record chat purchase")
+    }
+
+    /// A paid learning request, recorded when it is sent as a purchase on the turn that offered the rule (or the last turn),
+    /// so a reopened editor still counts it against this video's cap.
+    func recordLearningCharge(turnID: String, skill: String, usd: Decimal) {
+        guard var thread = editor.project.agentThread,
+              let index = thread.turns.lastIndex(where: { $0.id == turnID }) ?? thread.turns.indices.last else { return }
+        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue,
+                                                target: "Learning for \(skill)", at: Date()))
         var project = editor.project
         project.agentThread = thread
         update(project, name: "Record chat purchase")

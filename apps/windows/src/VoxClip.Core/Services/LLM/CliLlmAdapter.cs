@@ -221,6 +221,8 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 detection = detected!;
             }
             finally { detectGate.Release(); }
+            if (request.ClaudeBudgetUsd is not null && (id != ConnectorId.ClaudeCode || !Supports(detection.Help, "--max-budget-usd")))
+                throw Failure(LlmErrorKind.CliTooOld, model, request.Feature);
             if (id == ConnectorId.ClaudeCode && request.HarnessConnection is not null)
             {
                 string[] required = ["--mcp-config", "--allowedTools", "--setting-sources", "--strict-mcp-config", "--disable-slash-commands", "--verbose"];
@@ -248,7 +250,8 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 if (images.Count > 0) stdin = ClaudeImageMessage(text, images);
                 args.AddRange(new[] { "--json-schema", request.Schema.ToJsonString(LlmRuntime.CompactJson), "--system-prompt", request.System, "--tools", "", "--no-session-persistence" });
                 if (model != "default") args.AddRange(new[] { "--model", model });
-                if (request.Feature != LlmFeature.VoiceRewrite && catalog.Fallback(id, model) is { } fallback && Supports(detection.Help, "--fallback-model")) args.AddRange(new[] { "--fallback-model", fallback });
+                if (request.ClaudeBudgetUsd is { } budget) args.AddRange(["--max-budget-usd", budget.ToString(CultureInfo.InvariantCulture)]);
+                if (request.Feature != LlmFeature.VoiceRewrite && !request.ExactSingleSend && catalog.Fallback(id, model) is { } fallback && Supports(detection.Help, "--fallback-model")) args.AddRange(new[] { "--fallback-model", fallback });
                 if (Supports(detection.Help, "--effort") && EffortLevel.Resolve(request.Effort, catalog.EffortLevels(id)) is { } claudeEffort) args.AddRange(new[] { "--effort", claudeEffort.Wire() });
                 // Safe mode also disables --mcp-config servers, so a live session relies on empty setting sources and the
                 // strict MCP config instead (ADR-R58).
@@ -314,6 +317,7 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
                 stdin, request.Timeout, environment)
             {
                 CaptureTimeoutOutput = true,
+                SkillDraftDispatch = request.SkillDraftDispatch,
                 OnOutputLine = thoughtStream is null ? null : line => thoughtStream.Consume(line) is { } summary ? request.OnThought!(summary) : ValueTask.CompletedTask,
             }, null, ct).ConfigureAwait(false);
             if (id == ConnectorId.ClaudeCode && (images.Count > 0 || streamsThought)) result = ClaudeStreamResult(result);

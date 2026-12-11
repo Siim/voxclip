@@ -18,7 +18,7 @@ public abstract record AgentChatScope
         var aim = request.Aim ?? AgentAim.Clip(defaultClipId);
         return aim.Kind switch
         {
-            AgentAimKind.Clip or AgentAimKind.Moment or AgentAimKind.Range =>
+            AgentAimKind.Clip or AgentAimKind.Moment or AgentAimKind.Range or AgentAimKind.Mark =>
                 !string.IsNullOrEmpty(aim.ClipId) ? new Clip(aim.ClipId) : new WholeProject(),
             AgentAimKind.Words => new WholeProject(),
             AgentAimKind.Change => ResolveChangeScope(aim.TurnId, aim.ChangeId, project),

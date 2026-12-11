@@ -68,14 +68,14 @@ public struct RecordingProposalContext: Codable, Equatable, Sendable {
             return "\(unit) \(span.lowerBound)–\(span.upperBound)"
         }
         let labels = Dictionary(uniqueKeysWithValues: recordings.map { ($0.key, $0.label) })
-        let headers = recordings.compactMap { recording in visible(recording.words).map { "Recording \(recording.label): \(describe($0))" } }
+        let headers = recordings.compactMap { recording in visible(recording.words).map { "Recording \(RecordingNotes.quoted(recording.label)): \(describe($0))" } }
         let versions = beats.flatMap { beat in
             let lines = beat.versions.compactMap { version -> String? in
                 guard let words = visible(version.words) else { return nil }
                 let take = version.take
                 let signals = take.signals
                 let flags = take.flags.isEmpty ? "none" : take.flags.joined(separator: ", ")
-                return "- \(labels[take.key] ?? take.key) \(describe(words)); flags: \(flags); fillers: \(signals.fillers); longest pause: \(toFixed1(signals.longestPause))s; restarts: \(signals.restarts); cut off: \(signals.cutOff)"
+                return "- \(RecordingNotes.quoted(labels[take.key] ?? take.key)) \(describe(words)); flags: \(flags); fillers: \(signals.fillers); longest pause: \(toFixed1(signals.longestPause))s; restarts: \(signals.restarts); cut off: \(signals.cutOff)"
             }
             return lines.isEmpty ? [] : ["Beat \(beat.id):"] + lines
         }

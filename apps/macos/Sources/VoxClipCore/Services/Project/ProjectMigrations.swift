@@ -7,42 +7,62 @@ enum ProjectMigrations {
     static let frameVersion = 8
     static let agentThreadVersion = frameVersion
     static let colorGradeVersion = frameVersion
-    /// v10: queued chat turns
-    static let queuedTurnsVersion = 10
-    static let currentVersion = queuedTurnsVersion
+    static let recordingNotesVersion = 9
+    /// The v10 step (ADR-R60, ADR-R61): every agent-chat field an older reader would refuse. A change row's clip and
+    /// previous label, a picture-mark aim, the marked region on footage and motion cues, and a queued chat turn (#112).
+    static let agentFieldsVersion = 10
+    static let currentVersion = agentFieldsVersion
 
-    /// The version the fields present need: 10 with queued chat turns, 8 with cut edges, an agent thread or a clip's
-    /// colour grade, 7 with spoken recordings, otherwise none (1); story parts and timeline edit fields promote on their own.
+    /// The version the fields present need: 10 with a v10 field, 9 with recording notes, 8 with cut edges, an agent
+    /// thread or a clip's colour grade, 7 with spoken recordings, otherwise none (1); story parts and timeline edit fields
+    /// promote on their own.
     static func requiredVersion(_ project: Project) -> Int {
-        if project.agentThread?.turns.contains(where: { $0.state == .queued }) == true {
-            return queuedTurnsVersion
-        }
+        if usesAgentFields(project) { return agentFieldsVersion }
+        if !project.notes.isEmpty { return recordingNotesVersion }
         if project.agentThread != nil || !project.edits.cutEdges.isEmpty || project.clipControls.contains(where: { $0.colorGrade != nil }) {
             return frameVersion
         }
         return project.media.spokenSources != nil ? spokenSourcesVersion : 1
     }
 
-    /// The version written: raised to `requiredVersion`, and lowered from 7 or 8 once those fields are gone, to 7 with
-    /// spoken recordings and otherwise to 6, the timeline edit version every v7 or v8 project already meets.
+    /// Whether the project holds a v10 field: a queued chat turn (#112), a change row naming its clip or previous label or
+    /// carrying the creator's decision stamp (#113), a turn aimed at a picture mark or any aim with a mark's shape or source
+    /// time (a file another producer wrote may leave them on a clip aim), or a marked region on footage or a motion cue.
+    static func usesAgentFields(_ project: Project) -> Bool {
+        project.agentThread?.turns.contains(where: { turn in
+            turn.state == .queued || turn.request.aim.map(hasMarkFields) == true
+                || turn.changes.contains { $0.clipId != nil || $0.previousLabel != nil || $0.decidedAt != nil }
+        }) == true ||
+            project.media.footage.contains(where: { $0.region != nil }) || project.motionCues.contains(where: { $0.region != nil })
+    }
+
+    private static func hasMarkFields(_ aim: AgentAim) -> Bool { aim.kind == .mark || aim.shape != nil || aim.sourceSeconds != nil }
+
+    /// The version written: raised to `requiredVersion`; lowered from 10 once its fields are gone, to 9 with recording
+    /// notes and otherwise to the v8 frame; lowered from 9 to the v8 frame once the notes are gone; and lowered from 7 or 8
+    /// to 7 with spoken recordings and otherwise to 6, the timeline edit version every v7 or v8 project already meets.
     static func writtenVersion(_ project: Project) -> Int {
         let required = requiredVersion(project)
         if (1..<required).contains(project.schemaVersion) { return required }
+        if project.schemaVersion == agentFieldsVersion && required < agentFieldsVersion { return max(required, frameVersion) }
+        if project.schemaVersion == recordingNotesVersion && required < recordingNotesVersion { return frameVersion }
         if project.schemaVersion >= spokenSourcesVersion, project.schemaVersion > required { return max(required, TimelineEditFields.version) }
         return project.schemaVersion
     }
 
     /// The project at `writtenVersion`, upgraded to the v4 shape when it rises past 3.
-    static func framed(_ project: Project) throws -> Project {
-        let version = writtenVersion(project)
+    static func framed(_ project: Project, minimumVersion: Int = 1) throws -> Project {
+        let written = writtenVersion(project)
+        let needsVoiceLabReview = written == 2 && !project.voiceLab.segments.isEmpty
+        let version = (1..<minimumVersion).contains(written) && !needsVoiceLabReview ? minimumVersion : written
         guard version != project.schemaVersion else { return project }
         var result = project.schemaVersion < 4 ? try ContextDemoProject.upgradeToV4(project) : project
         result.schemaVersion = version
         return result
     }
 
-    static func forWriting(_ project: Project) throws -> Project {
-        try StoryClips.forWriting(TimelineEditFields.promoting(framed(project)))
+    static func forWriting(_ project: Project, minimumVersion: Int = 1) throws -> Project {
+        try StoryClips.forWriting(TimelineEditFields.promoting(framed(project, minimumVersion: minimumVersion)))
     }
 
     static func checkVersion(_ value: JSONValue, maximumSupportedVersion: Int = currentVersion) throws {
@@ -54,7 +74,7 @@ enum ProjectMigrations {
         }
         if version > Double(maximumSupportedVersion) { throw VoxClipError.projectTooNew }
         switch version {
-        case 1, 2, 3, 4, 5, 6, 7, 8, 9, 10: return
+        case 1...Double(currentVersion): return
         default: try ProjectValidation.fail("no migration exists before schema version 1", at: "schemaVersion")
         }
     }

@@ -100,6 +100,7 @@ def definitions():
         {'if': {'properties': {'kind': {'const': kind}}},
          'then': {'required': COMMON + KIND_KEYS[kind],
                   'propertyNames': {'enum': COMMON + KIND_KEYS[kind] + (['animation'] if kind in ('title', 'lowerThird', 'sticker') else [])
+                                    + (['rect'] if kind in ('title', 'lowerThird') else [])
                                     + (list(FADES) if kind not in ('bleep', 'mute', 'speedForPart', 'freeze') else [])
                                     + (list(SOUND_SHAPE) if kind == 'sound' else [])},
                   **({'properties': {'animation': {'const': 'pop' if kind == 'sticker' else 'rise'}}}
@@ -129,6 +130,7 @@ def update_plan_schema():
         'properties': {'x': unit(), 'y': unit(),
                        'width': {'type': 'number', 'minimum': 0.01, 'maximum': 1},
                        'height': {'type': 'number', 'minimum': 0.01, 'maximum': 1}}}
+    fields['region'] = {**fields['rect'], 'description': 'Optional region from the mark aim, in normalized top-left source coordinates. For blur it can replace rect.'}
     shape = {'fadeIn': number(0, 5), 'fadeOut': number(0, 5)}
     sound = {'gainDb': number(-30, 6), 'soundFrom': number(0), 'volume': {
         'type': 'array', 'minItems': 1, 'maxItems': 64,
@@ -144,11 +146,18 @@ def update_plan_schema():
             {'fadeIn': number(0, 2), 'fadeOut': number(0, 2)} if payload == 'footage' else shape)
         if payload == 'query':
             optional = optional | sound
+        if payload in ('rect', 'scale', 'text', 'footage') and any(kind in ('blur', 'zoom', 'punchIn', 'motionTitle', 'lowerThird', 'bRoll') for kind in applicable):
+            optional = optional | {'region': fields['region']}
         match = {'enum': applicable} if len(applicable) > 1 else {'const': applicable[0]}
         schema['allOf'].append({'if': {'properties': {'kind': match}}, 'then': {'required': [payload],
             'propertyNames': {'enum': ['kind', 'startWord', 'endWord', 'reason', payload, *optional]}}})
         if payload == 'footage':
             schema['allOf'][-1]['then']['properties'] = optional
+        if payload == 'rect':
+            schema['allOf'][-1]['then'].pop('required')
+            schema['allOf'][-1]['then']['anyOf'] = [{'required': ['rect']}, {'required': ['region']}]
+    schema['allOf'].append({'if': {'properties': {'kind': {'enum': ['emojiPop', 'screenshot', 'videoStack']}}},
+                            'then': {'not': {'required': ['region']}}})
     schema['allOf'].append({'if': {'properties': {'kind': {'const': 'emojiPop'}}},
                             'then': {'properties': {'text': {'maxLength': 16}}}})
     PLAN_PATH.write_text(json.dumps(schema, indent=2, ensure_ascii=False) + '\n')
@@ -168,7 +177,9 @@ def main():
                        'start': {'type': 'number', 'minimum': 0}, 'end': {'type': 'number', 'minimum': 0},
                        'footage': {'type': 'object', 'additionalProperties': False, 'required': ['sourceKey', 'start'],
                                    'properties': {'sourceKey': {'type': 'string', 'pattern': '^[0-9a-f]{64}$'},
-                                                  'start': {'type': 'number', 'minimum': 0}}}, **fades(2)}}
+                                                  'start': {'type': 'number', 'minimum': 0}}}, **fades(2),
+                       'region': {'$ref': '#/$defs/clipEffectRect'}}}
+    schema['$defs']['motionCue']['properties']['region'] = {'$ref': '#/$defs/clipEffectRect'}
     for name, value in definitions().items():
         schema['$defs'][name] = value
     schema['properties']['clipEffects'] = {

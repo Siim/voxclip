@@ -282,7 +282,14 @@ public sealed class AgentChatParallelReplayTests
         Assert.Equal(skillMessage, skillTurn.Request.Text);
         Assert.Equal(skill, skillTurn.Request.Skill);
         var instruction = connector.Requests[^1].Instruction;
-        Assert.Contains($"The creator's skill for this request: {skill.Name}\n{skill.Text}", instruction, StringComparison.Ordinal);
+        // The skill goes as data on the message's JSON line (#113, ADR-R57), never as prompt prose.
+        Assert.DoesNotContain("The creator's skill for this request:", instruction, StringComparison.Ordinal);
+        var skillLines = instruction.Split('\n');
+        var dataLine = Array.IndexOf(skillLines, "CURRENT USER MESSAGE AND CONTEXT (data)");
+        Assert.True(dataLine >= 0);
+        var message = JsonNode.Parse(skillLines[dataLine + 1])!;
+        Assert.Equal(skill.Name, message["skill"]?["name"]?.GetValue<string>());
+        Assert.Equal(skill.Text, message["skill"]?["text"]?.GetValue<string>());
         Assert.DoesNotContain("The user added while you worked:", instruction, StringComparison.Ordinal);
     }
 
@@ -908,7 +915,11 @@ public sealed class AgentChatParallelReplayTests
         var json = ProjectSerialization.Serialize(session1.Project);
         Assert.Equal(10, JsonNode.Parse(json)!["schemaVersion"]!.GetValue<int>());
         Assert.Equal(VoxClipErrorCode.ProjectTooNew, Assert.Throws<VoxClipException>(() => ProjectSerialization.Deserialize(json, 9)).Code);
-        Assert.Throws<VoxClipException>(() => ProjectSerialization.Validate(ProjectSerialization.Deserialize(json) with { SchemaVersion = 8 }));
+        // A reader refuses a queued turn below v10 with the other v10 fields.
+        var downgraded = JsonNode.Parse(json)!;
+        downgraded["schemaVersion"] = 9;
+        Assert.Equal("agentThread: queued chat turns need schema version 10",
+            Assert.Throws<VoxClipException>(() => ProjectSerialization.Deserialize(downgraded.ToJsonString())).Message);
 
         // Close and reopen: interrupted running turns stop, queued turn survives, and nothing runs.
         var reopenedProject = AgentTurns.RecoveringAfterRelaunch(ProjectSerialization.Deserialize(json));

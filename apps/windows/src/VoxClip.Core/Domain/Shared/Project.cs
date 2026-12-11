@@ -16,6 +16,9 @@ public sealed record Project(string Format, int SchemaVersion, string Id, DateTi
     /// <summary>Optional persistent agent thread; only written in schema v8.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentThread? AgentThread { get; init; }
+    /// <summary>Creator notes on source recordings, omitted when none are stored.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<RecordingNote>? Notes { get; init; }
     /// <summary>The unreviewed spoken retake cuts, if any.</summary>
     [JsonIgnore]
     public SpokenRetakeReceipt? PendingSpokenRetakes
@@ -175,6 +178,9 @@ public sealed record ProjectFootage(string Id, [property: JsonPropertyName("clip
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? FadeInSeconds = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? FadeOutSeconds = null)
 {
+    /// <summary>The optional source-picture box that holds the cutaway.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VoxClip.Core.Domain.Effects.ClipEffectRect? Region { get; init; }
     /// <summary>Whether the selection fits inside its companion source.</summary>
     public bool Fits(double duration, double? editedLength = null)
     {
@@ -185,7 +191,8 @@ public sealed record ProjectFootage(string Id, [property: JsonPropertyName("clip
 
     internal bool HasPlayableSource(double duration) => double.IsFinite(Start) && double.IsFinite(End) && Start >= 0 && End > Start &&
         double.IsFinite(duration) && double.IsFinite(Footage.Start) && Footage.Start >= 0 && Footage.Start < duration &&
-        FadeInSeconds is null or (>= 0 and <= 2) && FadeOutSeconds is null or (>= 0 and <= 2);
+        FadeInSeconds is null or (>= 0 and <= 2) && FadeOutSeconds is null or (>= 0 and <= 2) &&
+        (Region is null || Kind == "bRoll" && FrameMark.Box(Region.Value).Region() is not null);
 }
 
 /// <summary>Relinkable media reference; editing §10.3. Source content key does not change after a move.</summary>

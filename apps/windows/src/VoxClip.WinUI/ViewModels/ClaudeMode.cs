@@ -81,6 +81,7 @@ public enum ClaudeClipState { Ready, Making, Waiting, Stopped, Failed }
 /// <summary>The editor's Claude mode state for its video.</summary>
 public sealed class ClaudeModeState
 {
+    internal SkillRunNotices Notices { get; set; } = new();
     /// <summary>The video was newly imported in this window and Claude has not started on it yet.</summary>
     public bool Armed { get; internal set; }
     public ClaudeModePhase Phase { get; internal set; }

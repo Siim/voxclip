@@ -185,6 +185,9 @@ import VoxClipCore
             if turn.kind != .run { message }
             Text(turn.kind == .run ? turn.request.text : "✦ \(agent)").font(.callout.weight(.semibold))
             if !turn.summary.isEmpty { Text(turn.summary).font(.callout).textSelection(.enabled) }
+            if let learning = chat.learning(for: turn) {
+                AgentLearningLine(learnings: chat.editor.app.learnings, learning: learning) { chat.reviewLearning(learning) }
+            }
             ForEach(Array((turn.links ?? []).enumerated()), id: \.offset) { _, link in
                 Button(link.label) { chat.follow(link, in: shell) }.buttonStyle(.link)
             }
@@ -213,6 +216,7 @@ import VoxClipCore
                 }
             }
             if !turn.changes.isEmpty || !turn.offers.isEmpty || turn.check != nil { proposal }
+            if turn.kind == .agent { skillDraftActions }
             ForEach(Array(turn.events.enumerated()), id: \.offset) { index, event in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(eventCopy(event)).font(.caption).foregroundStyle(.secondary)
@@ -315,8 +319,28 @@ import VoxClipCore
                 ChatAction(title: title, reason: chat.proposalExportReason) { chat.exportProposal() }
                 if let line = chat.editor.pendingExportLine { Text(line).font(.caption).foregroundStyle(.secondary) }
             }
-            if let plan = chat.undoConfirmation, plan.turnId == turn.id {
+            if let plan = chat.undoConfirmation, plan.turnId == turn.id, !chat.changeCardShowsUndo(plan) {
                 AgentUndoConfirmation(chat: chat, plan: plan, agent: agent)
+            }
+        }
+    }
+
+    private var skillDraftActions: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ChatAction(title: "Save as skill", reason: chat.skillDraftReason(for: turn)) { chat.prepareSkillDraft(turn) }
+                .accessibilityIdentifier("voxclip.chat.save-as-skill")
+            if chat.skillDraftTurn == turn.id {
+                if chat.skillDraftBusy { Text("Drafting skill…").font(.caption).foregroundStyle(.secondary) }
+                if let price = chat.skillDraftQuote?.maximumUSD {
+                    Text("Billed to your key. Review the draft before saving it.").font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        ChatAction(title: "Draft skill · up to \(EditorModel.makeItDollars(price))", reason: chat.skillDraftPriceReason) {
+                            chat.confirmSkillDraft()
+                        }
+                        Button("Not now") { chat.cancelSkillDraftQuote() }.controlSize(.small)
+                    }
+                }
+                if let error = chat.skillDraftError { Text(error).font(.caption).foregroundStyle(.secondary) }
             }
         }
     }
@@ -325,7 +349,11 @@ import VoxClipCore
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 6) {
                 Text(change.state == .applied ? "✓" : "–").foregroundStyle(.secondary)
-                Text(change.label).strikethrough(change.state == .undone)
+                Button {
+                    chat.openChangeCard(turnID: turn.id, changeID: change.id, from: .turn)
+                } label: { Text(change.label).strikethrough(change.state == .undone) }
+                .buttonStyle(.plain)
+                .help("Review \(change.label)")
                 Spacer(minLength: 0)
                 ChatAction(title: "▶", reason: chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil) { chat.play(change, in: shell) }
                     .accessibilityLabel("Play \(change.label)")
@@ -384,6 +412,9 @@ import VoxClipCore
         Text(plan.conflictingPaths.isEmpty ? "Later changes depend on this turn. Undo Both takes them back too." :
             "You changed this after \(agent) did. Undo Both takes back \(agent)'s change and yours.")
             .font(.caption)
+        ForEach(plan.conflictingPaths, id: \.self) { path in
+            Text("Current value: \(plan.conflictValue(for: path))").font(.caption)
+        }
         HStack {
             Button("Undo Both", role: .destructive) { chat.applyUndo(plan) }
             Button("Cancel") { chat.cancelUndo() }

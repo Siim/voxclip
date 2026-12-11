@@ -55,6 +55,46 @@ struct CLIFindClipsTests {
         #expect(try Data(contentsOf: project) == original)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func dryRunFallsBackWhenTheRecipeExceedsTheModelBudget() throws {
+        let fixture = try loadFixture()
+        let dryRun = try #require(fixture["oversizedRecipeDryRun"] as? [String: Any])
+        let overrideSpec = try #require(dryRun["override"] as? [String: Any])
+        let name = try #require(overrideSpec["name"] as? String)
+        let description = try #require(overrideSpec["description"] as? String)
+        let category = try #require(overrideSpec["category"] as? String)
+        let runs = try #require(overrideSpec["runs"] as? String)
+        let bodyBytes = try #require(overrideSpec["bodyBytes"] as? Int)
+        let shared = try FixtureLoader.sharedRoot(environment: [:])
+        let project = shared.appendingPathComponent("fixtures/\(try #require(dryRun["project"] as? String))")
+        let directory = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let data = directory.appending(path: "data")
+        let folder = data.appending(path: "skills/\(name)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let body = String(repeating: "x", count: bodyBytes)
+        let override = "---\nname: \(name)\ndescription: \(description)\ncategory: \(category)\nruns: \(runs)\n---\n\(body)"
+        try override.write(to: folder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        let overridden = try #require(SkillLibrary.load(shared: shared, data: data).binding(for: .findClips))
+        #expect(overridden.skill.text.contains(body))
+        let shipped = try #require(SkillLibrary.load(shared: shared, data: nil).binding(for: .findClips))
+        let options = try #require(dryRun["arguments"] as? [String])
+        let result = try runCLI(["find-clips", "--open", project.path, "--dry-run", "--json"] + options, directory: directory)
+        #expect(result.status == 0)
+        let output = try result.json
+        #expect(Set(output.keys) == Set(try #require(dryRun["keys"] as? [String])))
+        let expected = try #require(dryRun["expected"] as? [String: Any])
+        for (key, value) in expected {
+            #expect(NSDictionary(dictionary: [key: try #require(output[key])]).isEqual(to: [key: value]))
+        }
+        let prompts = try #require(output["prompts"] as? [[String: String]])
+        let promptKeys = Set(try #require(dryRun["promptKeys"] as? [String]))
+        #expect(!prompts.isEmpty)
+        #expect(prompts.allSatisfy { Set($0.keys) == promptKeys })
+        #expect(prompts.allSatisfy { $0["cachedBlock"]?.contains(shipped.skill.text) == true })
+        #expect(prompts.allSatisfy { $0["cachedBlock"]?.contains(String(body.prefix(100))) == false })
+    }
+
     @Test(arguments: [ConnectorID.ollama, .lmstudio])
     func localDryRunUsesFallbackWithoutQueryingConnector(_ connector: ConnectorID) throws {
         let shared = try FixtureLoader.sharedRoot(environment: [:])
@@ -79,13 +119,15 @@ struct CLIFindClipsTests {
         let promptData = try Data(contentsOf: shared.appendingPathComponent("prompts/clip-finder.json"))
         let prompt = try ClipPromptDocument(data: promptData)
         let preset = try #require(prompt.presets.first { $0.id == .best })
-        let builder = ClipRequestBuilder(prompt: prompt)
+        let builder = ClipRequestBuilder(prompt: prompt, skills: SkillLibrary.load(shared: shared, data: nil))
         let words = builder.clipWords(transcript)
         let windows = try builder.windows(words: words, preset: preset, contextTokens: 4_096, localServer: true)
         #expect(windows.count > 1)
         #expect(try builder.windows(words: words, preset: preset, contextTokens: 128_000, localServer: true).count == 1)
+        // About 1,400 small windows are rendered on the CPU with no connector call; a debug build on a hosted 3-core
+        // runner needs more than the default 20 s watchdog for that, as other CLI tests do.
         let result = try runCLI(["find-clips", "--open", input.path, "--dry-run", "--json", "--preset", "best",
-                                 "--connector", connector.rawValue, "--model", "unknown-local"], directory: directory)
+                                 "--connector", connector.rawValue, "--model", "unknown-local"], directory: directory, timeout: 60)
         #expect(result.status == 0)
         let prompts = try #require(result.json["prompts"] as? [[String: String]])
         #expect(prompts.count == windows.count)

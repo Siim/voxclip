@@ -13,6 +13,7 @@ internal sealed class ScriptedConnector : ILlmConnector
     public ConnectorId Id { get; }
     internal string? AuthMethod { get; set; }
     public string? KnownCliAuthMethod => AuthMethod;
+    public bool SupportsImages { get; init; }
     internal ConnectorStatus Status { get; set; } = new ConnectorStatus.Ready();
     internal Func<int, CancellationToken, Task<ConnectorStatus>>? StatusProbe { get; init; }
     internal int StatusCalls { get; private set; }

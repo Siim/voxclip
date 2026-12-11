@@ -30,7 +30,7 @@ public sealed class ClipAutopilotLookTests
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
         var library = ClipLookLibrary.Load(Root);
-        Assert.Equal(21, prompt.PromptVersion);
+        Assert.Equal(23, prompt.PromptVersion);
         Assert.Equal(library.Visible.Select(look => look.Id), prompt.Looks);
         var document = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, ClipAutopilotPrompt.Path)))!.AsObject();
         Assert.Equal(3, document["schemaVersion"]!.GetValue<int>());
@@ -42,7 +42,7 @@ public sealed class ClipAutopilotLookTests
             Assert.EndsWith($"Start at {look.PlannerAmount}.", line, StringComparison.Ordinal);
             Assert.Contains("\n- " + line, prompt.System, StringComparison.Ordinal);
         }
-        Assert.Contains("Use the frames' light notes", prompt.System, StringComparison.Ordinal);
+        Assert.DoesNotContain("Use the frames' light notes", prompt.System, StringComparison.Ordinal);
         Assert.DoesNotContain("You cannot see the footage", prompt.System, StringComparison.Ordinal);
         Assert.Contains("Never choose or describe a look by skin colour.", prompt.System, StringComparison.Ordinal);
         var required = prompt.Schema["required"]!.AsArray().Select(item => item!.GetValue<string>()).ToHashSet();

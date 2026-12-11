@@ -21,8 +21,14 @@
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <Compile Include="ViewModelTests.cs" />
+    <Compile Include="RecordingNotesModeTests.cs" />
     <Compile Include="AgentChatTests.cs" />
+    <Compile Include="TextFocusStubs.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Controls/InputState.TextFocus.cs" Link="App/InputState.TextFocus.cs" />
+    <Compile Include="SkillsSettingsTests.cs" />
+    <Compile Include="LearningsSettingsTests.cs" />
     <Compile Include="../../../../src/VoxClip.WinUI/Controls/ChatChipStrip.cs" Link="App/ChatChipStrip.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Controls/KeyedParts.cs" Link="App/KeyedParts.cs" />
     <Compile Include="AgentChatReferenceTaskTests.cs" />
     <Compile Include="../win-ai/ScriptedConnector.cs" Link="Support/ScriptedConnector.cs" />
     <Compile Include="HarnessReviewTests.cs" />
@@ -109,6 +115,7 @@
     <Compile Include="EditorLayoutTests.cs" />
     <Compile Include="ColumnBoundsGateTests.cs" />
     <Compile Include="TimelineTests.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Controls/TimelineReviewGesture.cs" Link="App/TimelineReviewGesture.cs" />
     <Compile Include="TimelinePrecisionTests.cs" />
     <Compile Include="TimelineStoryMatrixTests.cs" />
     <Compile Include="UpdateRestartTests.cs" />

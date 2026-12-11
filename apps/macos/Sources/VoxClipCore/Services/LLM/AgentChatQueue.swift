@@ -13,7 +13,7 @@ public enum AgentChatScope: Hashable, Sendable, Codable {
         if request.styleKit != nil { return .wholeProject }
         let aim = request.aim ?? .clip(defaultClipID)
         switch aim.kind {
-        case .clip, .moment, .range:
+        case .clip, .moment, .range, .mark:
             if let id = aim.clipId, !id.isEmpty { return .clip(id) }
             return .wholeProject
         case .words:

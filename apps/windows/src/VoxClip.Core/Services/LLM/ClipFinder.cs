@@ -9,9 +9,22 @@ namespace VoxClip.Core.Services.LLM;
 /// <summary>Explicit clip finder request; AI §11.1. Consent must be obtained by the caller before cloud use.</summary>
 public sealed record ClipFinderRequest(IReadOnlyList<TimedWord> Words, IReadOnlyDictionary<string, string> Corrections,
     IReadOnlySet<string> CutWordIds, ClipPreset Preset, string? Instructions, string? Language,
-    ConnectorId Connector, string Model, bool Snap = true, bool DryRun = false, RecordingProposalContext? Recordings = null);
+    ConnectorId Connector, string Model, bool Snap = true, bool DryRun = false, RecordingProposalContext? Recordings = null)
+{
+    /// <summary>The action that selects the discovery recipe.</summary>
+    public string SkillRun { get; init; } = SkillLibrary.FindClips;
+    /// <summary>The selected discovery recipe, or null for the default.</summary>
+    public string? PreferredSkill { get; init; }
+    /// <summary>Source notes to prioritize independently for each finder window.</summary>
+    public RecordingNotes.RequestContext? Notes { get; init; }
+    internal string NotesBlock((double Start, double End)? range = null) => Notes?.Block(range) ?? "";
+}
 /// <summary>Progress without prompt or transcript text; AI §4.9.</summary>
-public sealed record ClipFinderProgress(string Stage, double? Fraction, int Window, int WindowCount);
+public sealed record ClipFinderProgress(string Stage, double? Fraction, int Window, int WindowCount)
+{
+    /// <summary>A bound recipe was replaced by the shipped recipe.</summary>
+    public SkillLibrary.FallbackNotice? SkillNotice { get; init; }
+}
 /// <summary>Cancelable clip pipeline; architecture §7.2 and AI §11.</summary>
 public interface IClipFinder
 {
@@ -90,9 +103,13 @@ public sealed class ClipFinder : IClipFinder
         var limits = prompts.ValidationLimits;
         if (!input.DryRun) await runner.PreflightAsync(connector, input.Model, LlmFeature.ClipFinder, ct, reportErrors: false).ConfigureAwait(false);
         var context = await catalog.ResolveContextTokensAsync(connector, input.Model, ct, queryConnector: !input.DryRun).ConfigureAwait(false);
+        prompts = new ClipPrompts(catalog, input.SkillRun, input.PreferredSkill, context);
+        if (progress is not null && prompts.SkillNotice is { } notice)
+            progress.Report(new("Finding clips…", null, 0, 0) { SkillNotice = notice });
         var plan = prompts.Plan(lines, ClipPrompts.PresetId(input.Preset), instructions, input.Words[^1].End, context, catalog.Cap(input.Connector, 16000),
             localServer: input.Connector is ConnectorId.Ollama or ConnectorId.LmStudio, model: input.Model,
-            takesBlock: input.Preset == ClipPreset.BestTakes ? ClipPrompts.RecordingBlock(input.Recordings, lines) : null);
+            takesBlock: input.Preset == ClipPreset.BestTakes ? ClipPrompts.RecordingBlock(input.Recordings, lines) : null,
+            notes: input.Notes);
         var windows = plan.Windows;
         var candidates = new List<RawClip>();
         var dryRequests = new List<LlmRequest>();
@@ -133,13 +150,18 @@ public sealed class ClipFinder : IClipFinder
                 index => input.Corrections.GetValueOrDefault(input.Words[index].Id, input.Words[index].Text));
             var checks = System.Diagnostics.Stopwatch.StartNew();
             TimeSpan Remaining() => check.TimeLimit - checks.Elapsed;
-            Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts) => check.CheckAsync(parts, LlmFeature.ClipFinder,
-                runner, connector, input.Model, Remaining(), input.Language, ct);
+            Task<ClipListenThroughVerdict?> Verdict(ClipCandidate clip)
+            {
+                var start = input.Words[clip.PlayParts.Min(part => part.Start)].Start;
+                var end = input.Words[clip.PlayParts.Max(part => part.End)].End;
+                return check.CheckAsync(Heard(clip), LlmFeature.ClipFinder, runner, connector, input.Model,
+                    Remaining(), input.Language, ct, input.NotesBlock((start, end)));
+            }
 
             for (var position = 0; position < suggestions.Length; position++)
             {
                 progress?.Report(new("Checking…", (double)position / suggestions.Length, position + 1, suggestions.Length));
-                verdicts[position] = await Verdict(Heard(suggestions[position])).ConfigureAwait(false);
+                verdicts[position] = await Verdict(suggestions[position]).ConfigureAwait(false);
             }
             for (var position = 0; position < suggestions.Length; position++)
             {
@@ -163,7 +185,7 @@ public sealed class ClipFinder : IClipFinder
                     if (items.Length != 1 || Validated(items).FirstOrDefault() is not { } revised ||
                         revised.PlayParts.Any(part => part.Start < start - check.RepairContextWords || part.End > end + check.RepairContextWords) ||
                         suggestions.Where((_, index) => position != index).Any(other => ClipValidation.ClipsConflict(revised, other, rules, windows.Count, limits))) continue;
-                    if (await Verdict(Heard(revised)).ConfigureAwait(false) is not { NotChecked: null } confirmed) continue;
+                    if (await Verdict(revised).ConfigureAwait(false) is not { NotChecked: null } confirmed) continue;
                     suggestions[position] = revised with { Score = clip.Score };
                     verdicts[position] = confirmed;
                 }
@@ -180,8 +202,10 @@ public sealed class ClipFinder : IClipFinder
         var answeringModel = fallbackModel ?? model;
         var resultModel = answeringModel.EnumerateRunes().Count() is > 0 and <= 128 ? answeringModel : input.Model;
         if (!input.DryRun) LastUsedFallback = fallbackModel is not null;
-        return new(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, LlmCatalog.WireId(input.Connector), resultModel, input.Preset, instructions.Length == 0 ? null : instructions, input.Language,
+        var found = new AiResult(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, LlmCatalog.WireId(input.Connector), resultModel, input.Preset,
+            instructions.Length == 0 ? null : instructions, input.Language,
             Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(prompts.SentenceBlock(entries, lines, lines)))), clips);
+        return prompts.SkillNotice is { } fallback ? found with { SkillNotices = found.SkillNotices.Add(fallback.Name, fallback.Text) } : found;
     }
 
     internal static RawClip[] ReadCandidates(JsonObject reply, IReadOnlyList<NumberedLine> lines) => reply["clips"]!.AsArray().OfType<JsonObject>().Select(clip =>

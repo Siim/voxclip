@@ -13,7 +13,7 @@ struct AgentPreviewScope {
 extension EditorModel {
     var hasAgentPreviewComparison: Bool {
         _ = projectRevision
-        return project.agentThread?.turns.contains(where: \.isPending) == true
+        return changePreviewCursor != nil || project.agentThread?.turns.contains(where: \.isPending) == true
     }
 
     var agentPreviewMode: AgentPreviewMode { hasAgentPreviewComparison ? agentPreviewChoice : .proposed }
@@ -23,6 +23,7 @@ extension EditorModel {
     }
 
     func setAgentPreviewMode(_ mode: AgentPreviewMode) {
+        if changePreviewCursor != nil { endChangePreview() }
         guard hasAgentPreviewComparison, agentPreviewMode != mode else { return }
         if mode == .before {
             guard agentPreviewDisabledReason == nil else { return }
@@ -35,6 +36,7 @@ extension EditorModel {
     }
 
     func resetAgentPreviewMode() {
+        changePreviewCursor = nil
         agentPreviewChoice = .proposed
         agentPreviewNote = nil
     }
@@ -57,10 +59,14 @@ extension EditorModel {
         let current = project
         var before = current
         let pending = (current.agentThread?.turns ?? []).filter(\.isPending)
-        for turn in pending.reversed() {
-            guard before.agentThread?.turns.first(where: { $0.id == turn.id })?.isPending == true else { continue }
-            let undo = try AgentTurns.planUndo(before, turnId: turn.id)
-            before = try AgentTurns.undo(before, plan: undo, confirmed: true)
+        if let cursor = changePreviewCursor {
+            before = try AgentTurns.undo(current, plan: AgentTurns.planUndo(current, turnId: cursor.turnID, changeId: cursor.changeID))
+        } else {
+            for turn in pending.reversed() {
+                guard before.agentThread?.turns.first(where: { $0.id == turn.id })?.isPending == true else { continue }
+                let undo = try AgentTurns.planUndo(before, turnId: turn.id)
+                before = try AgentTurns.undo(before, plan: undo, confirmed: true)
+            }
         }
         let clipIDs = Set(before.edits.clips.map(\.id))
         let originalScope = pending.first.flatMap { agentPreviewScopes[$0.id] }
@@ -72,6 +78,13 @@ extension EditorModel {
         guard plan.outputSamples > 0 else { throw VoxClipError.everythingCut }
         return EditorRenderSnapshot(project: before, state: editState(in: before), plan: plan,
                                     reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
+    }
+
+    func changePreviewReason(for cursor: ProposalCursor) -> String? {
+        if let reason = agentPreviewDisabledReason { return reason }
+        guard let plan = try? AgentTurns.planUndo(project, turnId: cursor.turnID, changeId: cursor.changeID),
+              !plan.requiresConfirmation else { return "This change can't be compared on its own." }
+        return nil
     }
 }
 

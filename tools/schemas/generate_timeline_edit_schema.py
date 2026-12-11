@@ -37,7 +37,10 @@ def main():
         'clipEffects': legacy_items(FADES + SOUND_SHAPE), 'music': legacy_items(MUSIC_SHAPE),
         'media': {'properties': {'footage': legacy_items(FADES)}},
     }}}
-    if rule not in schema['allOf']:
+    earlier = [index for index, existing in enumerate(schema['allOf']) if existing.get('if') == rule['if']]
+    if earlier:
+        schema['allOf'][earlier[0]] = rule
+    else:
         schema['allOf'].append(rule)
     PATH.write_text(json.dumps(schema, indent=2, ensure_ascii=False) + '\n')
 

@@ -1,6 +1,7 @@
 #if WIN_UI_TESTS
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VoxClip.App.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
@@ -17,6 +18,48 @@ namespace VoxClip.Ui.Tests;
 
 public sealed class TimelineTests
 {
+    [Fact]
+    public void ReviewMarkerOnlyOpensOnAnUnclaimedClickInsideItsBounds()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/pending-turn.voxclip"));
+        var entry = Assert.Single(AgentProposalChange.Pending(project));
+        var marker = new TimelineReviewGesture();
+        marker.Targets.Add((entry, new RectD(10, 5, 20, 10)));
+
+        marker.Begin(11, 10, TimelineItemGesture.Start);
+        Assert.Null(marker.Release(11, 10));
+        marker.Begin(29, 10, TimelineItemGesture.End);
+        Assert.Null(marker.Release(29, 10));
+        marker.Begin(11, 10, TimelineItemGesture.FadeIn);
+        Assert.Null(marker.Release(11, 10));
+        marker.Begin(17, 10, TimelineItemGesture.Move);
+        marker.Move(22, 10);
+        Assert.Null(marker.Release(17, 10));
+        marker.Begin(11, 10, TimelineItemGesture.Move);
+        Assert.Null(marker.Release(9, 10));
+        marker.Begin(17, 10, TimelineItemGesture.Move);
+        Assert.Same(entry, marker.Release(17, 10));
+    }
+
+    [Fact]
+    public void SelectedAudioRangePressOpensItsMarkerOnAPlainClick()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/agent-chat/pending-turn.voxclip"));
+        var entry = Assert.Single(AgentProposalChange.Pending(project));
+        var marker = new TimelineReviewGesture();
+        marker.Targets.Add((entry, new RectD(10, 5, 20, 10)));
+
+        marker.Begin(20, 13, TimelineItemGesture.Move);
+        Assert.Same(entry, marker.Release(20, 13));
+        marker.Begin(20, 13, TimelineItemGesture.Move);
+        marker.Move(26, 13);
+        Assert.Null(marker.Release(20, 13));
+        marker.Begin(20, 13, TimelineItemGesture.Duplicate);
+        Assert.Null(marker.Release(20, 13));
+        marker.Begin(20, 13, TimelineItemGesture.Volume);
+        Assert.Null(marker.Release(20, 13));
+    }
+
     [Fact]
     public void TimelineCanShrinkToItsLaneScrollViewport()
     {

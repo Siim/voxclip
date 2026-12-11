@@ -168,6 +168,9 @@ enum ViewerTag: Equatable {
         let transport = Self.showsTransport(timelineVisible: timelineVisible, hovering: hovering, focused: focused, focusInside: focus != nil,
             voiceOver: voiceOver, captionDragging: captionDragging)
         ZStack(alignment: .bottom) {
+            if let mode = model.recordingNotesMode {
+                RecordingNotesStage(editor: model, mode: mode)
+            } else {
             stageView
                 .frame(width: stage.width, height: stage.height)
                 .columnLayoutEvidence("viewer.stage", text: label)
@@ -178,14 +181,17 @@ enum ViewerTag: Equatable {
             if transport {
                 ViewerHoverTransport(model: model, focus: $focus).transition(.opacity)
             }
+            }
         }
         .frame(width: box.width, height: box.height)
         .background(DesignValues.color("stage"))
         .clipped()
         .overlay(alignment: .topTrailing) {
-            VStack(alignment: .trailing, spacing: 0) {
-                askClaudeButton
-                if model.hasAgentPreviewComparison { AgentPreviewComparison(model: model) }
+            if model.recordingNotesMode == nil {
+                VStack(alignment: .trailing, spacing: 0) {
+                    askClaudeButton
+                    if model.hasAgentPreviewComparison { AgentPreviewComparison(model: model) }
+                }
             }
         }
         .columnLayoutEvidence("viewer.box")
@@ -196,7 +202,13 @@ enum ViewerTag: Equatable {
         .animation(reduceMotion ? nil : .easeOut(duration: Double(VCTokens.motionDurationBase) / 1000), value: transport)
         .focusable()
         .focused($focus, equals: .box)
-        .onKeyPress(characters: CharacterSet(charactersIn: " jklpico[]")) { key in model.transport(key.characters, shift: key.modifiers.contains(.shift)); return .handled }
+        .onKeyPress(characters: CharacterSet(charactersIn: " jklpico[]")) { key in
+            if let mode = model.recordingNotesMode {
+                if key.characters == " " { mode.togglePlayback(); return .handled }
+                return .ignored
+            }
+            model.transport(key.characters, shift: key.modifiers.contains(.shift)); return .handled
+        }
         #if DEBUG
         .onAppear { if let initialFocus { focus = initialFocus } }
         #endif
@@ -246,6 +258,7 @@ enum ViewerTag: Equatable {
                 PreviewFailureNotice(message: message) { Task { await model.reloadPreview() } }
             }
         }
+        .overlay { if FrameMarkComposer.showsTool(playing: model.isPlaying, hasPicture: !standIn) { PictureMarkTool(editor: model) } }
         .overlay(alignment: .topLeading) {
             if let look = model.looks.preview, look.clipID == model.renderedActiveClipID, let badge = look.badge {
                 MediaChip(text: badge)

@@ -13,15 +13,18 @@ extension AgentChatViewModel {
         let turnID: String
         let change: AgentChange
         let state: AgentChange.Review
+        var revising = false
+        var displayState: AgentChange.Review { revising ? .revising : state }
+        var keptLabel: String { change.reviewVersion > 1 ? "Kept · v\(change.reviewVersion)" : "Kept" }
 
         var id: String { "\(turnID)/\(change.id)" }
         var cursor: ProposalCursor { .init(turnID: turnID, changeID: change.id) }
 
         func accessibilityLabel(time: String, marker: String) -> String {
-            let status = switch state {
+            let status = switch displayState {
             case .needsYou: "Needs you"
             case .applied: "Applied"
-            case .kept: "Kept"
+            case .kept: keptLabel
             case .undone: "Undone"
             case .revising: "Revising…"
             }
@@ -32,13 +35,17 @@ extension AgentChatViewModel {
 
     var reviewRows: [ReviewRow] {
         turns.flatMap { turn in
-            turn.changes.map { ReviewRow(turnID: turn.id, change: $0, state: turn.reviewState(for: $0)) }
+            turn.changes.map { change in
+                ReviewRow(turnID: turn.id, change: change, state: turn.reviewState(for: change),
+                          revising: revisingChange == ProposalCursor(turnID: turn.id, changeID: change.id))
+            }
         }
     }
 
     var safeReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .applied && $0.change.check == nil } }
     var waitingReviewRows: [ReviewRow] { reviewRows.filter { $0.state == .needsYou } }
     var doneReviewRows: [ReviewRow] { reviewRows.filter { $0.state != .needsYou && ($0.state != .applied || $0.change.check != nil) } }
+    var visibleReviewRows: [ReviewRow] { waitingReviewRows + safeReviewRows + (reviewDoneOpen ? doneReviewRows : []) }
     var reviewQuestion: AgentChatSession.Question? {
         if let first = openQuestions.first { return first.question }
         if case .question(let question) = status { return question }
@@ -50,7 +57,9 @@ extension AgentChatViewModel {
     }
     var reviewEditReason: String? { isRunning ? Self.runningEditReason : editor.capabilities.edit ? nil : "This project can't be edited." }
 
-    func openReviewRow(_ row: ReviewRow) { revealProposal(turnID: row.turnID, change: row.change) }
+    func openReviewRow(_ row: ReviewRow) {
+        openChangeCard(row, from: .changes)
+    }
 
     func reviewTime(_ row: ReviewRow) -> String {
         guard let timeline = editor.renderTimeline, let time = affectedTime(for: row.change, on: timeline), time.isFinite else { return "All" }
@@ -59,8 +68,8 @@ extension AgentChatViewModel {
     }
 
     func reviewMarker(_ row: ReviewRow) -> String {
-        switch row.state {
-        case .kept: return "Kept"
+        switch row.displayState {
+        case .kept: return row.keptLabel
         case .undone: return "Undone"
         case .revising: return "Revising…"
         case .needsYou, .applied: break
@@ -117,8 +126,7 @@ extension AgentChatViewModel {
 
 @MainActor struct AgentReviewInbox: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let chat: AgentChatViewModel
-    @State private var doneOpen = false
+    @Bindable var chat: AgentChatViewModel
 
     var body: some View {
         ScrollView {
@@ -147,7 +155,7 @@ extension AgentChatViewModel {
                 }
                 ForEach(chat.safeReviewRows) { row($0) }
                 workingSection
-                DisclosureGroup(isExpanded: $doneOpen) {
+                DisclosureGroup(isExpanded: $chat.reviewDoneOpen) {
                     ForEach(chat.doneReviewRows) { row($0) }
                 } label: { heading("Done", chat.doneReviewRows.count) }
                 if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
@@ -196,7 +204,7 @@ extension AgentChatViewModel {
     }
 
     private func step(_ offset: Int) -> KeyPress.Result {
-        let rows = chat.waitingReviewRows + chat.safeReviewRows + (doneOpen ? chat.doneReviewRows : [])
+        let rows = chat.visibleReviewRows
         let selected = rows.firstIndex { $0.cursor == chat.proposalCursor }
         let next = selected.map { $0 + offset } ?? (offset > 0 ? 0 : rows.count - 1)
         guard rows.indices.contains(next) else { return .ignored }
@@ -227,21 +235,7 @@ extension AgentChatViewModel {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(row.accessibilityLabel(time: time, marker: marker))
-            if selected, row.state == .needsYou {
-                HStack {
-                    ChatAction(title: "Keep", reason: chat.reviewEditReason) { chat.keepReviewRow(row) }
-                    ChatAction(title: "Undo", reason: chat.undoReason(row.turnID, change: row.change.id)) {
-                        chat.undo(row.turnID, change: row.change.id)
-                    }
-                }
-                if let plan = chat.undoConfirmation, plan.changeId == row.change.id {
-                    Text("Undo also restores later edits.").font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        Button("Undo Both") { chat.applyUndo(plan) }
-                        Button("Cancel") { chat.cancelUndo() }
-                    }.controlSize(.small)
-                }
-            }
+            .help(row.change.previousLabel.map { "v\(row.change.reviewVersion - 1) · \($0)" } ?? row.change.label)
         }
         .background(selected ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 6))
     }

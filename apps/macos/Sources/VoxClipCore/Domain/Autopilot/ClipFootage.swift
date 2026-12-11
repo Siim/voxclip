@@ -23,8 +23,9 @@ public struct ClipFootage: Codable, Sendable, Equatable, Identifiable {
     public var footage: Selection
     public var fadeInSeconds: Double? = nil
     public var fadeOutSeconds: Double? = nil
+    public var region: ClipEffect.Rect? = nil
 
-    var usesTimelineEditFields: Bool { fadeInSeconds != nil || fadeOutSeconds != nil }
+    var usesTimelineEditFields: Bool { fadeInSeconds != nil || fadeOutSeconds != nil || region != nil }
 
     public func fits(duration: Double, editedLength: Double? = nil) -> Bool {
         let length = editedLength ?? (end - start)
@@ -35,7 +36,8 @@ public struct ClipFootage: Codable, Sendable, Equatable, Identifiable {
     func hasPlayableSource(duration: Double) -> Bool {
         start.isFinite && end.isFinite && start >= 0 && end > start && duration.isFinite &&
         footage.start.isFinite && footage.start >= 0 && footage.start < duration &&
-        [fadeInSeconds, fadeOutSeconds].compactMap { $0 }.allSatisfy { (0...2).contains($0) }
+        [fadeInSeconds, fadeOutSeconds].compactMap { $0 }.allSatisfy { (0...2).contains($0) } &&
+        (region == nil || kind == .bRoll && region?.isValid == true)
     }
 
     func renderInput(clipID: String, span: ClosedRange<Double>, sources: [MediaReference],

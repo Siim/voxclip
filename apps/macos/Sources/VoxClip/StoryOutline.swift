@@ -131,6 +131,7 @@ import VoxClipCore
                                 editor.addRecordingPart(ClipPart(id: UUID().uuidString.lowercased(), startWordId: first.id, endWordId: last.id), to: clip)
                             }.disabled(!editor.capabilities.edit || missing != nil)
                             Button("Show in transcript") { editor.chooseRecordingTranscript(.recording(region.key)) }
+                            Button("Take notes on this recording") { editor.openRecordingNotes(region.key) }
                             if !region.prefix.isEmpty {
                                 Button("Don't match level") { editor.resetRecordingLevel(region) }
                                     .disabled(!editor.capabilities.edit || region.gainDb == 0)
@@ -159,6 +160,7 @@ import VoxClipCore
             }
             ForEach(editor.recordingCompanions.filter { $0.contentKey != editor.pendingRecording?.reference.contentKey }, id: \.contentKey) { source in
                 let label = ProjectClock.label(source)
+                Button("Take notes on \(label)") { editor.openRecordingNotes(source.contentKey) }
                 Button("Add a part from \(label)") {}.disabled(true)
                 Text("\(label) isn't transcribed yet.").font(.system(size: 11)).foregroundStyle(.secondary)
                 Button("Transcribe on this Mac") { editor.addRecording(at: editor.recordingURL(source), companion: source, onThisMac: true) }

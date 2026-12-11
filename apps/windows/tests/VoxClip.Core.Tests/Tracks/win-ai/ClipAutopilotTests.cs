@@ -10,6 +10,7 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Services.VoiceLab;
 using VoxClip.Tests.Support;
@@ -333,7 +334,7 @@ public sealed class ClipAutopilotTests
 
     [Theory]
     [InlineData("Every part carries at least one complete thought.")]
-    [InlineData("In takes under about 6 minutes of speech, prefer one continuous stretch. Join parts only with a stated reason.")]
+    [InlineData("Join parts only with a stated reason.")]
     [InlineData("Use at most one jump per 30 seconds of clip, except in a showreel.")]
     public void PromptStatesTheShapeRules(string rule) =>
         Assert.Contains(rule, ClipAutopilotPrompt.Load(Root).MomentsSystem, StringComparison.Ordinal);
@@ -342,7 +343,7 @@ public sealed class ClipAutopilotTests
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(21, prompt.PromptVersion);
+        Assert.Equal(23, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -410,7 +411,260 @@ public sealed class ClipAutopilotTests
         Assert.EndsWith(vector["transcript"]!.GetValue<string>(), rendered.CachedBlock, StringComparison.Ordinal);
     }
 
-    internal static ClipAutopilotService Service() => new(new LlmRunner(new MemoryKeys(null), AiTestSupport.Catalog(), new Redactor()), AiTestSupport.Catalog(), Root);
+    internal static ClipAutopilotService Service(DataLocations? data = null, string? sharedRoot = null) =>
+        new(new LlmRunner(new MemoryKeys(null), AiTestSupport.Catalog(), new Redactor()), AiTestSupport.Catalog(), sharedRoot ?? Root, data);
+
+    [Fact]
+    public void PlannerConstructorDoesNotExposeRecipeInjection() =>
+        Assert.DoesNotContain(typeof(ClipAutopilotService).GetConstructors().SelectMany(ctor => ctor.GetParameters()),
+            parameter => parameter.ParameterType == typeof(SkillLibrary));
+
+    [Fact]
+    public void ExistingStretchPlanCarriesClaudeRecipe()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var span = Range(vector["existingStretch"]);
+        var choice = (string)vector["choice"]!;
+        using var data = new RecipeData(new Dictionary<string, string> { [choice] = (string)vector["recipe"]! });
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clips([span]))
+        {
+            Moments = [ClipAutopilotMoment.Found(span, "The reveal", "One complete beat", 8)],
+            DiscoveryRun = SkillLibrary.ClaudeMode,
+            DiscoverySkill = choice
+        };
+        var service = data.Service();
+        var plan = service.Request(input, ConnectorId.ClaudeCode);
+        Assert.Equal("clip_autopilot_plan", plan.SchemaName);
+        var change = (string)vector["changeInstruction"]!;
+        var followUp = service.Request(input.ForClip(span) with { Note = change }, ConnectorId.ClaudeCode);
+        Assert.Contains(change, followUp.Instruction, StringComparison.Ordinal);
+        var expected = (string)vector["expectedChoice"]!;
+        Assert.All(new[] { plan, followUp }, send => Assert.Equal(2, (send.CachedBlock ?? "").Split(expected, StringSplitOptions.None).Length));
+    }
+
+    [Fact]
+    public async Task MovedShowreelOverrideRunsClaudeModeWithoutShippedTextOrNotice()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var moved = vector["movedOverride"]!;
+        var choice = (string)moved["choice"]!;
+        var expectedChoice = (string)moved["expectedChoice"]!;
+        var shippedText = (string)moved["shippedText"]!;
+        var parts = moved["parts"]!.AsArray().Select(item => new ClipProposal.Part((int)item![0]!, (int)item[1]!)).ToArray();
+        var span = new WordSpan(parts[0].StartWord, parts[^1].EndWord);
+        using var data = new RecipeData(new Dictionary<string, string> { [choice] = (string)moved["recipe"]! });
+        var service = data.Service();
+
+        var discoveryInput = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null))
+        {
+            DiscoveryRun = SkillLibrary.ClaudeMode,
+            DiscoverySkill = choice
+        };
+        var discoveryStub = Stub((string)vector["momentsReply"]!);
+        var discoveryNotices = new List<string>();
+        var picked = await service.PickMomentsAsync(discoveryInput, discoveryStub, "fixture-style", TestContext.Current.CancellationToken,
+            notice => discoveryNotices.Add(notice.Text));
+        var discoveryBlock = Assert.Single(discoveryStub.Requests).CachedBlock ?? "";
+        Assert.Equal(2, discoveryBlock.Split(expectedChoice, StringSplitOptions.None).Length);
+        Assert.DoesNotContain(shippedText, discoveryBlock, StringComparison.Ordinal);
+        Assert.Empty(discoveryNotices);
+        Assert.Empty(picked.Result.SkillNotices);
+
+        var moment = ClipAutopilotMoment.Found(span, "Showreel beat", "High energy", 8) with
+        {
+            OrderedParts = parts,
+            Shape = "showreel"
+        };
+        var planInput = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clips([span]))
+        {
+            Moments = [moment],
+            DiscoveryRun = SkillLibrary.ClaudeMode,
+            DiscoverySkill = choice
+        };
+        var reply = Sendable(Reply("valid-clip")).DeepClone().AsObject();
+        reply["parts"] = new JsonArray(parts.Select(part => (JsonNode)new JsonObject { ["startWord"] = part.StartWord, ["endWord"] = part.EndWord }).ToArray());
+        var planStub = Stub(reply.ToJsonString());
+        var planNotices = new List<string>();
+        var result = await service.PlanAsync(planInput, planStub, "fixture-style",
+            progress: update => { if (update is ClipAutopilotProgress.SkillNotice notice) planNotices.Add(notice.Notice.Text); },
+            ct: TestContext.Current.CancellationToken);
+        var planBlock = planStub.Requests.First(request => request.SchemaName == "clip_autopilot_plan").CachedBlock ?? "";
+        Assert.Equal(2, planBlock.Split(expectedChoice, StringSplitOptions.None).Length);
+        Assert.DoesNotContain(shippedText, planBlock, StringComparison.Ordinal);
+        Assert.Empty(planNotices);
+        Assert.Empty(result.SkillNotices);
+
+        var followUp = service.Request(planInput.ForClip(span) with { SelectedKind = "showreel", Note = (string)vector["changeInstruction"]! }, ConnectorId.ClaudeCode);
+        var followUpBlock = followUp.CachedBlock ?? "";
+        Assert.Equal(2, followUpBlock.Split(expectedChoice, StringSplitOptions.None).Length);
+        Assert.DoesNotContain(shippedText, followUpBlock, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ChoiceMovedOffClaudeModeRunsTheDefaultBindingWithoutNotice()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var moved = vector["movedBack"]!;
+        var choice = (string)moved["choice"]!;
+        var expectedChoice = (string)moved["expectedChoice"]!;
+        using var data = new RecipeData(new Dictionary<string, string> { [choice] = (string)moved["recipe"]! });
+        var service = data.Service();
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null))
+        {
+            DiscoveryRun = SkillLibrary.ClaudeMode,
+            DiscoverySkill = choice
+        };
+        var stub = Stub((string)vector["momentsReply"]!);
+        var notices = new List<string>();
+        var picked = await service.PickMomentsAsync(input, stub, "fixture-style", TestContext.Current.CancellationToken,
+            notice => notices.Add(notice.Text));
+        var block = Assert.Single(stub.Requests).CachedBlock ?? "";
+        Assert.Contains((string)moved["defaultText"]!, block, StringComparison.Ordinal);
+        Assert.Equal(2, block.Split(expectedChoice, StringSplitOptions.None).Length);
+        Assert.Empty(notices);
+        Assert.Empty(picked.Result.SkillNotices);
+    }
+
+    [Theory]
+    [InlineData("stretch")]
+    [InlineData("showreel")]
+    public void FixedShapesCarryHookAndPayoff(string kind)
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var guidance = (string)vector["shapeGuidance"]!;
+        using var data = new RecipeData();
+        var service = data.Service();
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(2, 26))) { SelectedKind = kind };
+        var plan = service.Request(input, ConnectorId.ClaudeCode);
+        Assert.Contains(guidance, plan.CachedBlock);
+        Assert.DoesNotContain(guidance, plan.System);
+    }
+
+    [Fact]
+    public async Task RecipesMustFitOneQuarterOfModelContext()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var budget = vector["recipeBudget"]!;
+        var fits = (int)budget["fitsBytes"]!;
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null));
+        foreach (var size in new[] { fits, (int)budget["tooLongBytes"]! })
+        {
+            var body = new string('x', size);
+            var recipe = $"---\nname: story-clip\ndescription: An alternate cut.\ncategory: Clips\nruns: Find clips\n---\n{body}";
+            using var data = new RecipeData(new Dictionary<string, string> { ["story-clip"] = recipe });
+            var stub = Stub((string)vector["momentsReply"]!);
+            stub.ContextTokens = (int)budget["contextTokens"]!;
+            var notices = new List<string>();
+            await data.Service().PickMomentsAsync(input, stub, "fixture-style", TestContext.Current.CancellationToken, notice => notices.Add(notice.Text));
+            var block = Assert.Single(stub.Requests).CachedBlock;
+            if (size == fits)
+            {
+                Assert.Contains(body, block);
+                Assert.Empty(notices);
+            }
+            else
+            {
+                Assert.Contains("Prefer one strong story", block);
+                Assert.DoesNotContain(body[..100], block);
+                Assert.Equal([(string)budget["notice"]!], notices);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task TooLongChoiceNamesTheCreatorOverrideItUsed()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var budget = vector["recipeBudget"]!;
+        var fallback = vector["recipeBudgetOverride"]!;
+        var choice = (string)fallback["choice"]!;
+        var body = new string('x', (int)budget["tooLongBytes"]!);
+        var recipe = $"---\nname: {choice}\ndescription: A long cut.\ncategory: Clips\nruns: Claude mode\n---\n{body}";
+        using var data = new RecipeData(new Dictionary<string, string> { ["story-clip"] = (string)fallback["override"]!, [choice] = recipe });
+        var stub = Stub((string)vector["momentsReply"]!);
+        stub.ContextTokens = (int)budget["contextTokens"]!;
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null))
+        {
+            DiscoveryRun = SkillLibrary.ClaudeMode,
+            DiscoverySkill = choice
+        };
+        var notices = new List<string>();
+        await data.Service().PickMomentsAsync(input, stub, "fixture-style", TestContext.Current.CancellationToken, notice => notices.Add(notice.Text));
+        var block = Assert.Single(stub.Requests).CachedBlock ?? "";
+        Assert.Contains((string)fallback["overrideText"]!, block, StringComparison.Ordinal);
+        Assert.DoesNotContain("Prefer one strong story", block, StringComparison.Ordinal);
+        Assert.DoesNotContain(body[..100], block, StringComparison.Ordinal);
+        Assert.Equal([(string)fallback["notice"]!], notices);
+    }
+
+    [Fact]
+    public async Task PlannerReportsEverySkillFallback()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/bindings.json"))!;
+        var shipped = vector["shipped"]!.AsObject().ToDictionary(pair => pair.Key, pair => (string)pair.Value!);
+        var looks = vector["cases"]!.AsArray().First(example => (string)example!["action"]! == SkillLibrary.LookChoices)!["creator"]!;
+        using var data = new RecipeData(looks.AsObject().ToDictionary(pair => pair.Key, pair => (string)pair.Value!), shipped);
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29)))
+        {
+            DiscoveryRun = SkillLibrary.ClaudeMode, DiscoverySkill = "default-recipe"
+        };
+        var notices = new List<string>();
+        await data.Service().PlanAsync(input, Stub(Sendable(Reply("valid-clip")).ToJsonString()), "fixture-style",
+            progress: update => { if (update is ClipAutopilotProgress.SkillNotice notice) notices.Add(notice.Notice.Text); }, ct: TestContext.Current.CancellationToken);
+        Assert.Equal(vector["plannerNotices"]!.AsArray().Select(value => (string)value!), notices);
+    }
+
+    [Fact]
+    public async Task OffBaseOverrideIsNeverInheritedByItsChild()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        var off = vector["inheritedOff"]!;
+        using var data = new RecipeData(off["creator"]!.AsObject().ToDictionary(pair => pair.Key, pair => (string)pair.Value!));
+        data.WritePreferences(off["preferences"]!.ToJsonString());
+        var notices = new List<string>();
+        var stub = Stub(Sendable(Reply("valid-clip")).ToJsonString());
+        await data.Service().PlanAsync(new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture-style",
+            progress: update => { if (update is ClipAutopilotProgress.SkillNotice notice) notices.Add(notice.Notice.Text); }, ct: TestContext.Current.CancellationToken);
+        var block = stub.Requests.First().CachedBlock ?? "";
+        Assert.DoesNotContain((string)off["creatorLooks"]!, block, StringComparison.Ordinal);
+        Assert.DoesNotContain((string)vector["postText"]!, block, StringComparison.Ordinal);
+        Assert.Equal(2, block.Split((string)off["looksHeader"]!, StringSplitOptions.None).Length);
+        var header = block.IndexOf((string)off["postTextHeader"]!, StringComparison.Ordinal);
+        Assert.True(header >= 0);
+        var body = block.IndexOf((string)off["postTextBody"]!, header, StringComparison.Ordinal);
+        Assert.True(body > header);
+        Assert.Contains((string)vector["looks"]!, block[header..body], StringComparison.Ordinal);
+        Assert.Equal(off["notices"]!.AsArray().Select(value => (string)value!), notices);
+    }
+
+    [Fact]
+    public async Task TasteLivesInBoundRequests()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/skills/request.json"))!;
+        foreach (var (prompt, sentence) in vector["moved"]!.AsObject())
+            Assert.DoesNotContain((string)sentence!, FixtureLoader.ReadText($"prompts/{prompt}.json"));
+        using var data = new RecipeData();
+        var service = data.Service();
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null));
+        var standard = service.Request(input, ConnectorId.ClaudeCode);
+        var story = (string)vector["moved"]!["clip-autopilot"]!;
+        Assert.Contains(story, standard.CachedBlock);
+        var choice = (string)vector["choice"]!;
+        using var chosenData = new RecipeData(new Dictionary<string, string> { [choice] = (string)vector["recipe"]! });
+        var chosenService = chosenData.Service();
+        var selected = input with { DiscoveryRun = SkillLibrary.ClaudeMode, DiscoverySkill = choice };
+        var chosen = chosenService.Request(selected, ConnectorId.ClaudeCode);
+        Assert.Contains((string)vector["expectedChoice"]!, chosen.CachedBlock);
+        Assert.DoesNotContain(story, chosen.CachedBlock);
+        var stub = Stub((string)vector["outlineReply"]!, (string)vector["momentsReply"]!);
+        await chosenService.PickMomentsAsync(selected with { Transcript = selected.Transcript with { DurationSeconds = 600 } },
+            stub, "fixture-style", TestContext.Current.CancellationToken);
+        Assert.Equal(["clip_autopilot_outline", "clip_autopilot_moments"], stub.Requests.Select(request => request.SchemaName));
+        Assert.All(stub.Requests, request => Assert.Contains((string)vector["expectedChoice"]!, request.CachedBlock));
+        var plan = service.Request(input with { Mode = new ClipAutopilotMode.Clip(new(2, 26)) }, ConnectorId.ClaudeCode);
+        Assert.Contains((string)vector["postText"]!, plan.CachedBlock);
+        Assert.Contains((string)vector["looks"]!, plan.CachedBlock);
+    }
 
     [Fact]
     public void RequestSendsExtraHighEffortWithTheStylesFontsAndPreference()
@@ -1205,7 +1459,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((21, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((23, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count(request => request.SchemaName == "clip_autopilot_plan"));
         Assert.All(stub.Requests.Where(request => request.SchemaName == "clip_autopilot_plan"), request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -1227,9 +1481,76 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
+    public async Task SeriesKeepsTheHookWhenThePlannerReadsTheNote()
+    {
+        var notes = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        var expectedBlock = notes["expectedBlock"]!.GetValue<string>();
+        var hook = notes["hook"]!.GetValue<string>();
+        var vector = Fixture("plan-parts-cases.json")["withRecordings"]!;
+        var project = ProjectSerialization.Deserialize(vector["project"]!.ToJsonString());
+        var clock = ProjectClock.Build(project);
+        var transcript = Assert.IsType<Transcript>(clock.Transcript);
+        var input = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Series(null))
+        {
+            Recordings = RecordingProposalContext.Create(clock), Notes = AiTestSupport.ReplayRecordingNotes(notes),
+        };
+        var planReply = Sendable(Reply("valid-clip"));
+        planReply["parts"] = vector["planReply"]!["parts"]!.DeepClone();
+        planReply["cuts"] = vector["planReply"]!["cuts"]!.DeepClone();
+        planReply["hook"] = hook;
+        var stub = new ScriptedConnector(ConnectorId.Ollama, (request, model, cancellation) =>
+        {
+            var reply = request.SchemaName switch
+            {
+                "clip_listen_through" => """{"problems":[]}""",
+                _ when request.CachedBlock?.Contains(expectedBlock, StringComparison.Ordinal) != true => """{"clips":[]}""",
+                "clip_autopilot_moments" => vector["momentsReply"]!.ToJsonString(),
+                _ => planReply.ToJsonString(),
+            };
+            return Task.FromResult(new RawCompletion(reply, null, model, new StopKind.Complete(), null, null));
+        });
+        var result = await Service().PlanAsync(input, stub, "fixture", ct: TestContext.Current.CancellationToken);
+        var kept = Assert.Single(result.Series.Plans);
+        Assert.Contains(expectedBlock, Assert.Single(stub.Requests, request => request.SchemaName == "clip_listen_through").CachedBlock);
+        Assert.Equal(hook, kept.Hook);
+        Assert.Equal(vector["planParts"]!.AsArray().Select(part => (part![0]!.GetValue<int>(), part[1]!.GetValue<int>())),
+            kept.Parts.Select(part => (part.StartWord, part.EndWord)));
+    }
+
+    [Fact]
+    public async Task ListenThroughRanksNotesNearTheProposedClip()
+    {
+        var fixture = Fixture("listen-through-notes.json");
+        var part = Range(fixture["part"]);
+        var note = fixture["clipNote"]!.GetValue<string>();
+        var count = fixture["earlyNoteCount"]!.GetValue<int>();
+        var text = new string('a', fixture["earlyTextLength"]!.GetValue<int>());
+        var transcript = Transcript();
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var key = project.Media.Source.ContentKey;
+        var notes = Enumerable.Range(0, count).Select(index => new RecordingNote($"early-{index}", key, 0, text, false, project.CreatedAt))
+            .Append(new("near-clip", key, transcript.Words[part.Start].Start, note, false, project.CreatedAt)).ToArray();
+        var input = new ClipAutopilotRequest(transcript, Edits(), new ClipAutopilotMode.Clip(new(0, transcript.Words.Count - 1)))
+        {
+            Notes = new(project with { Notes = notes }),
+        };
+        var reply = Sendable(Reply("valid-clip"));
+        reply["parts"] = new JsonArray(new JsonObject { ["startWord"] = part.Start, ["endWord"] = part.End });
+        reply["cuts"] = new JsonArray();
+        var stub = Stub(reply.ToJsonString());
+        var result = await Service().PlanAsync(input, stub, "fixture", ct: TestContext.Current.CancellationToken);
+        var kept = Assert.Single(Assert.IsType<ClipAutopilotPlan>(result.Plan).Parts);
+        Assert.Equal((part.Start, part.End), (kept.StartWord, kept.EndWord));
+        Assert.DoesNotContain(note, Assert.Single(stub.Requests, request => request.SchemaName == "clip_autopilot_plan").CachedBlock!, StringComparison.Ordinal);
+        Assert.Contains(note, Assert.Single(stub.Requests, request => request.SchemaName == "clip_listen_through").CachedBlock!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task SeriesCarriesValidatedTakeReasonsAcrossRecordings()
     {
         var vector = Fixture("plan-parts-cases.json")["withRecordings"]!;
+        var notes = JsonNode.Parse(FixtureLoader.ReadText("fixtures/projects/recording-notes.json"))!;
+        vector["project"]!["media"]!["source"]!["absolutePath"] = notes["bestTakesPath"]!.DeepClone();
         var project = ProjectSerialization.Deserialize(vector["project"]!.ToJsonString());
         var clock = ProjectClock.Build(project);
         var recordings = Assert.IsType<RecordingProposalContext>(RecordingProposalContext.Create(clock));
@@ -1255,7 +1576,9 @@ public sealed class ClipAutopilotTests
         Assert.Equal(loaded.Parts.Select(part => part.TakeReason), clip.PlayParts.Select(part => part.TakeReason));
         Assert.Equal(loaded.Parts.Select(part => (part.StartWord, part.EndWord)), clip.PlayPartIndices(transcript.Words)!.Select(part => (part.Start, part.End)));
         Assert.Equal(2, stub.Requests.Count(request => request.SchemaName != "clip_listen_through"));
-        Assert.Contains("Recording take-3:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
+        Assert.Contains("Recording \"take-3\":", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
+        Assert.Contains($"Recording {notes["bestTakesLabel"]!.GetValue<string>()}:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("take\none.mov", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("<takes>", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("Solo:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("Use one take of each beat", stub.Requests[0].System, StringComparison.Ordinal);
@@ -1266,78 +1589,60 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
-    public void OneRecordingKeepsVersion12RequestBytesApartFromStoryFirstRules()
+    public void ARecipeOnlyChangesTheRequestTasteBlock()
     {
-        var temporary = Directory.CreateTempSubdirectory("voxclip-autopilot-v12-");
-        try
+        using var empty = new RecipeData(shipped: new Dictionary<string, string>());
+        using var standard = new RecipeData();
+        var plain = empty.Service();
+        var flavored = standard.Service();
+        ClipAutopilotMode[] modes = [new ClipAutopilotMode.Series(null), new ClipAutopilotMode.Clip(new(2, 26))];
+        foreach (var mode in modes)
         {
-            foreach (var directory in new[] { "prompts", "caption-styles", "fonts", "looks" })
-                foreach (var source in Directory.EnumerateFiles(Path.Combine(Root, directory), "*.json", SearchOption.AllDirectories))
+            var input = new ClipAutopilotRequest(Transcript(), Edits(), mode);
+            var without = plain.Request(input, ConnectorId.ClaudeCode);
+            var withTaste = flavored.Request(input, ConnectorId.ClaudeCode);
+            Assert.StartsWith(without.CachedBlock + "\n\nThe creator's skill for this request:", withTaste.CachedBlock);
+            Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(without),
+                JsonSerializer.SerializeToUtf8Bytes(withTaste with { CachedBlock = without.CachedBlock }));
+        }
+    }
+
+    private sealed class RecipeData : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("voxclip-planner-recipes-");
+        private readonly DataLocations locations;
+        private readonly string shared;
+
+        internal RecipeData(IReadOnlyDictionary<string, string>? creator = null, IReadOnlyDictionary<string, string>? shipped = null)
+        {
+            var dataRoot = Path.Combine(directory.FullName, "data");
+            locations = DataLocations.Resolve(dataRoot, directory.FullName, testing: true);
+            if (creator is not null) WriteSkills(dataRoot, creator);
+            shared = shipped is null ? Root : Path.Combine(directory.FullName, "shared");
+            if (shipped is null) return;
+            foreach (var assetDirectory in new[] { "prompts", "caption-styles", "fonts", "looks" })
+                foreach (var source in Directory.EnumerateFiles(Path.Combine(Root, assetDirectory), "*.json", SearchOption.AllDirectories))
                 {
-                    var destination = Path.Combine(temporary.FullName, Path.GetRelativePath(Root, source));
+                    var destination = Path.Combine(shared, Path.GetRelativePath(Root, source));
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     File.Copy(source, destination);
                 }
-            var path = Path.Combine(temporary.FullName, ClipAutopilotPrompt.Path);
-            const string storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it.\n- Every part carries at least one complete thought. For a stretch or story, keep at least one complete sentence and 8 seconds of played time per part.\n- In takes under about 6 minutes of speech, prefer one continuous stretch. Join parts only with a stated reason. In the moment's idea, say why the parts need to be together.\n- Use at most one jump per 30 seconds of clip, except in a showreel.";
-            const string pacingRule = "\n- For a story or showreel, the app tightens pauses of 0.4 s or longer inside each part, keeping 0.12 s. Honor the creator’s pause edits. Estimate the expected edited length from the kept words and the Pace line after tightening, not the recorded span.";
-            const string partMinimumRule = "\n- For a stretch or story, keep at least one complete sentence and at least 8 seconds of played time per part after cuts, pause tightening, and speed changes. Existing selections and showreels are exempt.";
-            var sourcePrompt = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
-            var graphics = JsonNode.Parse(sourcePrompt)!["sections"]!["graphics"]!.GetValue<string>();
-            const string placementRule = "Leave template.position empty for face-safe placement of counters, kinetic captions and logo stings, or set it to top, center or bottom to override. Leave it empty for titleCard. With any other effect use empty name, text and position and zero from/to.";
-            const string legacyTemplateRule = "With any other effect use empty name and text and zero from/to.";
-            const string hookLimit = "hook: the on-screen text for the first 2 seconds, at most ";
-            const string joinRule = "\n- On the later part, use transition and transitionSeconds only when time or place changes, use audioOffsetSeconds only to smooth a join (negative for a J cut, positive for an L cut), and leave a plain cut between parts from the same moment.";
-            var version12 = string.Join('\n', sourcePrompt.Split('\n').Where(line =>
-                !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)
-                && !line.StartsWith("  \"outlineThreshold\":", StringComparison.Ordinal)
-                && !line.StartsWith("    \"graphics\":", StringComparison.Ordinal) && line != "      \"graphics\","))
-                .Replace("\"promptVersion\": 21", "\"promptVersion\": 12", StringComparison.Ordinal)
-                .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
-                .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
-                .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
-                .Replace(partMinimumRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
-                .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
-                .Replace("[\"name\", \"text\", \"from\", \"to\", \"position\"]", "[\"name\", \"text\", \"from\", \"to\"]", StringComparison.Ordinal)
-                .Replace(",\n              \"position\": {\"type\": \"string\", \"enum\": [\"\", \"top\", \"center\", \"bottom\"]}", "", StringComparison.Ordinal);
-            version12 = version12.Replace(joinRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal);
-            version12 = System.Text.RegularExpressions.Regex.Replace(version12,
-                """,\n +"transition": [^\n]+\n +"transitionSeconds": [^\n]+\n +"audioOffsetSeconds": [^\n]+""", "");
-            File.WriteAllText(path, version12);
-            Assert.Equal("e4389159e11d5b47d5d3dd553dea12bc85637f8a493248d904641c89ec3b8ab3", ClipAutopilotPrompt.Load(temporary.FullName).Sha256);
-            var catalog = AiTestSupport.Catalog();
-            var old = new ClipAutopilotService(new LlmRunner(new MemoryKeys(null), catalog, new Redactor()), catalog, temporary.FullName);
-            var current = Service();
-            var vector = Fixture("plan-parts-cases.json")["withRecordings"]!;
-            var project = ProjectSerialization.Deserialize(vector["project"]!.ToJsonString());
-            var transcript = Assert.IsType<Transcript>(project.Transcript);
-            ClipAutopilotMode[] modes = [new ClipAutopilotMode.Series(null), new ClipAutopilotMode.Clip(new(0, transcript.Words.Count - 1))];
-            foreach (var mode in modes)
+            WriteSkills(shared, shipped);
+        }
+
+        private static void WriteSkills(string root, IReadOnlyDictionary<string, string> skills)
+        {
+            foreach (var (name, recipe) in skills)
             {
-                var input = new ClipAutopilotRequest(transcript, project.Edits, mode);
-                var after = current.Request(input, ConnectorId.ClaudeCode);
-                if (mode is ClipAutopilotMode.Clip) Assert.Contains(partMinimumRule, after.System, StringComparison.Ordinal);
-                var legacySystem = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal).Replace(pacingRule, "", StringComparison.Ordinal)
-                    .Replace(partMinimumRule, "", StringComparison.Ordinal)
-                    .Replace(joinRule, "", StringComparison.Ordinal)
-                    .Replace(graphics + "\n\n", "", StringComparison.Ordinal)
-                    .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
-                    .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal);
-                var legacySchema = after.Schema.DeepClone().AsObject();
-                var partSchema = legacySchema["properties"]?["clips"]?["items"] ?? legacySchema;
-                var partFields = partSchema["properties"]!["parts"]!["items"]!["properties"]!.AsObject();
-                foreach (var field in new[] { "transition", "transitionSeconds", "audioOffsetSeconds" }) partFields.Remove(field);
-                if (legacySchema["properties"]?["effects"]?["items"]?["properties"]?["template"] is { } template)
-                {
-                    template["properties"]!.AsObject().Remove("position");
-                    var required = template["required"]!.AsArray();
-                    required.Remove(required.Single(key => key!.GetValue<string>() == "position"));
-                }
-                Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(old.Request(input, ConnectorId.ClaudeCode)),
-                    JsonSerializer.SerializeToUtf8Bytes(after with { System = legacySystem, Schema = legacySchema }));
+                var folder = Directory.CreateDirectory(Path.Combine(root, "skills", name));
+                File.WriteAllText(Path.Combine(folder.FullName, "SKILL.md"), recipe);
             }
         }
-        finally { temporary.Delete(recursive: true); }
+
+        internal ClipAutopilotService Service() => ClipAutopilotTests.Service(locations, shared);
+        internal void WritePreferences(string json) =>
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(directory.FullName, "data", "skills")).FullName, "preferences.json"), json);
+        public void Dispose() => directory.Delete(recursive: true);
     }
 
     [Fact]

@@ -7,7 +7,7 @@ using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Core.Domain.Editing;
 
-public enum AgentTurnError { WrongProject, UnknownTurn, UnknownChange, NotPending, Unavailable, InvalidPatch, Conflict, ConfirmationRequired, StalePlan, ThreadFull }
+public enum AgentTurnError { WrongProject, UnknownTurn, UnknownChange, NotPending, Unavailable, InvalidPatch, Conflict, ConfirmationRequired, StalePlan, ThreadFull, OutsideAim }
 public sealed class AgentTurnException(AgentTurnError error, string? detail = null) : InvalidOperationException(detail ?? error.ToString())
 {
     public AgentTurnError Error { get; } = error;
@@ -15,6 +15,44 @@ public sealed class AgentTurnException(AgentTurnError error, string? detail = nu
 
 public static class AgentTurns
 {
+    /// <summary>Revise's reason when no single clip owns an older change row (<see cref="RevisionClipId"/> is null).</summary>
+    public const string OlderRevisionReason = "This older change can't be revised. Undo it and ask again.";
+
+    /// <summary>The clip a revision of <paramref name="change"/> targets: its own clip, the one clip its paths name, the only clip,
+    /// or for an older row the one clip whose parts contain every word and pause its cuts touch. Null when no clip or several do.</summary>
+    public static string? RevisionClipId(AgentChange change, Project project)
+    {
+        if (change.ClipId is not null) return change.ClipId;
+        var named = change.Patch.Select(patch => AgentPatchPath.Tokens(patch.Path) switch
+        {
+            [{ Name: "edits" }, { Name: "clips" }, { Member: true } clip, ..] => clip.Name,
+            [{ Name: "clipControls" }, { Member: true } clip, ..] => clip.Name,
+            _ => null,
+        }).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        if (named.Length == 1) return named[0];
+        var clips = project.Edits.Clips;
+        var members = change.Patch.SelectMany(patch => AgentPatchPath.CutDelta(patch) ?? []).ToHashSet(StringComparer.Ordinal);
+        // A cut belongs only to a clip that contains it, even when that is the last clip left.
+        if (clips.Count == 1 && members.Count == 0) return clips[0].Id;
+        if (named.Length > 0 || members.Count == 0) return null;
+        var clock = ProjectClock.Build(project);
+        var words = clock.Words;
+        var pauses = clock.Pauses(project.Edits.PauseThresholdSeconds);
+        var positions = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var position = 0; position < words.Count; position++) positions.TryAdd(words[position].Id, position);
+        var owners = clips.Where(clip =>
+        {
+            var ranges = clip.PlayPartIndices(words) ?? [];
+            return members.All(member =>
+            {
+                if (positions.TryGetValue(member, out var index)) return ranges.Any(range => range.Start <= index && index <= range.End);
+                var pause = pauses.FirstOrDefault(item => item.Id == member);
+                return pause is not null && ranges.Any(range => words[range.Start].Start <= pause.Start && pause.End <= words[range.End].End);
+            });
+        }).ToArray();
+        return owners.Length == 1 ? owners[0].Id : null;
+    }
+
     internal static string EffectKeepName(string path) => $"Keep effect: {path}";
 
     public static Project KeepEffect(Project project, AgentEffectCard card, DateTimeOffset? at = null)
@@ -30,7 +68,7 @@ public static class AgentTurns
         {
             Events = [.. turn.Events, .. live.PatchPaths.Select(path => new AgentEvent(AgentEventKind.Keep, EffectKeepName(path), live.Title, at ?? DateTimeOffset.UtcNow))]
         });
-        return Finish(project, history with { Turns = turns });
+        return Finish(project, history with { Turns = turns }, at ?? DateTimeOffset.UtcNow);
     }
 
     public static Project UpdateEffect(Project project, JsonElement effect, AgentEffectCard card)
@@ -56,7 +94,7 @@ public static class AgentTurns
         return Finish(next, history with { Turns = turns });
     }
 
-    public static Project UndoEffects(Project project, IReadOnlyList<AgentEffectCard> cards)
+    public static Project UndoEffects(Project project, IReadOnlyList<AgentEffectCard> cards, DateTimeOffset? at = null)
     {
         foreach (var card in cards.Reverse())
         {
@@ -84,7 +122,7 @@ public static class AgentTurns
             var plan = PlanUndo(project, live.TurnId, changeId);
             if (plan.RequiresConfirmation)
                 throw new AgentTurnException(AgentTurnError.ConfirmationRequired, "A later change depends on this effect. Undo that change first.");
-            project = Undo(project, plan);
+            project = Undo(project, plan, at: at);
         }
         return project;
     }
@@ -101,8 +139,10 @@ public static class AgentTurns
         public bool RequiresConfirmation => Dependants.Count > 0 || ConflictingPaths.Count > 0;
         internal string ProjectId { get; }
         internal IReadOnlyList<AgentPatch> Checkpoint { get; }
+        private readonly IReadOnlyDictionary<string, JsonElement?> liveValues;
 
-        internal UndoPlan(string turnId, string? changeId, Dependency[] dependants, string[] conflictingPaths, string projectId, IReadOnlyList<AgentPatch> checkpoint)
+        internal UndoPlan(string turnId, string? changeId, Dependency[] dependants, string[] conflictingPaths, string projectId,
+            IReadOnlyList<AgentPatch> checkpoint, IReadOnlyDictionary<string, JsonElement?> liveValues)
         {
             TurnId = turnId;
             ChangeId = changeId;
@@ -110,10 +150,15 @@ public static class AgentTurns
             ConflictingPaths = Array.AsReadOnly(conflictingPaths);
             ProjectId = projectId;
             Checkpoint = checkpoint;
+            this.liveValues = liveValues;
         }
+
+        public string ConflictValue(string path) => AgentChangeContext.Display(liveValues.GetValueOrDefault(path) ?? default);
 
         public bool Matches(UndoPlan other) => ProjectId == other.ProjectId && TurnId == other.TurnId && ChangeId == other.ChangeId &&
             Dependants.SequenceEqual(other.Dependants) &&
+            liveValues.All(pair => pair.Value is { } value && other.liveValues.GetValueOrDefault(pair.Key) is { } otherValue
+                ? JsonElement.DeepEquals(value, otherValue) : pair.Value is null && other.liveValues.GetValueOrDefault(pair.Key) is null) &&
             ConflictingPaths.SequenceEqual(other.ConflictingPaths) && Checkpoint.Count == other.Checkpoint.Count &&
             Checkpoint.Zip(other.Checkpoint).All(pair =>
                 (pair.First with { Before = default, After = default }) == (pair.Second with { Before = default, After = default }) &&
@@ -168,7 +213,7 @@ public static class AgentTurns
                 turns[index] = turn;
             }
         }
-        return Finish(project, thread with { Turns = turns }, pinned);
+        return Finish(project, thread with { Turns = turns }, pinned: pinned);
     }
 
     /// Removes a turn that started but did nothing yet (no changes, offers or events), as when a CLI
@@ -195,20 +240,21 @@ public static class AgentTurns
         return Finish(project, thread with { Turns = turns });
     }
 
-    public static Project Keep(Project project, string turnId)
+    /// <summary><paramref name="automatic"/> is Claude mode's own keep: it records no creator decision (#113).</summary>
+    public static Project Keep(Project project, string turnId, DateTimeOffset? at = null, bool automatic = false)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
         var turns = thread.Turns.ToArray();
         if (!turns[index].IsPending) throw new AgentTurnException(AgentTurnError.NotPending);
         turns[index] = MarkKept(turns[index]);
-        return Finish(project, thread with { Turns = turns });
+        return Finish(project, thread with { Turns = turns }, Decided(at, automatic));
     }
 
-    public static Project KeepAll(Project project) => project.AgentThread is { } thread
-        ? Finish(project, thread with { Turns = thread.Turns.Select(turn => turn.IsPending ? MarkKept(turn) : turn).ToArray() }) : project;
+    public static Project KeepAll(Project project, DateTimeOffset? at = null) => project.AgentThread is { } thread
+        ? Finish(project, thread with { Turns = thread.Turns.Select(turn => turn.IsPending ? MarkKept(turn) : turn).ToArray() }, at ?? DateTimeOffset.UtcNow) : project;
 
-    public static Project KeepSafe(Project project)
+    public static Project KeepSafe(Project project, DateTimeOffset? at = null)
     {
         if (project.AgentThread is not { } thread) return project;
         var changed = false;
@@ -224,10 +270,11 @@ public static class AgentTurns
             }).ToArray();
             return ResolveKeptClipChanges(turn with { Changes = changes });
         }).ToArray();
-        return changed ? Finish(project, thread with { Turns = turns }) : project;
+        return changed ? Finish(project, thread with { Turns = turns }, at ?? DateTimeOffset.UtcNow) : project;
     }
 
-    public static Project KeepChange(Project project, string turnId, string changeId)
+    /// <summary><paramref name="automatic"/> is Claude mode's own keep: it records no creator decision (#113).</summary>
+    public static Project KeepChange(Project project, string turnId, string changeId, DateTimeOffset? at = null, bool automatic = false)
     {
         var thread = Thread(project);
         var turns = thread.Turns.ToArray();
@@ -240,7 +287,7 @@ public static class AgentTurns
         turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
         changes[changeIndex] = change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
         turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
-        return Finish(project, thread with { Turns = turns });
+        return Finish(project, thread with { Turns = turns }, Decided(at, automatic));
     }
 
     public static Project RecoveringAfterRelaunch(Project project) => project.AgentThread is { } thread
@@ -263,12 +310,12 @@ public static class AgentTurns
 
     public static UndoPlan PlanUndo(Project project, string turnId, string? changeId = null) => PrepareUndo(project, turnId, changeId).Plan;
 
-    public static Project Undo(Project project, UndoPlan plan, bool confirmed = false)
+    public static Project Undo(Project project, UndoPlan plan, bool confirmed = false, DateTimeOffset? at = null)
     {
         var prepared = PrepareUndo(project, plan.TurnId, plan.ChangeId);
         if (!prepared.Plan.Matches(plan)) throw new AgentTurnException(AgentTurnError.StalePlan);
         if (plan.RequiresConfirmation && !confirmed) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
-        return Finish(ProjectFrom(prepared.Document), prepared.Thread);
+        return Finish(ProjectFrom(prepared.Document), prepared.Thread, at ?? DateTimeOffset.UtcNow);
     }
 
     public static Project UndoHandEdit(Project project, string turnId, int eventIndex, AgentEvent expected)
@@ -301,7 +348,7 @@ public static class AgentTurns
         return Finish(ProjectFrom(wire), thread with { Turns = turns });
     }
 
-    public static Project Redo(Project project, string turnId, string changeId)
+    public static Project Redo(Project project, string turnId, string changeId, DateTimeOffset? at = null)
     {
         var thread = Thread(project);
         var turnIndex = Index(thread, turnId);
@@ -316,23 +363,29 @@ public static class AgentTurns
         foreach (var patch in change.Patch) AgentPatchPath.Apply(patch, wire, reverse: false);
         changes[changeIndex] = change with { State = AgentChangeState.Applied };
         turns[turnIndex] = RefreshState(turns[turnIndex] with { Changes = changes });
-        return Finish(ProjectFrom(wire), thread with { Turns = turns });
+        return Finish(ProjectFrom(wire), thread with { Turns = turns }, at ?? DateTimeOffset.UtcNow);
     }
 
     public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label,
-        string undoName, Func<Project, string?>? checkFromBasis = null, AgentReviewState reviewIfChecked = AgentReviewState.Applied)
+        string undoName, Func<Project, string?>? checkFromBasis = null, AgentReviewState reviewIfChecked = AgentReviewState.Applied,
+        string? replacingChangeId = null)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
         var turns = thread.Turns.ToArray();
-        if (!turns[index].IsPending) throw new AgentTurnException(AgentTurnError.NotPending);
-        var prepared = PrepareUndo(project, turnId, null);
+        if (replacingChangeId is null && !turns[index].IsPending) throw new AgentTurnException(AgentTurnError.NotPending);
+        var oldChange = replacingChangeId is null ? null : turns[index].Changes.FirstOrDefault(change => change.Id == replacingChangeId)
+            ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
+        var prepared = PrepareUndo(project, turnId, replacingChangeId);
         if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
         var basis = ProjectFrom(prepared.Document);
-        var revised = Change(basis, proposed, changeId, label, undoName);
-        var version = turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
+        var revised = Change(basis, proposed, replacingChangeId ?? changeId, label, undoName);
+        if (oldChange is not null && revised is not null && !AgentChangeContext.RevisionStaysOnChange(oldChange, revised, basis, project, proposed))
+            throw new AgentTurnException(AgentTurnError.OutsideAim);
+        var version = oldChange?.ReviewVersion ?? turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
         if (revised is not null)
         {
+            revised = revised with { PreviousLabel = oldChange?.Label, ClipId = oldChange?.ClipId };
             var check = checkFromBasis?.Invoke(basis);
             revised = revised with { Version = Math.Min(version, int.MaxValue - 1) + 1, Check = check,
                 Review = check is null ? AgentReviewState.Applied : reviewIfChecked };
@@ -340,7 +393,13 @@ public static class AgentTurns
         var later = turns.Skip(index + 1).SelectMany(turn => turn.Changes).Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
         var conflict = Diff(project, proposed).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
         if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
-        turns[index] = turns[index] with { Changes = revised is null ? [] : [revised], RevisionOf = revisionId, State = AgentTurnState.Pending };
+        if (oldChange is not null && revised is null) return project;
+        var original = turns[index];
+        turns[index] = original with { Changes = oldChange is null ? (revised is null ? [] : [revised]) :
+            original.Changes.Select(change => change.Id == replacingChangeId ? revised! :
+                original.ReviewState(change) == AgentReviewState.Kept && change.Review != AgentReviewState.Kept
+                    ? change with { Review = AgentReviewState.Kept } : change).ToArray(),
+            WasKept = oldChange is null ? original.WasKept : null, RevisionOf = revisionId, State = AgentTurnState.Pending };
         return Finish(proposed, thread with { Turns = turns });
     }
 
@@ -440,8 +499,10 @@ public static class AgentTurns
             }
         }
         foreach (var index in actions.Where(action => action.Change).Select(action => action.Turn).Distinct()) turns[index] = RefreshState(turns[index]);
+        var liveWire = conflicts.Count == 0 ? wire : Document(project);
         return (new UndoPlan(turnId, changeId, actions.Select(action => action.Dependency).OfType<Dependency>().ToArray(), conflicts.ToArray(),
-            project.Id, actions.SelectMany(action => action.Patch).ToArray()), wire, thread with { Turns = turns });
+            project.Id, actions.SelectMany(action => action.Patch).ToArray(),
+            conflicts.ToDictionary(path => path, path => AgentPatchPath.ValueAt(path, liveWire), StringComparer.Ordinal)), wire, thread with { Turns = turns });
     }
 
     private static AgentTurn MarkKept(AgentTurn turn) => turn with { WasKept = true, State = turn.State == AgentTurnState.Partial ? turn.State : AgentTurnState.Kept };
@@ -464,9 +525,46 @@ public static class AgentTurns
         throw new AgentTurnException(AgentTurnError.UnknownTurn);
     }
 
-    private static Project Finish(Project project, AgentThread source, IReadOnlySet<string>? pinned = null)
+    private static AgentThread StampDecisions(AgentThread thread, AgentThread? before, DateTimeOffset? at)
     {
-        var result = ProjectSerialization.ForWriting(project with { AgentThread = RetainCheckpoints(source, pinned) });
+        var previous = new Dictionary<(string, string), AgentReviewState>();
+        foreach (var turn in before?.Turns ?? [])
+            foreach (var change in turn.Changes) previous[(turn.Id, change.Id)] = turn.ReviewState(change);
+        AgentTurn[]? turns = null;
+        for (var turnIndex = 0; turnIndex < thread.Turns.Count; turnIndex++)
+        {
+            var turn = thread.Turns[turnIndex];
+            AgentChange[]? changes = null;
+            for (var changeIndex = 0; changeIndex < turn.Changes.Count; changeIndex++)
+            {
+                var change = turn.Changes[changeIndex];
+                var now = turn.ReviewState(change);
+                AgentChange? next = null;
+                if (now is not (AgentReviewState.Kept or AgentReviewState.Undone)) { if (change.DecidedAt is not null) next = change with { DecidedAt = null }; }
+                else if (at is { } time && (!previous.TryGetValue((turn.Id, change.Id), out var was) || was != now)) next = change with { DecidedAt = time };
+                if (next is null) continue;
+                changes ??= [.. turn.Changes];
+                changes[changeIndex] = next;
+            }
+            if (changes is null) continue;
+            turns ??= [.. thread.Turns];
+            turns[turnIndex] = turn with { Changes = changes };
+        }
+        return turns is null ? thread : thread with { Turns = turns };
+    }
+
+    private static DateTimeOffset? Decided(DateTimeOffset? at, bool automatic) => automatic ? null : at ?? DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Writes the thread back. A change the creator moves into Keep or Undo records <c>DecidedAt</c>; one that leaves them
+    /// (redo, revise) drops it.
+    /// </summary>
+    private static Project Finish(Project project, AgentThread source, DateTimeOffset? decidedAt = null, IReadOnlySet<string>? pinned = null)
+    {
+        var result = ProjectSerialization.ForWriting(project with
+        {
+            AgentThread = RetainCheckpoints(StampDecisions(source, project.AgentThread, decidedAt), pinned),
+        });
         _ = ProjectSerialization.Serialize(result);
         return result;
     }

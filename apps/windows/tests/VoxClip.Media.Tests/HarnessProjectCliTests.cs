@@ -87,8 +87,9 @@ public sealed class HarnessProjectCliTests : IDisposable
         var result = await Run(["apply-timeline", "--project", output], input);
         Assert.True(result.Exit == 0, result.Stdout + result.Stderr);
         var actual = (await new ProjectStore().LoadAsync(output, Token)).Project;
-        var expectedJson = JsonNode.Parse(ProjectSerialization.Serialize(kept))!.AsObject();
-        var actualJson = JsonNode.Parse(ProjectSerialization.Serialize(actual))!.AsObject();
+        Assert.Equal(ProjectSerialization.FrameVersion, actual.SchemaVersion);
+        var expectedJson = JsonNode.Parse(ProjectSerialization.SerializeForSave(kept))!.AsObject();
+        var actualJson = JsonNode.Parse(ProjectSerialization.SerializeForSave(actual))!.AsObject();
         foreach (var json in new[] { expectedJson, actualJson })
         {
             json.Remove("modifiedAt");

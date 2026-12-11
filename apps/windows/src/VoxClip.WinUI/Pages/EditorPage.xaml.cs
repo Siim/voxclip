@@ -165,6 +165,7 @@ public sealed partial class EditorPage : Page
             if (args.PropertyName == nameof(EditorViewModel.IsReadOnly)) { UpdateAiTag(); SizeStage(); }
             if (args.PropertyName == nameof(EditorViewModel.Project))
             {
+                if (noteStage is not null) RefreshRecordingNoteRows();
                 if (!demo && recordingMediaInput != ViewModel.Project.Media) RefreshRecordingMedia();
                 if (waveformMedia is not null && waveformMedia != ViewModel.Project.Media) RequestWaveform();
             }
@@ -774,7 +775,11 @@ public sealed partial class EditorPage : Page
         catch (Exception exception) { if (!disposed) ViewModel.Notice = UiError.Message(exception, label); }
     }
     private void FillersClicked(object sender, RoutedEventArgs args) => ViewModel.Apply(new EditOperation.CutFillers());
-    private void TimelineClicked(object sender, RoutedEventArgs args) => ToggleShellTimeline();
+    private void TimelineClicked(object sender, RoutedEventArgs args)
+    {
+        if (CanToggleShellTimeline) ToggleShellTimeline();
+        else noteScrubber?.Focus(FocusState.Programmatic);
+    }
     private void HookClicked(object sender, RoutedEventArgs args) => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Hook), "Hook");
     private void ShellAskClicked(object sender, RoutedEventArgs args) => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Rewrite, ShellAsk.Text), "Rewrite");
     private void ShellAskKeyDown(object sender, KeyRoutedEventArgs args) => HandleShellAskKeyDown(sender, args);
@@ -1296,6 +1301,13 @@ public sealed partial class EditorPage : Page
 
     private void InstallAccelerators()
     {
+        var leaveNotes = new KeyboardAccelerator { Key = VirtualKey.Escape, ScopeOwner = EditorRoot };
+        leaveNotes.Invoked += (_, args) =>
+        {
+            if (ViewModel.NotesMode is null) return;
+            CloseRecordingNotes(); args.Handled = true;
+        };
+        EditorRoot.KeyboardAccelerators.Add(leaveNotes);
         shortcuts[ShortcutPolicy.ChatFocusGesture] = FocusChatFromShortcut;
         shortcuts[ShortcutPolicy.ChatModeGesture] = () => RevealChat(mode: true);
         shortcuts[ShortcutPolicy.ChatToggleGesture] = () => ShowChatColumn(!ChatOn);
@@ -1306,6 +1318,7 @@ public sealed partial class EditorPage : Page
                 modifiers.HasFlag(VirtualKeyModifiers.Shift), modifiers.HasFlag(VirtualKeyModifiers.Menu));
             accelerator.Invoked += (_, args) =>
             {
+                if (ViewModel.NotesMode is not null) return;
                 var textFocus = InputState.IsTextFocus(FocusManager.GetFocusedElement(XamlRoot));
                 if (gesture == ShortcutPolicy.RecordingVersionsGesture)
                 {
@@ -1367,10 +1380,15 @@ public sealed partial class EditorPage : Page
         else Transcript.Zoom(direction);
     }
     /// <summary>Releasing the backslash key ends Picture's Compare.</summary>
-    private void EditorKeyUp(object sender, KeyRoutedEventArgs args) => PictureCompareKey(args, false);
+    private void EditorKeyUp(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key == Backslash && agentChat?.OpenChange is not null) return;
+        PictureCompareKey(args, false);
+    }
     private async void EditorKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (!ready || args.Handled || args.Key == VirtualKey.F6 || Timeline.ItemBarHasFocus()) return;
+        if (!ready || args.Handled || ViewModel.NotesMode is not null || args.Key == VirtualKey.F6 || Timeline.ItemBarHasFocus()) return;
+        if (ChangeCardKey(args)) { args.Handled = true; return; }
         if (PictureCompareKey(args, true)) return;
         if (ViewModel.PartPickRecording is not null && !InputState.IsTextFocus(FocusManager.GetFocusedElement(XamlRoot)))
         {
@@ -1573,7 +1591,8 @@ public sealed partial class EditorPage : Page
     internal async Task CloseAsync()
     {
         if (disposed) return;
-        disposed = true; autosave?.Cancel();
+        disposed = true; autosave?.Cancel(); agentChat?.DetachLearnings();
+        CloseRecordingNotes();
         harnessTimer?.Stop();
         // Work still reading the entry, such as a waveform load, holds its own lease.
         cacheLease?.Dispose();

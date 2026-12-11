@@ -470,7 +470,8 @@ internal static class CliOperations
         var dryRun = arguments.GetValue<bool>("--dry-run");
         var result = await finder.FindClipsAsync(new(clock?.Words ?? project.Transcript.Words, project.Edits.Corrections,
             project.Edits.CutWordIds.ToHashSet(StringComparer.Ordinal), preset, arguments.GetValue<string?>("--instruction"), project.Transcript.Language,
-            connector, model, !arguments.GetValue<bool>("--no-snap"), dryRun, clock is null ? null : RecordingProposalContext.Create(clock)),
+            connector, model, !arguments.GetValue<bool>("--no-snap"), dryRun, clock is null ? null : RecordingProposalContext.Create(clock))
+            { Notes = new RecordingNotes.RequestContext(project) },
             Progress<ClipFinderProgress>(arguments, value => (value.Stage, value.Fraction)), ct).ConfigureAwait(false);
         if (dryRun)
         {
@@ -478,7 +479,15 @@ internal static class CliOperations
             {
                 ["system"] = request.System, ["cachedBlock"] = request.CachedBlock ?? "", ["instruction"] = request.Instruction
             }).ToArray();
-            return new() { ["prompts"] = new JsonArray(prompts) };
+            var output = new JsonObject { ["prompts"] = new JsonArray(prompts) };
+            if (result.SkillNotices.Count > 0)
+            {
+                var notices = new JsonObject();
+                foreach (var (name, text) in result.SkillNotices.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                    notices[name] = text;
+                output["skillNotices"] = notices;
+            }
+            return output;
         }
         return AiMergeAdapter.ClipResult(result);
     }

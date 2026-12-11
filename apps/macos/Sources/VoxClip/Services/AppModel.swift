@@ -144,6 +144,28 @@ extension ProviderChoice {
     }()
     /// The Settings tab to show; Set Up AI… and Change… open "ai".
     var settingsPane = "general"
+    let skillsSettings = SkillsSettingsModel()
+    let learnings = LearningsModel()
+    /// Projects whose chat is open, so Learnings can open evidence and approve with that video's cap and key approval.
+    private(set) var openLearningProjects: Set<String> = []
+    @ObservationIgnored private var openChats: [String: WeakChat] = [:]
+    private struct WeakChat { weak var chat: AgentChatViewModel? }
+
+    func registerChat(_ chat: AgentChatViewModel, project: String) {
+        openChats[project] = WeakChat(chat: chat)
+        openLearningProjects.insert(project)
+    }
+
+    func unregisterChat(_ chat: AgentChatViewModel, project: String) {
+        guard openChats[project]?.chat === chat || openChats[project]?.chat == nil else { return }
+        openChats[project] = nil
+        openLearningProjects.remove(project)
+    }
+
+    func openChat(project: String) -> AgentChatViewModel? {
+        guard openLearningProjects.contains(project) else { return nil }
+        return openChats[project]?.chat
+    }
     var styleKitRevision = 0
     @ObservationIgnored lazy var voiceLabSession = VoiceLabSession(app: self)
     @ObservationIgnored lazy var speakerModelLibrary = SpeakerModelLibrary(app: self)
@@ -345,6 +367,7 @@ extension ProviderChoice {
         // The looks load now too, so a broken shared/looks/clip-looks.json fails at launch instead of hiding the look chips.
         if shared != nil, ClipLookLibrary.app == nil { reportStartupFailure(VoxClipError.sharedResourcesMissing) }
         loadCatalogue()
+        learnings.attach(self)
     }
 
     func launch() {

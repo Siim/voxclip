@@ -14,6 +14,31 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class ProcessAndCliTests
 {
+    [Fact]
+    public async Task PaidWindowsProcessChargesOnlyAfterLaunch()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            // where.exe parses its quoted arguments normally; cmd.exe would not treat a quoted "/c" as a switch.
+            var refused = new AgentSkillDraft.Dispatch();
+            var request = new ProcessRequest(Path.Combine(Environment.SystemDirectory, "where.exe"),
+                ["cmd"], root.FullName, null, TimeSpan.FromSeconds(10)) { SkillDraftDispatch = refused };
+            var runner = new ProcessRunner();
+            var missing = request with { Executable = Path.Combine(root.FullName, "missing.exe") };
+            await Assert.ThrowsAsync<IOException>(() => runner.RunAsync(missing, null, CancellationToken.None));
+            Assert.False(refused.WasSent);
+
+            var started = new AgentSkillDraft.Dispatch();
+            var result = await runner.RunAsync(request with { SkillDraftDispatch = started }, null, CancellationToken.None);
+            Assert.Equal(0, result.ExitCode);
+            Assert.True(started.WasSent);
+            Assert.Contains("cmd.exe", result.StandardOutput, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData(ConnectorId.ClaudeCode, "")]
     [InlineData(ConnectorId.ClaudeCode, "staleRead")]
@@ -22,6 +47,7 @@ public sealed class ProcessAndCliTests
     [InlineData(ConnectorId.ClaudeCode, "rangeAim")]
     [InlineData(ConnectorId.ClaudeCode, "review")]
     [InlineData(ConnectorId.ClaudeCode, "aimReview")]
+    [InlineData(ConnectorId.ClaudeCode, "markSteer")]
     [InlineData(ConnectorId.ClaudeCode, "stop")]
     [InlineData(ConnectorId.Codex, "")]
     [InlineData(ConnectorId.Codex, "staleRead")]
@@ -44,6 +70,7 @@ public sealed class ProcessAndCliTests
             "rangeAim" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-range-aim.json"))!,
             "review" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-review.json"))!,
             "aimReview" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-aim-review.json"))!,
+            "markSteer" => JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/harness-mark-steer.json"))!,
             "" or "stop" or "revision" => fixture,
             "error" or "network" or "timeout" or "modelUnavailable" => codex[name]!,
             _ => fixture[name]!
@@ -54,7 +81,12 @@ public sealed class ProcessAndCliTests
         Func<Task>? steerOnce = null;
         string? replayError = null;
         var generationCount = 0;
-        using var runner = new FixtureProcessRunner(id, Catalog(), new());
+        // For markSteer this Claude Code lists no image input, so the live session can only take a mark as text.
+        var help = Catalog().Provider(id)["cli"]!["detect"]!["help"]!;
+        var options = name != "markSteer" ? new JsonObject() : new JsonObject { ["supportedFlags"] = new JsonArray(help["requiredFlags"]!.AsArray()
+            .Concat(help["optionalFlags"]!.AsArray()).Select(flag => flag!.GetValue<string>()).Where(flag => flag != "--input-format")
+            .Select(flag => (JsonNode)JsonValue.Create(flag)).ToArray()) };
+        using var runner = new FixtureProcessRunner(id, Catalog(), options);
         var childPath = Path.Combine(Path.GetDirectoryName(runner.BinaryPath)!, "fixture-child.pid");
         var python = PythonPath();
         var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", id == ConnectorId.Codex ? "fake-codex.py" : "fake-claude.py");
@@ -74,8 +106,12 @@ public sealed class ProcessAndCliTests
         };
         var connector = new LlmConnector(id, Catalog(), http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        if (initialAim?.RecordingKey is { } key && scenario["notes"] is JsonArray notes)
+            project = project with { Notes = notes.Select(note => new RecordingNote(note!["id"]!.GetValue<string>(), key,
+                note["seconds"]!.GetValue<double>(), note["text"]!.GetValue<string>(), false, DateTimeOffset.UnixEpoch)).ToArray() };
         var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "default");
         if (aim is not null) steerOnce = () => session.SteerAsync(new(scenario["message"]!.GetValue<string>(), [], aim), ct);
+        if (name == "markSteer") session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(new("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180));
         if (scenario["check"] is not null) session.ReviewLevel = AgentReviewLevel.More;
         var thoughts = new HashSet<string>();
         if (name == "partial") session.OnChange = () => thoughts.Add(session.Activity.ThoughtSummary);
@@ -128,6 +164,18 @@ public sealed class ProcessAndCliTests
             return;
         }
         Assert.True(session.Project.AgentThread is not null, $"Status {session.Status}, generations {generationCount}");
+        if (name == "markSteer")
+        {
+            // The steer reaches the live session with its next request; without image input it carries the mark as text.
+            Assert.Equal(2, session.Project.AgentThread.Turns.Count);
+            Assert.True(session.Project.AgentThread.Turns[^1].Request.Aim!.IsSameMark(aim));
+            var stdin = runner.Generations[^1].StandardInput ?? "";
+            Assert.Contains("Point at what I marked.", stdin);
+            Assert.Contains("\"kind\":\"mark\"", stdin);
+            Assert.Contains("\"region\":", stdin);
+            Assert.DoesNotContain("image/jpeg", stdin);
+            return;
+        }
         var turn = aim is null ? session.Project.AgentThread.Turns.Last() : session.Project.AgentThread.Turns.First();
         if (name is "error" or "network" or "timeout" or "modelUnavailable")
         {
@@ -872,6 +920,15 @@ public sealed class ProcessAndCliTests
         }
 
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    internal static FixtureProcessRunner RevisionScopeRunner()
+    {
+        var runner = new FixtureProcessRunner(ConnectorId.ClaudeCode, Catalog(), new());
+        var script = Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "replays", "fake-claude.py");
+        runner.Generate = (command, cancellation) => new ProcessRunner().RunAsync(command with
+            { Executable = PythonPath(), Arguments = [script, .. command.Arguments] }, null, cancellation);
+        return runner;
     }
 
     private static string PythonPath()

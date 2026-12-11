@@ -105,6 +105,10 @@ public enum MicrophoneTakeMaker {
 /// are installed, then the Whisper model the project was transcribed with, if any. Neither downloads anything.
 public struct OnDeviceTakeTranscriber: MicrophoneTakeTranscribing {
     let engines: [@Sendable () -> (any Transcriber, TranscriptionPlan)]
+    package init?(engine: any Transcriber, plan: TranscriptionPlan) {
+        guard plan.engine == .appleSpeech || plan.engine == .whispercpp else { return nil }
+        engines = [{ (engine, plan) }]
+    }
     public init(locations: DataLocations, whisper: (catalog: BundledModelCatalog, model: String)?) {
         var engines: [@Sendable () -> (any Transcriber, TranscriptionPlan)] = [{
             (AppleSpeechTranscriber(locations: locations), TranscriptionPlan(engine: .appleSpeech))
@@ -124,7 +128,7 @@ public struct OnDeviceTakeTranscriber: MicrophoneTakeTranscribing {
         let audio = ExtractedAudio(wav16k: wav, sampleCount: Int64(samples.count), durationSeconds: Double(samples.count) / 16_000)
         for make in engines {
             var (engine, plan) = make()
-            plan.language = .forced(language)
+            plan.language = language == "auto" ? .auto : .forced(language)
             guard await engine.readiness(for: plan) == .ready else { continue }
             let raw = try await engine.transcribe(TranscriptionRequest(plan: plan, audio: audio,
                 contentKey: "microphone-take-" + UUID().uuidString.lowercased())) { _ in }

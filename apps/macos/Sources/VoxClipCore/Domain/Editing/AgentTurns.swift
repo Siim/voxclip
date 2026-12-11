@@ -1,9 +1,42 @@
 import Foundation
 
 public enum AgentTurns {
+    /// Revise's reason when no single clip owns an older change row (`revisionClipID` is nil).
+    public static let olderRevisionReason = "This older change can't be revised. Undo it and ask again."
+
+    /// The clip a revision of `change` targets: its own `clipId`, the one clip its paths name, the only clip, or for an older
+    /// row the one clip whose parts contain every word and pause its cuts touch. Nil when no clip or several do.
+    public static func revisionClipID(_ change: AgentChange, in project: Project) -> String? {
+        if let clipId = change.clipId { return clipId }
+        let named = Set(change.patch.compactMap { patch -> String? in
+            guard let tokens = AgentPatchPath.tokens(patch.path) else { return nil }
+            if tokens.starts(with: [.key("edits"), .key("clips")]), tokens.count > 2, case .member(let id) = tokens[2] { return id }
+            if tokens.first == .key("clipControls"), tokens.count > 1, case .member(let id) = tokens[1] { return id }
+            return nil
+        })
+        if named.count == 1 { return named.first }
+        let clips = project.edits.clips
+        let members = change.patch.reduce(into: Set<String>()) { $0.formUnion((AgentPatchPath.cutDelta($1) ?? []).compactMap(\.aiString)) }
+        // A cut belongs only to a clip that contains it, even when that is the last clip left.
+        if clips.count == 1, members.isEmpty { return clips.first?.id }
+        guard named.isEmpty, !members.isEmpty else { return nil }
+        let clock = ProjectClock.build(project)
+        let words = clock.words
+        let pauses = (try? clock.pauses(thresholdSeconds: project.edits.pauseThresholdSeconds)) ?? []
+        let owners = clips.filter { clip in
+            let ranges = clip.playPartIndices(in: words) ?? []
+            return members.allSatisfy { member in
+                if let index = words.firstIndex(where: { $0.id == member }) { return ranges.contains { $0.contains(index) } }
+                guard let pause = pauses.first(where: { $0.id == member }) else { return false }
+                return ranges.contains { words[$0.lowerBound].start <= pause.start && pause.end <= words[$0.upperBound].end }
+            }
+        }
+        return owners.count == 1 ? owners.first?.id : nil
+    }
+
     public enum Refusal: Error, Equatable {
         case wrongProject, unknownTurn, unknownChange, notPending, unavailable(String)
-        case invalidPatch(String), conflict(String), confirmationRequired, stalePlan, threadFull
+        case invalidPatch(String), conflict(String), confirmationRequired, stalePlan, threadFull, outsideAim
     }
 
     public static let prunedReason = "This turn is too old to undo from the chat. Undo its changes by hand, or use File › Revert To."
@@ -23,6 +56,11 @@ public enum AgentTurns {
         public var requiresConfirmation: Bool { !dependants.isEmpty || !conflictingPaths.isEmpty }
         fileprivate let projectId: String
         fileprivate let checkpoint: [AgentPatch]
+        fileprivate let liveValues: [String: JSONValue]
+
+        public func conflictValue(for path: String) -> String {
+            AgentChangeContext.display(liveValues[path] ?? .null)
+        }
     }
 
     public static func change(from before: Project, to after: Project, id: String, label: String, undoName: String,
@@ -84,21 +122,22 @@ public enum AgentTurns {
         return try finish(project, thread)
     }
 
-    public static func keep(_ project: Project, turnId: String) throws -> Project {
+    /// `at` is when the creator decided; Claude mode's automatic keep passes nil, so it records no decision (#113).
+    public static func keep(_ project: Project, turnId: String, at: Date? = Date()) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard thread.turns[index].isPending else { throw Refusal.notPending }
         markKept(&thread.turns[index])
-        return try finish(project, thread)
+        return try finish(project, thread, decidedAt: at)
     }
 
-    public static func keepAll(_ project: Project) throws -> Project {
+    public static func keepAll(_ project: Project, at: Date? = Date()) throws -> Project {
         guard var thread = project.agentThread else { return project }
         for index in thread.turns.indices where thread.turns[index].isPending { markKept(&thread.turns[index]) }
-        return try finish(project, thread)
+        return try finish(project, thread, decidedAt: at)
     }
 
-    public static func keepSafe(_ project: Project) throws -> Project {
+    public static func keepSafe(_ project: Project, at: Date? = Date()) throws -> Project {
         guard var thread = project.agentThread else { return project }
         var next = project
         var changed = false
@@ -115,10 +154,10 @@ public enum AgentTurns {
             resolveKeptClipChanges(&turn)
             thread.turns[index] = turn
         }
-        return changed ? try finish(next, thread) : project
+        return changed ? try finish(next, thread, decidedAt: at) : project
     }
 
-    public static func keepChange(_ project: Project, turnId: String, changeId: String) throws -> Project {
+    public static func keepChange(_ project: Project, turnId: String, changeId: String, at: Date? = Date()) throws -> Project {
         var thread = try thread(in: project)
         let turnIndex = try index(of: turnId, in: thread)
         var turn = thread.turns[turnIndex]
@@ -131,7 +170,7 @@ public enum AgentTurns {
         turn.changes[changeIndex].version = change.reviewVersion
         resolveKeptClipChanges(&turn)
         thread.turns[turnIndex] = turn
-        return try finish(next, thread)
+        return try finish(next, thread, decidedAt: at)
     }
 
     public static func keepEffect(_ card: AgentEffectCard, in project: Project, at time: Date = Date()) throws -> Project {
@@ -142,7 +181,7 @@ public enum AgentTurns {
         guard live.state == .preview, turn.isPending else { throw Refusal.notPending }
         thread.turns[turnIndex].events += live.patchPaths.map { .init(kind: .keep, undoName: "Keep effect: \($0)", target: live.title, at: time) }
         resolveKeptClipChanges(&thread.turns[turnIndex])
-        return try finish(project, thread)
+        return try finish(project, thread, decidedAt: time)
     }
 
     public static func updatingEffect(_ effect: ClipEffect, for card: AgentEffectCard, in project: Project) throws -> Project {
@@ -162,7 +201,7 @@ public enum AgentTurns {
         return try finish(next, thread)
     }
 
-    public static func undoEffects(_ cards: [AgentEffectCard], in project: Project) throws -> Project {
+    public static func undoEffects(_ cards: [AgentEffectCard], in project: Project, at: Date? = Date()) throws -> Project {
         var next = project
         for card in cards.reversed() {
             guard let live = AgentEffectCard.actionable(card, in: next) else { throw Refusal.unknownChange }
@@ -187,7 +226,7 @@ public enum AgentTurns {
             }
             let plan = try planUndo(next, turnId: live.turnID, changeId: changeID)
             guard !plan.requiresConfirmation else { throw Refusal.unavailable("A later change depends on this effect. Undo that change first.") }
-            next = try undo(next, plan: plan)
+            next = try undo(next, plan: plan, at: at)
         }
         return next
     }
@@ -209,9 +248,9 @@ public enum AgentTurns {
         }
         let words = before.transcript?.words ?? []
         let openWordIDs = Set((openClip?.playPartIndices(in: words) ?? []).flatMap { words[$0].map(\.id) })
-        let patch = try diff(before, after).filter { item in
-            watched.contains { AgentPatchPath.overlaps($0, item) }
-                || openClip.map { isOpenClipPatch(item, clipID: $0.id, wordIDs: openWordIDs) } == true
+        let patch = try diff(before, after).compactMap { item in
+            if openClip.map({ isOpenClipPatch(item, clipID: $0.id, wordIDs: openWordIDs) }) == true { return item }
+            return AgentPatchPath.handFields(item, watched: watched)
         }
         guard !patch.isEmpty else { return after }
         let orderedAt = UTCTimestamp.milliseconds(from: at).map { milliseconds in
@@ -271,14 +310,14 @@ public enum AgentTurns {
         return try finish(Self.project(from: wire, basedOn: project), thread)
     }
 
-    public static func undo(_ project: Project, plan: UndoPlan, confirmed: Bool = false) throws -> Project {
+    public static func undo(_ project: Project, plan: UndoPlan, confirmed: Bool = false, at: Date? = Date()) throws -> Project {
         let prepared = try prepareUndo(project, turnId: plan.turnId, changeId: plan.changeId)
         guard prepared.plan == plan else { throw Refusal.stalePlan }
         guard confirmed || !plan.requiresConfirmation else { throw Refusal.confirmationRequired }
-        return try finish(Self.project(from: prepared.document, basedOn: project), prepared.thread)
+        return try finish(Self.project(from: prepared.document, basedOn: project), prepared.thread, decidedAt: at)
     }
 
-    public static func redo(_ project: Project, turnId: String, changeId: String) throws -> Project {
+    public static func redo(_ project: Project, turnId: String, changeId: String, at: Date? = Date()) throws -> Project {
         var thread = try thread(in: project)
         let turnIndex = try index(of: turnId, in: thread)
         guard let changeIndex = thread.turns[turnIndex].changes.firstIndex(where: { $0.id == changeId }) else { throw Refusal.unknownChange }
@@ -289,22 +328,32 @@ public enum AgentTurns {
         for patch in change.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
         thread.turns[turnIndex].changes[changeIndex].state = .applied
         refreshState(&thread.turns[turnIndex])
-        return try finish(Self.project(from: wire, basedOn: project), thread)
+        return try finish(Self.project(from: wire, basedOn: project), thread, decidedAt: at)
     }
 
     public static func revise(_ project: Project, proposed: Project, turnId: String, revisionId: String,
                               changeId: String, label: String, undoName: String,
                               checkFromBasis: ((Project) -> String?)? = nil,
-                              reviewIfChecked: AgentChange.Review = .applied) throws -> Project {
+                              reviewIfChecked: AgentChange.Review = .applied,
+                              replacingChangeID: String? = nil) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
-        guard thread.turns[index].isPending else { throw Refusal.notPending }
-        let prepared = try prepareUndo(project, turnId: turnId, changeId: nil)
+        guard replacingChangeID != nil || thread.turns[index].isPending else { throw Refusal.notPending }
+        let selected = replacingChangeID.flatMap { id in thread.turns[index].changes.firstIndex { $0.id == id } }
+        if replacingChangeID != nil, selected == nil { throw Refusal.unknownChange }
+        let prepared = try prepareUndo(project, turnId: turnId, changeId: replacingChangeID)
         guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
         let basis = try Self.project(from: prepared.document, basedOn: project)
-        var revised = try change(from: basis, to: proposed, id: changeId, label: label, undoName: undoName)
-        let version = thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
+        var revised = try change(from: basis, to: proposed, id: replacingChangeID ?? changeId, label: label, undoName: undoName)
+        let oldChange = selected.map { thread.turns[index].changes[$0] }
+        if let oldChange, let revised,
+           !AgentChangeContext.revisionStaysOnChange(oldChange, revised: revised, basis: basis, applied: project, proposed: proposed) {
+            throw Refusal.outsideAim
+        }
+        let version = oldChange?.reviewVersion ?? thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
         revised?.version = min(version, Int(Int32.max) - 1) + 1
+        revised?.previousLabel = oldChange?.label
+        revised?.clipId = oldChange?.clipId
         if revised != nil {
             let check = checkFromBasis?(basis)
             revised?.check = check
@@ -315,7 +364,17 @@ public enum AgentTurns {
         if let conflict = revisionDelta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
             throw Refusal.conflict(conflict.path)
         }
-        thread.turns[index].changes = revised.map { [$0] } ?? []
+        if let selected {
+            guard let revised else { return project }
+            let original = thread.turns[index]
+            for other in original.changes.indices where other != selected && original.reviewState(for: original.changes[other]) == .kept {
+                thread.turns[index].changes[other].review = .kept
+            }
+            thread.turns[index].wasKept = nil
+            thread.turns[index].changes[selected] = revised
+        } else {
+            thread.turns[index].changes = revised.map { [$0] } ?? []
+        }
         thread.turns[index].revisionOf = revisionId
         thread.turns[index].state = .pending
         return try finish(proposed, thread)
@@ -387,7 +446,7 @@ public enum AgentTurns {
                 }
                 guard started else { continue }
                 let event = turn.events[index]
-                let relevant = (event.patch ?? []).filter { item in paths.contains { AgentPatchPath.overlaps($0, item) } }
+                let relevant = (event.patch ?? []).compactMap { AgentPatchPath.handFields($0, watched: paths) }
                 if !relevant.isEmpty {
                     let dependency = Dependency(turnId: turn.id, changeId: nil, undoName: event.undoName, target: event.target)
                     actions.append(Action(turn: turnIndex, index: index, change: false, patch: relevant, dependency: dependency))
@@ -396,6 +455,7 @@ public enum AgentTurns {
             }
         }
         var wire = try document(project)
+        let liveWire = wire
         var conflicts: [String] = []
         for (position, action) in actions.enumerated().reversed() {
             for patch in action.patch.reversed() {
@@ -431,14 +491,19 @@ public enum AgentTurns {
                 if remaining.isEmpty { thread.turns[action.turn].changes[action.index].state = .undone }
                 else { thread.turns[action.turn].changes[action.index].patch = remaining }
             } else {
-                let remaining = thread.turns[action.turn].events[action.index].patch?.filter { !action.patch.contains($0) } ?? []
+                let remaining = thread.turns[action.turn].events[action.index].patch?.compactMap {
+                    AgentPatchPath.handFields($0, watched: action.patch, remainder: true)
+                } ?? []
                 if remaining.isEmpty { thread.turns[action.turn].events.remove(at: action.index) }
                 else { thread.turns[action.turn].events[action.index].patch = remaining }
             }
         }
         for turnIndex in Set(actions.filter(\.change).map(\.turn)) { refreshState(&thread.turns[turnIndex]) }
+        let liveValues = conflicts.reduce(into: [String: JSONValue]()) { values, path in
+            values[path] = AgentPatchPath.value(at: path, in: liveWire)
+        }
         return (UndoPlan(turnId: turnId, changeId: changeId, dependants: actions.compactMap(\.dependency), conflictingPaths: conflicts,
-                         projectId: project.id, checkpoint: actions.flatMap(\.patch)), wire, thread)
+                         projectId: project.id, checkpoint: actions.flatMap(\.patch), liveValues: liveValues), wire, thread)
     }
 
     private static func markKept(_ turn: inout AgentTurn) {
@@ -470,8 +535,12 @@ public enum AgentTurns {
         return index
     }
 
-    private static func finish(_ project: Project, _ source: AgentThread, pinned: Set<String> = []) throws -> Project {
+    /// Writes the thread back. A change the creator moves into Keep or Undo records `decidedAt`; one that leaves
+    /// them (redo, revise) drops it.
+    private static func finish(_ project: Project, _ source: AgentThread, pinned: Set<String> = [],
+                               decidedAt: Date? = nil) throws -> Project {
         var thread = source
+        stampDecisions(&thread, before: project.agentThread, at: decidedAt)
         func retained(_ turn: AgentTurn) -> Bool {
             turn.isPending || turn.state == .running || turn.state == .queued || pinned.contains(turn.id)
         }
@@ -491,6 +560,26 @@ public enum AgentTurns {
         result = try ProjectMigrations.forWriting(result)
         _ = try ProjectJSON.encode(result)
         return result
+    }
+
+    private static func stampDecisions(_ thread: inout AgentThread, before: AgentThread?, at: Date?) {
+        let decided: Set<AgentChange.Review> = [.kept, .undone]
+        var previous: [String: AgentChange.Review] = [:]
+        for turn in before?.turns ?? [] {
+            for change in turn.changes { previous[turn.id + "/" + change.id] = turn.reviewState(for: change) }
+        }
+        for turnIndex in thread.turns.indices {
+            let turn = thread.turns[turnIndex]
+            for changeIndex in turn.changes.indices {
+                let change = turn.changes[changeIndex]
+                let now = turn.reviewState(for: change)
+                if !decided.contains(now) {
+                    thread.turns[turnIndex].changes[changeIndex].decidedAt = nil
+                } else if let at, previous[turn.id + "/" + change.id] != now {
+                    thread.turns[turnIndex].changes[changeIndex].decidedAt = at
+                }
+            }
+        }
     }
 
     private static func prune(_ turn: inout AgentTurn) {
@@ -547,6 +636,9 @@ public enum AgentTurns {
             for key in AgentPatchPath.voiceUses { voice[key] = uses[key] }
             original["voiceLab"] = voice
         }
+        // A change in memory, Undo and Redo included, is read at the newest version rather than the one the file has now:
+        // Redo of the only regional edit brings back a v10 field to a project Undo left at v8. The writer picks the version.
+        if project.schemaVersion >= ProjectMigrations.frameVersion { original["schemaVersion"] = ProjectMigrations.currentVersion }
         return try ProjectJSON.decode(JSONSerialization.data(withJSONObject: original))
     }
 }

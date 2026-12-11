@@ -23,13 +23,13 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 6 || String(prompt["system"]) is not { } system ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 11 || String(prompt["system"]) is not { } system || String(prompt["mark"]) is not { } mark ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
             throw Invalid("The agent chat prompt is missing or invalid.");
-        System = system;
-        HarnessSystem = system + "\n\n" + (String(prompt["harnessSession"]?["system"]) ?? "");
+        System = system + "\n\n" + mark;
+        HarnessSystem = System + "\n\n" + (String(prompt["harnessSession"]?["system"]) ?? "");
         pendingHeading = String(prompt["harnessSession"]?["pending"]) ?? "Pending turn (data)";
         SchemaName = name;
         headings = request;
@@ -44,12 +44,11 @@ internal sealed class AgentChatPrompt
     }
 
     internal string HarnessInstruction(AgentTurn turn, JsonNode thread, JsonNode aim, JsonArray steering,
-        AgentReviewLevel reviewLevel, bool claude, StyleKit? projectKit = null)
+        AgentReviewLevel reviewLevel, bool claude, string recordingNotes = "", StyleKit? projectKit = null, JsonNode? learnings = null)
     {
         var sections = new List<string> { $"{String(headings["thread"]) ?? "Thread"}\n{Text(thread)}",
             $"{String(headings["message"]) ?? "Message"}\n{Text(MessageData(turn.Request, projectKit))}",
-            $"{String(headings["aim"]) ?? "Aim"}\n{Text(aim)}" };
-        if (turn.Request.Skill is { } skill) sections.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
+            $"{String(headings["aim"]) ?? "Aim"}\n{Text(aim)}{recordingNotes}" };
         if (turn.Changes.Count > 0)
         {
             var changes = new JsonArray([.. turn.Changes.Select(change => new JsonObject { ["id"] = change.Id, ["label"] = change.Label })]);
@@ -57,21 +56,22 @@ internal sealed class AgentChatPrompt
             sections.Add($"{pendingHeading}\n{Text(pending)}");
         }
         if (steering.Count > 0) sections.Add($"{String(headings["steer"]) ?? "Steer"}\n{Text(steering)}");
+        if (learnings is not null && String(headings["learnings"]) is { } learningsHeading) sections.Add($"{learningsHeading}\n{Text(learnings)}");
         AppendReviewGuidance(sections, reviewLevel, claude);
         return string.Join("\n\n", sections);
     }
 
     internal string Instruction(JsonNode digest, JsonNode thread, AgentRequest message, JsonNode aim, JsonNode results, JsonArray steering, string? feedback,
-        AgentReviewLevel reviewLevel, bool claude)
+        AgentReviewLevel reviewLevel, bool claude, string recordingNotes, JsonNode? learnings = null)
     {
         var sections = new (string Key, string Content)[]
         {
             ("tools", tools), ("project", Text(digest)), ("thread", Text(thread)),
-            ("message", Text(MessageData(message))), ("aim", Text(aim)), ("results", Text(results))
+            ("message", Text(MessageData(message))), ("aim", Text(aim) + recordingNotes), ("results", Text(results))
         };
         var blocks = sections.Select(section => $"{String(headings[section.Key]) ?? section.Key}\n{section.Content}").ToList();
         AppendReviewGuidance(blocks, reviewLevel, claude);
-        if (message.Skill is { } skill) blocks.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
+        if (learnings is not null && String(headings["learnings"]) is { } learningsHeading) blocks.Add($"{learningsHeading}\n{Text(learnings)}");
         if (String(headings["strictArgs"]) is { } strictArgs) blocks.Add(strictArgs);
         if (steering.Count > 0) blocks.Add($"{String(headings["steer"]) ?? "Steer:"}\n{Text(steering)}");
         if (feedback is not null) blocks.Add(feedback);
@@ -89,7 +89,8 @@ internal sealed class AgentChatPrompt
         }
         try { kit?.Validate(); }
         catch (Exception error) when (error is StyleKitException or VoxClipException) { kit = null; }
-        return JsonSerializer.SerializeToNode(message with { Aim = null, Skill = null, StyleKit = kit }, AgentChatJsonContext.Default.AgentRequest)!;
+        // The skill recipe travels here as data, like the style kit, never as prompt prose (ADR-R57).
+        return JsonSerializer.SerializeToNode(message with { Aim = null, StyleKit = kit }, AgentChatJsonContext.Default.AgentRequest)!;
     }
 
     private void AppendReviewGuidance(List<string> blocks, AgentReviewLevel reviewLevel, bool claude)
@@ -111,13 +112,16 @@ internal sealed class AgentChatPrompt
 [JsonSerializable(typeof(AgentEventKind))]
 [JsonSerializable(typeof(AgentMode))]
 [JsonSerializable(typeof(AgentRequest))]
+[JsonSerializable(typeof(FrameMark))]
 [JsonSerializable(typeof(AgentTurnState))]
 [JsonSerializable(typeof(ClipStyle))]
 [JsonSerializable(typeof(IReadOnlyList<AgentOffer>))]
 [JsonSerializable(typeof(JsonObject))]
 internal partial class AgentChatJsonContext : JsonSerializerContext;
 
-internal sealed record AgentChatReply(string Say, IReadOnlyList<AgentChatReply.Call> Calls, bool Done, AgentChatSession.Question? Question, IReadOnlyList<string> Next)
+// Learn is the raw learn offer; AgentLearning.Read validates it and drops anything invalid without failing the turn.
+internal sealed record AgentChatReply(string Say, IReadOnlyList<AgentChatReply.Call> Calls, bool Done, AgentChatSession.Question? Question,
+    IReadOnlyList<string> Next, JsonNode? Learn = null)
 {
     internal sealed record Call(string Tool, JsonObject Args);
 
@@ -126,7 +130,7 @@ internal sealed record AgentChatReply(string Say, IReadOnlyList<AgentChatReply.C
         static LlmException Invalid() => AgentChatPrompt.Invalid("Expected an agent_step with say, calls and done, and valid optional question and next fields.");
         var root = raw.Object is null ? LlmOutput.Extract(raw.Text) :
             LlmOutput.TryParse(raw.Object.ToJsonString(), out var parsed) ? parsed as JsonObject : null;
-        if (raw.Stop is not StopKind.Complete || root is null || root.Any(field => field.Key is not ("say" or "calls" or "done" or "question" or "next")) ||
+        if (raw.Stop is not StopKind.Complete || root is null || root.Any(field => field.Key is not ("say" or "calls" or "done" or "question" or "next" or "learn")) ||
             (harness && root.ContainsKey("calls")) ||
             AgentChatPrompt.String(root["say"]) is not { } say || say.EnumerateRunes().Count() > 600 ||
             (!harness && root["calls"] is not JsonArray { Count: <= 6 }) || root["done"] is not JsonValue doneValue || !doneValue.TryGetValue<bool>(out var done))
@@ -156,6 +160,6 @@ internal sealed record AgentChatReply(string Say, IReadOnlyList<AgentChatReply.C
             if (root["next"] is not JsonArray { Count: <= 2 } items || items.Any(item => AgentChatPrompt.String(item) is null)) throw Invalid();
             next = items.Select(item => AgentChatPrompt.String(item)!).ToArray();
         }
-        return new(say, steps, done, question, next);
+        return new(say, steps, done, question, next, root["learn"]?.DeepClone());
     }
 }

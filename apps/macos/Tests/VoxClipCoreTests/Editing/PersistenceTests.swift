@@ -57,6 +57,34 @@ private actor SettingsDebounceClock {
         #expect(try ProjectJSON.decode(v7).schemaVersion == 7)
     }
 
+    @Test func recordingNotesPromoteOnlyOnUse() throws {
+        let legacy = try FixtureLoader.data("fixtures/recordings/two-recordings.voxclip")
+        let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+        let fields = try #require(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        var wire = try #require(JSONSerialization.jsonObject(with: legacy) as? [String: Any])
+        wire["schemaVersion"] = 9
+        wire["notes"] = fields["notes"]
+        let data = try JSONSerialization.data(withJSONObject: wire)
+        #expect(throws: VoxClipError.projectTooNew) {
+            try ProjectMigrations.checkVersion(ProjectJSON.decoder().decode(JSONValue.self, from: data), maximumSupportedVersion: 8)
+        }
+        var loaded = try ProjectJSON.decode(data)
+        loaded.schemaVersion = 7
+        let written = try ProjectJSON.encode(loaded)
+        let result = try #require(JSONSerialization.jsonObject(with: written) as? [String: Any])
+        #expect(result["schemaVersion"] as? Int == 9)
+        #expect(result["notes"] as? NSArray == fields["notes"] as? NSArray)
+        var removable = try ProjectJSON.decode(written)
+        removable.edits = ProjectEdits()
+        let recording = try #require(removable.notes.first?.recordingKey)
+        let removed = try RecordingEdits.apply(.removeSpokenSource(key: recording), project: removable).get().project
+        #expect(removed.notes.isEmpty)
+        #expect(try ProjectJSON.decode(ProjectJSON.encode(removed)).schemaVersion == 8)
+        wire.removeValue(forKey: "notes")
+        wire["schemaVersion"] = 7
+        #expect(try ProjectJSON.decode(ProjectJSON.encode(ProjectJSON.decode(JSONSerialization.data(withJSONObject: wire)))).schemaVersion == 7)
+    }
+
     @Test func agentThreadPromotesOnlyOnUse() throws {
         let original = try ContextDemoProject.upgradeToV4(project())
         let legacy = try ProjectJSON.encode(original)
@@ -78,6 +106,75 @@ private actor SettingsDebounceClock {
         let v8 = try ProjectJSON.decode(ProjectJSON.encode(spoken))
         #expect(v8.schemaVersion == 8)
         #expect(v8.media.spokenSources == spoken.media.spokenSources)
+    }
+
+    @Test func anUnchangedV8ProjectSavesIdenticalBytes() throws {
+        let fixture = try FixtureLoader.data("fixtures/projects/writer/pending-turn.macos.voxclip")
+        let opened = try ProjectJSON.decode(fixture)
+        #expect(opened.schemaVersion == 8)
+        #expect(opened.notes.isEmpty)
+        let saved = try JSONProjectStore.encodeForSave(opened)
+        #expect(saved == fixture)
+    }
+
+    @Test func changeRowClipsWriteAndReadOnlySchemaVersion10() throws {
+        struct Case: Decodable {
+            let name: String, clipId: Bool, previousLabel: Bool
+            let notes: Bool?, written: Int?, schemaVersion: Int?, opens: Bool?, tooNew: Bool?
+        }
+        struct Vector: Decodable { let project: String, note: RecordingNote, writer: [Case], reader: [Case] }
+        let vector = try ProjectJSON.decoder().decode(Vector.self, from: FixtureLoader.data("fixtures/agent-chat/change-clip-versions.json"))
+        let golden = try FixtureLoader.data(vector.project)
+        let opened = try ProjectJSON.decode(golden)
+        #expect(opened.schemaVersion == 10)
+        #expect(opened.agentThread?.turns[0].changes[0].clipId == "clip-main")
+        for item in vector.writer {
+            var project = opened
+            project.agentThread?.turns[0].changes[0].clipId = item.clipId ? "clip-main" : nil
+            project.agentThread?.turns[0].changes[0].previousLabel = item.previousLabel ? "Captions on" : nil
+            project.notes = item.notes == true ? [vector.note] : []
+            let saved = try ProjectJSON.decode(JSONProjectStore.encodeForSave(project))
+            #expect(saved.schemaVersion == item.written, "\(item.name)")
+            #expect(saved.agentThread == project.agentThread, "\(item.name)")
+        }
+        let original = try #require(JSONSerialization.jsonObject(with: golden) as? [String: Any])
+        for item in vector.reader {
+            var raw = original
+            var thread = try #require(raw["agentThread"] as? [String: Any])
+            var turns = try #require(thread["turns"] as? [[String: Any]])
+            var changes = try #require(turns[0]["changes"] as? [[String: Any]])
+            changes[0]["clipId"] = item.clipId ? "clip-main" : nil
+            changes[0]["previousLabel"] = item.previousLabel ? "Captions on" : nil
+            turns[0]["changes"] = changes
+            thread["turns"] = turns
+            raw["agentThread"] = thread
+            raw["schemaVersion"] = item.schemaVersion
+            let data = try JSONSerialization.data(withJSONObject: raw)
+            if item.tooNew == true {
+                #expect(throws: VoxClipError.projectTooNew, "\(item.name)") { try ProjectJSON.decode(data) }
+            } else if item.opens == true {
+                #expect((try? ProjectJSON.decode(data)) != nil, "\(item.name)")
+            } else {
+                #expect(throws: VoxClipError.self, "\(item.name)") { try ProjectJSON.decode(data) }
+            }
+        }
+    }
+
+    @Test func savingAfterDeletingTheOnlyNoteUsesTheCurrentBaseline() async throws {
+        struct Replay: Decodable { let notes: [RecordingNote] }
+        let fixture = try FixtureLoader.data("fixtures/projects/recording-notes.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+        #expect(project.schemaVersion == 7)
+        project.notes = try ProjectJSON.decoder().decode(Replay.self, from: fixture).notes
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("notes.voxclip")
+        let store = JSONProjectStore(appVersion: "0.1.0")
+        let withNote = try await store.saveSnapshot(project, to: url)
+        #expect(try ProjectJSON.decode(withNote).schemaVersion == 9)
+        project.notes.removeAll()
+        let withoutNote = try await store.saveSnapshot(project, to: url)
+        #expect(try ProjectJSON.decode(withoutNote).schemaVersion == 8)
     }
 
     @Test func projectOpenStopsRunningTurnsWithoutReplayingPendingEdits() async throws {
@@ -142,6 +239,59 @@ private actor SettingsDebounceClock {
         #expect(throws: VoxClipError.projectTooNew) { try ProjectMigrations.checkVersion(raw, maximumSupportedVersion: 6) }
         let spoken = try ProjectJSON.decode(data)
         #expect(try ProjectJSON.decode(ProjectJSON.encode(spoken)) == spoken)
+    }
+
+    struct V10Cases: Decodable, Sendable {
+        struct Case: Decodable, Sendable { let name: String; let keep: [String]; let writes: Int }
+        let project: String
+        let version: Int
+        let previous: Int
+        let fields: [String: String]
+        let cases: [Case]
+        /// A file another producer wrote: a clip aim left with a mark's source time or shape (V9).
+        struct Set: Decodable, Sendable { let project: String; let fields: [String: String]; let cases: [Case] }
+        let noncanonical: Set
+    }
+
+    /// The v10 step (ADR-R61): picture marks read only at v10 and recording notes from v9, the writer picks the lowest version
+    /// the kept fields need, and an older reader refuses v10 as too new.
+    @Test func pictureMarksNeedV10AndOlderReadersRefuseIt() throws {
+        func removing(_ keys: ArraySlice<String>, from value: Any) -> Any {
+            guard let key = keys.first else { return value }
+            if var array = value as? [Any], let index = Int(key) {
+                if keys.count == 1 { array.remove(at: index) } else { array[index] = removing(keys.dropFirst(), from: array[index]) }
+                return array
+            }
+            guard var object = value as? [String: Any] else { return value }
+            if keys.count == 1 { object.removeValue(forKey: key) } else if let child = object[key] { object[key] = removing(keys.dropFirst(), from: child) }
+            return object
+        }
+        let vectors = try JSONDecoder().decode(V10Cases.self, from: FixtureLoader.data("fixtures/agent-chat/v10-cases.json"))
+        let sets = [V10Cases.Set(project: vectors.project, fields: vectors.fields, cases: vectors.cases), vectors.noncanonical]
+        for set in sets {
+            let golden = try FixtureLoader.data("fixtures/\(set.project)")
+            for vector in set.cases {
+                for version in [vectors.previous, vectors.version] {
+                    var document: Any = try #require(JSONSerialization.jsonObject(with: golden) as? [String: Any])
+                    for (name, pointer) in set.fields where !vector.keep.contains(name) {
+                        document = removing(pointer.split(separator: "/").map(String.init)[...], from: document)
+                    }
+                    var root = try #require(document as? [String: Any])
+                    root["schemaVersion"] = version
+                    let data = try JSONSerialization.data(withJSONObject: root)
+                    guard vector.writes <= version else {
+                        #expect(throws: (any Error).self, "\(vector.name) read at v\(version)") { try ProjectJSON.decode(data) }
+                        continue
+                    }
+                    let project = try ProjectJSON.decode(data)
+                    let written = try ProjectJSON.encode(project)
+                    #expect(try ProjectJSON.decode(written).schemaVersion == vector.writes, "\(vector.name) written from v\(version)")
+                    #expect(try ProjectJSON.encode(ProjectJSON.decode(written)) == written, "\(vector.name) round-trips")
+                }
+            }
+        }
+        let raw = try ProjectJSON.decoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/\(vectors.project)"))
+        #expect(throws: VoxClipError.projectTooNew) { try ProjectMigrations.checkVersion(raw, maximumSupportedVersion: vectors.previous) }
     }
 
     struct WriterVersionCase: Decodable, Sendable {
@@ -397,13 +547,16 @@ private actor SettingsDebounceClock {
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = directory.appendingPathComponent("source.bin")
         try Data([1, 2, 3]).write(to: source)
-        let original = try project(), store = JSONProjectStore(appVersion: "9.8.7")
+        var original = try project()
+        original.notes = [.init(id: "note-opening", recordingKey: original.media.source.contentKey, seconds: 0, text: "Use the opening.", spoken: false, createdAt: original.createdAt)]
+        let store = JSONProjectStore(appVersion: "9.8.7")
         let probe = MediaProbeResult(durationSeconds: original.media.source.durationSeconds + 0.04, isPlayable: true)
         await #expect(throws: VoxClipError.self) { try await store.relink(original, to: source, probe: probe) }
         let linked = try await store.relink(original, to: source, probe: probe, confirmedDifferent: true)
         #expect(linked.media.source.sizeBytes == 3 && linked.media.source.absolutePath == source.path)
         #expect(linked.transcript == original.transcript && linked.edits == original.edits)
         #expect(linked.media.source.durationSeconds == original.media.source.durationSeconds)
+        #expect(linked.notes.first?.recordingKey == linked.media.source.contentKey)
         let wrongDuration = MediaProbeResult(durationSeconds: original.media.source.durationSeconds + 0.06, isPlayable: true)
         await #expect(throws: VoxClipError.self) { try await store.relink(original, to: source, probe: wrongDuration, confirmedDifferent: true) }
         #expect(try await store.relink(linked, to: source, probe: wrongDuration) == linked)

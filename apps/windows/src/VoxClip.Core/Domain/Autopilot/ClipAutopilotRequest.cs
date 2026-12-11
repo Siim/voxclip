@@ -50,6 +50,16 @@ public sealed record ClipAutopilotRequest(TranscriptModel Transcript, ProjectEdi
     public string? Language { get; init; }
     /// <summary>An optional note from the creator, sent as data.</summary>
     public string? Note { get; init; }
+    /// <summary>Source notes to prioritize independently for each planner scope.</summary>
+    public RecordingNotes.RequestContext? Notes { get; init; }
+    /// <summary>Render the notes closest to the active word span.</summary>
+    public string NotesBlock(WordSpan? scope = null)
+    {
+        if (Notes is null) return "";
+        if (scope is not { Start: >= 0 } span || span.End >= Transcript.Words.Count || span.End < span.Start) return Notes.Block();
+        var start = Transcript.Words[span.Start].Start;
+        return Notes.Block((start, Math.Max(start, Transcript.Words[span.End].End)));
+    }
     /// <summary>The tone of each clip's words; null sends no tone line.</summary>
     public ClipAutopilotTone? Tone { get; init; }
     /// <summary>Checked moments in rank order. For <c>series</c>, nonempty moments resume at planning.
@@ -69,6 +79,12 @@ public sealed record ClipAutopilotRequest(TranscriptModel Transcript, ProjectEdi
     public RecordingProposalContext? Recordings { get; init; }
     /// <summary>The active clip’s explicit shape, when it has one.</summary>
     public string? SelectedKind { get; init; }
+    /// <summary>The built-in action that selects the discovery recipe.</summary>
+    public string DiscoveryRun { get; init; } = SkillLibrary.FindClips;
+    /// <summary>The creator's preferred recipe for discovery.</summary>
+    public string? DiscoverySkill { get; init; }
+    /// <summary>The creator's preferred recipe for writing the post text.</summary>
+    public string? PostSkill { get; init; }
     /// <summary>A series request.</summary>
     public bool IsSeries => Mode is ClipAutopilotMode.Series;
     internal IReadOnlySet<string> PacingKeepIds => StoryClips.PacingKeepIds(Edits.KeptPauseIds ?? [],

@@ -300,6 +300,52 @@ private actor HookFixtureConnector: LLMConnector {
         #expect(editor.lastFindRequest?.compareVersions == false && editor.lastFindRequest?.instruction == "only the jokes")
     }
 
+    @Test func retryAfterPreflightFailureUsesTheNewSearchNoticeSet() async throws {
+        actor LocalToggleConnector: LLMConnector {
+            nonisolated let id = ConnectorID.ollama
+            var readiness: ConnectorStatus = .ready
+            private(set) var requests: [LLMRequest] = []
+            func setReadiness(_ next: ConnectorStatus) { readiness = next }
+            func status() -> ConnectorStatus { readiness }
+            func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 128_000, source: .curated)] }
+            func contextTokens(model: String) -> Int? { 128_000 }
+            func send(_ request: LLMRequest, model: String) -> RawCompletion {
+                requests.append(request)
+                return RawCompletion(text: #"{"clips":[]}"#, model: model, stop: .complete)
+            }
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: "voxclip-v4-\(UUID().uuidString)")
+        let skillFolder = root.appending(path: "skills/story-clip")
+        try FileManager.default.createDirectory(at: skillFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "Invalid override".write(to: skillFolder.appending(path: "SKILL.md"), atomically: true, encoding: .utf8)
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        let fake = LocalToggleConnector()
+        app.connectorOverride = { _ in fake }
+        app.set("llm.connector", .string("ollama"))
+        app.set("llm.model.ollama", .string("fixture"))
+        let shared = try SharedResources.locate()
+        let editor = DebugConnectorRequests.makeEditor(fixture: try DemoEditing.loadFixture(shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")), app: app)
+        defer { editor.close() }
+
+        editor.findClips(instruction: "first search")
+        await editor.findTask?.value
+        #expect(editor.findSkillNotices == ["Using the shipped skill story-clip because your skill is unavailable."])
+
+        try FileManager.default.removeItem(at: skillFolder)
+        await fake.setReadiness(.notRunning(url: "http://127.0.0.1:11434"))
+        editor.findClips(instruction: "second search")
+        await editor.findTask?.value
+        #expect(editor.clipError?.isEmpty == false && editor.clipError != EditorModel.noClipsMatched)
+        #expect(editor.findSkillNotices.isEmpty)
+
+        await fake.setReadiness(.ready)
+        editor.retryFindClips()
+        await editor.findTask?.value
+        #expect(await fake.requests.last?.instruction.contains("second search") == true)
+        #expect(editor.findSkillNotices.isEmpty)
+    }
+
     /// With no AI chosen, Hook opens the Find Clips popover at the clip bar on Hooks; ⇧⌘K, the menu and ⋯ anchor there too.
     @Test func hookWithNoAIOpensFindClipsInline() async throws {
         let (shell, editor, _, bar) = try await open(try fiveQuestions())

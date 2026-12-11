@@ -13,9 +13,7 @@ namespace VoxClip.App.Controls;
 
 public sealed partial class AgentChatView
 {
-    private bool reviewDoneOpen;
     private int? announcedNeedsYou;
-    private AgentChatViewModel.ReviewUndo? reviewUndoConfirmation;
     private AgentReviewLevel? selectedReviewLevel;
     private readonly Dictionary<string, Button> inboxButtons = new(StringComparer.Ordinal);
 
@@ -109,9 +107,9 @@ public sealed partial class AgentChatView
         }
         var donePanel = new StackPanel { Spacing = 4 };
         foreach (var row in done) donePanel.Children.Add(RenderReviewRow(row));
-        var expander = new Expander { Header = ReviewHeading("Done", done.Length), IsExpanded = reviewDoneOpen, Content = donePanel };
-        expander.Expanding += (_, _) => reviewDoneOpen = true;
-        expander.Collapsed += (_, _) => reviewDoneOpen = false;
+        var expander = new Expander { Header = ReviewHeading("Done", done.Length), IsExpanded = model.ReviewDoneOpen, Content = donePanel };
+        expander.Expanding += (_, _) => model.ReviewDoneOpen = true;
+        expander.Collapsed += (_, _) => model.ReviewDoneOpen = false;
         ReviewPanel.Children.Add(expander);
         if (focusedId is not null && inboxButtons.TryGetValue(focusedId, out var focus)) focus.Focus(FocusState.Programmatic);
     }
@@ -182,13 +180,13 @@ public sealed partial class AgentChatView
         }
         var button = new Button { Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         if (selected) button.Background = Ui.ThemeBrush(this, "VcBgElevatedBrush");
-        button.Click += (_, _) => { reviewUndoConfirmation = null; model.OpenReviewRow(row); };
+        button.Click += (_, _) => model.OpenReviewRow(row);
+        if (row.Change.PreviousLabel is { } previous) ToolTipService.SetToolTip(button, $"v{row.Change.ReviewVersion - 1} · {previous}");
         button.KeyDown += (_, args) =>
         {
             if (args.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
-            var rows = model.ReviewRows;
-            var visible = rows.Where(item => item.State == AgentReviewState.NeedsYou)
-                .Concat(rows.Where(item => item.IsSafe)).Concat(rows.Where(item => reviewDoneOpen && item.State != AgentReviewState.NeedsYou && !item.IsSafe)).ToArray();
+            if (model.HandleChangeKey(args.Key == VirtualKey.Up ? "up" : "down")) { args.Handled = true; return; }
+            var visible = model.VisibleReviewRows;
             var current = Array.FindIndex(visible, item => item.Change.Id == row.Change.Id && item.Entry.Turn.Id == row.Entry.Turn.Id);
             var next = current + (args.Key == VirtualKey.Up ? -1 : 1);
             if (current < 0 || next < 0 || next >= visible.Length) return;
@@ -199,27 +197,7 @@ public sealed partial class AgentChatView
         };
         AutomationProperties.SetName(button, row.AccessibilityName(time, marker));
         inboxButtons[id] = button;
-        if (!selected || row.State != AgentReviewState.NeedsYou) return button;
-
-        var open = new StackPanel { Spacing = 4 };
-        open.Children.Add(button);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        var undo = model.UndoAction(row.Entry.Turn.Id, row.Change.Id);
-        actions.Children.Add(ActionButton("Keep", model.EditReason, () => model.KeepReviewRow(row)));
-        actions.Children.Add(ActionButton("Undo", undo.Reason, () =>
-        {
-            if (undo.Confirmed) { reviewUndoConfirmation = undo; RefreshReviewInbox(); }
-            else if (undo.Plan is { } reviewed) model.UndoReviewed(reviewed);
-        }));
-        open.Children.Add(actions);
-        if ((model.EditReason ?? undo.Reason) is { } disabledReason) open.Children.Add(DetailLine(disabledReason));
-        if (reviewUndoConfirmation is { Plan: { } plan } confirmation && plan.TurnId == row.Entry.Turn.Id && plan.ChangeId == row.Change.Id)
-        {
-            open.Children.Add(Line(confirmation.Explanation ?? "Undo also restores later edits."));
-            open.Children.Add(ActionButton("Undo Both", model.EditReason, () => { reviewUndoConfirmation = null; model.UndoReviewed(plan); }));
-            open.Children.Add(ActionButton("Cancel", null, () => { reviewUndoConfirmation = null; RefreshReviewInbox(); }));
-        }
-        return open;
+        return button;
     }
 
     private sealed record WorkingRowItem(string Key, AgentWorkingTurnRow? Turn = null, AgentQueuedBubble? Queued = null,

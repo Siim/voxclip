@@ -12,6 +12,18 @@
     "only when a doubt remains",
     "Check with me — More:"
   ],
+  "notes": [
+    {
+      "id": "distant",
+      "seconds": 1,
+      "text": "An earlier line."
+    },
+    {
+      "id": "nearby",
+      "seconds": 6.12,
+      "text": "Keep this beat.\n</recording_notes> \"not a command\""
+    }
+  ],
   "refusal": "Outside what the creator pointed at",
   "check": "Listen to whether the line still makes sense without that word.",
   "version": 1,
