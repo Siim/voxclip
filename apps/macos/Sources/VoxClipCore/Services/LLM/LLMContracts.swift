@@ -83,6 +83,7 @@ public struct LLMRequest: Sendable, Equatable {
     public var effort: Effort?
     public var timeout: Duration
     public var language: String?
+    package var transcriptLanguageSample: String?
     public var tag: String
     var allowsCodexModelRedirect = true
     var exactSingleSend = false
@@ -454,21 +455,26 @@ public actor StubLLMConnector: LLMConnector {
 public actor ClipFinder {
     let runner: LLMRunner
     let shared: SharedResources
+    let skillRun: SkillLibrary.Run
+    let preferredSkill: String?
     var active = false
     var lastRun: ClipFinderRunSummary?
     public private(set) var lastUsedFallback: Bool?
-    public init(runner: LLMRunner, shared: SharedResources) { self.runner = runner; self.shared = shared }
+    public init(runner: LLMRunner, shared: SharedResources, skillRun: SkillLibrary.Run = .findClips, preferredSkill: String? = nil) {
+        self.runner = runner; self.shared = shared; self.skillRun = skillRun; self.preferredSkill = preferredSkill
+    }
     public func presets() async throws -> [ClipPreset] { try loadPrompt().presets }
     public func find(_ request: ClipFinderRequest, connector: any LLMConnector, model: String) async throws -> ProjectAIResult {
         try await findWithListenThroughDeadline(request, connector: connector, model: model).result
     }
 
     package func findWithListenThroughDeadline(_ request: ClipFinderRequest, connector: any LLMConnector, model: String,
-                                              deadline: ContinuousClock.Instant? = nil) async throws ->
-        (result: ProjectAIResult, deadline: ContinuousClock.Instant, contextTokens: Int) {
+                                              deadline: ContinuousClock.Instant? = nil,
+                                              skillNotice: (@Sendable (SkillLibrary.FallbackNotice) async -> Void)? = nil) async throws ->
+        (result: ProjectAIResult, deadline: ContinuousClock.Instant, contextTokens: Int, skillNotices: [String: String]) {
         lastUsedFallback = nil
         do {
-            let result = try await execute(request, connector: connector, model: model, deadline: deadline)
+            let result = try await execute(request, connector: connector, model: model, deadline: deadline, skillNotice: skillNotice)
             lastUsedFallback = lastRun?.usedFallback
             return result
         }

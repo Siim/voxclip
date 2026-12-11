@@ -183,13 +183,15 @@ internal sealed partial class AgentChatViewModel
         if (!SkillPickerOpen && ChosenSkill is null) return;
         skillLibrary = LoadSkills();
         skillIndex = 0;
-        if (ChosenSkill is { } chosen && skillLibrary.EnabledSkill(chosen.Name) is null) ChosenSkill = null;
+        if (ChosenSkill is { } chosen) ChosenSkill = skillLibrary.EnabledSkill(chosen.Name);
         Refresh();
     }
 
-    private static SkillLibrary LoadSkills()
+    private SkillLibrary LoadSkills()
     {
-        try { return SkillLibrary.Load(SharedResources.ResolveRoot(), DataLocations.Resolve().Root); }
+        var root = data?.Root ?? (TestProcess.IsRunning && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VOXCLIP_DATA_DIR"))
+            ? null : DataLocations.Resolve().Root);
+        try { return SkillLibrary.Load(SharedResources.ResolveRoot(), root); }
         catch (VoxClipException) { return new(new Dictionary<string, string>(), new Dictionary<string, string>()); }
     }
     internal string? DraftReason => SendReason ?? (SkillPickerOpen ? "Choose a skill or enter a message." :
@@ -338,11 +340,15 @@ internal sealed partial class AgentChatViewModel
 
     internal AgentRequest? TakeDraft()
     {
-        if (ChosenSkill is { } chosen && LoadSkills().EnabledSkill(chosen.Name) is null)
+        // The draft keeps the skill's name; its effective text is read at send, so a Save or Restore in Settings reaches it.
+        if (ChosenSkill is { } chosen)
         {
-            ChosenSkill = null;
-            Refresh();
-            return null;
+            ChosenSkill = LoadSkills().EnabledSkill(chosen.Name);
+            if (ChosenSkill is null)
+            {
+                Refresh();
+                return null;
+            }
         }
         if (DraftReason is not null) return null;
         ValidateAim();

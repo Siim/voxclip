@@ -184,6 +184,25 @@ actor FoundationModelsTestProbe {
         }
     }
 
+    @Test func untaggedClipUsesItsSpokenLanguageNotItsSkill() throws {
+        let spoken = "We filmed in the rain."
+        let taste = "今天我们要讨论如何拍摄一部有关城市生活的短片。首先介绍人物，然后解释他们的故事。"
+        let recipe = "---\nname: story-clip\ndescription: An alternate cut.\ncategory: Clips\nruns: Find clips\n---\n"
+            + Array(repeating: taste, count: 40).joined(separator: " ")
+        let library = SkillLibrary(shipped: [:], creator: ["story-clip": recipe])
+        let prompt = try ClipPromptDocument(data: FixtureLoader.data("prompts/clip-finder.json"))
+        let builder = ClipRequestBuilder(prompt: prompt, skills: library)
+        let preset = try #require(prompt.presets.first { $0.id == .best })
+        let words = spoken.split(separator: " ").enumerated().map { index, text in
+            ClipWord(index: index, text: String(text), start: Double(index), end: Double(index + 1))
+        }
+        let windows = try builder.windows(words: words, preset: preset, contextTokens: 128_000)
+        let request = builder.request(words: words, window: try #require(windows.first), preset: preset, timeout: .seconds(2))
+        #expect(request.language == nil)
+        #expect(request.cachedBlock?.contains(taste) == true)
+        #expect(try FoundationModelsLocale.language(for: request) { $0.language.languageCode?.identifier == "en" } == "en")
+    }
+
     @Test func languageRecognitionStopsAtTwoThousandWords() {
         let english = Array(repeating: "This recording explains the creative process and the decisions behind making useful videos.", count: 200)
         let estonian = Array(repeating: "See salvestus selgitab loomingulist protsessi ja kasulike videote tegemise otsuseid.", count: 1_000)

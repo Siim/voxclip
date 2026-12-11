@@ -1,8 +1,9 @@
 {
   "noWordsReason": "Transcribe some words before asking for a clip shape.",
   "ideas": [
-    { "id": "shape-story", "label": "Make a story from the whole take" },
-    { "id": "shape-showreel", "label": "Make a 25 s showreel" },
+    { "id": "shape-story", "label": "Story", "prompt": "Make a story from the whole take", "runs": "Find clips" },
+    { "id": "shape-showreel", "label": "Showreel", "prompt": "Make a 25 s showreel", "runs": "Showreel shape" },
+    { "id": "shape-single", "label": "Single stretch", "prompt": "Make one clip from a single continuous stretch", "runs": "Single stretch shape" },
     { "id": "shape-hooks", "label": "Hooks only" },
     { "id": "shape-topics", "label": "One per topic" }
   ]

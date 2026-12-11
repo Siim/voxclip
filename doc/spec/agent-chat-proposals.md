@@ -74,9 +74,13 @@ Type `/` at the start of the composer to list recipes by category. Filter by
 name or description; use ↑ and ↓ to move, Return to pick, or Esc to close.
 Disabled recipes show why they cannot run. A picked recipe is a removable tag
 beside the aim tag. Picking or clearing a recipe leaves the aim in place.
-Send the tag on its own or add a message. Bound suggestion chips keep their
-labels and send the same kind of recipe snapshot. Without a recipe, the ordinary
-chat and built-in actions still work. See [ADR-R57](../adr/R57-taste-lives-in-skills.md).
+Send the tag on its own or add a message. A shape chip shows its bound recipe
+next to the shape and sends the recipe snapshot separately from the chat note.
+Other bound suggestion chips keep their labels and send the same kind of recipe
+snapshot. Find Clips, Claude mode and Make it postable use `runs` to resolve
+their recipes; choosing another recipe does not expand the tools, change
+consent, or spend. Without a recipe, the ordinary chat and built-in actions
+still work. See [ADR-R57](../adr/R57-taste-lives-in-skills.md).
 
 ## Paid offers (macOS and Windows)
 

@@ -4,6 +4,39 @@ import VoxClipCore
 import VoxClipTestSupport
 
 @Suite(.offlineFixtures) struct SkillLibraryTests {
+    @Test func resolvesBoundSkills() throws {
+        struct Vector: Decodable {
+            let runs: [String]
+            let shipped: [String: String]
+            let cases: [Example]
+        }
+        struct Example: Decodable {
+            let creator: [String: String]
+            let preferences: [String: SkillLibrary.Preference]?
+            let action: String
+            let preferred: String?
+            let text: String?
+            let fallback: Bool
+            let notice: String?
+            let invalid: String?
+        }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/bindings.json")
+        #expect(Set(SkillLibrary.Run.allCases.map(\.rawValue)) == Set(vector.runs))
+        for example in vector.cases {
+            let library = SkillLibrary(shipped: vector.shipped, creator: example.creator, preferences: example.preferences ?? [:])
+            let binding = SkillLibrary.Run(rawValue: example.action).flatMap {
+                library.binding(for: $0, preferred: example.preferred)
+            }
+            #expect(binding?.skill.text == example.text)
+            #expect((binding?.notice != nil) == example.fallback)
+            if let notice = example.notice { #expect(binding?.notice == notice) }
+            if let invalid = example.invalid {
+                let entry = try #require(library.entries.first { $0.name == invalid })
+                #expect(entry.reason != nil)
+            }
+        }
+    }
+
     @Test func recoversInterruptedSavesAtTheCommitPoint() throws {
         struct Vector: Decodable {
             struct Crash: Decodable { let afterStep: Int; let committed: Bool }
@@ -141,8 +174,8 @@ import VoxClipTestSupport
         #expect(try JSONDecoder().decode([String: SkillLibrary.Preference].self, from: payload) == vector.preferences)
         let disabled = store.library()
         #expect(disabled.matching("").map(\.name) == ["a-draft"])
-        #expect(disabled.boundSkill("sample-action")?.notice == vector.fallback)
-        #expect(disabled.boundSkill("sample-action")?.skill.text == "Shipped beats.")
+        #expect(disabled.binding(for: .claudeMode)?.notice == vector.fallback)
+        #expect(disabled.binding(for: .claudeMode)?.skill.text == "Shipped beats.")
         try store.reset("sample-recipe")
         #expect(try store.history("sample-recipe").count == vector.retained)
         #expect(store.library().entries.first { $0.name == "sample-recipe" }?.isOverride == false)
@@ -184,7 +217,7 @@ import VoxClipTestSupport
         #expect(!files.fileExists(atPath: data.appending(path: "skills").path))
     }
 
-    @Test func inheritsTheShippedBindingAndFallsBackForAnUnavailableOverride() throws {
+    @Test func replacesTheShippedBindingAndFallsBackForAnUnavailableOverride() throws {
         struct Vector: Decodable {
             let shipped: String
             let unboundOverride: String
@@ -194,29 +227,29 @@ import VoxClipTestSupport
             let invalidFallback: String
         }
         let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/skills/editor.json")
+        let movedRun = try #require(SkillLibrary.Run(rawValue: vector.movedAction))
         let shipped = ["sample-recipe": vector.shipped]
         let override = ["sample-recipe": vector.unboundOverride]
-        let enabled = SkillLibrary(shipped: shipped, creator: override).boundSkill("sample-action")
-        #expect(enabled?.skill.text == "Use the alternate beat.")
+        #expect(SkillLibrary(shipped: shipped, creator: override).binding(for: .claudeMode) == nil)
         let disabled = SkillLibrary(shipped: shipped, creator: override, preferences: ["sample-recipe": .init(enabled: false)])
-        #expect(disabled.boundSkill("sample-action")?.notice == vector.fallback)
-        #expect(disabled.boundSkill("sample-action")?.skill.text == "Shipped beats.")
+        #expect(disabled.binding(for: .claudeMode)?.notice == vector.fallback)
+        #expect(disabled.binding(for: .claudeMode)?.skill.text == "Shipped beats.")
         let invalid = SkillLibrary(shipped: shipped, creator: ["sample-recipe": vector.invalidOverride])
-        #expect(invalid.boundSkill("sample-action")?.notice == vector.invalidFallback)
-        #expect(invalid.boundSkill("sample-action")?.skill.text == "Shipped beats.")
+        #expect(invalid.binding(for: .claudeMode)?.notice == vector.invalidFallback)
+        #expect(invalid.binding(for: .claudeMode)?.skill.text == "Shipped beats.")
 
         func moved(_ text: String) -> [String: String] {
             ["sample-recipe": text.replacingOccurrences(of: "category: Clips\n", with: "category: Clips\nruns: \(vector.movedAction)\n")]
         }
         let movedEnabled = SkillLibrary(shipped: shipped, creator: moved(vector.unboundOverride))
-        #expect(movedEnabled.boundSkill("sample-action") == nil)
-        #expect(movedEnabled.boundSkill(vector.movedAction)?.skill.text == "Use the alternate beat.")
+        #expect(movedEnabled.binding(for: .claudeMode) == nil)
+        #expect(movedEnabled.binding(for: movedRun)?.skill.text == "Use the alternate beat.")
         let movedDisabled = SkillLibrary(shipped: shipped, creator: moved(vector.unboundOverride), preferences: ["sample-recipe": .init(enabled: false)])
         let movedInvalid = SkillLibrary(shipped: shipped, creator: moved(vector.invalidOverride))
         for (library, notice) in [(movedDisabled, vector.fallback), (movedInvalid, vector.invalidFallback)] {
-            #expect(library.boundSkill("sample-action")?.notice == notice)
-            #expect(library.boundSkill("sample-action")?.skill.text == "Shipped beats.")
-            #expect(library.boundSkill(vector.movedAction) == nil)
+            #expect(library.binding(for: .claudeMode)?.notice == notice)
+            #expect(library.binding(for: .claudeMode)?.skill.text == "Shipped beats.")
+            #expect(library.binding(for: movedRun) == nil)
         }
     }
 
@@ -234,11 +267,11 @@ import VoxClipTestSupport
         let creator = ["sample-recipe": vector.unboundOverride, duplicate.name: duplicate.valid]
         let shippedOff = ["sample-recipe": SkillLibrary.Preference(enabled: false)]
         let enabled = SkillLibrary(shipped: shipped, creator: creator, preferences: shippedOff)
-        #expect(enabled.boundSkill("sample-action")?.skill.name == duplicate.name)
+        #expect(enabled.binding(for: .claudeMode)?.skill.name == duplicate.name)
         let off = SkillLibrary(shipped: shipped, creator: creator, preferences: shippedOff.merging([duplicate.name: .init(enabled: false)]) { first, _ in first })
         let invalid = SkillLibrary(shipped: shipped, creator: ["sample-recipe": vector.unboundOverride, duplicate.name: duplicate.invalid], preferences: shippedOff)
         for library in [off, invalid] {
-            let fallback = library.boundSkill("sample-action")
+            let fallback = library.binding(for: .claudeMode)
             #expect(fallback?.skill.name == "sample-recipe")
             #expect(fallback?.notice == vector.fallback)
         }

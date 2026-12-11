@@ -36,7 +36,7 @@ public sealed partial class EditorPage
             editReason: () => ViewModel.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null,
             offerReason: ChatOfferReason, openOffer: OpenChatOfferAsync,
             duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ViewModel.VideoSpendBudget, sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp,
-            saveProposal: ViewModel.SaveChatProposal)
+            saveProposal: ViewModel.SaveChatProposal, data: App.Services.Data)
         {
             WorkspaceEditor = ViewModel,
             OpenStyleKits = MainWindow.OpenStyleKitLibrary,

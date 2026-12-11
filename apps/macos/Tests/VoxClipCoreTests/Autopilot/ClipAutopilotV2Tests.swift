@@ -276,20 +276,27 @@ import VoxClipTestSupport
 
     // MARK: Shared vectors
 
-    @Test func plannerOffersOrderedMomentParts() throws {
-        let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
+    @Test func plannerOffersOrderedMomentParts() async throws {
+        let shared = try ClipAutopilotTests.shared()
+        let prompt = try ClipAutopilotPrompt(shared: shared)
         let fields = prompt.momentsSchema[ai: "properties"][ai: "clips"][ai: "items"][ai: "properties"]
-        #expect(prompt.promptVersion == 22)
+        #expect(prompt.promptVersion == 23)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(system.contains("pauses of 0.4 s or longer inside each part, keeping 0.12 s"))
             #expect(system.contains("the Pace line after tightening, not the recorded span"))
         }
         #expect(fields[ai: "parts"][ai: "maxItems"].aiInt == 10)
         #expect(prompt.momentsSystem.contains("showreel"))
-        #expect(prompt.momentsSystem.contains("Bookend when the opening tension pays off later."))
-        #expect(prompt.momentsSystem.contains("Prefer one strong story to five single stretches that each hold a fragment of it."))
+        let service = ClipAutopilotService(runner: try ClipAutopilotTests.runner(), shared: shared)
+        let input = ClipAutopilotRequest(transcript: try ClipAutopilotTests.transcript(), mode: .series(nil))
+        let request = try await service.request(input, connector: .claudeCode)
+        for taste in ["Bookend when the opening tension pays off later.",
+                      "Prefer one strong story to five single stretches that each hold a fragment of it."] {
+            #expect(!prompt.momentsSystem.contains(taste))
+            #expect(request.cachedBlock?.contains(taste) == true)
+        }
         #expect(prompt.momentsSystem.contains("Every part carries at least one complete thought."))
-        #expect(prompt.momentsSystem.contains("In takes under about 6 minutes of speech, prefer one continuous stretch. Join parts only with a stated reason."))
+        #expect(prompt.momentsSystem.contains("Join parts only with a stated reason."))
         #expect(prompt.momentsSystem.contains("Use at most one jump per 30 seconds of clip, except in a showreel."))
     }
 

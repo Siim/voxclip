@@ -288,7 +288,7 @@ public sealed partial class EditorPage
         if (!await ApproveMakeItSendAsync(chosen, connector, request, ct)) throw new OperationCanceledException(ct);
         var model = App.Services.Get("llm.model." + chosen.WireId, chosen.DefaultModel);
         var catalog = LlmCatalog.Load(root);
-        var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root);
+        var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root, App.Services.Data);
         IReadOnlyList<ILlmConnector> lanes = [];
         if ((chosen.Id is ConnectorId.ClaudeCode or ConnectorId.Codex) && request.Mode is (ClipAutopilotMode.Clips or ClipAutopilotMode.Series))
         {
@@ -298,7 +298,9 @@ public sealed partial class EditorPage
         // Each clip's frames, from the whole video's pass, as its plan is sent (none without faces).
         var source = frames?.Invoke(FrameAi(chosen, connector, MakeItBilling(chosen, connector)));
         var described = request with { FootageDescriptions = await MakeItFootageDescriptionsAsync(request.FootageSources, ct) };
-        return (await service.PlanAsync(described, connector, model, lanes, progress.Report, ct, source)).Series;
+        var result = await service.PlanAsync(described, connector, model, lanes, progress.Report, ct, source);
+        foreach (var (name, text) in result.SkillNotices) progress.Report(new ClipAutopilotProgress.SkillNotice(new(name, text)));
+        return result.Series;
     }
 
     private async Task<IReadOnlyDictionary<string, string>> MakeItFootageDescriptionsAsync(IReadOnlyList<MediaReference> sources, CancellationToken ct)

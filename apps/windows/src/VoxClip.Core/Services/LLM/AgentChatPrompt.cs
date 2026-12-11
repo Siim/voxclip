@@ -23,7 +23,7 @@ internal sealed class AgentChatPrompt
     internal AgentChatPrompt(string sharedRoot)
     {
         var prompt = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "prompts", "agent-chat.json")));
-        if (prompt?["promptVersion"]?.GetValue<int>() != 9 || String(prompt["system"]) is not { } system || String(prompt["mark"]) is not { } mark ||
+        if (prompt?["promptVersion"]?.GetValue<int>() != 10 || String(prompt["system"]) is not { } system || String(prompt["mark"]) is not { } mark ||
             prompt["request"] is not JsonObject request || String(prompt["output"]?["name"]) is not { } name ||
             prompt["output"]?["schema"] is not JsonObject schema ||
             schema["properties"]?["calls"]?["items"]?["properties"] is not JsonObject fields)
@@ -71,7 +71,7 @@ internal sealed class AgentChatPrompt
         };
         var blocks = sections.Select(section => $"{String(headings[section.Key]) ?? section.Key}\n{section.Content}").ToList();
         AppendReviewGuidance(blocks, reviewLevel, claude);
-        if (message.Skill is { } skill) blocks.Add($"{String(headings["skill"])} {skill.Name}\n{skill.Text}");
+        if (message.Skill is { } skill) blocks.Add(skill.TasteBlock(String(headings["skill"]) ?? "The creator's skill for this request:"));
         if (String(headings["strictArgs"]) is { } strictArgs) blocks.Add(strictArgs);
         if (steering.Count > 0) blocks.Add($"{String(headings["steer"]) ?? "Steer:"}\n{Text(steering)}");
         if (feedback is not null) blocks.Add(feedback);

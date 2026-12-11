@@ -1,0 +1,62 @@
+{
+  "choice": "my-recipe",
+  "recipe": "---\nname: my-recipe\ndescription: A different opening.\ncategory: Clips\nruns: Claude mode\n---\nBegin with the quiet reveal, then show what led to it.",
+  "expectedChoice": "The creator's skill for this request: my-recipe\nBegin with the quiet reveal, then show what led to it.",
+  "existingStretch": [2, 26],
+  "changeInstruction": "Give the clip a quieter title.",
+  "shapeGuidance": "Hook in the first 2 seconds with a claim, number, question or tension, not a greeting or warm-up. Keep one idea that stands alone and end on its payoff, not mid-thought or on a filler.",
+  "recipeBudget": {
+    "contextTokens": 16000,
+    "fitsBytes": 8800,
+    "tooLongBytes": 8801,
+    "notice": "Your story-clip skill is too long for this model, so VoxClip used the shipped one."
+  },
+  "outlineReply": "{\"throughLines\":[],\"beats\":[]}",
+  "momentsReply": "{\"clips\":[]}",
+  "moved": {
+    "clip-finder": "Pick the clearest spoken beat for each step, then land the story",
+    "clip-autopilot": "Prefer one strong story to five single stretches that each hold a fragment of it.",
+    "clip-autopilot-outline": "through-lines that connect ideas or lead to a payoff across the take",
+    "agent-chat": "Use a transition only where time or place changes between parts."
+  },
+  "postText": "no emoji unless the speaker's tone calls for one, no clickbait.",
+  "looks": "Prefer the looks built on vibrance to those built on saturation for faces.",
+  "movedOverride": {
+    "choice": "showreel",
+    "recipe": "---\nname: showreel\ndescription: Lead with the quiet setup before the turn.\ncategory: Clips\nruns: Claude mode\n---\nOpen with the quiet setup, then land the single turn.",
+    "expectedChoice": "The creator's skill for this request: showreel\nOpen with the quiet setup, then land the single turn.",
+    "shippedText": "When the take has several short, high-energy beats, make one showreel, music-led, opening on a title card or logo sting.",
+    "parts": [[2, 10], [14, 24]]
+  },
+  "movedBack": {
+    "choice": "showreel",
+    "recipe": "---\nname: showreel\ndescription: Lead with the quiet setup before the turn.\ncategory: Clips\nruns: Showreel shape\n---\nOpen with the quiet setup, then land the single turn.",
+    "expectedChoice": "The creator's skill for this request: showreel\nOpen with the quiet setup, then land the single turn.",
+    "defaultText": "Prefer one strong story to five single stretches that each hold a fragment of it."
+  },
+  "recipeBudgetOverride": {
+    "choice": "my-claude",
+    "override": "---\nname: story-clip\ndescription: My story cut.\ncategory: Clips\nruns: Claude mode\n---\nLand the reveal before the setup.",
+    "overrideText": "Land the reveal before the setup.",
+    "notice": "Your my-claude skill is too long for this model, so VoxClip used your story-clip."
+  },
+  "inheritedOff": {
+    "creator": {
+      "looks": "---\nname: looks\ndescription: My look.\ncategory: Picture and captions\nruns: Look choices\n---\nPush the saturation on every face.",
+      "post-text": "---\nname: post-text\ndescription: My post text.\ncategory: Posting\nruns: Make it postable\nextends: looks\n---\nWrite one plain line."
+    },
+    "preferences": {
+      "looks": {
+        "enabled": false,
+        "starred": false
+      }
+    },
+    "creatorLooks": "Push the saturation on every face.",
+    "looksHeader": "The creator's skill for this request: looks\n",
+    "postTextHeader": "The creator's skill for this request: post-text\n",
+    "postTextBody": "Write one plain line.",
+    "notices": [
+      "Using the shipped skill looks because your skill is unavailable."
+    ]
+  }
+}

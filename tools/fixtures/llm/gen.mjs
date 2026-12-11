@@ -17,6 +17,21 @@ const sourceBytes = await Promise.all(inputPaths.map(path => readFile(join(root,
 const [clipFinder, aiTighten, catalog] = sourceBytes.map(text => JSON.parse(text))
 const prompts = { clipFinder, aiTighten }
 const sourceHashes = Object.fromEntries(inputPaths.map((path, index) => [path, sha256(sourceBytes[index].replace(/\r\n/g, '\n'))]))
+const skillPaths = (await readdir(join(root, 'shared/skills'), { withFileTypes: true }))
+  .filter(entry => entry.isDirectory()).map(entry => `shared/skills/${entry.name}/SKILL.md`).sort()
+const discoverySkills = []
+for (const path of skillPaths) {
+  const markdown = (await readFile(join(root, path), 'utf8')).replace(/\r\n/g, '\n')
+  const [, header, body] = markdown.split(/^---\s*$/m, 3)
+  const runs = header?.match(/^runs:\s*(.+)$/m)?.[1].split(',').map(run => run.trim()) ?? []
+  if (!runs.includes('Find clips')) continue
+  const name = header.match(/^name:\s*(.+)$/m)?.[1].trim()
+  discoverySkills.push({ name, path, markdown, body: body.trim() })
+}
+assert.equal(discoverySkills.length, 1, 'Expected one shipped Find clips binding')
+const discovery = discoverySkills[0]
+clipFinder.taste = `\n\nThe creator's skill for this request: ${discovery.name}\n${discovery.body}`
+sourceHashes[discovery.path] = sha256(discovery.markdown)
 const autopilotPath = 'shared/prompts/clip-autopilot.json'
 const autopilotBytes = (await readFile(join(root, autopilotPath), 'utf8')).replace(/\r\n/g, '\n')
 const clipAutopilot = JSON.parse(autopilotBytes)
@@ -836,11 +851,11 @@ for (const cases of datasets.values()) {
   }
 }
 
-const json = value => JSON.stringify(value, null, 2) + '\n'
+const json = (value, indent = 2) => JSON.stringify(value, null, indent) + '\n'
 const writeFixtures = async directory => {
   await mkdir(directory, { recursive: true })
   for (const [name, cases] of datasets) {
-    const data = json({ schema: 'voxclip-llm-fixtures/1', id: name, origin: 'voxclip', sources: datasetSources[name] ?? sourceHashes, cases })
+    const data = json({ schema: 'voxclip-llm-fixtures/1', id: name, origin: 'voxclip', sources: datasetSources[name] ?? sourceHashes, cases }, name === 'clip-finder-requests' ? 1 : 2)
     assert(Buffer.byteLength(data) <= 2 * 1024 * 1024, `${name}.json exceeds the 2 MiB synthetic fixture limit`)
     JSON.parse(data)
     await writeFile(join(directory, `${name}.json`), data, 'utf8')

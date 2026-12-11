@@ -2065,6 +2065,12 @@ The Director will run an AI session that proposes cuts, clips, rewrites and capt
 
 ### 6.6 Clip style ("How should clips be made?")
 
+Settings › Clips also shows **Claude mode skill** and **Make it postable skill**
+as inline choices. Default follows the shipped binding and its available
+override. If a preference can’t run, one inline line names the shipped recipe
+being used. Chat shape chips show the recipe alongside the shape, such as
+**Story · story-clip**; tapping one sends its recipe with the request.
+
 **Style kits.** Settings › Style kits lists named kits with Search and **+ New kit**. Open a row to see its parts, rename or duplicate it, set it as the default, export it or delete it. **Import…** opens one `.voxclipkit`; a bad field is named inline. In chat, `@` shows **STYLE KITS** above the composer. A dot marks the current kit, and the selected kit appears as a removable `@name` tag next to any skill. Eligible effect cards offer **Save this to my style** and confirm “Saved to {name}” inline. The clip style card shows **Update to latest kit** when a project has a snapshot, disabled with an explanation until a newer version is available.
 
 One small card decides how clips are made: who makes them (the mode), caption type, music, length, shapes and rewording. Claude fills in what is left on Auto. The choices are data in `shared/data/clip-styles.json`, a project stores them as `clipStyle` (project schema), and Settings keeps the last choice as `clipStyle.default`. Both Cores expose `ClipStyle` and `ClipStyleCatalog`, so the clip autopilot planner reads the same values the card writes.

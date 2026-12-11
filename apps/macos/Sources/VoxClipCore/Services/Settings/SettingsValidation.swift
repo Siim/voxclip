@@ -100,6 +100,8 @@ extension SettingsDocument {
                 continue
             }
             switch key {
+            case ClipsMode.claudeSkillKey, ClipsMode.postSkillKey:
+                guard case .string(let name) = value, name.isEmpty || ProjectValidation.matches(name, ProjectValidation.slugPattern) else { throw VoxClipError.projectUnreadable("Invalid clip skill setting") }
             case ClipsMode.countKey, ClipsMode.capKey:
                 let allowed = key == ClipsMode.countKey ? ClipsMode.counts : ClipsMode.capsUSD
                 guard case .number(let number) = value, allowed.contains(where: { Double($0) == number }) else { throw VoxClipError.projectUnreadable("Invalid Claude mode setting") }

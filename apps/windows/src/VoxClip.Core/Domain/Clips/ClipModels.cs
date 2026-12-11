@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Text;
@@ -35,7 +36,12 @@ public sealed record AiClip(string Title, string Reason, int Score, string Start
 
 /// <summary>Stored run, stable across cuts; project schema $defs/aiResult.</summary>
 public sealed record AiResult(string Id, DateTimeOffset CreatedAt, string Provider, string Model, ClipPreset Preset,
-    string? Instructions, string? Language, string InputSha256, IReadOnlyList<AiClip> Clips);
+    string? Instructions, string? Language, string InputSha256, IReadOnlyList<AiClip> Clips)
+{
+    /// <summary>Inline notices from this search, not persisted in the project.</summary>
+    [JsonIgnore]
+    public ImmutableDictionary<string, string> SkillNotices { get; init; } = ImmutableDictionary<string, string>.Empty;
+}
 
 /// <summary>Untrusted numeric indices remain double until validation; AI §2.3 and §11.7.</summary>
 public sealed record RawClip(string Title, string Reason, double Score,

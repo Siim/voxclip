@@ -4,6 +4,10 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Your own recipe for an action now runs ahead of the shipped one, fallback notices name the recipe that was actually used, and a skill picked in chat sends its latest saved text.
+- Recipe fallback notices stay with the clips they affected, even after a retry or revision.
+- Claude mode uses your chosen recipe even when it starts from clips you already found.
+- Choose the recipes Claude mode and Make it postable use in Settings › Clips; chat’s shape chips show which skill they run.
 - Open a chat change above the timeline to hear it before and after, then keep, revise, or undo just that change.
 - Keep a revised chat change and still see its version in Changes.
 - Revise a chat change and only that change moves: no extra titles, no clip, title or zoom sent somewhere else, and notes you add meanwhile stay.

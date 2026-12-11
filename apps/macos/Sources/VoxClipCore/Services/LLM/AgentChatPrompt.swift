@@ -13,7 +13,7 @@ struct AgentChatPrompt {
     init(shared: SharedResources) throws {
         let data = try Data(contentsOf: shared.root.appendingPathComponent("prompts/agent-chat.json"))
         let prompt = try JSONDecoder().decode(JSONValue.self, from: data)
-        guard prompt[ai: "promptVersion"].aiInt == 9, let mark = prompt[ai: "mark"].aiString,
+        guard prompt[ai: "promptVersion"].aiInt == 10, let mark = prompt[ai: "mark"].aiString,
               let system = prompt[ai: "system"].aiString, let headings = prompt[ai: "request"].aiObject,
               let schemaName = prompt[ai: "output"][ai: "name"].aiString else {
             throw LLMError.invalidOutput(reason: "The agent chat prompt is missing or invalid.")
@@ -62,7 +62,7 @@ struct AgentChatPrompt {
         var blocks = sections.map { key, value in "\(headings[key]?.aiString ?? key)\n\(value)" }
         blocks.append(contentsOf: reviewGuidance(reviewLevel, claude: claude))
         if let skill = message.skill, let heading = headings["skill"]?.aiString {
-            blocks.append("\(heading) \(skill.name)\n\(skill.text)")
+            blocks.append(skill.tasteBlock(heading: heading))
         }
         if let strictArgs = headings["strictArgs"]?.aiString { blocks.append(strictArgs) }
         if !steering.isEmpty { blocks.append("\(headings["steer"]?.aiString ?? "Steer:")\n\(Self.text(.array(steering)))") }

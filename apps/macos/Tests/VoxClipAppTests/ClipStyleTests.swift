@@ -104,6 +104,29 @@ private actor PickFixtureConnector: LLMConnector {
         return (shell, editor)
     }
 
+    @Test func savedClipSkillsReachTheirActionsWithoutAnotherQuestion() async throws {
+        let (shell, editor) = try await open()
+        defer { editor.close(); _ = shell }
+        let library = SkillLibrary(shipped: [:], creator: [
+            "my-discovery": "---\nname: my-discovery\ndescription: My clip taste.\ncategory: Clips\nruns: Claude mode\n---\nBegin quietly.",
+            "my-post": "---\nname: my-post\ndescription: My post taste.\ncategory: Posting\nruns: Make it postable\n---\nEnd with a question."
+        ])
+        let settings = ClipsSettings(app: editor.app)
+        let discovery = settings.skillSelection(.claudeMode, library: library)
+        let post = settings.skillSelection(.makeItPostable, library: library)
+        discovery.wrappedValue = "my-discovery"
+        post.wrappedValue = "my-post"
+        #expect(discovery.wrappedValue == "my-discovery")
+        #expect(post.wrappedValue == "my-post")
+        let transcript = try #require(editor.project.transcript)
+        let claude = editor.makeStoryRequest(transcript, claudeRun: true)
+        #expect(claude.discoveryRun == .claudeMode)
+        #expect(claude.discoverySkill == "my-discovery")
+        #expect(editor.makeStoryRequest(transcript).discoverySkill == nil)
+        let clip = try #require(editor.project.edits.clips.first)
+        #expect(editor.makeItRequest(clip.id)?.postSkill == "my-post")
+    }
+
     @Test func theCardShowsOnceCollapsesToTheStatusBarAndReopensInline() async throws {
         let (shell, editor) = try await open()
         defer { editor.close() }

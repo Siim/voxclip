@@ -60,6 +60,8 @@ internal sealed class ClaudeModeCard : Grid
         AutomationProperties.SetName(stack, "Claude does it all");
         stack.Children.Add(Heading("✦ Claude does it all"));
         stack.Children.Add(Wrapped(blocker.Reason));
+        foreach (var step in editor.ClaudeModeSteps.Where(step => step.Id.StartsWith("skill-", StringComparison.Ordinal)))
+            stack.Children.Add(Step(step));
         var fix = Ui.Button(blocker.Action, editor.FixClaudeModeBlocker, accent: true);
         AutomationProperties.SetAutomationId(fix, "ClaudeMode.Fix");
         stack.Children.Add(fix);
