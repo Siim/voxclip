@@ -943,6 +943,44 @@ import VoxClipTestSupport
         #expect(!turns.contains { $0.request.text == "Second fails preflight" })
     }
 
+    @Test func queuedSendIntoAFullChatIsRefusedInline() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let earlier = (1...199).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "fixture", state: .pending)
+        }
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: earlier)
+        let enteredFirst = AsyncGate()
+        let releaseFirst = AsyncGate()
+        let log = CallLog()
+        let done = reply("Done.")
+        let connector = ScriptedConnector(script: (0..<2).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                log.add(current)
+                if current.contains("Tighten clip one") {
+                    enteredFirst.open()
+                    await releaseFirst.wait()
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
+        await enteredFirst.wait()
+        let refusal = await session.send(.init(text: "Clip one follow-up", aim: .clip(fixture.clip1)))
+        #expect(refusal == "This chat is full. Start a new chat or remove queued requests.")
+        #expect(session.queuedRequests.isEmpty)
+
+        releaseFirst.open()
+        await first.value
+        await session.waitUntilIdle()
+        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.request.text == "Clip one follow-up" })
+        #expect(!log.all.contains { $0.contains("Clip one follow-up") })
+    }
+
     @Test func refusedProposalSaveIsAFailedToolCall() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

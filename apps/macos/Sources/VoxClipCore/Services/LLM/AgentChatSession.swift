@@ -292,14 +292,16 @@ import Foundation
         awaitingResume = true
     }
 
-    /// Saves a queued row for a request that is waiting in the queue and has none yet.
-    @discardableResult
     private func syncPromotionHold() {
         scheduler.holdsPromotion = pendingApproval != nil || awaitingResume
     }
 
+    public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
+
+    /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
     private func persistQueuedRequest(_ requestID: String) -> Bool {
-        guard let pending = pendingRequests[requestID], pending.turnID == nil else { return false }
+        guard let pending = pendingRequests[requestID] else { return false }
+        if pending.turnID != nil { return true }
         let turnID = allocateTurnID()
         let queuedTurn = AgentTurn(id: turnID, createdAt: now(), request: pending.request,
                                    connector: connector.id.rawValue, model: model, state: .queued)
@@ -323,10 +325,12 @@ import Foundation
         }
     }
 
-    public func send(_ request: AgentTurn.Request, spendQuote: Decimal? = nil) async {
+    /// Returns the reason when the request is refused inline and nothing was queued or sent.
+    @discardableResult
+    public func send(_ request: AgentTurn.Request, spendQuote: Decimal? = nil) async -> String? {
         // A cancelled caller never enqueues. From here to launch this runs on the main actor without
         // suspending, so this one check also covers the launch.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return nil }
         let shouldWait = !isRunning
         var stamped = request
         stamped.aim = stamped.aim ?? .clip(openClipID)
@@ -335,7 +339,7 @@ import Foundation
         if stamped.skill == nil, stamped.styleKit == nil, pendingApproval == nil,
            let paused = matchingPausedQuestion(for: scope) {
             await answer(turnID: paused.run.turn.id, answer: stamped)
-            return
+            return nil
         }
 
         let quote = resolveQuote(for: stamped, explicit: spendQuote)
@@ -349,14 +353,20 @@ import Foundation
         } else {
             started = scheduler.enqueue(entry)
         }
-        if !started.contains(where: { $0.id == requestID }) {
-            persistQueuedRequest(requestID)
+        if !started.contains(where: { $0.id == requestID }) && !persistQueuedRequest(requestID) {
+            // Never keep a queued request that would vanish on close: refuse it before anything is sent.
+            _ = scheduler.removeQueuedWithoutScheduling(id: requestID)
+            pendingRequests.removeValue(forKey: requestID)
+            launch(started)
+            refreshStatusAndNotify()
+            return Self.chatFullReason
         }
         launch(started)
         refreshStatusAndNotify()
         if shouldWait && started.contains(where: { $0.id == requestID }) {
             await waitForEntry(requestID: requestID, scope: scope)
         }
+        return nil
     }
 
     public func steer(_ request: AgentTurn.Request) async {
@@ -712,17 +722,26 @@ import Foundation
 
         if let blocker {
             var nextEntries: [AgentChatScheduler.Entry] = []
+            var shown = blocker
             if case .approvalRequired(let approval) = blocker {
                 if let resuming = resumingRuns.removeValue(forKey: entry.id) {
                     resumableRun = resuming
                     scheduler.stopWithoutScheduling(id: entry.id)
+                    pendingApproval = pendingApproval ?? approval
                 } else {
                     scheduler.requeueFront(id: entry.id)
-                    approvalRequestIDs.insert(entry.id)
-                    persistQueuedRequest(entry.id)
+                    if persistQueuedRequest(entry.id) {
+                        approvalRequestIDs.insert(entry.id)
+                        // Keep the card already on screen so an Allow aimed at it still matches.
+                        pendingApproval = pendingApproval ?? approval
+                    } else {
+                        // The chat can't hold it while it waits; drop it rather than keep it only in memory.
+                        _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
+                        pendingRequests.removeValue(forKey: entry.id)
+                        shown = .failed(Self.chatFullReason)
+                        nextEntries = scheduler.schedule()
+                    }
                 }
-                // Keep the card already on screen so an Allow aimed at it still matches.
-                pendingApproval = pendingApproval ?? approval
             } else {
                 if pendingApproval == nil && !awaitingResume {
                     nextEntries = scheduler.stop(id: entry.id)
@@ -734,7 +753,7 @@ import Foundation
                 }
                 resumingRuns.removeValue(forKey: entry.id)
             }
-            setPreflightStatus(blocker)
+            setPreflightStatus(shown)
             if !nextEntries.isEmpty {
                 launch(nextEntries)
                 refreshStatusAndNotify()
@@ -841,6 +860,7 @@ import Foundation
                 if resumable && !saveFailed { resumableRun = live }
                 let undelivered = live.pendingSteering
                 live.pendingSteering.removeAll()
+                var steeringDropped = false
                 if !undelivered.isEmpty && outcome != .stopped {
                     for req in undelivered.reversed() {
                         var stamped = req
@@ -850,10 +870,14 @@ import Foundation
                         let reqID = allocateRequestID()
                         pendingRequests[reqID] = (stamped, quote, nil)
                         scheduler.enqueueFrontWithoutScheduling(.init(id: reqID, scope: scope, holdUSD: quote))
-                        persistQueuedRequest(reqID)
+                        if !persistQueuedRequest(reqID) {
+                            _ = scheduler.removeQueuedWithoutScheduling(id: reqID)
+                            pendingRequests.removeValue(forKey: reqID)
+                            steeringDropped = true
+                        }
                     }
                 }
-                lastTerminalStatus = outcome
+                lastTerminalStatus = steeringDropped ? .failed(Self.chatFullReason) : outcome
                 let nextEntries = (outcome == .stopped || toolDiscoveryFailed)
                     ? scheduler.stop(id: live.run.requestID)
                     : scheduler.finish(id: live.run.requestID, chargedUSD: live.chargedUSD)

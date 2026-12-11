@@ -1270,6 +1270,29 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task QueuedSendIntoAFullChatIsRefusedInline()
+    {
+        var rig = GatedTwoClipRig();
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
+        var earlier = Enumerable.Range(1, 199).Select(index => new AgentTurn($"t{index}", AgentTurnKind.Agent, at, new($"Earlier request {index}", []),
+            "claude-code", "fixture", "", [], AgentTurnState.Pending, [], [], [])).ToArray();
+        var project = rig.Session.Project with { AgentThread = new AgentThread($"agent-{rig.Session.Project.Id}", AgentMode.Propose, earlier) };
+        rig.Session.UpdateProject(project);
+
+        var first = rig.Session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(rig.Clip1)), Cancellation);
+        await rig.EnteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var refusal = await rig.Session.SendAsync(new("Clip one follow-up", [], AgentAim.Clip(rig.Clip1)), Cancellation);
+        Assert.Equal("This chat is full. Start a new chat or remove queued requests.", refusal);
+        Assert.Empty(rig.Session.QueuedRequests);
+
+        rig.ReleaseFirst.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Request.Text == "Clip one follow-up");
+        lock (rig.Calls) Assert.DoesNotContain(rig.Calls, call => call.Contains("Clip one follow-up", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task SendWithCancellationAlreadyRequestedNeverStartsAParallelTurn()
     {
         var rig = GatedTwoClipRig();

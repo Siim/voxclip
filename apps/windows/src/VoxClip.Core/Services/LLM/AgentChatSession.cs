@@ -301,15 +301,17 @@ public sealed partial class AgentChatSession : IDisposable
         }
     }
 
-    public async Task SendAsync(AgentRequest request, CancellationToken ct = default, decimal? spendQuoteUsd = null)
+    /// Returns the reason when the request is refused inline and nothing was queued or sent.
+    public async Task<string?> SendAsync(AgentRequest request, CancellationToken ct = default, decimal? spendQuoteUsd = null)
     {
-        if (ct.IsCancellationRequested) return;
+        if (ct.IsCancellationRequested) return null;
         bool shouldWait;
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
         string? answerTurnId = null;
         string? ownRequestId = null;
         AgentChatScope? ownScope = null;
         var queuedTurnSaved = false;
+        string? refusal = null;
 
         // The queued row is recorded under the same gates that publish the entry, so a finish,
         // start or removal of this request can never run between the two.
@@ -344,14 +346,30 @@ public sealed partial class AgentChatSession : IDisposable
                     started = scheduler.Enqueue(entry);
                 }
                 if (!started.Any(item => item.Id == requestId))
-                    queuedTurnSaved = PersistQueuedLocked(requestId);
+                {
+                    if (PersistQueuedLocked(requestId)) queuedTurnSaved = true;
+                    else
+                    {
+                        // Never keep a queued request that would vanish on close: refuse it before anything is sent.
+                        scheduler.RemoveQueuedWithoutScheduling(requestId);
+                        pendingRequests.Remove(requestId);
+                        ownRequestId = null;
+                        refusal = ChatFullReason;
+                    }
+                }
             }
         }
 
         if (answerTurnId is not null)
         {
             await AnswerAsync(answerTurnId, request, ct);
-            return;
+            return null;
+        }
+        if (refusal is not null)
+        {
+            Launch(started);
+            RefreshStatusAndNotify();
+            return refusal;
         }
 
         if (queuedTurnSaved) OnChange?.Invoke();
@@ -360,6 +378,7 @@ public sealed partial class AgentChatSession : IDisposable
         RefreshStatusAndNotify();
         if (shouldWait && ownRequestId is not null && ownScope is not null && started.Any(item => item.Id == ownRequestId))
             await WaitForEntryAsync(ownRequestId, ownScope, ct);
+        return null;
     }
 
     public Task SteerAsync(AgentRequest request, CancellationToken ct = default)
@@ -973,6 +992,7 @@ public sealed partial class AgentChatSession : IDisposable
                 string? removedTurnId = null;
                 IReadOnlyList<AgentChatScheduler.Entry> nextEntries = [];
                 var requeuedSaved = false;
+                var shown = blocker;
                 lock (commitGate)
                 lock (gate)
                 {
@@ -982,15 +1002,27 @@ public sealed partial class AgentChatSession : IDisposable
                         {
                             resumableRun = resuming;
                             scheduler.StopWithoutScheduling(entry.Id);
+                            pendingApproval ??= approval.Approval;
                         }
                         else
                         {
                             scheduler.RequeueFront(entry.Id);
-                            approvalRequestIds.Add(entry.Id);
-                            requeuedSaved = PersistQueuedLocked(entry.Id);
+                            if (PersistQueuedLocked(entry.Id))
+                            {
+                                requeuedSaved = true;
+                                approvalRequestIds.Add(entry.Id);
+                                // Keep the card already on screen so an Allow aimed at it still matches.
+                                pendingApproval ??= approval.Approval;
+                            }
+                            else
+                            {
+                                // The chat can't hold it while it waits; drop it rather than keep it only in memory.
+                                scheduler.RemoveQueuedWithoutScheduling(entry.Id);
+                                pendingRequests.Remove(entry.Id);
+                                shown = new SessionStatus.Failed(ChatFullReason);
+                                nextEntries = scheduler.Schedule();
+                            }
                         }
-                        // Keep the card already on screen so an Allow aimed at it still matches.
-                        pendingApproval ??= approval.Approval;
                     }
                     else
                     {
@@ -1005,7 +1037,7 @@ public sealed partial class AgentChatSession : IDisposable
                 }
                 if (removedTurnId is not null) RemovePersistedQueuedTurn(removedTurnId);
                 if (requeuedSaved) OnChange?.Invoke();
-                SetPreflightStatus(blocker);
+                SetPreflightStatus(shown);
                 if (nextEntries.Count > 0)
                 {
                     Launch(nextEntries);
@@ -1331,6 +1363,7 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     if (resumable && !saveFailed) resumableRun = live;
                     var undelivered = live.Run.PendingSteering.ToArray();
+                    var steeringDropped = false;
                     live.Run.PendingSteering.Clear();
                     if (undelivered.Length > 0 && outcome is not SessionStatus.Stopped)
                     {
@@ -1343,10 +1376,16 @@ public sealed partial class AgentChatSession : IDisposable
                             var reqId = AllocateRequestIdLocked();
                             pendingRequests[reqId] = (stamped, quote, null);
                             scheduler.EnqueueFrontWithoutScheduling(new(reqId, scope, quote));
-                            steeringSaved |= PersistQueuedLocked(reqId);
+                            if (PersistQueuedLocked(reqId)) steeringSaved = true;
+                            else
+                            {
+                                scheduler.RemoveQueuedWithoutScheduling(reqId);
+                                pendingRequests.Remove(reqId);
+                                steeringDropped = true;
+                            }
                         }
                     }
-                    lastTerminalStatus = outcome;
+                    lastTerminalStatus = steeringDropped ? new SessionStatus.Failed(ChatFullReason) : outcome;
                     nextEntries = outcome is SessionStatus.Stopped || toolDiscoveryFailed
                         ? scheduler.Stop(live.Run.RequestId)
                         : scheduler.Finish(live.Run.RequestId, live.ChargedUsd);
@@ -1576,10 +1615,13 @@ public sealed partial class AgentChatSession : IDisposable
         Save(live.Run.Turn);
     }
 
-    /// Saves a queued row for a request that is waiting in the queue and has none yet.
+    public const string ChatFullReason = "This chat is full. Start a new chat or remove queued requests.";
+
+    /// Saves a queued row for a request waiting in the queue. False means the chat can't hold it.
     private bool PersistQueuedLocked(string requestId)
     {
-        if (!pendingRequests.TryGetValue(requestId, out var pending) || pending.TurnId is not null) return false;
+        if (!pendingRequests.TryGetValue(requestId, out var pending)) return false;
+        if (pending.TurnId is not null) return true;
         var turnId = AllocateTurnIdLocked();
         var queuedTurn = new AgentTurn(turnId, AgentTurnKind.Agent, now(), pending.Request,
             LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], [], []);
