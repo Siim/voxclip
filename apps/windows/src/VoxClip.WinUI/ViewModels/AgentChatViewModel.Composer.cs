@@ -357,6 +357,24 @@ internal sealed partial class AgentChatViewModel
         return true;
     }
 
+    /// <summary>A restored mark's picture at Send (ADR-R48), whatever clip the viewer shows and whether or not it plays: the
+    /// viewer's paused still when it shows the mark's clip, at the edited time from the Core mapping, otherwise the mark's
+    /// recording at its source frame. Null only when neither can be read, for example when the recording is missing.</summary>
+    internal static async Task<LlmImage?> RecaptureMarkAsync(AgentAim aim, Project project, string? viewerClipId, bool viewerPlaying,
+        Func<double, FrameMark, CancellationToken, Task<LlmImage?>>? viewer, Func<string, string?> recordingPath,
+        Func<string, AgentAim, CancellationToken, Task<LlmImage?>> source, CancellationToken ct)
+    {
+        if (aim.Shape is not { } shape || aim.FrameTime(project) is not { } time) return null;
+        if (viewer is not null && !viewerPlaying && aim.ClipId == viewerClipId)
+        {
+            try { if (await viewer(time.Edited, shape, ct) is { } still) return still; }
+            catch (Exception error) when (error is not OperationCanceledException) { }
+        }
+        if (aim.RecordingKey is not { } key || recordingPath(key) is not { } path) return null;
+        try { return await source(path, aim with { Seconds = time.Edited }, ct); }
+        catch (Exception error) when (error is not OperationCanceledException) { return null; }
+    }
+
     /// <summary>The JPEG for a mark at Send: the drawn mark's own, or for a mark restored from a saved turn the same still
     /// captured again (<paramref name="recapture"/>). Without one, Claude gets the mark's time and coordinates and the
     /// composer says so.</summary>

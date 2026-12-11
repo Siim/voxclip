@@ -13,6 +13,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Media.Frames;
 using VoxClip.Media.Pipeline;
 using Windows.Foundation;
 using Windows.System;
@@ -198,10 +199,13 @@ public sealed partial class EditorPage
     }
 
     // The still and its label take the edited time from the Core mapping of the mark's source frame (ADR-R48); this viewer's
-    // still reads the edit plan's clock, so the clip's speed doesn't move the frame.
+    // still reads the edit plan's clock, so the clip's speed doesn't move the frame. Off the mark's clip, or while playing,
+    // the still comes from the mark's recording instead.
     private Task<LlmImage?> RecaptureMark(AgentAim aim, CancellationToken ct) =>
-        preview is PreviewEngine engine && aim.ClipId == previewClipId && aim.Shape is { } shape && aim.FrameTime(ViewModel.Project) is { } time
-            ? engine.RecaptureMarkAsync(time.Edited, shape, ct) : Task.FromResult<LlmImage?>(null);
+        AgentChatViewModel.RecaptureMarkAsync(aim, ViewModel.Project, previewClipId, preview?.Position.IsPlaying == true,
+            preview is PreviewEngine engine ? engine.RecaptureMarkAsync : null,
+            key => ViewModel.RecordingReference(key) is { } reference ? ViewModel.ResolvedRecordingPath(reference) : null,
+            (path, mark, token) => Task.Run(() => MarkedSourceFrame.Image(path, mark, token), token), ct);
 
     private void MarkKeyDown(object sender, KeyRoutedEventArgs args)
     {
