@@ -2725,6 +2725,80 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.renderTimeline?.duration == coreTimeline.duration)
     }
 
+    /// Five Questions with the later clip stored first, so storage order is the reverse of tab order (Clip 1 = `earlyID`).
+    private func openReversedClips(_ connector: ScriptedConnector, lateID: String, earlyID: String) throws -> EditorModel {
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.edits.clips = [
+            ClipRange(id: lateID, startWordId: "fq-23", endWordId: "fq-44"),
+            ClipRange(id: earlyID, startWordId: "fq-1", endWordId: "fq-22"),
+        ]
+        project.edits.activeClipId = earlyID
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        return editor
+    }
+
+    /// Working, queued and question rows read in clip tab order even when Clip 2 started, queued and asked first. Only
+    /// the presentation is sorted: the scheduler keeps its own order.
+    @Test func workingQueuedAndQuestionRowsAreListedInClipTabOrder() async throws {
+        let lateID = "late-clip", earlyID = "early-clip"
+        let lateRunning = ParallelGate(), earlyRunning = ParallelGate(), release = ParallelGate()
+        let qReply: JSONValue = .object([
+            "say": .string("Which tone?"),
+            "calls": .array([]),
+            "done": .bool(false),
+            "question": .object(["text": .string("Pick a tone"), "answers": .array([.string("Crisp"), .string("Warm")])])
+        ])
+        let okReply = reply([])
+        let step: ScriptedConnector.Reply = { request, model in
+            let message = Self.currentPromptMessage(request.instruction)
+            if message.contains("Ask") { return .init(object: qReply, model: model, stop: .complete) }
+            if message.contains("Work late") { lateRunning.open(); await release.wait() }
+            if message.contains("Work early") { earlyRunning.open(); await release.wait() }
+            return .init(object: okReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 8))
+        let editor = try openReversedClips(connector, lateID: lateID, earlyID: earlyID)
+        defer { editor.close(); release.open() }
+        let chat = editor.agentChat
+
+        chat.aim = .clip(lateID)
+        let late = Task { await chat.send("Work late clip") }
+        await lateRunning.wait()
+        chat.aim = .clip(earlyID)
+        let early = Task { await chat.send("Work early clip") }
+        await earlyRunning.wait()
+        try #require(await TestDeadline.until { chat.workingRows.count == 2 })
+        #expect(chat.workingRows.map(\.scopeLabel) == ["Clip 1", "Clip 2"])
+
+        chat.aim = .clip(lateID)
+        await chat.send("Follow up late clip")
+        chat.aim = .clip(earlyID)
+        await chat.send("Follow up early clip")
+        try #require(chat.queuedBubbles.count == 2)
+        #expect(chat.queuedBubbles.map(\.scopeLabel) == ["Clip 1", "Clip 2"])
+        #expect(chat.activity.queuedTurns.map(\.request.text) == ["Follow up late clip", "Follow up early clip"])
+
+        release.open()
+        await late.value
+        await early.value
+        await chat.waitUntilIdle()
+
+        chat.aim = .clip(lateID)
+        await chat.send("Ask late clip")
+        chat.aim = .clip(earlyID)
+        await chat.send("Ask early clip")
+        try #require(await TestDeadline.until { chat.openQuestions.count == 2 })
+        #expect(chat.openQuestions.map { chat.scopeLabel($0.scope) } == ["Clip 1", "Clip 2"])
+        chat.stop()
+    }
+
     @Test func workingQueuedAndQuestionRowsUseClipTabOrderRatherThanStorageOrder() async throws {
         let lateID = "late-clip", earlyID = "early-clip"
         let lateRunning = ParallelGate()
@@ -2750,22 +2824,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         }
         let connector = ScriptedConnector(script: Array(repeating: step, count: 4))
 
-        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
-        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
-        // Store the later clip at index 0 and the earlier clip at index 1.
-        project.edits.clips = [
-            ClipRange(id: lateID, startWordId: "fq-23", endWordId: "fq-44"),
-            ClipRange(id: earlyID, startWordId: "fq-1", endWordId: "fq-22"),
-        ]
-        project.edits.activeClipId = earlyID
-
-        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
-        app.providerKeyStoreOverride = ChatTestKeys()
-        app.connectorOverride = { _ in connector }
-        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
-        editor.mediaResolved = true
-        editor.refresh()
-        app.set("llm.connector", .string(connector.id.rawValue))
+        let editor = try openReversedClips(connector, lateID: lateID, earlyID: earlyID)
         defer { editor.close(); releaseLate.open() }
 
         // Tab numbering: earlier clip is Clip 1, later clip is Clip 2.

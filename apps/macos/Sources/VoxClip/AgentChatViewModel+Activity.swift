@@ -48,8 +48,24 @@ extension AgentChatViewModel {
         return "All"
     }
 
+    /// Where a scope sits in the clip tabs: whole-project work first, then Clip 1, Clip 2…; a clip without a tab last.
+    func clipTabRank(_ scope: AgentChatScope) -> Int {
+        guard case .clip(let id) = scope else { return 0 }
+        return editor.clipNumber(id) ?? .max
+    }
+
+    /// Rows in clip tab order, keeping their given order (start time or queue order) within a clip. This sorts the
+    /// presentation only: scheduler admission and queue placement keep their own order.
+    func inClipTabOrder<Row>(_ rows: [Row], scope: (Row) -> AgentChatScope) -> [Row] {
+        rows.enumerated().map { (rank: clipTabRank(scope($0.element)), offset: $0.offset, row: $0.element) }
+            .sorted { $0.rank != $1.rank ? $0.rank < $1.rank : $0.offset < $1.offset }
+            .map(\.row)
+    }
+
     var workingRows: [WorkingTurnRow] {
-        activity.runningTurns.map { turn in
+        let turns = activity.runningTurns.enumerated().sorted { $0.element.startedAt != $1.element.startedAt
+            ? $0.element.startedAt < $1.element.startedAt : $0.offset < $1.offset }.map(\.element)
+        return inClipTabOrder(turns, scope: \.scope).map { turn in
             let scope = scopeLabel(turn.scope)
             let progress = turn.progress.trimmingCharacters(in: .whitespacesAndNewlines)
             let text = !progress.isEmpty ? progress : (!turn.requestText.isEmpty ? turn.requestText : "Working…")
@@ -61,8 +77,11 @@ extension AgentChatViewModel {
 
     var queuedBubbles: [QueuedBubble] {
         if !hasLiveSession {
-            return persistedQueuedTurns.map { turn in
-                let scope = AgentChatScope.resolve(request: turn.request, in: editor.project, defaultClipID: editor.renderedActiveClipID)
+            let project = editor.project, clipID = editor.renderedActiveClipID
+            return inClipTabOrder(persistedQueuedTurns) {
+                AgentChatScope.resolve(request: $0.request, in: project, defaultClipID: clipID)
+            }.map { turn in
+                let scope = AgentChatScope.resolve(request: turn.request, in: project, defaultClipID: clipID)
                 let scopeLabel = self.scopeLabel(scope)
                 return QueuedBubble(id: turn.id, text: turn.request.text, scopeLabel: scopeLabel,
                                     statusLabel: "Queued", statusDetail: nil,
@@ -71,7 +90,7 @@ extension AgentChatViewModel {
                                     styleKitName: turn.request.styleKit?.mentionName)
             }
         }
-        return activity.queuedTurns.map { item in
+        return inClipTabOrder(activity.queuedTurns, scope: \.scope).map { item in
             let scope = scopeLabel(item.scope)
             let statusLabel: String
             let statusDetail: String?
@@ -98,7 +117,7 @@ extension AgentChatViewModel {
         }
     }
 
-    var openQuestions: [AgentChatActivity.PausedQuestion] { activity.pausedQuestions }
+    var openQuestions: [AgentChatActivity.PausedQuestion] { inClipTabOrder(activity.pausedQuestions, scope: \.scope) }
 
     var activeWorkerClipIDs: Set<String> {
         var ids = Set(activity.workers.lazy.filter { $0.endedAt == nil }.map(\.id))
