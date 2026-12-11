@@ -29,7 +29,7 @@ public sealed class AgentLearningTests
         foreach (var vector in vectors["cases"]!.AsArray())
         {
             var offer = AgentLearning.Read(vector!["learn"], skills, turns);
-            var actual = offer is null ? null : AgentLearning.ToJson(offer);
+            var actual = offer is null ? null : OfferJson(offer);
             Assert.True(JsonNode.DeepEquals(vector["expected"], actual), vector["name"]!.GetValue<string>());
         }
     }
@@ -100,8 +100,8 @@ public sealed class AgentLearningTests
         var vectors = Fixture("fixtures/learnings/apply-cases.json");
         Assert.Equal(SkillPassages.MaxPassages, vectors["maxPassages"]!.GetValue<int>());
         Assert.Equal(SkillPassages.NotSavedPrefix, vectors["notSavedPrefix"]!.GetValue<string>());
-        foreach (var failure in SkillPassages.Failures)
-            Assert.Equal(vectors["reasons"]![SkillPassages.Wire(failure)]!.GetValue<string>(), SkillPassages.Reason(failure));
+        foreach (var failure in Enum.GetValues<SkillPassages.Failure>())
+            Assert.Equal(vectors["reasons"]![Wire(failure)]!.GetValue<string>(), SkillPassages.Reason(failure));
         foreach (var vector in vectors["cases"]!.AsArray())
         {
             var name = vector!["name"]!.GetValue<string>();
@@ -113,7 +113,7 @@ public sealed class AgentLearningTests
             }
             catch (SkillPassages.FailureException failure)
             {
-                Assert.True(vector["error"]?.GetValue<string>() == SkillPassages.Wire(failure.Failure), name);
+                Assert.True(vector["error"]?.GetValue<string>() == Wire(failure.Failure), name);
             }
         }
     }
@@ -238,6 +238,17 @@ public sealed class AgentLearningTests
         }
         finally { if (Directory.Exists(data)) Directory.Delete(data, true); }
     }
+
+    private static JsonObject OfferJson(AgentLearning.Offer offer) => new()
+    {
+        ["rule"] = offer.Rule, ["skill"] = offer.Skill, ["evidence"] = new JsonArray([.. offer.Evidence.Select(AgentLearning.ToJson)])
+    };
+
+    private static string Wire(SkillPassages.Failure failure) => failure switch
+    {
+        SkillPassages.Failure.NoMatch => "noMatch", SkillPassages.Failure.Ambiguous => "ambiguous", SkillPassages.Failure.Overlap => "overlap",
+        SkillPassages.Failure.Header => "header", SkillPassages.Failure.Unchanged => "unchanged", _ => "invalid"
+    };
 
     private static string Begin(LearningsStore store, Learning learning) => store.Begin(learning.Id, learning.Rule, learning.Skill).Request!;
 
