@@ -14,4 +14,4 @@ Keeping these fields at v8 lets an older v8 reader open the file as damaged, or 
 
 ## Consequences
 
-Saving one marked turn, or a marked zoom, punch-in or B-roll, makes the file v10, so older builds ask to update instead of failing. Removing the last v10 field lowers the next save to the v8 frame. Both Cores replay `shared/fixtures/agent-chat/v10-cases.json` against the golden `v10-project.voxclip` and the noncanonical `v10-noncanonical.voxclip`; the project schema checks the same cases and leaves the noncanonical aims outside it.
+Saving one marked turn, or a marked zoom, punch-in or B-roll, makes the file v10, so older builds ask to update instead of failing. Removing the last v10 field lowers the next save to the v8 frame. Both Cores replay `shared/fixtures/agent-chat/v10-cases.json` against the golden `v10-project.voxclip` and the noncanonical `v10-noncanonical.json`; the project schema checks the same cases and leaves the noncanonical aims outside it.

@@ -45,7 +45,7 @@
     }
   ],
   "noncanonical": {
-    "project": "agent-chat/v10-noncanonical.voxclip",
+    "project": "agent-chat/v10-noncanonical.json",
     "fields": {
       "sourceSeconds": "/agentThread/turns/0/request/aim/sourceSeconds",
       "shape": "/agentThread/turns/0/request/aim/shape"

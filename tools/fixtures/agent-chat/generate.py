@@ -86,7 +86,7 @@ del noncanonical["media"]["footage"][0]["region"]
 del noncanonical["motionCues"][0]["region"]
 noncanonical["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="clip", clipId="clip-main", shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25), sourceSeconds=0.3)
-write(ROOT / "agent-chat/v10-noncanonical.voxclip", noncanonical)
+write(ROOT / "agent-chat/v10-noncanonical.json", noncanonical)
 v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/media/footage/0/region",
                   motionCueRegion="/motionCues/0/region")
 write(ROOT / "agent-chat/v10-cases.json", dict(
@@ -99,8 +99,9 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         ("no v10 field", []),
     ]],
     # A file another producer wrote: a clip aim left with a mark's source time or shape, and no other v10 field. Either one
-    # alone keeps the file at v10, so it opens, saves and reopens as v10 (V9).
-    noncanonical=dict(project="agent-chat/v10-noncanonical.voxclip",
+    # alone keeps the file at v10, so it opens, saves and reopens as v10 (V9). It is outside the project schema, so it isn't
+    # named .voxclip, which the schema check reads as a canonical project.
+    noncanonical=dict(project="agent-chat/v10-noncanonical.json",
                       fields=dict(sourceSeconds="/agentThread/turns/0/request/aim/sourceSeconds",
                                   shape="/agentThread/turns/0/request/aim/shape"),
                       cases=[dict(name="a clip aim with a leftover source time", keep=["sourceSeconds"], writes=10),
