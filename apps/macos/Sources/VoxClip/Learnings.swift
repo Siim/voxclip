@@ -62,11 +62,13 @@ import VoxClipCore
         declinedHere.remove(id)
     }
 
-    func reword(_ id: String, _ rule: String) {
-        guard learnings.first(where: { $0.id == id })?.rule != rule.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+    /// Saves a changed rule. False when it couldn't be saved; the row then shows why.
+    @discardableResult
+    func reword(_ id: String, _ rule: String) -> Bool {
+        guard learnings.first(where: { $0.id == id })?.rule != rule.trimmingCharacters(in: .whitespacesAndNewlines) else { return true }
         if quote?.id == id { cancelQuote() }
         held[id] = nil
-        change(id) { try $0.reword(id, rule: rule) }
+        return change(id) { try $0.reword(id, rule: rule) }
     }
 
     func retarget(_ id: String, skill: String) {
@@ -87,15 +89,18 @@ import VoxClipCore
         return SkillEditorStore(shared: shared.root, data: app.locations.root).library().entries.filter { $0.reason == nil }.map(\.name).sorted()
     }
 
-    private func change(_ id: String, _ apply: (LearningsStore) throws -> Learning) {
-        guard let store else { return }
+    @discardableResult
+    private func change(_ id: String, _ apply: (LearningsStore) throws -> Learning) -> Bool {
+        guard let store else { return false }
+        defer { reload() }
         do {
             _ = try apply(store)
             rowErrors[id] = nil
+            return true
         } catch {
             rowErrors[id] = (error as? LocalizedError)?.errorDescription ?? "VoxClip couldn’t change this rule."
+            return false
         }
-        reload()
     }
 
     // MARK: Approve
@@ -186,6 +191,20 @@ import VoxClipCore
         }
         self.task = task
         return task
+    }
+
+    /// Approve sends the wording shown: the draft is saved first. If it can't be saved, the row says why and nothing is sent.
+    @discardableResult
+    func approve(_ id: String, draft: String) -> Task<Void, Never>? {
+        guard reword(id, draft), let current = learnings.first(where: { $0.id == id }) else { return nil }
+        return approve(current)
+    }
+
+    /// The priced Approve or Try again, after saving the draft shown. A changed rule needs a new price, so nothing is sent then.
+    @discardableResult
+    func confirmQuote(_ id: String, draft: String) -> Task<Void, Never>? {
+        guard reword(id, draft) else { return nil }
+        return confirmQuote()
     }
 
     func cancelQuote() {
@@ -426,16 +445,14 @@ import VoxClipCore
                 Text("Billed to your key.").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     ChatAction(title: model.approveTitle(learning), reason: model.priceReason(learning)) {
-                        model.reword(learning.id, draft)
-                        model.confirmQuote()
+                        model.confirmQuote(learning.id, draft: draft)
                     }
                     Button("Not now") { model.cancelQuote() }.controlSize(.small)
                 }
             } else {
                 HStack(alignment: .top) {
                     ChatAction(title: model.approveTitle(learning), reason: model.approveReason(learning)) {
-                        model.reword(learning.id, draft)
-                        if let current = model.learnings.first(where: { $0.id == learning.id }) { model.approve(current) }
+                        model.approve(learning.id, draft: draft)
                     }
                     if learning.state != .declined {
                         Button("Decline") { model.decline(learning.id) }.controlSize(.small)

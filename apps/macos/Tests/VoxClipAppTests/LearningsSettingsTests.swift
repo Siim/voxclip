@@ -302,6 +302,20 @@ import VoxClipTestSupport
         #expect(model.approveReason(row) == nil)
     }
 
+    /// N10: Approve saves the draft shown first. A draft that won't save stops Approve: the error stays and nothing is sent.
+    @Test func aDraftThatWontSaveStopsApprove() async throws {
+        let connector = ScriptedConnector(script: [{ _, model in
+            RawCompletion(object: .object(["replace": .array([]), "append": .string("Never use Arial.")]), model: model, stop: .complete)
+        }])
+        let fixture = try fixture(connector: connector)
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let model = fixture.app.learnings
+        await model.approve(fixture.learning.id, draft: "Use Roboto. Never use Arial.")?.value
+        #expect(await connector.requests.isEmpty)
+        #expect(model.rowErrors[fixture.learning.id] == "Write the rule as one sentence on one line, in at most 200 characters.")
+        #expect(model.learnings.first?.state == .offered && model.learnings.first?.rule == fixture.learning.rule)
+    }
+
     @Test func declineWhileTheConnectorWaitsEndsDeclined() async throws {
         let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
             .appending(path: "fixtures/agent-chat/replays/learnings.json")))
