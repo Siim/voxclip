@@ -762,6 +762,25 @@ import Foundation
             return
         }
 
+        // Billing can turn metered between queueing and launch (a CLI switched to an API key). Re-quote and
+        // hold the new amount before anything is sent; at the cap the request waits in the queue.
+        if let pending = pendingRequests[entry.id] {
+            let quote = max(pending.spendQuoteUSD, resolveQuote(for: pending.request))
+            if quote > pending.spendQuoteUSD {
+                pendingRequests[entry.id] = (pending.request, quote, pending.turnID)
+                if !scheduler.raiseHold(id: entry.id, to: quote) {
+                    if !persistQueuedRequest(entry.id) {
+                        _ = scheduler.removeQueuedWithoutScheduling(id: entry.id)
+                        pendingRequests.removeValue(forKey: entry.id)
+                        setPreflightStatus(.failed(Self.chatFullReason))
+                    }
+                    refreshStatusAndNotify()
+                    finishIdleIfNeeded()
+                    return
+                }
+            }
+        }
+
         let live: LiveRun
         if let resuming = resumingRuns.removeValue(forKey: entry.id) {
             resuming.stopping = false

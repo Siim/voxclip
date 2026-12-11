@@ -255,6 +255,29 @@ public sealed class AgentChatScheduler(int maxConcurrent = AgentChatScheduler.De
     public void EnqueueFrontWithoutScheduling(Entry entry) =>
         queued.Insert(0, entry with { HoldUsd = Math.Max(0m, entry.HoldUsd) });
 
+    /// Raises a running entry's hold when its billing turns out to be metered at launch. False when the
+    /// cap can't cover the new amount: the entry goes back to the front of the queue holding nothing and
+    /// waits for the cap like any other request.
+    public bool RaiseHold(string id, decimal amount)
+    {
+        var index = running.FindIndex(entry => entry.Id == id);
+        if (index < 0) return false;
+        var existing = running[index];
+        if (amount <= existing.HoldUsd) return true;
+        var previous = inMutation;
+        inMutation = true;
+        try
+        {
+            var raised = existing with { HoldUsd = amount };
+            running[index] = raised;
+            if (holds.Remove(id, out var hold)) hold.Release();
+            if (TryAcquireHold(raised)) return true;
+            RequeueFront(id);
+            return false;
+        }
+        finally { inMutation = previous; }
+    }
+
     public void RequeueFront(string id)
     {
         var previous = inMutation;

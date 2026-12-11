@@ -1047,6 +1047,45 @@ public sealed partial class AgentChatSession : IDisposable
                 return;
             }
 
+            // Billing can turn metered between queueing and launch (a CLI switched to an API key). Re-quote and
+            // hold the new amount before anything is sent; at the cap the request waits in the queue.
+            var waitsAtCap = false;
+            var waitingSaved = false;
+            var waitingDropped = false;
+            lock (commitGate)
+            lock (gate)
+            {
+                if (!cancelledRequestIds.Contains(entry.Id) && !cts.IsCancellationRequested && !resumingRuns.ContainsKey(entry.Id) &&
+                    pendingRequests.TryGetValue(entry.Id, out var requote))
+                {
+                    var quote = Math.Max(requote.SpendQuoteUsd, ResolveQuoteLocked(requote.Request));
+                    if (quote > requote.SpendQuoteUsd)
+                    {
+                        pendingRequests[entry.Id] = (requote.Request, quote, requote.TurnId);
+                        if (!scheduler.RaiseHold(entry.Id, quote))
+                        {
+                            waitsAtCap = true;
+                            entryCancellations.Remove(entry.Id);
+                            if (PersistQueuedLocked(entry.Id)) waitingSaved = true;
+                            else
+                            {
+                                scheduler.RemoveQueuedWithoutScheduling(entry.Id);
+                                pendingRequests.Remove(entry.Id);
+                                waitingDropped = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if (waitsAtCap)
+            {
+                if (waitingSaved) OnChange?.Invoke();
+                if (waitingDropped) SetPreflightStatus(new SessionStatus.Failed(ChatFullReason));
+                RefreshStatusAndNotify();
+                FinishIdleIfNeeded();
+                return;
+            }
+
             LiveRun? live = null;
             AgentTurn? transitionTurn = null;
             IReadOnlyList<AgentChatScheduler.Entry> fallbackNext = [];

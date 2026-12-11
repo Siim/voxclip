@@ -943,6 +943,58 @@ import VoxClipTestSupport
         #expect(!turns.contains { $0.request.text == "Second fails preflight" })
     }
 
+    @Test func queuedSeatRequestIsRequotedAndHeldWhenTheCLISwitchesToAKey() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let pool = AgentSpendPool(cap: 5)
+        let enteredFirst = AsyncGate()
+        let releaseFirst = AsyncGate()
+        let enteredFollowUp = AsyncGate()
+        let releaseFollowUp = AsyncGate()
+        let done = reply("Done.")
+        let connector = ScriptedConnector(authMethod: "api_key", script: (0..<3).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                if current.contains("Tighten clip one") {
+                    enteredFirst.open()
+                    await releaseFirst.wait()
+                }
+                if current.contains("Clip one follow-up") {
+                    enteredFollowUp.open()
+                    await releaseFollowUp.wait()
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                           model: "fixture", spendBudget: pool)
+        await session.send(.init(text: "Warm up", aim: .clip(fixture.clip2)))
+        guard case .approvalRequired(let approval) = session.status else {
+            Issue.record("Expected spending approval, got \(session.status)")
+            return
+        }
+        await session.respond(to: approval, allow: true)
+        await session.waitUntilIdle()
+
+        await connector.setAuthMethod("plan")
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
+        await enteredFirst.wait()
+        await session.send(.init(text: "Clip one follow-up", aim: .clip(fixture.clip1)))
+        #expect(session.queuedRequests.map(\.spendQuoteUSD) == [0])
+        await connector.setAuthMethod("api_key")
+        releaseFirst.open()
+        await enteredFollowUp.wait()
+
+        let quote = AgentChatPricing.spendQuoteUSD(connector: .claudeCode, model: "fixture", shared: try SharedResources.locate(),
+                                                   cliSignIn: .apiKey)
+        #expect(quote > 0)
+        // Clip one has finished and released its hold; only the follow-up holds now.
+        #expect(pool.remaining == 5 - quote)
+        releaseFollowUp.open()
+        await first.value
+        await session.waitUntilIdle()
+    }
+
     @Test func queuedSendIntoAFullChatIsRefusedInline() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))

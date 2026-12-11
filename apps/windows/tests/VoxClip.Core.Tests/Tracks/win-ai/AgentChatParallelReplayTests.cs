@@ -1270,6 +1270,58 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task QueuedSeatRequestIsRequotedAndHeldWhenTheCliSwitchesToAKey()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var pool = new AgentSpendPool(5m);
+        var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredFollowUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFollowUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            var current = CurrentMessage(request.Instruction);
+            if (current.Contains("Tighten clip one", StringComparison.Ordinal))
+            {
+                enteredFirst.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+            }
+            if (current.Contains("Clip one follow-up", StringComparison.Ordinal))
+            {
+                enteredFollowUp.TrySetResult();
+                await releaseFollowUp.Task.WaitAsync(ct);
+            }
+            return new RawCompletion(null, Reply("Done.", true), model, new StopKind.Complete(), null, null);
+        }) { AuthMethod = "api_key" };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", spendBudget: pool);
+
+        await session.SendAsync(new("Warm up", [], AgentAim.Clip(clip2)), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        await session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        connector.AuthMethod = "plan";
+        var first = session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation);
+        await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.SendAsync(new("Clip one follow-up", [], AgentAim.Clip(clip1)), Cancellation);
+        Assert.Equal([0m], session.QueuedRequests.Select(item => item.SpendQuoteUsd));
+        connector.AuthMethod = "api_key";
+        releaseFirst.SetResult();
+        await enteredFollowUp.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        var quote = AgentChatPricing.SpendQuoteUsd(ConnectorId.ClaudeCode, "fixture", FixtureLoader.SharedRoot, usesKey: true);
+        Assert.True(quote > 0m);
+        // Clip one has finished and released its hold; only the follow-up holds now.
+        Assert.Equal(5m - quote, pool.Remaining);
+        releaseFollowUp.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+    }
+
+    [Fact]
     public async Task QueuedSendIntoAFullChatIsRefusedInline()
     {
         var rig = GatedTwoClipRig();

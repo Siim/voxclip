@@ -265,6 +265,21 @@ public struct AgentChatScheduler {
         queued.insert(entry, at: 0)
     }
 
+    /// Raises a running entry's hold when its billing turns out to be metered at launch. False when the
+    /// cap can't cover the new amount: the entry goes back to the front of the queue holding nothing and
+    /// waits for the cap like any other request.
+    public mutating func raiseHold(id: String, to amount: Decimal) -> Bool {
+        guard let index = running.firstIndex(where: { $0.id == id }) else { return false }
+        let existing = running[index]
+        guard amount > existing.holdUSD else { return true }
+        let raised = Entry(id: existing.id, scope: existing.scope, holdUSD: amount, isResume: existing.isResume)
+        running[index] = raised
+        holds.removeValue(forKey: id)?.release()
+        if tryAcquireHold(for: raised) { return true }
+        requeueFront(id: id)
+        return false
+    }
+
     public mutating func clearQueued() {
         queued.removeAll()
     }
