@@ -1,0 +1,10 @@
+{
+  "about": "Older change rows without clipId (issue 110). Add clip to the review-decisions project, store turn with one applied change row that cuts the case's words, and resolve the clip a revision targets: the one clip whose parts contain every cut member, or none.",
+  "clip": {"id": "clip-b", "startWordId": "w13", "endWordId": "w15", "title": "Synthetic second clip", "origin": "manual", "aiResultId": null, "aiClipIndex": null, "selected": false},
+  "turn": {"id": "t1", "kind": "agent", "createdAt": "2026-12-01T12:00:00.000Z", "request": {"text": "Cut a word.", "context": []}, "connector": "fixture", "model": "fixture", "summary": "Cut a word.", "steps": [], "state": "kept", "changes": [], "offers": [], "events": []},
+  "reason": "This older change can't be revised. Undo it and ask again.",
+  "cases": [
+    {"name": "one clip owns the cut", "cut": ["w3"], "owner": "clip-main"},
+    {"name": "two clips contain the cut", "cut": ["w14"], "owner": null}
+  ]
+}

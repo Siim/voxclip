@@ -43,13 +43,8 @@ internal static class AgentAimBounds
         if (aim?.Kind == AgentAimKind.Change)
         {
             var change = project.AgentThread?.Turns.FirstOrDefault(turn => turn.Id == aim.TurnId)?.Changes.FirstOrDefault(row => row.Id == aim.ChangeId);
-            var clipIds = (change?.Patch ?? []).Select(patch => AgentPatchPath.Tokens(patch.Path)).Select(tokens => tokens switch
-            {
-                [{ Name: "edits" }, { Name: "clips" }, { Member: true } clip, ..] => clip.Name,
-                [{ Name: "clipControls" }, { Member: true } clip, ..] => clip.Name,
-                _ => null,
-            }).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-            var target = change?.ClipId ?? (clipIds.Length == 1 ? clipIds[0] : project.Edits.Clips.Count == 1 ? project.Edits.Clips[0].Id : null);
+            var target = change is not null ? AgentTurns.RevisionClipId(change, project)
+                : project.Edits.Clips.Count == 1 ? project.Edits.Clips[0].Id : null;
             var timelines = arguments.TryGetProperty("timelines", out var batch) ? batch.EnumerateArray().ToArray() : [arguments];
             if (appliesStyleKit || target is null || timelines.Length != 1 || !timelines[0].TryGetProperty("clipId", out var id) ||
                 id.ValueKind != JsonValueKind.String || id.GetString() != target) throw new HarnessException(ChangeRefusal);

@@ -226,6 +226,39 @@ import VoxClipTestSupport
         #expect(revision.project.agentThread?.turns.first?.changes.map(\.reviewVersion) == [2])
     }
 
+    @Test func olderChangeRowsReviseTheOneClipThatOwnsTheirCut() throws {
+        let vector = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/change-owner-cases.json")
+        let replay = try FixtureLoader.decode(JSONValue.self, at: "fixtures/agent-chat/replays/review-decisions.json")
+        #expect(AgentTurns.olderRevisionReason == vector[ai: "reason"].aiString)
+        for item in vector[ai: "cases"].aiArray {
+            var wire = try #require(replay[ai: "project"].aiObject)
+            var edits = try #require(wire["edits"]?.aiObject)
+            edits["clips"] = .array((edits["clips"]?.aiArray ?? []) + [vector[ai: "clip"]])
+            edits["cutWordIds"] = item[ai: "cut"]
+            wire["edits"] = .object(edits)
+            var turn = try #require(vector[ai: "turn"].aiObject)
+            turn["changes"] = .array([.object(["id": .string("t1-c1"), "label": .string("Cut a word."), "undoName": .string("Cut"),
+                "state": .string("applied"), "patch": .array([.object(["path": .string("/edits/cutWordIds"), "before": .array([]), "after": item[ai: "cut"]])])])])
+            wire["agentThread"] = .object(["id": .string("thread"), "mode": .string("propose"), "turns": .array([.object(turn)])])
+            wire["schemaVersion"] = .number(8)
+            let project = try ProjectJSON.decode(JSONEncoder().encode(JSONValue.object(wire)))
+            let change = try #require(project.agentThread?.turns.first?.changes.first)
+            let owner = item[ai: "owner"].aiString
+            let name = item[ai: "name"].aiString ?? ""
+            #expect(AgentTurns.revisionClipID(change, in: project) == owner, "\(name)")
+            let proposal = JSONValue.object(["clipId": .string(owner ?? "clip-main"), "reason": .string("Cut less."),
+                "cuts": .array([.object(["startWord": .number(2), "endWord": .number(2), "kind": .string("other"), "reason": .string("Cut less.")])])])
+            let aim = AgentAim.change("t1", change: "t1-c1")
+            if owner == nil {
+                #expect(throws: HarnessError.self, "\(name)") {
+                    try AgentAimBounds.require(aim, range: nil, project: project, arguments: proposal, revision: nil, appliesStyleKit: false)
+                }
+            } else {
+                try AgentAimBounds.require(aim, range: nil, project: project, arguments: proposal, revision: nil, appliesStyleKit: false)
+            }
+        }
+    }
+
     @Test func aimedRevisionReplacesOnlyTheSelectedChange() async throws {
         let replay = try FixtureLoader.decode(Replay.self, at: "fixtures/agent-chat/replays/review-decisions.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(replay.project))

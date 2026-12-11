@@ -1,6 +1,38 @@
 import Foundation
 
 public enum AgentTurns {
+    /// Revise's reason when no single clip owns an older change row (`revisionClipID` is nil).
+    public static let olderRevisionReason = "This older change can't be revised. Undo it and ask again."
+
+    /// The clip a revision of `change` targets: its own `clipId`, the one clip its paths name, the only clip, or for an older
+    /// row the one clip whose parts contain every word and pause its cuts touch. Nil when no clip or several do.
+    public static func revisionClipID(_ change: AgentChange, in project: Project) -> String? {
+        if let clipId = change.clipId { return clipId }
+        let named = Set(change.patch.compactMap { patch -> String? in
+            guard let tokens = AgentPatchPath.tokens(patch.path) else { return nil }
+            if tokens.starts(with: [.key("edits"), .key("clips")]), tokens.count > 2, case .member(let id) = tokens[2] { return id }
+            if tokens.first == .key("clipControls"), tokens.count > 1, case .member(let id) = tokens[1] { return id }
+            return nil
+        })
+        if named.count == 1 { return named.first }
+        let clips = project.edits.clips
+        if clips.count == 1 { return clips.first?.id }
+        let members = change.patch.reduce(into: Set<String>()) { $0.formUnion((AgentPatchPath.cutDelta($1) ?? []).compactMap(\.aiString)) }
+        guard named.isEmpty, !members.isEmpty else { return nil }
+        let clock = ProjectClock.build(project)
+        let words = clock.words
+        let pauses = (try? clock.pauses(thresholdSeconds: project.edits.pauseThresholdSeconds)) ?? []
+        let owners = clips.filter { clip in
+            let ranges = clip.playPartIndices(in: words) ?? []
+            return members.allSatisfy { member in
+                if let index = words.firstIndex(where: { $0.id == member }) { return ranges.contains { $0.contains(index) } }
+                guard let pause = pauses.first(where: { $0.id == member }) else { return false }
+                return ranges.contains { words[$0.lowerBound].start <= pause.start && pause.end <= words[$0.upperBound].end }
+            }
+        }
+        return owners.count == 1 ? owners.first?.id : nil
+    }
+
     public enum Refusal: Error, Equatable {
         case wrongProject, unknownTurn, unknownChange, notPending, unavailable(String)
         case invalidPatch(String), conflict(String), confirmationRequired, stalePlan, threadFull, outsideAim

@@ -34,14 +34,8 @@ enum AgentAimBounds {
     static func require(_ aim: AgentAim?, range: Range?, project: Project, arguments: JSONValue, revision: String?, appliesStyleKit: Bool) throws {
         if let aim, aim.kind == .change {
             let change = project.agentThread?.turns.first { $0.id == aim.turnId }?.changes.first { $0.id == aim.changeId }
-            let clipIDs = Set((change?.patch ?? []).compactMap { patch -> String? in
-                guard let tokens = AgentPatchPath.tokens(patch.path) else { return nil }
-                if tokens.starts(with: [.key("edits"), .key("clips")]), tokens.count > 2, case .member(let id) = tokens[2] { return id }
-                if tokens.first == .key("clipControls"), tokens.count > 1, case .member(let id) = tokens[1] { return id }
-                return nil
-            })
             let clips = project.edits.clips
-            let target = change?.clipId ?? (clipIDs.count == 1 ? clipIDs.first : (clips.count == 1 ? clips.first?.id : nil))
+            let target = change.map { AgentTurns.revisionClipID($0, in: project) } ?? (clips.count == 1 ? clips.first?.id : nil)
             let proposals = arguments[ai: "timelines"].aiArray.isEmpty ? [arguments] : arguments[ai: "timelines"].aiArray
             guard !appliesStyleKit, let target, proposals.count == 1, proposals.first?[ai: "clipId"].aiString == target else {
                 throw HarnessError.invalid(changeRefusal)

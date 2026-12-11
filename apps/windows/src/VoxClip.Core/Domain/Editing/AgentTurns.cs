@@ -15,6 +15,42 @@ public sealed class AgentTurnException(AgentTurnError error, string? detail = nu
 
 public static class AgentTurns
 {
+    /// <summary>Revise's reason when no single clip owns an older change row (<see cref="RevisionClipId"/> is null).</summary>
+    public const string OlderRevisionReason = "This older change can't be revised. Undo it and ask again.";
+
+    /// <summary>The clip a revision of <paramref name="change"/> targets: its own clip, the one clip its paths name, the only clip,
+    /// or for an older row the one clip whose parts contain every word and pause its cuts touch. Null when no clip or several do.</summary>
+    public static string? RevisionClipId(AgentChange change, Project project)
+    {
+        if (change.ClipId is not null) return change.ClipId;
+        var named = change.Patch.Select(patch => AgentPatchPath.Tokens(patch.Path) switch
+        {
+            [{ Name: "edits" }, { Name: "clips" }, { Member: true } clip, ..] => clip.Name,
+            [{ Name: "clipControls" }, { Member: true } clip, ..] => clip.Name,
+            _ => null,
+        }).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        if (named.Length == 1) return named[0];
+        var clips = project.Edits.Clips;
+        if (clips.Count == 1) return clips[0].Id;
+        var members = change.Patch.SelectMany(patch => AgentPatchPath.CutDelta(patch) ?? []).ToHashSet(StringComparer.Ordinal);
+        if (named.Length > 0 || members.Count == 0) return null;
+        var clock = ProjectClock.Build(project);
+        var words = clock.Words;
+        var pauses = clock.Pauses(project.Edits.PauseThresholdSeconds);
+        var owners = clips.Where(clip =>
+        {
+            var ranges = clip.PlayPartIndices(words) ?? [];
+            return members.All(member =>
+            {
+                var index = words.ToList().FindIndex(word => word.Id == member);
+                if (index >= 0) return ranges.Any(range => range.Start <= index && index <= range.End);
+                var pause = pauses.FirstOrDefault(item => item.Id == member);
+                return pause is not null && ranges.Any(range => words[range.Start].Start <= pause.Start && pause.End <= words[range.End].End);
+            });
+        }).ToArray();
+        return owners.Length == 1 ? owners[0].Id : null;
+    }
+
     internal static string EffectKeepName(string path) => $"Keep effect: {path}";
 
     public static Project KeepEffect(Project project, AgentEffectCard card, DateTimeOffset? at = null)

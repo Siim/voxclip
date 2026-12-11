@@ -122,6 +122,40 @@ public sealed class AgentChatReviewTests
     }
 
     [Fact]
+    public void OlderChangeRowsReviseTheOneClipThatOwnsTheirCut()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/change-owner-cases.json"))!;
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        Assert.Equal(AgentTurns.OlderRevisionReason, vector["reason"]!.GetValue<string>());
+        foreach (var item in vector["cases"]!.AsArray())
+        {
+            var name = item!["name"]!.GetValue<string>();
+            var wire = replay["project"]!.DeepClone();
+            wire["edits"]!["clips"]!.AsArray().Add(vector["clip"]!.DeepClone());
+            wire["edits"]!["cutWordIds"] = item["cut"]!.DeepClone();
+            var turn = vector["turn"]!.DeepClone();
+            turn["changes"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "t1-c1", ["label"] = "Cut a word.", ["undoName"] = "Cut", ["state"] = "applied",
+                ["patch"] = new JsonArray(new JsonObject { ["path"] = "/edits/cutWordIds", ["before"] = new JsonArray(), ["after"] = item["cut"]!.DeepClone() }),
+            });
+            wire["agentThread"] = new JsonObject { ["id"] = "thread", ["mode"] = "propose", ["turns"] = new JsonArray(turn) };
+            wire["schemaVersion"] = 8;
+            var project = ProjectSerialization.Deserialize(wire.ToJsonString());
+            var change = project.AgentThread!.Turns[0].Changes[0];
+            var owner = item["owner"]?.GetValue<string>();
+            Assert.True(owner == AgentTurns.RevisionClipId(change, project), name);
+            var proposal = JsonSerializer.SerializeToElement(new JsonObject
+            {
+                ["clipId"] = owner ?? "clip-main", ["reason"] = "Cut less.",
+                ["cuts"] = new JsonArray(new JsonObject { ["startWord"] = 2, ["endWord"] = 2, ["kind"] = "other", ["reason"] = "Cut less." }),
+            });
+            var exception = Record.Exception(() => AgentAimBounds.Require(AgentAim.Change("t1", "t1-c1"), null, project, proposal, null, false));
+            Assert.True((owner is null) == exception is VoxClip.Core.Services.Project.HarnessException, $"{name}: {exception?.Message}");
+        }
+    }
+
+    [Fact]
     public async Task AimedRevisionReplacesOnlyTheSelectedChange()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
