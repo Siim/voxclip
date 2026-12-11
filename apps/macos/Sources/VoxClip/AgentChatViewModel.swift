@@ -1348,12 +1348,30 @@ import VoxClipMedia
             self?.recordPurchase(offerID: offer.id, assetID: assetID, title: offer.label, usd: usd, usedExtra: usedExtra, continuing: true)
         }
         session.onChatPurchaseAsset = { [weak self] assetID in self?.attachPurchase(offerID: offer.id, assetID: assetID) }
+        session.versionTake = versionTake(for: offer)
         editor.openRewrite = session
         session.showReplyInTranscript()
         session.showProposal()
         if !shell.viewerShown { shell.toggleViewer() }
         shell.choosePanelJob(.rewrite, for: editor)
         editor.transcriptRevision += 1
+    }
+
+    /// The version a voice offer generates (#114 S3): Rewrite's Use Takes binds the take to it through Core, with the
+    /// same pricing, cap and charge as any chat purchase.
+    func versionTake(for offer: AgentTurn.Offer) -> RewriteVersionTake? {
+        for turn in turns {
+            for change in turn.changes {
+                guard let version = change.alternates?.first(where: { $0.offerId == offer.id }) else { continue }
+                let (turnID, changeID, alternateID) = (turn.id, change.id, version.id)
+                return RewriteVersionTake(turnID: turnID, changeID: changeID, alternateID: alternateID) { [weak self] placed in
+                    guard let self else { throw AgentTurns.Refusal.unavailable(AgentTurns.withdrawnTake) }
+                    return try AgentTurns.bindAlternateTake(self.editor.project, placed: placed, turnId: turnID, changeId: changeID,
+                                                            alternateId: alternateID, publishingTurnID: self.publishingTurnID)
+                }
+            }
+        }
+        return nil
     }
 
     func musicQuoteReason(_ candidate: MusicCandidate) -> String? {

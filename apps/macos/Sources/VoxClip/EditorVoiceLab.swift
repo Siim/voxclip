@@ -11,7 +11,8 @@ extension EditorModel {
     /// Commits all included takes, cuts and fixes through one native project-snapshot undo transaction.
     func applyVoiceLab(_ segments: [VoiceLabSegment], assets: [VoiceLabAsset], voice: VoiceLabVoiceReference?,
                       scope: RewriteScope, localCommands: [EditCommand] = [], videoAssets: [VoiceLabVideoAsset] = [],
-                      wholeClip: WholeClipRevoiceRecord? = nil, replacing replacement: RewriteReplacement? = nil) throws {
+                      wholeClip: WholeClipRevoiceRecord? = nil, replacing replacement: RewriteReplacement? = nil,
+                      binding: (@MainActor (Project) throws -> Project)? = nil) throws {
         let output: VoiceLabOutputScope
         let words: DirectorScope
         switch scope {
@@ -37,6 +38,8 @@ extension EditorModel {
             changed.voiceLab.wholeClipRevoices = (changed.voiceLab.wholeClipRevoices ?? []) + [wholeClip]
             try VoiceLabProject.validate(changed)
         }
+        // A chat version's tagged session binds the placed take to that version (#114 S3) instead of a separate edit.
+        if let binding { changed = try binding(changed) }
         replace(changed, name: wholeClip == nil && replacement == nil ? words.title : "Revoice Whole Clip")
     }
 

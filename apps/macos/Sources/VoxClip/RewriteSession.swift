@@ -12,6 +12,15 @@ enum RewriteEntryPolicy {
     static func canRun(editable: Bool, scope: RewriteScope?) -> Bool { editable && scope != nil }
 }
 
+/// The chat version a tagged Rewrite session makes a take for (#114 S3).
+struct RewriteVersionTake {
+    let turnID: String
+    let changeID: String
+    let alternateID: String
+    /// Binds the placed project to the version (`AgentTurns.bindAlternateTake`) and returns the project to show.
+    let bind: @MainActor (_ placed: Project) throws -> Project
+}
+
 struct RewriteConnector {
     let connector: any LLMConnector
     let model: String
@@ -124,6 +133,9 @@ struct RewriteChange: Equatable, Sendable {
     @ObservationIgnored var reserveChatPurchase: (@MainActor (Decimal) throws -> MakeItBudget.Purchase)?
     @ObservationIgnored var onChatPurchase: (@MainActor (String?, Decimal, Decimal) -> Void)?
     @ObservationIgnored var onChatPurchaseAsset: (@MainActor (String) -> Void)?
+    /// Set when chat's Generate to hear opened this session for one version's words (#114 S3): Use Takes binds the placed
+    /// take to that version instead of applying a separate edit.
+    @ObservationIgnored var versionTake: RewriteVersionTake?
     @ObservationIgnored var onAutomaticTakeCharge: (@MainActor (Decimal) -> Void)?
     var takePlan: ClipTakePlan? {
         didSet {
@@ -1384,7 +1396,7 @@ struct RewriteChange: Equatable, Sendable {
                 let finish = RewriteFinishUndo(self, review: .takes)
                 try editor.withRewriteFinish(finish) {
                     try ownEdit { try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice,
-                        scope: rewriteScope, localCommands: localCommands, videoAssets: made.videoAssets) }
+                        scope: rewriteScope, localCommands: localCommands, videoAssets: made.videoAssets, binding: versionTake?.bind) }
                 }
                 // The paid work is in the project now: closing Rewrite drops nothing paid.
                 paidWorkUsed = true
@@ -1425,6 +1437,13 @@ struct RewriteChange: Equatable, Sendable {
             } catch {
                 // MVP32 Clip 7: this failure wrote nothing to the log, so its case could not be read afterwards.
                 logFailure(error, stage: "use")
+                // Chat refused to bind the take to its version: the takes and their receipts stay here. A withdrawn
+                // version can't take it any more, so Use places it as an ordinary Rewrite edit from now on.
+                if let refusal = error as? AgentTurns.Refusal {
+                    if refusal == .unavailable(AgentTurns.withdrawnTake) { versionTake = nil }
+                    problem = Self.versionTakeCopy(refusal)
+                    return false
+                }
                 // Each retry settles at least one more phrase, so it ends within the plan's phrase count.
                 let remaining = settling ?? takePlan.phrases.count
                 if remaining > 0, voiceSpendCurrent, self.takePlan === takePlan, let phrases = unusablePhrases(error, output: output), !phrases.isEmpty {
@@ -1451,6 +1470,15 @@ struct RewriteChange: Equatable, Sendable {
     /// The phrases whose takes keep Use from going on: the one the recipe builder refused, or, when the project refused
     /// the set, each phrase whose leaving out lets the others in (one phrase at a time, then each alone). Every used phrase
     /// when nothing narrower lets the rest in. Nil for a failure that is not about the takes (stale, cancelled, no choice).
+    /// Why a tagged session's take didn't go on its version; the takes stay in Rewrite.
+    static func versionTakeCopy(_ refusal: AgentTurns.Refusal) -> String {
+        switch refusal {
+        case .unavailable(let reason): reason
+        case .conflict, .confirmationRequired: "A later change touches these words. Undo it first, then use the take."
+        default: "This take couldn't go on its version. The take is kept here."
+        }
+    }
+
     func unusablePhrases(_ error: any Error, output: ClipTakePlan.Acceptance?) -> [Int]? {
         if case ClipTakePlan.Failure.unusable(let phrases) = error { return phrases }
         guard !(error is ClipTakePlan.Failure), !(error is CancellationError), let output, output.phraseIDs.count == output.segments.count else { return nil }

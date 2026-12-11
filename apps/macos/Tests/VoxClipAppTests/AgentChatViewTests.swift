@@ -2317,6 +2317,29 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(turn.events.filter { $0.kind == .bought }.count == 1)
     }
 
+    /// #114 S3: Generate to hear on a voice version opens Rewrite for that version's words, tagged with the turn, the change
+    /// and the version letter, so its Use Takes binds the take to the version.
+    @Test func generateToHearOpensRewriteTaggedWithItsVersion() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let wordIDs = ["w12", "w13"]
+        let offers = ["A", "B"].map { letter in
+            AgentTurn.Offer(id: "t1-o\(letter)", kind: .revoice, label: "Spoken \(letter)", quoteUSD: "0.05", state: .offered,
+                            target: "clip-2f1c", brief: "Spoken \(letter)", words: wordIDs)
+        }
+        var change = AgentChange(id: "t1-c1", label: "Hook voice", undoName: "Agent edit", state: .applied, patch: [],
+                                 review: .needsYou, version: 1,
+                                 alternates: offers.map { .init(id: String($0.id.suffix(1)), label: $0.label, patch: [], offerId: $0.id) },
+                                 chosenAlternate: "A")
+        change.clipId = "clip-2f1c"
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Two spoken hooks"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change], offers: offers)
+        editor.replace(try AgentTurns.record(turn, in: editor.project, threadId: "fixture"), name: "Chat proposal", fromAgentChat: true)
+        editor.agentChat.openOffer(offers[1])
+        let tag = try #require(editor.openRewrite?.versionTake)
+        #expect([tag.turnID, tag.changeID, tag.alternateID] == ["t1", "t1-c1", "B"])
+    }
+
     @Test func billedRewriteWithoutATakeCanRetryWithFreshCapApproval() async throws {
         let wordIDs = ["w12", "w13"]
         let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("revoice"),
@@ -2328,6 +2351,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         let offer = try #require(editor.agentChat.turns.last?.offers.first)
         editor.agentChat.openOffer(offer)
         let rewrite = try #require(editor.openRewrite)
+        // An offer outside a version set opens an untagged session: Use Takes applies its own edit.
+        #expect(rewrite.versionTake == nil)
         let reserve = try #require(rewrite.reserveChatPurchase)
         let bill = try #require(rewrite.onChatPurchase)
         let budget = MakeItBudget(cap: 0.05)

@@ -2879,6 +2879,49 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(generation.selectedModelID == "eleven_v4")
     }
 
+    /// #114 S3: Generate to hear opens Rewrite tagged with its version; Use Takes binds the take to that version through Core
+    /// and makes no separate edit, so the timeline still plays the applied version and preview of B plays the take.
+    @Test func taggedUseTakesBindsTheVersionAndMakesNoSeparateEdit() async throws {
+        let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (editor, session) = try await productionSession(fixture); defer { editor.close() }
+        let words = session.source.filter { $0.kind == .word }.map(\.id)
+        let clipID = editor.project.edits.activeClipId ?? editor.project.edits.clips.first?.id
+        let offers = ["A", "B"].map { letter in
+            AgentTurn.Offer(id: "t1-o\(letter)", kind: .revoice, label: "Spoken \(letter)", quoteUSD: "0.05", state: .offered,
+                            target: clipID, brief: "Spoken \(letter)", words: words)
+        }
+        var change = AgentChange(id: "t1-c1", label: "Hook voice", undoName: "Agent edit", state: .applied, patch: [],
+                                 review: .needsYou, version: 1,
+                                 alternates: offers.map { .init(id: String($0.id.suffix(1)), label: $0.label, patch: [], offerId: $0.id) },
+                                 chosenAlternate: "A")
+        change.clipId = clipID
+        let turn = AgentTurn(id: "t1", kind: .agent, createdAt: Date(), request: .init(text: "Two spoken hooks"),
+                             connector: "fixture", model: "fixture", state: .pending, changes: [change], offers: offers)
+        editor.replace(try AgentTurns.record(turn, in: editor.project, threadId: "fixture"), name: "Chat proposal", fromAgentChat: true)
+        let chat = editor.agentChat
+        let tag = try #require(chat.versionTake(for: offers[1]))
+        #expect([tag.turnID, tag.changeID, tag.alternateID] == ["t1", "t1-c1", "B"])
+        session.versionTake = tag
+        chat.recordPurchase(offerID: offers[1].id, assetID: "take-b", title: offers[1].label, usd: Decimal(string: "0.05")!, continuing: true)
+        let segmentsBefore = editor.project.voiceLab.segments.map(\.id)
+        let eventsBefore = editor.project.agentThread?.turns.first?.events.count
+        // Recording the chat turn changed the project, so Rewrite prices its takes again.
+        if session.takePlan == nil { session.showProposal(); await session.prepareTakes() }
+
+        let plan = try await makeTakes(session)
+        #expect(await useFirstTakes(session, plan), "\(plan.problem); \(session.problem)")
+        // No separate edit: A still plays and nothing else was logged; B holds the placed take.
+        #expect(editor.project.voiceLab.segments.map(\.id) == segmentsBefore)
+        let after = try #require(editor.project.agentThread?.turns.first)
+        #expect(after.events.count == eventsBefore)
+        #expect(after.changes.first?.chosenAlternate == "A")
+        let patchB = after.changes.first?.alternates?.first { $0.id == "B" }?.patch ?? []
+        #expect(patchB.contains { $0.path.hasPrefix("/voiceLab/segments[id=") })
+        #expect(after.offers.first { $0.id == offers[1].id }?.state == .bought)
+        let preview = try AgentTurns.previewAlternate(editor.project, turnId: "t1", changeId: "t1-c1", alternateId: "B")
+        #expect(preview.voiceLab.segments.count == segmentsBefore.count + 1)
+    }
+
     @Test func missingV4RefusesNewTakesWithoutFallingBack() async throws {
         let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
         let (editor, session) = try await productionSession(fixture, v4Available: false); defer { editor.close() }
