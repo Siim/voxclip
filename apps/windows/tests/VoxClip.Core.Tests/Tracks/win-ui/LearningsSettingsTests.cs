@@ -508,6 +508,46 @@ public sealed class LearningsSettingsTests
         Assert.Single(skills.History("music-bed"));
     }
 
+    /// <summary>P4: a draft that won't save leaves the reply already paid for. Restoring the wording saves that reply with no new request.</summary>
+    [Fact]
+    public async Task ADraftThatWontSaveKeepsTheHeldReply()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/learnings.json"))!;
+        using var fixture = Open();
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "skills"));
+        FileStream? locked = null;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
+        {
+            // After dispatch, learnings.json can't be replaced; skills/ stays writable.
+            if (OperatingSystem.IsWindows()) locked = new FileStream(fixture.Model.Store.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            else File.SetUnixFileMode(fixture.Root, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            return Task.FromResult(Edit(replay["approve"]!["edit"]!, model));
+        });
+        var model = fixture.Model;
+        model.Connector = _ => connector;
+        var id = fixture.Learning.Id;
+        var skills = new SkillEditorStore(FixtureLoader.SharedRoot, fixture.Root);
+        try
+        {
+            await model.ApproveAsync(fixture.Learning, Cancellation);
+            Assert.Equal(LearningsSettingsModel.ReplyHeld, model.RowErrors[id]);
+            await model.ApproveDraftAsync(id, "Use Roboto. Never use Arial.", Cancellation);
+            Assert.Equal("Write the rule as one sentence on one line, in at most 200 characters.", model.RowErrors[id]);
+            var kept = model.Learnings.Single();
+            Assert.Equal((LearningState.Approving, fixture.Learning.Rule, false), (kept.State, kept.Rule, model.IsInterrupted(kept)));
+        }
+        finally
+        {
+            locked?.Dispose();
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(fixture.Root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        await model.ApproveDraftAsync(id, fixture.Learning.Rule, Cancellation);
+        Assert.Single(connector.Requests);
+        Assert.Equal(LearningState.Approved, model.Learnings.Single().State);
+        Assert.False(model.RowErrors.ContainsKey(id));
+        Assert.Single(skills.History("music-bed"));
+    }
+
     [Fact]
     public void ApproveWithAnApiKeyNeedsTheProjectAndKeyApproval()
     {

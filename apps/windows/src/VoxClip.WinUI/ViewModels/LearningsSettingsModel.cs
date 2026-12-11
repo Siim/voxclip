@@ -113,27 +113,21 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     internal void Decline(string id, bool fromChat = false)
     {
         if (Busy == id) approval?.Cancel();
-        held.Remove(id);
-        Change(id, () => store.Decline(id, Skills));
-        if (fromChat) declinedHere.Add(id);
-        if (Quote?.Id == id) Quote = null;
-        Changed?.Invoke();
+        Change(id, () => store.Decline(id, Skills), () =>
+        {
+            held.Remove(id);
+            if (fromChat) declinedHere.Add(id);
+            if (Quote?.Id == id) Quote = null;
+        });
     }
 
-    internal void UndoDecline(string id)
-    {
-        Change(id, () => store.Restore(id, Skills));
-        declinedHere.Remove(id);
-        Changed?.Invoke();
-    }
+    internal void UndoDecline(string id) => Change(id, () => store.Restore(id, Skills), () => declinedHere.Remove(id));
 
-    /// <summary>Leaving the rule box: saves only when the text changed, and says whether it did.</summary>
+    /// <summary>Leaving the rule box: saves only when the text changed, and says whether it tried.</summary>
     internal bool Reword(string id, string rule)
     {
         if (Learnings.FirstOrDefault(item => item.Id == id)?.Rule == rule.Trim()) return false;
-        if (Quote?.Id == id) Quote = null;
-        held.Remove(id);
-        Change(id, () => store.Reword(id, rule, Skills));
+        SaveDraft(id, rule);
         return true;
     }
 
@@ -176,24 +170,31 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
     internal void Retarget(string id, string skill)
     {
         if (sharedRoot is null) return;
-        if (Quote?.Id == id) Quote = null;
-        held.Remove(id);
-        Change(id, () => store.Retarget(id, skill, new SkillEditorStore(sharedRoot, store.Data)));
+        Change(id, () => store.Retarget(id, skill, new SkillEditorStore(sharedRoot, store.Data)), () => Superseded(id));
     }
 
-    private bool Change(string id, Func<Learning> apply)
+    /// <summary>A new wording or skill needs a new price and a new request: a price or a reply held for the old one goes.</summary>
+    private void Superseded(string id)
     {
-        var saved = false;
+        if (Quote?.Id == id) Quote = null;
+        held.Remove(id);
+    }
+
+    /// <summary>Saves one row's change, then runs <paramref name="saved"/>. If the change fails, the row says why and nothing else changes.</summary>
+    private bool Change(string id, Func<Learning> apply, Action? saved = null)
+    {
+        var done = false;
         try
         {
             apply();
             rowErrors.Remove(id);
-            saved = true;
+            saved?.Invoke();
+            done = true;
         }
         catch (IOException error) { rowErrors[id] = error.Message; }
         catch (UnauthorizedAccessException) { rowErrors[id] = UnsavedLearnings; }
         Reload();
-        return saved;
+        return done;
     }
 
     internal const string UnsavedLearnings = "VoxClip couldn’t save your learnings. Nothing was sent.";
@@ -355,13 +356,11 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         if (SaveDraft(id, draft)) await ConfirmQuoteAsync(cancellationToken);
     }
 
-    /// <summary>Saves a changed draft. False when it couldn't be saved; the row then shows why.</summary>
+    /// <summary>Saves a changed draft. False when it couldn’t be saved: the row then shows why, and a price or a reply already paid for stays.</summary>
     private bool SaveDraft(string id, string draft)
     {
         if (Learnings.FirstOrDefault(item => item.Id == id)?.Rule == draft.Trim()) return true;
-        if (Quote?.Id == id) Quote = null;
-        held.Remove(id);
-        return Change(id, () => store.Reword(id, draft, Skills));
+        return Change(id, () => store.Reword(id, draft, Skills), () => Superseded(id));
     }
 
     internal void CancelQuote()
