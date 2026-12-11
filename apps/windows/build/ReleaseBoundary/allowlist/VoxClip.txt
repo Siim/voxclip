@@ -4196,6 +4196,7 @@ member VoxClip.App.ViewModels.AgentChatTurnRow :: method public set_UndoAllEffec
 member VoxClip.App.ViewModels.AgentChatTurnRow :: method public set_VisibleSteps(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentStep>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal MarkCutNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal PictureUnavailableNotice
+member VoxClip.App.ViewModels.AgentChatViewModel :: field internal PicturesCappedNotice
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal PurchaseCapRefusalCopy
 member VoxClip.App.ViewModels.AgentChatViewModel :: field internal RunningEditReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private Announced
@@ -4324,6 +4325,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PreviewProje
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PurchaseOfferAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.AgentOffers+Receipt>>,System.Threading.CancellationToken,bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PurchaseOfferAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Func`3<System.Threading.CancellationToken,System.Action`1<System.Decimal>,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.AgentOffers+Receipt>>,System.Threading.CancellationToken,bool,System.Action`1<string>,System.Action)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RangeAim(string,double,double)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RecaptureMarkAsync(VoxClip.Core.Domain.Editing.AgentAim,VoxClip.Core.Domain.Shared.Project,string,bool,System.Func`4<double,VoxClip.Core.Domain.Editing.FrameMark,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.LlmImage>>,System.Func`2<string,string>,System.Func`4<string,VoxClip.Core.Domain.Editing.AgentAim,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.LlmImage>>,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Redo(string,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal RedoEffectUndo()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Refresh()
@@ -4465,8 +4467,10 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadShapeIdea
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadSkills()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private LoadStepLabels(string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Parts(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private PicturesCapped()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Present(VoxClip.Core.Domain.Editing.AgentTurn,int,int,bool,VoxClip.App.ViewModels.AgentChatTurnRow)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private PresentOffer(VoxClip.Core.Domain.Editing.AgentOffer)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method private QueuedMarkCut()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private RefreshReview(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private SameProjectIgnoringScope(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method private Seconds(System.TimeSpan)
