@@ -37,13 +37,14 @@ public static class AgentTurns
         var clock = ProjectClock.Build(project);
         var words = clock.Words;
         var pauses = clock.Pauses(project.Edits.PauseThresholdSeconds);
+        var positions = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var position = 0; position < words.Count; position++) positions.TryAdd(words[position].Id, position);
         var owners = clips.Where(clip =>
         {
             var ranges = clip.PlayPartIndices(words) ?? [];
             return members.All(member =>
             {
-                var index = words.ToList().FindIndex(word => word.Id == member);
-                if (index >= 0) return ranges.Any(range => range.Start <= index && index <= range.End);
+                if (positions.TryGetValue(member, out var index)) return ranges.Any(range => range.Start <= index && index <= range.End);
                 var pause = pauses.FirstOrDefault(item => item.Id == member);
                 return pause is not null && ranges.Any(range => words[range.Start].Start <= pause.Start && pause.End <= words[range.End].End);
             });
