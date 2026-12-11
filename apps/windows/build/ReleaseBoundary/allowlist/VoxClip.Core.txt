@@ -7681,7 +7681,7 @@ member VoxClip.Core.Domain.Editing.AgentTurns :: method private RefreshState(Vox
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private StampDecisions(VoxClip.Core.Domain.Editing.AgentThread,VoxClip.Core.Domain.Editing.AgentThread,System.Nullable`1<System.DateTimeOffset>)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private Thread(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Change(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,string)
-member VoxClip.Core.Domain.Editing.AgentTurns :: method public ChooseAlternate(VoxClip.Core.Domain.Shared.Project,string,string,string,string)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method public ChooseAlternate(VoxClip.Core.Domain.Shared.Project,string,string,string,string,System.Nullable`1<System.DateTimeOffset>,bool)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public HistoryRebase(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Keep(VoxClip.Core.Domain.Shared.Project,string,System.Nullable`1<System.DateTimeOffset>,bool)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public KeepAll(VoxClip.Core.Domain.Shared.Project,System.Nullable`1<System.DateTimeOffset>)
