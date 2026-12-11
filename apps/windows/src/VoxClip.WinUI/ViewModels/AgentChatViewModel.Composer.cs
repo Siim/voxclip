@@ -248,9 +248,11 @@ internal sealed partial class AgentChatViewModel
         {
             session.OnChange = null;
             session.SaveProposal = null;
+            session.BeforeStartAsync = null;
             session.Close();
         }
         session = null;
+        ReleaseChatLeaseIfIdle(force: true);
         syncedSessionProjectRevision = 0;
         lastRequest = null;
         localNotice = null;
@@ -547,7 +549,7 @@ internal sealed partial class AgentChatViewModel
             await work;
             if (session is { IsRunning: true } active) await active.WaitUntilIdleAsync();
         }
-        finally { dispatching = false; stopRequested = false; Refresh(); }
+        finally { dispatching = false; stopRequested = false; Refresh(); ReleaseChatLeaseIfIdle(); }
     }
 
     private void AnnounceSessionChange(AgentChatSession current)

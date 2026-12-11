@@ -228,6 +228,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         {
             session.OnChange = null;
             session.SaveProposal = null;
+            session.BeforeStartAsync = null;
             if (!ReferenceEquals(session, next)) session.Close();
         }
         session = next;
@@ -235,6 +236,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         syncedSessionProjectRevision = session.ProjectRevision;
         session.SaveProposal = saveProposal;
         session.OnChange = SessionChanged;
+        session.BeforeStartAsync = WaitToStartAsync;
         stepLabels = LoadStepLabels(activitySharedRoot);
         announcedActivityStep = null;
         announcedStatus = null;
@@ -280,6 +282,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             }
         }
         Refresh();
+        ReleaseChatLeaseIfIdle();
         AnnounceActivityStep();
         AnnounceSessionChange(current);
     }
@@ -558,9 +561,78 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal void Stop(string turnId) => session?.Stop(turnId);
 
     internal const string WaitingForLeaseReason = "Waiting for the current AI job to finish before answering.";
-    internal Func<bool>? HoldsExternalLease { get; set; }
+    internal const string WaitingToStartReason = "Waiting for the current AI job to finish before starting.";
     private readonly HashSet<string> waitingLeaseAnswers = new(StringComparer.Ordinal);
     private CancellationTokenSource? leaseWaitCts;
+
+    // The chat's hold on the project's one AI lease (ai.md §16.12). Every chat start takes it or waits for it inline,
+    // however it started (send, queue, budget, answer, resume). The chat keeps it while a request starts or runs, or a
+    // page action uses it, and gives it back when the chat goes idle.
+    private readonly object chatLeaseGate = new();
+    private IDisposable? chatLease;
+    private int chatLeaseUsers;
+    private int startsWaitingForLease;
+
+    internal bool HoldsChatLease { get { lock (chatLeaseGate) return chatLease is not null; } }
+
+    // Takes the project's AI lease for this chat, or confirms the chat already holds it. True when no lease applies.
+    private bool TryHoldChatLease()
+    {
+        if (WorkspaceEditor?.LlmRuns is not { } runs) return true;
+        lock (chatLeaseGate) if (chatLease is not null) return true;
+        var lease = runs.TryAcquire();
+        lock (chatLeaseGate)
+        {
+            if (lease is null) return chatLease is not null;
+            if (chatLease is null) { chatLease = lease; return true; }
+        }
+        lease.Dispose();
+        return true;
+    }
+
+    // A page action (send, approval, resume) uses the chat's lease while it runs. False when another AI job holds it.
+    internal bool BeginChatLeaseUse()
+    {
+        lock (chatLeaseGate) chatLeaseUsers++;
+        if (TryHoldChatLease()) return true;
+        EndChatLeaseUse();
+        return false;
+    }
+
+    internal void EndChatLeaseUse()
+    {
+        lock (chatLeaseGate) chatLeaseUsers = Math.Max(0, chatLeaseUsers - 1);
+        ReleaseChatLeaseIfIdle();
+    }
+
+    // Gives the lease back once nothing in this chat starts or runs and no page action or dispatch uses it.
+    private void ReleaseChatLeaseIfIdle(bool force = false)
+    {
+        IDisposable? release;
+        lock (chatLeaseGate)
+        {
+            if (chatLease is null || !force && (chatLeaseUsers > 0 || dispatching || session?.IsRunning == true)) return;
+            release = chatLease;
+            chatLease = null;
+        }
+        release.Dispose();
+    }
+
+    // Core runs this before each request's preflight: the start takes the chat's lease or waits for it inline.
+    private async Task WaitToStartAsync(CancellationToken ct)
+    {
+        if (TryHoldChatLease() || WorkspaceEditor?.LlmRuns is not { } runs) return;
+        Interlocked.Increment(ref startsWaitingForLease);
+        localNotice = new(WaitingToStartReason);
+        showAimResetNotice = false;
+        Refresh();
+        try { await WaitForChatLeaseAsync(runs, ct); }
+        finally
+        {
+            if (Interlocked.Decrement(ref startsWaitingForLease) == 0 && localNotice?.Text == WaitingToStartReason) localNotice = null;
+            Refresh();
+        }
+    }
 
     internal string? QuestionWaitReason(string? turnId) =>
         turnId is not null && waitingLeaseAnswers.Contains(turnId) ? WaitingForLeaseReason : null;
@@ -573,7 +645,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(answer)) return;
         var request = new AgentRequest(answer.Trim(), [], CurrentAim);
-        if (dispatching || current.IsRunning || HoldsExternalLease?.Invoke() == true)
+        // An answer skips the lease only while this chat holds it, not because another request is starting or running.
+        if (HoldsChatLease)
         {
             current.ReviewLevel = ReadReviewLevel();
             localNotice = null;
@@ -591,21 +664,22 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             return;
         }
         if (!waitingLeaseAnswers.Add(turnId)) return;
-        IDisposable? lease = null;
         CancellationTokenSource? linked = null;
+        var used = false;
         try
         {
-            lease = runs.TryAcquire();
-            if (lease is null)
+            lock (chatLeaseGate) chatLeaseUsers++;
+            used = true;
+            if (!TryHoldChatLease())
             {
                 localNotice = new(WaitingForLeaseReason);
                 showAimResetNotice = false;
                 Refresh();
                 leaseWaitCts ??= new();
                 linked = CancellationTokenSource.CreateLinkedTokenSource(ct, leaseWaitCts.Token);
-                lease = await WaitForLeaseAsync(runs, linked.Token);
+                await WaitForChatLeaseAsync(runs, linked.Token);
             }
-            if (lease is null || !ReferenceEquals(session, current) || SendReason is not null) return;
+            if (!ReferenceEquals(session, current) || SendReason is not null) return;
             waitingLeaseAnswers.Remove(turnId);
             if (localNotice?.Text == WaitingForLeaseReason) localNotice = null;
             showAimResetNotice = false;
@@ -617,15 +691,15 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             }
             finally
             {
-                lease.Dispose();
-                lease = null;
+                used = false;
+                EndChatLeaseUse();
                 onLeaseReleased?.Invoke();
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested || leaseWaitCts?.IsCancellationRequested == true) { }
         finally
         {
-            lease?.Dispose();
+            if (used) EndChatLeaseUse();
             linked?.Dispose();
             var removed = waitingLeaseAnswers.Remove(turnId);
             if (removed && waitingLeaseAnswers.Count == 0 && localNotice?.Text == WaitingForLeaseReason) localNotice = null;
@@ -633,23 +707,24 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         }
     }
 
-    private static async Task<IDisposable?> WaitForLeaseAsync(ProjectLlmRuns runs, CancellationToken ct)
+    // Waits until this chat holds the project's AI lease. A cancellation throws, like any preflight wait.
+    private async Task WaitForChatLeaseAsync(ProjectLlmRuns runs, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        while (true)
         {
-            if (runs.TryAcquire() is { } lease) return lease;
+            ct.ThrowIfCancellationRequested();
+            if (TryHoldChatLease()) return;
             var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             void OnChanged(object? sender, EventArgs args) => changed.TrySetResult();
             runs.Changed += OnChanged;
             try
             {
-                if (runs.TryAcquire() is { } raced) return raced;
+                if (TryHoldChatLease()) return;
                 using var registration = ct.Register(() => changed.TrySetCanceled(ct));
                 await changed.Task;
             }
             finally { runs.Changed -= OnChanged; }
         }
-        return null;
     }
 
     internal Task WaitUntilIdleAsync(CancellationToken ct = default) => session?.WaitUntilIdleAsync(ct) ?? Task.CompletedTask;

@@ -3477,6 +3477,81 @@ public sealed class AgentChatTests
         Assert.Contains("ChatChipStrip.ReconcileByKey", chatView);
     }
 
+    // Every chat start takes the project AI lease or waits for it inline, including a start the budget triggers. Clip 1 is
+    // paused on a question and Clip 2 waits for cap while another AI job holds the lease; freeing the cap must not start
+    // Clip 2 alongside that job, and answering Clip 1 can't skip the lease just because Clip 2 is starting.
+    [Fact]
+    public async Task BudgetTriggeredStartAndAnswerWaitForTheProjectLeaseInline()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var runs = 0;
+        var runsHoldingLease = 0;
+        var asked = 0;
+        EditorViewModel? editorRef = null;
+        var qReply = new JsonObject
+        {
+            ["say"] = "Which tone?",
+            ["done"] = false,
+            ["calls"] = new JsonArray(),
+            ["question"] = new JsonObject { ["text"] = "Pick a tone", ["answers"] = new JsonArray("Crisp", "Warm") },
+        };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, _) =>
+        {
+            if (CurrentPromptMessage(request.Instruction).Contains("Ask Clip 1", StringComparison.Ordinal) && Interlocked.Exchange(ref asked, 1) == 0)
+                return Task.FromResult(new RawCompletion(null, qReply.DeepClone(), model, new StopKind.Complete(), null, null));
+            Interlocked.Increment(ref runs);
+            if (editorRef!.LlmRuns.TryAcquire() is { } unheld) unheld.Dispose();
+            else Interlocked.Increment(ref runsHoldingLease);
+            return Task.FromResult(Completion(model));
+        });
+        var editor = editorRef = new EditorViewModel(FiveQuestions());
+        var budget = new MakeItBudget(1.00m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            cap: () => budget, saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var session = new AgentChatSession(editor.Project, FixtureLoader.SharedRoot, connector, "fixture", spendBudget: budget);
+        budget.Changed += (_, _) => session.RecheckQueue();
+        chat.AttachSession(session);
+        IDisposable? otherJob = null;
+        try
+        {
+            chat.SetAim(AgentAim.Clip("fq-clip-1"));
+            await chat.SendAsync(new AgentRequest("Ask Clip 1", [], chat.CurrentAim), ct: ct, spendQuoteUsd: 0.10m);
+            var paused = Assert.Single(chat.OpenQuestions);
+            Assert.False(editor.LlmRuns.IsBusy);
+
+            var spentElsewhere = budget.ReservePurchase(0.80m);
+            Assert.NotNull(spentElsewhere);
+            chat.SetAim(AgentAim.Clip("fq-clip-2"));
+            await chat.SendAsync(new AgentRequest("Plan Clip 2", [], chat.CurrentAim), ct: ct, spendQuoteUsd: 0.50m);
+            Assert.Equal("Waiting for cap", Assert.Single(chat.QueuedBubbles).StatusLabel);
+
+            otherJob = editor.LlmRuns.TryAcquire();
+            Assert.NotNull(otherJob);
+            spentElsewhere.Dispose();
+            await WaitUntilAsync(() => chat.QueuedBubbles.Count == 0, ct);
+            await WaitUntilAsync(() => chat.Notice?.Text == AgentChatViewModel.WaitingToStartReason, ct);
+            Assert.Equal(0, runs);
+            Assert.False(chat.HoldsChatLease);
+
+            var answering = chat.AnswerQuestionAsync(paused.TurnId, "Crisp", ct);
+            await Task.Delay(50, ct);
+            Assert.Equal(0, runs);
+            Assert.False(answering.IsCompleted);
+            Assert.Equal(AgentChatViewModel.WaitingForLeaseReason, chat.QuestionWaitReason(paused.TurnId));
+
+            otherJob.Dispose();
+            otherJob = null;
+            await answering.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+            await WaitUntilAsync(() => runs == 2, ct);
+            Assert.Equal(2, runsHoldingLease);
+            await WaitUntilAsync(() => !editor.LlmRuns.IsBusy, ct);
+            Assert.Null(chat.Notice);
+        }
+        finally { otherJob?.Dispose(); }
+    }
+
     [Fact]
     public async Task AnsweringQuestionAcquiresProjectLlmLeaseAndWaitsWithInlineReasonWhenBusy()
     {

@@ -63,7 +63,6 @@ public sealed partial class EditorPage
         chat.WriteReviewLevel = level => _ = RunAsync(() => App.Services.SetAsync("llm.reviewLevel", level.ToString().ToLowerInvariant(), lifetime.Token), "Save settings");
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
-        chat.HoldsExternalLease = () => sendingChat;
         chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity,
             announcement.Queue ? AutomationNotificationProcessing.All : AutomationNotificationProcessing.MostRecent);
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
@@ -155,7 +154,7 @@ public sealed partial class EditorPage
         }
         if (!ViewModel.HasTranscript) return $"The chat starts when {ProjectClock.Label(ViewModel.Project.Media.Source)} is transcribed · 0%.";
         if (!demo && MediaPath is null) return "Locate the recording to chat. Your edits are all here.";
-        if (!sendingChat && ViewModel.LlmRuns.IsBusy) return "Another AI request on this project is still running. Try again when it finishes.";
+        if (agentChat?.HoldsChatLease != true && ViewModel.LlmRuns.IsBusy) return "Another AI request on this project is still running. Try again when it finishes.";
         return null;
     }
 
@@ -329,11 +328,10 @@ public sealed partial class EditorPage
     private async Task RunChatAsync(Func<AgentChatViewModel, CancellationToken, Task> action)
     {
         if (disposed || sendingChat || agentChat is not { } chat) return;
+        if (!chat.BeginChatLeaseUse()) { chat.SetNotice("Another AI request on this project is still running. Try again when it finishes."); return; }
         sendingChat = true;
         try
         {
-            using var lease = ViewModel.LlmRuns.TryAcquire();
-            if (lease is null) { chat.SetNotice("Another AI request on this project is still running. Try again when it finishes."); return; }
             await action(chat, lifetime.Token);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
@@ -341,6 +339,7 @@ public sealed partial class EditorPage
         finally
         {
             sendingChat = false;
+            chat.EndChatLeaseUse();
             if (!disposed) { chat.Refresh(); _ = RefreshChatAgentsAsync(); }
         }
     }
