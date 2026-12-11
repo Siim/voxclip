@@ -614,6 +614,78 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
+    public async Task StoppingAClipWaitingBehindAnotherClipsSaveNeverSavesItsEdit()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var reply1 = Reply(two["clip1Say"]!.GetValue<string>(), true, [two["clip1Proposal"]!]);
+        var reply2 = Reply(two["clip2Say"]!.GetValue<string>(), true, [two["clip2Proposal"]!]);
+        var enteredClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip2Replied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+        {
+            if (CurrentMessage(request.Instruction).Contains(two["clip1Request"]!.GetValue<string>(), StringComparison.Ordinal))
+            {
+                enteredClip1.TrySetResult();
+                await releaseClip1.Task.WaitAsync(ct);
+                return new RawCompletion(null, reply1.DeepClone(), model, new StopKind.Complete(), null, null);
+            }
+            enteredClip2.TrySetResult();
+            await releaseClip2.Task.WaitAsync(ct);
+            clip2Replied.TrySetResult();
+            return new RawCompletion(null, reply2.DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        Project? persisted = null;
+        var clip1InSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clip2Saved = false;
+        using var releaseSave1 = new ManualResetEventSlim(false);
+        session.SaveProposal = next =>
+        {
+            var hasClip2 = next.ClipControls.Any(control => control.ClipId == clip2 && control.ColorGrade is not null);
+            if (hasClip2) Volatile.Write(ref clip2Saved, true);
+            else
+            {
+                clip1InSave.TrySetResult();
+                releaseSave1.Wait(TimeSpan.FromSeconds(5));
+            }
+            Volatile.Write(ref persisted, next);
+            return next;
+        };
+
+        using var stopClip2 = new CancellationTokenSource();
+        var running1 = session.SendAsync(new(two["clip1Request"]!.GetValue<string>(), [], AgentAim.Clip(clip1)), Cancellation);
+        await enteredClip1.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.SendAsync(new(two["clip2Request"]!.GetValue<string>(), [], AgentAim.Clip(clip2)), stopClip2.Token);
+        await enteredClip2.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        releaseClip1.SetResult();
+        await clip1InSave.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        releaseClip2.SetResult();
+        await clip2Replied.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await Task.Delay(300, Cancellation); // let Clip 2 reach the save gate behind Clip 1
+        stopClip2.Cancel();
+        releaseSave1.Set();
+
+        await running1.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.False(Volatile.Read(ref clip2Saved));
+        Assert.DoesNotContain(session.Project.ClipControls, control => control.ClipId == clip2 && control.ColorGrade is not null);
+        var clip2Turn = session.Project.AgentThread!.Turns.Single(turn => turn.Request.Text == two["clip2Request"]!.GetValue<string>());
+        Assert.Equal(AgentTurnState.Stopped, clip2Turn.State);
+        Assert.Empty(clip2Turn.Changes);
+    }
+
+    [Fact]
     public async Task RejectedSaveProposalRollsOutOfMemoryBeforeOtherClipSaves()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;

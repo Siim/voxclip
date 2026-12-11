@@ -392,6 +392,8 @@ public sealed partial class AgentChatSession
             }
             lock (commitGate)
             {
+                // A stop can land while this call waits behind another clip's save.
+                if (IsStopped(run) || ct.IsCancellationRequested) return null;
                 var live = Project;
                 if (tool == HarnessTool.ProposeTimeline && !ClipInputsMatch(snapshot, live, scopedClipForStale))
                     throw new HarnessException("stale: the words changed");
