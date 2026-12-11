@@ -246,6 +246,44 @@ import VoxClipTestSupport
         #expect(cuts == 1)
     }
 
+    @Test func markCutDuringANetworkRetryIsDroppedFromTheRetry() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let askStep = reply("Which part should I blur?")
+        let connector = ScriptedConnector(script: [
+            { _, _ in throw LLMError.network },
+            { _, model in .init(object: askStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let (waiting, wait) = AsyncStream<Void>.makeStream()
+        let (resumed, resume) = AsyncStream<Void>.makeStream()
+        let session = try syntheticSession(connector) { _ in
+            wait.yield(())
+            for await _ in resumed { break }
+        }
+        let image = LLMImage(label: "Marked frame", mediaType: "image/jpeg", data: Data([255, 216, 255, 217]), width: 320, height: 180)
+        session.markedFrame = { _ in image }
+        var cuts = 0
+        session.onMarkCut = { cuts += 1 }
+        let sending = Task { await session.send(replay.request) }
+        // The first request fails on the network; the marked frame is cut while chat waits to try again.
+        for await _ in waiting { break }
+        var project = session.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        project.edits.clips[index].startWordId = replay.cut.startWordId
+        session.updateProject(project)
+        resume.yield(())
+        await sending.value
+        let requests = await connector.requests
+        #expect(requests.count == 2, "Chat stopped at \(session.status)")
+        #expect(requests.first?.images == [image])
+        #expect(requests.last?.images.isEmpty == true)
+        #expect(requests.last?.instruction.contains("\"kind\":\"mark\"") == false)
+        #expect(requests.last?.instruction.contains("\"sourceSeconds\"") == false)
+        #expect(cuts == 1)
+    }
+
     @Test func markWhoseFrameWasCutIsDroppedAndNoImageGoesOut() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
@@ -563,14 +601,16 @@ import VoxClipTestSupport
         .object(["say": .string(say), "calls": .array(calls), "done": .bool(done)])
     }
 
-    private func session(_ connector: ScriptedConnector, budget: Int = 8) throws -> AgentChatSession {
+    private func session(_ connector: ScriptedConnector, budget: Int = 8,
+                         delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws -> AgentChatSession {
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         return try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
-                                    model: "fixture", stepBudget: budget)
+                                    model: "fixture", stepBudget: budget, delay: delay)
     }
 
-    private func syntheticSession(_ connector: ScriptedConnector) throws -> AgentChatSession {
-        let session = try session(connector)
+    private func syntheticSession(_ connector: ScriptedConnector,
+                                  delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws -> AgentChatSession {
+        let session = try session(connector, delay: delay)
         var project = session.project
         for index in project.transcript?.words.indices ?? 0..<0 {
             project.transcript?.words[index].text = "moon"

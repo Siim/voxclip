@@ -260,6 +260,40 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task MarkCutDuringANetworkRetryIsDroppedFromTheRetry()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, _, _) => throw new LlmException(new(LlmErrorKind.Network, VoxClipErrorCode.Offline, "You're offline. Your edits are saved.")),
+            (_, model, _) => Task.FromResult(Completion(Reply("Which part should I blur?"), model)),
+        }) { SupportsImages = true };
+        AgentChatSession? session = null;
+        // The first request fails on the network; the marked frame is cut while chat waits to try again.
+        Task Cut(TimeSpan _, CancellationToken __)
+        {
+            var project = session!.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+            return Task.CompletedTask;
+        }
+        session = SyntheticSession(connector, Cut);
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(image);
+        var cuts = 0;
+        session.MarkCut = () => cuts++;
+        await session.SendAsync(request, Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Same(image, Assert.Single(connector.Requests[0].Images));
+        Assert.Empty(connector.Requests[1].Images);
+        Assert.DoesNotContain("\"kind\":\"mark\"", connector.Requests[1].Instruction);
+        Assert.DoesNotContain("\"sourceSeconds\"", connector.Requests[1].Instruction);
+        Assert.Equal(1, cuts);
+    }
+
+    [Fact]
     public async Task MarkWhoseFrameWasCutIsDroppedAndNoImageGoesOut()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
@@ -1281,18 +1315,18 @@ public sealed class AgentChatSessionTests
         Assert.Single(session.Project.AgentThread!.Turns);
     }
 
-    private static AgentChatSession SyntheticSession(ScriptedConnector connector)
+    private static AgentChatSession SyntheticSession(ScriptedConnector connector, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
-        var session = Session(connector);
+        var session = Session(connector, delay: delay);
         var project = session.Project;
         var transcript = project.Transcript!;
         session.UpdateProject(project with { Transcript = transcript with { Words = transcript.Words.Select(word => word with { Text = "moon" }).ToArray() } });
         return session;
     }
 
-    private static AgentChatSession Session(ScriptedConnector connector, int budget = 8) => new(
+    private static AgentChatSession Session(ScriptedConnector connector, int budget = 8, Func<TimeSpan, CancellationToken, Task>? delay = null) => new(
         ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip")),
-        FixtureLoader.SharedRoot, connector, "fixture", stepBudget: budget);
+        FixtureLoader.SharedRoot, connector, "fixture", stepBudget: budget, delay: delay);
 
     private static JsonObject Reply(string say, bool done = true, params JsonNode[] calls) =>
         new() { ["say"] = say, ["calls"] = new JsonArray(calls), ["done"] = done };

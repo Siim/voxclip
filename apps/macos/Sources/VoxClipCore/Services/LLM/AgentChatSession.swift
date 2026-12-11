@@ -119,7 +119,8 @@ import Foundation
         var checkedInput: CheckInput?
         var results: [JSONValue] = []
         var images: [LLMImage] = []
-        var steering: [JSONValue] = []
+        /// The steers that went out in this run, rendered into each request after their marks are checked again.
+        var steering: [AgentTurn.Request] = []
         var feedback: String?
         var refusal: String?
         var refusedTool: String?
@@ -289,7 +290,7 @@ import Foundation
                 try retarget(&run)
                 let steers = steering.map(outgoing)
                 steering.removeAll()
-                run.steering += steers.map(AgentChatPrompt.json)
+                run.steering += steers
                 run.outgoingMarks += steers.compactMap(\.aim).filter { $0.kind == .mark }
                 let activeStep = index + 1
                 setStatus(.running(run.turn.summary, step: activeStep))
@@ -300,11 +301,14 @@ import Foundation
                     let raw: RawCompletion
                     if harness { raw = try await completeHarness(&run) }
                     else {
-                        var request = await makeRequest(run)
-                        let marked = await newMarkImages(&run)
-                        if !marked.isEmpty { request.images = marked }
+                        var marked = await newMarkImages(&run)
                         guard !stopping, !Task.isCancelled else { break }
-                        raw = try await complete(request)
+                        raw = try await complete {
+                            self.recheckMarks(&run, pictures: &marked)
+                            var request = await self.makeRequest(run)
+                            if !marked.isEmpty { request.images = marked.map(\.image) }
+                            return request
+                        }
                     }
                     usage.append(raw.usage)
                     guard !stopping, !Task.isCancelled else { break }
@@ -396,6 +400,8 @@ import Foundation
     }
 
     private func completeHarness(_ run: inout Run) async throws -> RawCompletion {
+        var marked = await newMarkImages(&run)
+        recheckMarks(&run, pictures: &marked)
         let state = HarnessRun(run, project: project)
         let projectID = project.id
         let tools = try HarnessTool.mcpDefinitions(shared: shared)
@@ -434,14 +440,13 @@ import Foundation
         }
         guard !stopping else { throw LLMError.cancelled }
         var request = LLMRequest(feature: .agentChat, system: prompt.harnessSystem,
-            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aimContext(run), steering: run.steering,
+            instruction: prompt.harnessInstruction(turn: run.turn, thread: history(excluding: run.turn.id), aim: aimContext(run), steering: run.steering.map(AgentChatPrompt.json),
                                                    reviewLevel: reviewLevel, claude: mode == .claude),
             schemaName: "agent_turn", schema: prompt.harnessSchema, maxOutputTokens: 4096, effort: effort,
             timeout: .seconds(120), tag: "agent-chat-session-v1")
         request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
         request.harnessConnection = host.connection
-        let marked = await newMarkImages(&run)
-        if !marked.isEmpty { request.images = marked }
+        if !marked.isEmpty { request.images = marked.map(\.image) }
         let finalRequest = request
         let task = Task { try await self.sendWithThoughts(finalRequest) }
         harnessTask = task
@@ -456,20 +461,22 @@ import Foundation
         }
     }
 
-    private func complete(_ request: LLMRequest) async throws -> RawCompletion {
+    /// Sends the step's request, trying again after a network error or timeout. Each attempt builds the request again, so
+    /// a mark whose frame was cut during the wait goes without it.
+    private func complete(_ build: () async -> LLMRequest) async throws -> RawCompletion {
         activeStep = .init(ordinal: 0, kind: nil, labelKey: "connector", targetClipID: nil, startedAt: now())
         onChange?()
         defer { activeStep = nil; onChange?() }
         let retries = [2, 8, 30]
         for seconds in retries {
-            do { return try await sendWithThoughts(request) }
+            do { return try await sendWithThoughts(await build()) }
             catch let error as LLMError where error == .network || error == .timeout {
                 guard !stopping, !Task.isCancelled else { throw CancellationError() }
                 try await delay(.seconds(seconds))
                 guard !stopping, !Task.isCancelled else { throw CancellationError() }
             }
         }
-        return try await sendWithThoughts(request)
+        return try await sendWithThoughts(await build())
     }
 
     private func sendWithThoughts(_ original: LLMRequest) async throws -> RawCompletion {
@@ -643,12 +650,29 @@ import Foundation
         run.range?.context ?? AgentAimContext.build(run.turn.request.aim ?? .clip(openClipID), project: project)
     }
 
+    /// Every request checks the run's marks again as it goes out, retries included: the turn's own, each steer's and each
+    /// picture's. A mark whose frame was cut since goes as its clip aim, with no picture or coordinates, and the composer
+    /// says so (ADR-R48).
+    private func recheckMarks(_ run: inout Run, pictures: inout [(aim: AgentAim, image: LLMImage)]) {
+        var cut = false
+        func recheck(_ aim: inout AgentAim?) {
+            guard let mark = aim, mark.kind == .mark else { return }
+            aim = sendable(mark)
+            if aim?.kind != .mark { cut = true }
+        }
+        recheck(&run.turn.request.aim)
+        for index in run.steering.indices { recheck(&run.steering[index].aim) }
+        let kept = pictures.filter { sendable($0.aim).kind == .mark }
+        if kept.count != pictures.count { cut = true; pictures = kept }
+        if cut { onMarkCut?() }
+    }
+
     public var reviewLevel: AgentReviewLevel = .balanced
 
     /// Each marked picture travels with the message that carried the mark: the first message or a steer, at any step, in
     /// order, at most `maxMarkPictures` per request. Each goes once per run. Without an image, the step's prompt still
     /// carries the mark's time and coordinates; marks past the cap go that way and the composer says so.
-    private func newMarkImages(_ run: inout Run) async -> [LLMImage] {
+    private func newMarkImages(_ run: inout Run) async -> [(aim: AgentAim, image: LLMImage)] {
         var marks: [AgentAim] = []
         for aim in run.outgoingMarks where !run.sentMarks.contains(where: { aim.isSameMark($0) }) && !marks.contains(where: { aim.isSameMark($0) }) {
             marks.append(aim)
@@ -656,9 +680,9 @@ import Foundation
         run.outgoingMarks = []
         guard !marks.isEmpty else { return [] }
         run.sentMarks += marks
-        var images: [LLMImage] = []
-        for aim in marks.prefix(Self.maxMarkPictures) {
-            if let image = await markImage(aim) { images.append(image) }
+        var images: [(aim: AgentAim, image: LLMImage)] = []
+        for aim in marks.prefix(Self.maxMarkPictures) where sendable(aim).kind == .mark {
+            if let image = await markImage(aim) { images.append((aim, image)) }
         }
         if marks.count > Self.maxMarkPictures { onPicturesCapped?() }
         return images
@@ -674,7 +698,7 @@ import Foundation
     private func makeRequest(_ run: Run) async -> LLMRequest {
         let instruction = prompt.instruction(digest: await digest(), thread: history(excluding: run.turn.id),
                                              message: run.turn.request, aim: aimContext(run), results: run.results,
-                                             steering: run.steering, feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude)
+                                             steering: run.steering.map(AgentChatPrompt.json), feedback: run.feedback, reviewLevel: reviewLevel, claude: mode == .claude)
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),
                                  tag: "agent-chat-v3", images: run.images)
