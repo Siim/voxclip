@@ -155,6 +155,21 @@ public sealed class AgentTurnsTests
         Assert.Equal(AgentTurnState.Running, started.AgentThread!.Turns.Single().State);
     }
 
+    [Fact]
+    public void RemoveUnstartedDropsOnlyATurnThatDidNothing()
+    {
+        var basis = Basis();
+        var edited = Setting(JsonNode.Parse("""{"captions":{"styleId":"off"}}""")!, basis);
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(basis, edited, "style", "Style", "Style"));
+        var empty = Turn("t1", []) with { State = AgentTurnState.Running, Summary = "" };
+        var project = AgentTurns.Record(empty, edited, "th-test");
+        project = AgentTurns.Record(Turn("t2", [change]) with { State = AgentTurnState.Running }, project, "th-test");
+
+        var removed = AgentTurns.RemoveUnstarted(project, "t1");
+        Assert.Equal(["t2"], removed.AgentThread!.Turns.Select(turn => turn.Id));
+        Assert.Same(removed, AgentTurns.RemoveUnstarted(removed, "t2"));
+    }
+
     private static AgentTurn Turn(string id, IReadOnlyList<AgentChange> changes) => new(id, AgentTurnKind.Agent, At,
         new("Edit this", []), "claude-code", "default", "Changed the edit", [], AgentTurnState.Pending, changes, [], []);
 

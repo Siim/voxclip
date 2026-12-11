@@ -165,6 +165,22 @@ import Testing
         #expect(started.agentThread?.turns.map(\.state) == [.running])
     }
 
+    @Test func removeUnstartedDropsOnlyATurnThatDidNothing() throws {
+        let basis = try Self.base()
+        let edited = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: basis)
+        let change = try #require(try AgentTurns.change(from: basis, to: edited, id: "style", label: "Style", undoName: "Style"))
+        let empty = AgentTurn(id: "t1", createdAt: Self.at, request: .init(text: "Edit this"), connector: "claude-code",
+                              model: "default", state: .running)
+        let working = AgentTurn(id: "t2", createdAt: Self.at, request: .init(text: "Edit this"), connector: "claude-code",
+                                model: "default", summary: "Changed the edit", state: .running, changes: [change])
+        var project = try AgentTurns.record(empty, in: edited, threadId: "th-test")
+        project = try AgentTurns.record(working, in: project, threadId: "th-test")
+
+        let removed = try AgentTurns.removeUnstarted(project, turnId: "t1")
+        #expect(removed.agentThread?.turns.map(\.id) == ["t2"])
+        #expect(try AgentTurns.removeUnstarted(removed, turnId: "t2") == removed)
+    }
+
     @Test func undoSecondProposalKeepsAnEarlierHandEditInTheSameTurn() throws {
         let basis = try Self.base()
         let first = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: basis)

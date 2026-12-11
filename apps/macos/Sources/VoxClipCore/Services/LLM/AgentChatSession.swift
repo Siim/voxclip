@@ -1050,6 +1050,12 @@ import Foundation
         } catch HarnessFailure.toolDiscovery where !live.stopping && !Task.isCancelled {
             toolDiscoveryFailed = true
             outcome = .failed("\(harnessName) couldn't connect to VoxClip's tools. Try again.")
+            // A request saved while it queued became a running row at launch; it did nothing, so drop it.
+            if let next = try? AgentTurns.removeUnstarted(project, turnId: live.run.turn.id), next != project {
+                project = next
+                projectRevision &+= 1
+                onChange?()
+            }
         } catch {
             outcome = live.stopping || Task.isCancelled ? .stopped : failure(error, turn: live.run.turn)
             resumable = outcome != .stopped

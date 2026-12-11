@@ -71,6 +71,18 @@ public enum AgentTurns {
         return try finish(project, thread)
     }
 
+    /// Removes a turn that started but did nothing yet (no changes, offers or events), as when a CLI
+    /// couldn't reach VoxClip's tools. Any other turn stays.
+    public static func removeUnstarted(_ project: Project, turnId: String) throws -> Project {
+        guard var thread = project.agentThread,
+              let index = thread.turns.firstIndex(where: {
+                  $0.id == turnId && ($0.state == .running || $0.state == .queued)
+                      && $0.changes.isEmpty && $0.offers.isEmpty && $0.events.isEmpty
+              }) else { return project }
+        thread.turns.remove(at: index)
+        return try finish(project, thread)
+    }
+
     public static func keep(_ project: Project, turnId: String) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)

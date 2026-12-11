@@ -169,6 +169,20 @@ public static class AgentTurns
         return Finish(project, thread with { Turns = turns });
     }
 
+    /// Removes a turn that started but did nothing yet (no changes, offers or events), as when a CLI
+    /// couldn't reach VoxClip's tools. Any other turn stays.
+    public static Project RemoveUnstarted(Project project, string turnId)
+    {
+        if (project.AgentThread is not { } thread) return project;
+        var turns = thread.Turns.ToList();
+        var index = turns.FindIndex(existing => existing.Id == turnId &&
+            existing.State is AgentTurnState.Running or AgentTurnState.Queued &&
+            existing.Changes.Count == 0 && existing.Offers.Count == 0 && existing.Events.Count == 0);
+        if (index < 0) return project;
+        turns.RemoveAt(index);
+        return Finish(project, thread with { Turns = turns });
+    }
+
     public static Project RemoveQueued(Project project, string turnId)
     {
         if (project.AgentThread is not { } thread) return project;

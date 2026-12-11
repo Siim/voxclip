@@ -79,7 +79,10 @@ struct CLIConnectorTests {
         if scenario == "noConnection" {
             let error = try #require((id == .codex ? fixture[ai: "codex"][ai: scenario] : replay)[ai: "error"].aiString)
             #expect(session.status == .failed(error))
-            #expect(session.project == project)
+            // The request was saved as queued while it waited for spending approval (K2), which normalizes the
+            // file. It never ran, so no turn is left behind and the edit is untouched.
+            #expect(session.project.agentThread?.turns.isEmpty ?? true)
+            #expect(session.project.edits == project.edits)
             return
         }
         let turn = try #require(aim == nil ? session.project.agentThread?.turns.last : session.project.agentThread?.turns.first)

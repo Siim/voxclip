@@ -1344,6 +1344,20 @@ public sealed partial class AgentChatSession : IDisposable
         {
             toolDiscoveryFailed = true;
             outcome = new SessionStatus.Failed($"{harnessName} couldn't connect to VoxClip's tools. Try again.");
+            // A request saved while it queued became a running row at launch; it did nothing, so drop it.
+            var removedUnstarted = false;
+            lock (commitGate)
+            lock (gate)
+            {
+                var next = AgentTurns.RemoveUnstarted(project, live.Run.Turn.Id);
+                if (!ReferenceEquals(next, project))
+                {
+                    project = next;
+                    projectRevision++;
+                    removedUnstarted = true;
+                }
+            }
+            if (removedUnstarted) OnChange?.Invoke();
         }
         catch (Exception error)
         {
