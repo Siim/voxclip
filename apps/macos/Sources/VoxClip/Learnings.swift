@@ -7,7 +7,8 @@ import VoxClipCore
     private(set) var loadError: String?
     private(set) var focused: String?
     private(set) var busy: String?
-    private(set) var quote: (id: String, prepared: AgentSkillDraft.Prepared)?
+    /// A price is bound to the rule and skill it was quoted for; rewording or retargeting drops it.
+    private(set) var quote: (id: String, rule: String, skill: String, prepared: AgentSkillDraft.Prepared)?
     /// Inline messages for a row (a refused reword or skill change).
     private(set) var rowErrors: [String: String] = [:]
     /// Declined from a chat line in this session: the line shows "Declined." with Undo.
@@ -45,9 +46,10 @@ import VoxClipCore
     static func lineLabel(_ learning: Learning) -> String { "Learned for \(learning.skill): \(learning.rule)" }
 
     func decline(_ id: String, fromChat: Bool = false) {
+        if busy == id { task?.cancel() }
         change(id) { try $0.decline(id) }
         if fromChat { declinedHere.insert(id) }
-        if quote?.id == id { quote = nil }
+        if quote?.id == id { cancelQuote() }
     }
 
     func undoDecline(_ id: String) {
@@ -57,12 +59,14 @@ import VoxClipCore
 
     func reword(_ id: String, _ rule: String) {
         guard learnings.first(where: { $0.id == id })?.rule != rule.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        if quote?.id == id { cancelQuote() }
         change(id) { try $0.reword(id, rule: rule) }
     }
 
     func retarget(_ id: String, skill: String) {
         guard let app, let shared = app.shared else { return }
         let library = SkillEditorStore(shared: shared.root, data: app.locations.root).library()
+        if quote?.id == id { cancelQuote() }
         change(id) { try $0.retarget(id, skill: skill, library: library) }
     }
 
@@ -87,6 +91,7 @@ import VoxClipCore
     /// Why Approve can't run for this rule, or nil. The open project's chat supplies key approval and the cap for paid connectors.
     func approveReason(_ learning: Learning) -> String? {
         if learning.state == .approved { return "This rule is already in \(learning.skill)." }
+        if learning.state == .declined { return "Undo Decline to approve this rule." }
         if busy != nil { return "VoxClip is working a rule into a skill." }
         if quote != nil { return "Answer the price first." }
         guard let app, app.shared != nil else { return "The skill library is unavailable." }
@@ -124,13 +129,20 @@ import VoxClipCore
                 let prepared = try await AgentSkillDraft.prepareLearning(learning, skills: skills, shared: shared, connector: app.connector(learning.connector))
                 try Task.checkCancellation()
                 if prepared.maximumUSD != nil {
-                    quote = (learning.id, prepared)
+                    quote = (learning.id, learning.rule, learning.skill, prepared)
                     busy = nil
                     return
                 }
-                let edit = try await prepared.sendEdit(approved: false)
-                finish(learning.id, edit: edit, store: store, skills: skills)
-            } catch { fail(learning.id, error) }
+                guard let request = begin(learning.id, rule: learning.rule, skill: learning.skill, store: store) else { return }
+                do {
+                    let edit = try await prepared.sendEdit(approved: false)
+                    try Task.checkCancellation()
+                    finish(learning.id, request: request, edit: edit, store: store, skills: skills)
+                } catch { fail(learning.id, request: request, error) }
+            } catch is CancellationError {
+            } catch {
+                rowErrors[learning.id] = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn’t reach the connector. The skill is unchanged."
+            }
         }
         self.task = task
         return task
@@ -149,6 +161,10 @@ import VoxClipCore
               let hold = chat.editor.videoSpendBudget.reservePurchase(amount, extra: 0) else { return nil }
         let prepared = quote.prepared
         self.quote = nil
+        guard let request = begin(learning.id, rule: quote.rule, skill: quote.skill, store: store) else {
+            hold.release()
+            return nil
+        }
         busy = learning.id
         let skills = SkillEditorStore(shared: shared.root, data: app.locations.root)
         let keyApproved = chat.learningKeyApproved(prepared.connectorID)
@@ -169,23 +185,46 @@ import VoxClipCore
             guard let self else { return }
             do {
                 let edit = try await prepared.sendEdit(approved: true, keyApproved: keyApproved, dispatch: dispatch)
-                finish(learning.id, edit: edit, store: store, skills: skills)
-            } catch { fail(learning.id, error) }
+                try Task.checkCancellation()
+                finish(learning.id, request: request, edit: edit, store: store, skills: skills)
+            } catch { fail(learning.id, request: request, error) }
         }
         self.task = task
         return task
     }
 
-    private func finish(_ id: String, edit: JSONValue, store: LearningsStore, skills: SkillEditorStore) {
-        do { _ = try store.approve(id, edit: edit, skills: skills) } catch { rowErrors[id] = (error as? LocalizedError)?.errorDescription }
+    /// Binds a new request to the wording about to be sent. Nothing is dispatched when this fails.
+    private func begin(_ id: String, rule: String, skill: String, store: LearningsStore) -> String? {
+        do {
+            let request = try store.begin(id, rule: rule, skill: skill).request
+            rowErrors[id] = nil
+            reload()
+            return request
+        } catch {
+            rowErrors[id] = Self.message(error)
+            reload()
+            return nil
+        }
+    }
+
+    static let unsavedLearnings = "VoxClip couldn’t save your learnings. Nothing was sent."
+
+    private static func message(_ error: Error) -> String {
+        (error as? SkillEditorStore.EditError)?.message ?? (error as? LearningsStore.ReadError)?.message ?? unsavedLearnings
+    }
+
+    private func finish(_ id: String, request: String, edit: JSONValue, store: LearningsStore, skills: SkillEditorStore) {
+        do { _ = try store.approve(id, request: request, edit: edit, skills: skills) }
+        catch is LearningsStore.Superseded {}
+        catch { rowErrors[id] = (error as? LocalizedError)?.errorDescription }
         reload()
         if let app, app.skillsSettings.store != nil, !app.skillsSettings.hasUnsaved { app.skillsSettings.load(skills) }
     }
 
-    private func fail(_ id: String, _ error: Error) {
+    private func fail(_ id: String, request: String, _ error: Error) {
         guard !(error is CancellationError), let store else { return }
         let reason = (error as? SkillEditorStore.EditError)?.message ?? "VoxClip couldn’t reach the connector. The skill is unchanged."
-        _ = try? store.notSaved(id, reason: reason)
+        _ = try? store.notSaved(id, request: request, reason: reason)
         reload()
     }
 
@@ -256,7 +295,7 @@ import VoxClipCore
     @State private var draft = ""
     @FocusState private var editing: Bool
 
-    private var editable: Bool { learning.state != .approved }
+    private var editable: Bool { learning.state != .approved && model.busy != learning.id }
 
     var body: some View {
         Section {
@@ -306,7 +345,7 @@ import VoxClipCore
                 Button("Undo") { model.undoDecline(learning.id) }.buttonStyle(.link).font(.caption)
             }
         case .notSaved: Text("\(SkillPassages.notSavedPrefix) \(learning.reason ?? "")").font(.caption).foregroundStyle(.secondary)
-        case .offered: EmptyView()
+        case .offered, .approving: EmptyView()
         }
     }
 
@@ -316,12 +355,18 @@ import VoxClipCore
             if model.quote?.id == learning.id, let price = model.quote?.prepared.maximumUSD {
                 Text("Billed to your key.").font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    ChatAction(title: "Approve · up to \(EditorModel.makeItDollars(price))", reason: model.priceReason(learning)) { model.confirmQuote() }
+                    ChatAction(title: "Approve · up to \(EditorModel.makeItDollars(price))", reason: model.priceReason(learning)) {
+                        model.reword(learning.id, draft)
+                        model.confirmQuote()
+                    }
                     Button("Not now") { model.cancelQuote() }.controlSize(.small)
                 }
             } else {
                 HStack(alignment: .top) {
-                    ChatAction(title: "Approve", reason: model.approveReason(learning)) { model.approve(learning) }
+                    ChatAction(title: "Approve", reason: model.approveReason(learning)) {
+                        model.reword(learning.id, draft)
+                        if let current = model.learnings.first(where: { $0.id == learning.id }) { model.approve(current) }
+                    }
                     if learning.state != .declined {
                         Button("Decline") { model.decline(learning.id) }.controlSize(.small)
                             .accessibilityLabel("Decline the rule for \(learning.skill)")

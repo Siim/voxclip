@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
+import VoxClipTestSupport
 @testable import VoxClip
 @testable import VoxClipCore
 
@@ -15,11 +16,13 @@ import Testing
         var chat: AgentChatViewModel { editor.agentChat }
     }
 
-    private func fixture(authMethod: String = CLISignIn.plan.rawValue, edits: [JSONValue] = []) throws -> Fixture {
+    private func fixture(authMethod: String = CLISignIn.plan.rawValue, edits: [JSONValue] = [], connector custom: (any LLMConnector)? = nil,
+                         model: String = "fixture") throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let shared = try SharedResources.locate()
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
-        let connector = LearningEditReplayConnector(edits: edits)
+        app.providerKeyStoreOverride = LearningTestKeys()
+        let connector: any LLMConnector = custom ?? LearningEditReplayConnector(edits: edits)
         app.connectorOverride = { _ in connector }
         app.knownCLIAuthMethods["claude-code:"] = authMethod
         var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appending(path: "fixtures/projects/clip-from-long-take.voxclip")))
@@ -30,8 +33,8 @@ import Testing
             .init(kind: .said, turnId: "t1", summary: "From now on keep the music at least 12 dB under my voice."),
             .init(kind: .undid, turnId: "t2", changeId: "t2-c1", summary: "Music · louder bed"),
         ]))
-        let learning = try LearningsStore(data: root).add(offer, projectId: project.id, turnId: "t1", connector: ConnectorID.claudeCode.rawValue,
-                                                          model: "fixture", at: Date())
+        let learning = try LearningsStore(data: root).add(offer, projectId: project.id, turnId: "t1", connector: connector.id.rawValue,
+                                                          model: model, at: Date())
         app.learnings.reload()
         return Fixture(root: root, app: app, editor: editor, learning: learning)
     }
@@ -120,6 +123,61 @@ import Testing
         render(fixture.app)
     }
 
+    @Test func rewordingAfterThePriceNeedsANewPriceAndApproveSendsTheNewRule() async throws {
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
+            .appending(path: "fixtures/agent-chat/replays/learnings.json")))
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { _, model in RawCompletion(object: replay[ai: "reword"][ai: "edit"], model: model, stop: .complete) },
+        ])
+        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5")
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.editor.mediaResolved = true
+        fixture.editor.refresh()
+        fixture.app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        fixture.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        await fixture.chat.send("Approve the key for this thread.")
+        guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
+        await fixture.chat.respond(approval, allow: true)
+        let model = fixture.app.learnings
+        await model.approve(fixture.learning)?.value
+        #expect(model.quote?.id == fixture.learning.id && model.quote?.rule == fixture.learning.rule)
+
+        let rule = try #require(replay[ai: "reword"][ai: "rule"].aiString)
+        model.reword(fixture.learning.id, rule)
+        // The creator presses the Approve the row now shows.
+        if model.quote?.id == fixture.learning.id {
+            await model.confirmQuote()?.value
+        } else {
+            await model.approve(try #require(model.learnings.first))?.value
+            #expect(model.quote?.rule == rule)
+            await model.confirmQuote()?.value
+        }
+        let sent = await connector.requests.last
+        #expect(sent?.tag == "learn-into-skill-v1")
+        #expect(sent?.instruction.contains(rule) == true && sent?.instruction.contains(fixture.learning.rule) == false)
+        #expect(model.learnings.first?.rule == rule && model.learnings.first?.state == .approved)
+    }
+
+    @Test func declineWhileTheConnectorWaitsEndsDeclined() async throws {
+        let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
+            .appending(path: "fixtures/agent-chat/replays/learnings.json")))
+        let connector = GatedLearningConnector(edit: replay[ai: "approve"][ai: "edit"])
+        let fixture = try fixture(connector: connector)
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let model = fixture.app.learnings
+        let task = model.approve(fixture.learning)
+        await connector.waitForRequest()
+        model.decline(fixture.learning.id, fromChat: true)
+        await connector.release()
+        await task?.value
+        #expect(model.learnings.first?.state == .declined)
+        #expect(model.busy == nil)
+        let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: fixture.root)
+        #expect(try skills.history("music-bed").isEmpty)
+        #expect(skills.library().entries.first { $0.name == "music-bed" }?.isOverride == false)
+    }
+
     @Test func approveWithAnAPIKeyNeedsTheProjectAndKeyApproval() throws {
         let fixture = try fixture(authMethod: CLISignIn.apiKey.rawValue)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -142,5 +200,39 @@ private actor LearningEditReplayConnector: LLMConnector {
         #expect(request.tag == "learn-into-skill-v1")
         guard !edits.isEmpty else { throw LLMError.invalidOutput(reason: "No scripted edit left.") }
         return RawCompletion(object: edits.removeFirst(), model: model, stop: .complete)
+    }
+}
+
+private struct LearningTestKeys: ProviderKeyStore {
+    func hasKey(for provider: String) async -> Bool { false }
+    func save(_ value: String, for provider: String) async throws { throw SecretError.disabled }
+}
+
+/// Holds the Approve request until the test releases it, as a connector still thinking does.
+private actor GatedLearningConnector: LLMConnector {
+    nonisolated let id = ConnectorID.claudeCode
+    private let edit: JSONValue
+    private var sent = 0
+    private var arrived: CheckedContinuation<Void, Never>?
+    private var waiting: CheckedContinuation<Void, Never>?
+    init(edit: JSONValue) { self.edit = edit }
+    func status() async -> ConnectorStatus { .ready }
+    func knownCLIAuthMethod() async -> String? { "claude.ai" }
+    func models(refresh: Bool) async throws -> [LLMModel] { [] }
+    func contextTokens(model: String) async -> Int? { nil }
+    func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
+        sent += 1
+        arrived?.resume()
+        arrived = nil
+        await withCheckedContinuation { waiting = $0 }
+        return RawCompletion(object: edit, model: model, stop: .complete)
+    }
+    func waitForRequest() async {
+        guard sent == 0 else { return }
+        await withCheckedContinuation { arrived = $0 }
+    }
+    func release() {
+        waiting?.resume()
+        waiting = nil
     }
 }
