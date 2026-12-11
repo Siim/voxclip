@@ -46,6 +46,7 @@ import VoxClipMedia
     private static let missingWordsNotice = "The words you pointed at are gone. Aiming at the clip."
     static let markCutNotice = "The marked frame was cut. Mark it again."
     static let pictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position."
+    static let picturesCappedNotice = "Only \(AgentChatSession.maxMarkPictures) pictures go at once, so Claude gets the other marks’ positions."
     private var aimNotice: Bool { notice == Self.missingWordsNotice || notice == Self.markCutNotice }
     var aim: AgentAim? {
         didSet {
@@ -667,6 +668,7 @@ import VoxClipMedia
                 }, agentWorkers: editor.makeIt.agentWorkers)
             session.markedFrame = { [weak self] aim in await self?.markedImage(aim) }
             session.onMarkCut = { [weak self] in self?.notice = Self.markCutNotice }
+            session.onPicturesCapped = { [weak self] in self?.notice = Self.picturesCappedNotice }
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")

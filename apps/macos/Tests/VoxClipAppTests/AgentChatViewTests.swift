@@ -126,6 +126,40 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice != AgentChatViewModel.pictureUnavailableNotice)
     }
 
+    @Test func moreMarkedSteersThanPicturesSaySoInTheComposer() async throws {
+        let read = JSONValue.object(["tool": .string("read_clips"), "args": .object([:])])
+        let readStep = JSONValue.object(["say": .string("Reading the clip."), "calls": .array([read]), "done": .bool(false)])
+        let doneStep = JSONValue.object(["say": .string("Blurred the marked parts."), "calls": .array([]), "done": .bool(true)])
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: readStep, model: model, stop: .complete) },
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: doneStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let recording = try SharedResources.locate().root.appendingPathComponent("fixtures/media/fillers-chirp.mp4")
+        let editor = try open(connector, recording: recording)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let clipID = try #require(editor.renderedActiveClipID)
+        let sending = Task { await chat.send("Tidy this clip.") }
+        for await _ in entered { break }
+        for index in 1...(AgentChatSession.maxMarkPictures + 1) {
+            let shape = FrameMark.box(.init(x: 0.1 * Double(index), y: 0.25, width: 0.2, height: 0.25))
+            chat.aim = try #require(AgentAim.mark(clipID, seconds: 1, shape: shape, project: editor.project))
+            await chat.send("And this one.", steer: true)
+        }
+        release.yield(())
+        await sending.value
+        #expect(await connector.requests.last?.images.count == AgentChatSession.maxMarkPictures)
+        #expect(chat.notice == AgentChatViewModel.picturesCappedNotice)
+    }
+
     @Test func markOverlayFollowsTheViewerMapping() throws {
         let editor = try open()
         defer { editor.close() }
