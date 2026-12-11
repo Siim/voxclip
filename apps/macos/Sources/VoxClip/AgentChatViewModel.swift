@@ -151,6 +151,9 @@ import VoxClipMedia
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
     var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
     var stopAvailable: Bool { isRunning }
+    /// The turn that can still publish a checkpoint (running, or parked on a question). Read with `status` so views
+    /// update when it finishes.
+    var publishingTurnID: String? { _ = status; return session?.publishingTurnID }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
@@ -957,7 +960,8 @@ import VoxClipMedia
     }
 
     func keepAlternateRow(_ row: ReviewRow, alternateID: String) {
-        if change("Keep version \(alternateID)", { try AgentTurns.chooseAlternate($0, turnId: row.turnID, changeId: row.change.id, alternateId: alternateID) }) {
+        if change("Keep version \(alternateID)", { try AgentTurns.chooseAlternate($0, turnId: row.turnID, changeId: row.change.id, alternateId: alternateID,
+                                                                                   publishingTurnID: publishingTurnID) }) {
             editor.announce("You kept version \(alternateID) of \(row.change.label).")
         }
     }

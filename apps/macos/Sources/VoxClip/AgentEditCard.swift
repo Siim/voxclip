@@ -85,9 +85,17 @@ extension AgentChatViewModel {
         editor.endChangePreview()
     }
 
+    /// While the row's turn can still publish (running, or parked on a question), its versions can't be chosen: its next
+    /// save would bring the others back (#114 S6). The pills and Keep stay visible, disabled with this reason.
+    func versionWaitReason(for row: ReviewRow) -> String? {
+        guard row.change.hasAlternates, publishingTurnID == row.turnID else { return nil }
+        return AgentTurns.waitForTurn
+    }
+
     func selectChangeAlternate(_ row: ReviewRow, id alternateID: String) {
         guard let alternates = row.change.alternates, alternates.count > 1,
               let index = alternates.firstIndex(where: { $0.id == alternateID }) else { return }
+        if let reason = versionWaitReason(for: row) { editor.announce(reason); return }
         showingAlternateID = alternateID
         let alt = alternates[index]
         editor.announce("Version \(alt.id) of \(alternates.count), \(alt.label)")
@@ -146,6 +154,7 @@ extension AgentChatViewModel {
         if let reason = reviewEditReason { return reason }
         if row.state == .undone { return "This change is undone." }
         if row.change.hasAlternates {
+            if let reason = versionWaitReason(for: row) { return reason }
             if showingAlternateOffer(for: row) != nil { return "Generate this version before keeping it." }
             if let altID = activeAlternateID(for: row), altID != row.change.chosenAlternate,
                (try? AgentTurns.planUndo(editor.project, turnId: row.turnID, changeId: row.change.id))?.requiresConfirmation == true {
@@ -269,7 +278,8 @@ extension AgentChatViewModel {
                 .background(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.05), in: Capsule())
         }
         .buttonStyle(.plain)
-        .help(versionHelpText(alt: alt, total: total))
+        .disabled(chat.versionWaitReason(for: row) != nil)
+        .help(chat.versionWaitReason(for: row) ?? versionHelpText(alt: alt, total: total))
         .accessibilityLabel(versionSpokenLabel(alt: alt, total: total))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("agent-change-version-\(alt.id)")
@@ -293,9 +303,13 @@ extension AgentChatViewModel {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(chat.versionWaitReason(for: row) != nil)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(versionSpokenLabel(alt: alt, total: alternates.count))
                 .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            if let reason = chat.versionWaitReason(for: row) {
+                Text(reason).foregroundStyle(.secondary).accessibilityIdentifier("agent-change-version-wait")
             }
             if let offer = chat.showingAlternateOffer(for: row) {
                 let title = chat.generateToHearTitle(for: offer)

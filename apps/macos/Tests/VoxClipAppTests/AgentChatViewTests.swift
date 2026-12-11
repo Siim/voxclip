@@ -2535,6 +2535,48 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.draft.isEmpty)
     }
 
+    /// #114 S6: while the turn that published the versions is parked on a question, its pills, Tab and Keep wait for it.
+    @Test func versionsWaitWhileTheirTurnCanStillPublish() async throws {
+        let probe = try open()
+        let clip = try #require(probe.project.edits.clips.first)
+        let clipID = clip.id
+        let first = try #require(probe.index(clip.startWordId))
+        probe.close()
+        func cut(_ end: Int) -> JSONValue {
+            .array([.object(["startWord": .number(Double(first)), "endWord": .number(Double(first + end)), "kind": .string("falseStart"),
+                             "reason": .string("Start later.")])])
+        }
+        let args: JSONValue = .object([
+            "clipId": .string(clipID), "label": .string("Opening"), "reason": .string("Start on the second word."), "cuts": cut(0),
+            "alternates": .array([.object(["clipId": .string(clipID), "reason": .string("Start on the third word."), "cuts": cut(1)])]),
+        ])
+        let connector = ScriptedConnector(replies: [
+            .object(["say": .string("Two openings are on the card."), "done": .bool(false),
+                     "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])]),
+                     "question": .object(["text": .string("Add music under the clip?"), "answers": .array([.string("Yes"), .string("No")])])]),
+            .object(["say": .string("No music, then."), "calls": .array([]), "done": .bool(true)]),
+        ])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Give me two ways to open this clip.")
+        guard case .question = chat.status else { Issue.record("Expected a waiting question"); return }
+        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
+        chat.openReviewRow(row)
+        #expect(chat.versionWaitReason(for: row) == AgentTurns.waitForTurn)
+        #expect(chat.keepCardReason(row) == AgentTurns.waitForTurn)
+        #expect(chat.cycleChangeAlternate(row))
+        #expect(chat.activeAlternateID(for: row) == "A")
+        chat.keepChangeCard(row)
+        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.change.alternates?.count == 2)
+
+        await chat.send("No")
+        #expect(chat.status == .finished)
+        let after = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
+        #expect(chat.versionWaitReason(for: after) == nil)
+        #expect(chat.keepCardReason(after) == nil)
+    }
+
     @Test func alternateVersionsCardTabCompareKeepAndDoneRow() throws {
         let editor = try open()
         defer { editor.close() }
