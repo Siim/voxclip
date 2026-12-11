@@ -152,6 +152,8 @@ public static class AgentTurns
         {
             var previousState = turns[index].State;
             if (previousState is not (AgentTurnState.Running or AgentTurnState.Queued)) throw new AgentTurnException(AgentTurnError.NotPending);
+            // A turn only moves forward: a late queued snapshot never replaces one that started.
+            if (previousState == AgentTurnState.Running && turn.State == AgentTurnState.Queued) throw new AgentTurnException(AgentTurnError.NotPending);
             if (previousState == AgentTurnState.Queued && turn.State != AgentTurnState.Queued)
             {
                 turns.RemoveAt(index);

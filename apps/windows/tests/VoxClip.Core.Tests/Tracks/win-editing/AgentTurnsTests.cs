@@ -144,6 +144,17 @@ public sealed class AgentTurnsTests
         Assert.Contains(undone.AgentThread!.Turns[0].Events, item => item.Kind == AgentEventKind.Hand && item.UndoName == "Hand style");
     }
 
+    [Fact]
+    public void QueuedSnapshotNeverReplacesAStartedTurn()
+    {
+        var queued = Turn("t1", []) with { State = AgentTurnState.Queued, Summary = "" };
+        var saved = AgentTurns.Record(queued, Basis(), "th-test");
+        var started = AgentTurns.Record(queued with { State = AgentTurnState.Running }, saved, "th-test");
+
+        Assert.Equal(AgentTurnError.NotPending, Assert.Throws<AgentTurnException>(() => AgentTurns.Record(queued, started, "th-test")).Error);
+        Assert.Equal(AgentTurnState.Running, started.AgentThread!.Turns.Single().State);
+    }
+
     private static AgentTurn Turn(string id, IReadOnlyList<AgentChange> changes) => new(id, AgentTurnKind.Agent, At,
         new("Edit this", []), "claude-code", "default", "Changed the edit", [], AgentTurnState.Pending, changes, [], []);
 

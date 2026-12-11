@@ -291,8 +291,11 @@ public sealed partial class AgentChatSession : IDisposable
         string? answerTurnId = null;
         string? ownRequestId = null;
         AgentChatScope? ownScope = null;
-        AgentTurn? queuedTurnToSave = null;
+        var queuedTurnSaved = false;
 
+        // The queued row is recorded under the same gates that publish the entry, so a finish,
+        // start or removal of this request can never run between the two.
+        lock (commitGate)
         lock (gate)
         {
             shouldWait = !IsRunningLocked;
@@ -325,9 +328,15 @@ public sealed partial class AgentChatSession : IDisposable
                 if (!started.Any(item => item.Id == requestId))
                 {
                     var turnId = AllocateTurnIdLocked();
-                    queuedTurnToSave = new AgentTurn(turnId, AgentTurnKind.Agent, now(), stamped,
+                    var queuedTurn = new AgentTurn(turnId, AgentTurnKind.Agent, now(), stamped,
                         LlmCatalog.WireId(connector.Id), model, "", [], AgentTurnState.Queued, [], [], []);
                     pendingRequests[requestId] = (stamped, quote, turnId);
+                    try
+                    {
+                        RecordLocked(queuedTurn);
+                        queuedTurnSaved = true;
+                    }
+                    catch (Exception) { }
                 }
             }
         }
@@ -338,10 +347,7 @@ public sealed partial class AgentChatSession : IDisposable
             return;
         }
 
-        if (queuedTurnToSave is not null)
-        {
-            try { Save(queuedTurnToSave); } catch (Exception) { }
-        }
+        if (queuedTurnSaved) OnChange?.Invoke();
         Launch(started);
         RefreshStatusAndNotify();
         if (shouldWait && ownRequestId is not null && ownScope is not null && started.Any(item => item.Id == ownRequestId))
@@ -1467,6 +1473,13 @@ public sealed partial class AgentChatSession : IDisposable
         };
         live.Run.Turn = live.Run.Turn with { State = state, CompletedAt = outcome is SessionStatus.Finished ? now() : null };
         Save(live.Run.Turn);
+    }
+
+    private void RecordLocked(AgentTurn turn)
+    {
+        var thread = project.AgentThread ?? new AgentThread(ThreadIdLocked, ModeLocked, []);
+        project = AgentTurns.Record(turn, project with { AgentThread = thread }, thread.Id);
+        projectRevision++;
     }
 
     private ClipProject? Save(AgentTurn turn, ClipProject? candidate = null, bool appliedProposal = false)

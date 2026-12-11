@@ -153,6 +153,18 @@ import Testing
         #expect(throws: AgentTurns.Refusal.unavailable(AgentTurns.prunedReason)) { try AgentTurns.planUndo(project, turnId: "kept-1") }
     }
 
+    @Test func queuedSnapshotNeverReplacesAStartedTurn() throws {
+        let queued = AgentTurn(id: "t1", createdAt: Self.at, request: .init(text: "Edit this"), connector: "claude-code",
+                               model: "default", state: .queued)
+        let saved = try AgentTurns.record(queued, in: Self.base(), threadId: "th-test")
+        var running = queued
+        running.state = .running
+        let started = try AgentTurns.record(running, in: saved, threadId: "th-test")
+
+        #expect(throws: AgentTurns.Refusal.notPending) { try AgentTurns.record(queued, in: started, threadId: "th-test") }
+        #expect(started.agentThread?.turns.map(\.state) == [.running])
+    }
+
     @Test func undoSecondProposalKeepsAnEarlierHandEditInTheSameTurn() throws {
         let basis = try Self.base()
         let first = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: basis)

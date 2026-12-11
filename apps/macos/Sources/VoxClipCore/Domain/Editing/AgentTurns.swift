@@ -44,6 +44,8 @@ public enum AgentTurns {
         if let index = thread.turns.firstIndex(where: { $0.id == turn.id }) {
             let previousState = thread.turns[index].state
             guard [.running, .queued].contains(previousState) else { throw Refusal.notPending }
+            // A turn only moves forward: a late queued snapshot never replaces one that started.
+            guard !(previousState == .running && turn.state == .queued) else { throw Refusal.notPending }
             if previousState == .queued && turn.state != .queued {
                 thread.turns.remove(at: index)
                 let insertAt = thread.turns.firstIndex(where: { $0.state == .queued }) ?? thread.turns.endIndex
