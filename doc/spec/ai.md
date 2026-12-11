@@ -2024,13 +2024,18 @@ skill Make it postable uses to write post text. Each list shows only recipes
 bound to that action in their `runs` header (ADR-R57). Default uses the shipped
 binding or its creator override. A valid creator override of a shipped skill
 replaces that name everywhere and binds only its own `runs`; actions it drops
-run with no recipe from that name and no notice. If a chosen recipe or override
-is invalid, deleted, or too long for the model, the app falls back to the
-shipped recipe and says so inline. The outline uses the same
+run with no recipe from that name and no notice. With no choice, a creator recipe
+bound to the action runs ahead of the shipped default. A chosen recipe that moved
+to other actions counts as no choice. If a chosen recipe or override is off,
+invalid, deleted, or too long for the model, the app falls back and says so
+inline, naming the recipe whose text was sent. The outline uses the same
 discovery taste as the clip search. No new question interrupts Claude mode.
 Fallback notices appear once per skill in the run's results, including notices
 from discovery, planning, Listen Through repairs and Change. Confirming a
 transcript, retrying or revising keeps the notices until a new run starts.
+Reloading the project from disk clears the card and its notices. On Mac each run
+carries a generation that a reload or a new start bumps, so a queue that finishes
+later cannot bring the old card back or overwrite a newer run's card.
 On Mac, Change on a Claude mode proposal keeps the original recipe selection.
 The recipe changes taste, not the output schema, best-take safety, or spending.
 

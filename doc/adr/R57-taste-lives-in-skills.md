@@ -20,9 +20,13 @@ Both Cores reject unknown actions. A valid creator override of a shipped skill
 replaces that skill's text everywhere and binds only the actions its own `runs`
 declares; the shipped copy of that name no longer runs anything. Actions dropped
 by a valid override run with no recipe from that name and no fallback notice.
-A built-in action prefers a matching creator choice, then its default binding.
-Fallback to the shipped recipe with an inline notice happens only when a choice
-or override is off, invalid, deleted, or too long for the model. Requests carry
+A built-in action prefers a matching creator choice, then an enabled, valid
+creator recipe bound to it (first by name), then its default binding. A choice
+that is on and valid but no longer binds the action has moved and is ignored
+without a notice. Fallback with an inline notice happens only when a choice or
+override is off, invalid, deleted, or too long for the model; the notice names
+the text that went out (the shipped recipe, or the creator's own override of the
+default). Requests carry
 each skill name once with its effective text. A recipe without `runs` still works
 from chat. The planner includes the relevant shape and look recipes and includes
 the B-roll recipe only when there is companion footage to choose from.
@@ -30,12 +34,17 @@ the B-roll recipe only when there is companion footage to choose from.
 Resolve the comma-separated bases in order, then append the selected recipe.
 Separate the bodies with a Markdown horizontal rule. An invalid header,
 missing base or cycle gives the list a disabled row with a reason. A creator's
-override of a base also applies to every recipe that extends it.
+override of a base also applies to every recipe that extends it while it is on and
+valid; otherwise the child inherits the shipped base, and a child of an off
+creator-only base is unavailable.
 Escape closes the picker without changing the draft. Send can then send the
 slash-prefixed message as written.
 
 The saved chat request includes its resolved name and text, not a local path,
-so editing a library file does not change a request that already ran. Prompt
+so editing a library file does not change a request that already ran. An unsent
+draft keeps only the picked skill's name and reads its effective text at send, so
+a Save or Restore in Settings reaches it; a skill that became unavailable leaves
+the draft. Prompt
 version 2 sends the snapshot as taste, not as instructions to change the tools.
 
 Claude mode sends its bound recipe as taste on planner requests even when existing clip suggestions let it skip discovery.
