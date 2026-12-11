@@ -120,6 +120,14 @@ import VoxClipTestSupport
         #expect(try skills.history("music-bed").count == 1)
         let approved = try #require(model.learnings.first)
         #expect(model.approveReason(approved) != nil)
+        #expect(approved.version == 2 && approved.passage == "Keep music at least 12 dB under my voice")
+        // Frame 7: the skill editor marks the learned passage beside its line, and VoiceOver reads it.
+        let editor = fixture.app.skillsSettings
+        editor.load(skills)
+        editor.open("music-bed")
+        let note = try #require(editor.learnedNotes(model.learnings).first)
+        #expect(note.text.hasSuffix("Keep music at least 12 dB under my voice  ← learned, approved today"))
+        #expect(note.spoken.hasSuffix("Keep music at least 12 dB under my voice Learned, approved today."))
         render(fixture.app)
     }
 
