@@ -340,8 +340,8 @@ import Foundation
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
     @discardableResult
     public func send(_ request: AgentTurn.Request, spendQuote: Decimal? = nil) async -> String? {
-        // A cancelled caller never enqueues. From here to launch this runs on the main actor without
-        // suspending, so this one check also covers the launch.
+        // A cancelled caller never enqueues. Cancellation can arrive from another thread at any moment, even without
+        // a suspension, so this is checked again after the quote resolves and once more after launch.
         guard !Task.isCancelled else { return nil }
         let shouldWait = !isRunning
         var stamped = request
@@ -354,6 +354,8 @@ import Foundation
         }
 
         let quote = resolveQuote(for: stamped, explicit: spendQuote)
+        // The quote resolver can run while the caller is cancelled: check again immediately before admitting it.
+        guard !Task.isCancelled else { return nil }
         let requestID = allocateRequestID()
         pendingRequests[requestID] = (stamped, quote, nil)
         let entry = AgentChatScheduler.Entry(id: requestID, scope: scope, holdUSD: quote)
@@ -376,6 +378,10 @@ import Foundation
         refreshStatusAndNotify()
         if shouldWait && started.contains(where: { $0.id == requestID }) {
             await waitForEntry(requestID: requestID, scope: scope)
+        } else if Task.isCancelled {
+            // A parallel or queued submission gets the first one's cancellation handling. Its launched task can't
+            // run before this main-actor code returns, so it stops before anything is sent.
+            if !removeQueued(id: requestID) { stopEntry(id: requestID) }
         }
         return nil
     }

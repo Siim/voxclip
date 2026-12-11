@@ -1440,6 +1440,45 @@ import VoxClipTestSupport
         #expect(session.queuedRequests.isEmpty)
     }
 
+    @Test func sendCancelledWhileItsQuoteResolvesNeverStartsAParallelTurn() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let enteredFirst = AsyncGate()
+        let releaseFirst = AsyncGate()
+        let calls = Mutex<[String]>([])
+        let done = reply("Done.")
+        let connector = ScriptedConnector(script: (0..<2).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                calls.withLock { $0.append(current) }
+                if current.contains("Tighten clip one") {
+                    enteredFirst.open()
+                    await releaseFirst.wait()
+                }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        })
+        // The caller is cancelled while Clip 2's quote resolves, after send's first cancellation check.
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture",
+                                           spendQuote: { request in
+                                               if request.text == "Tighten clip two" { withUnsafeCurrentTask { $0?.cancel() } }
+                                               return 0
+                                           })
+
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
+        await enteredFirst.wait()
+        let second = Task { await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2))) }
+        #expect(await second.value == nil)
+        #expect(second.isCancelled)
+        releaseFirst.open()
+        await first.value
+        await session.waitUntilIdle()
+
+        #expect(!calls.withLock { $0 }.contains { $0.contains("Tighten clip two") })
+        #expect(!(session.project.agentThread?.turns ?? []).contains { $0.request.text == "Tighten clip two" })
+        #expect(session.queuedRequests.isEmpty)
+    }
+
     @Test func requestWaitingForFirstSpendApprovalIsSavedAsQueued() async throws {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
         let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
