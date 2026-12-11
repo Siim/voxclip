@@ -131,6 +131,23 @@ import VoxClipTestSupport
         render(fixture.app)
     }
 
+    /// N9: the editor's note sits on the line the approval changed, not on an earlier copy of the same text.
+    @Test func theEditorNoteSitsWhereTheApprovalChangedTheSkill() async throws {
+        let edit = JSONValue.object(["replace": .array([.object(["old": .string("Lift the bed."), "new": .string("Duck the bed.")])]), "append": .null])
+        let fixture = try fixture(edits: [edit])
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let skills = SkillEditorStore(shared: try SharedResources.locate().root, data: fixture.root)
+        let shipped = try #require(skills.library().entries.first { $0.name == "music-bed" }?.markdown)
+        let header = shipped.components(separatedBy: "---\n").prefix(2).joined(separator: "---\n") + "---\n"
+        _ = try skills.save(header + "## Intro\nDuck the bed.\n## Outro\nLift the bed.\n", editing: "music-bed")
+        await fixture.app.learnings.approve(fixture.learning)?.value
+        #expect(fixture.app.learnings.learnings.first?.state == .approved)
+        let editor = fixture.app.skillsSettings
+        editor.load(skills)
+        editor.open("music-bed")
+        #expect(editor.learnedNotes(fixture.app.learnings.learnings).map(\.text) == ["Line 9: Duck the bed.  ← learned, approved today"])
+    }
+
     @Test func rewordingAfterThePriceNeedsANewPriceAndApproveSendsTheNewRule() async throws {
         let replay = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: SharedResources.locate().root
             .appending(path: "fixtures/agent-chat/replays/learnings.json")))
