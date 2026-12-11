@@ -116,6 +116,18 @@ public sealed class LearningsSettingsTests
     }
 
     [Fact]
+    public void ALongRuleKeepsItsFullTextInTheToolTipAndName()
+    {
+        using var fixture = Open();
+        var rule = "Keep music at least 12 dB under my voice " + new string('a', 150) + ".";
+        Assert.True(fixture.Model.Reword(fixture.Learning.Id, rule));
+        var line = Assert.IsType<AgentLearningLine>(fixture.Chat.Turns.Single(item => item.Turn.Id == "t1").Learning);
+        // At the 420 px chat minimum the visible text wraps and trims; the tooltip and Narrator get all of it.
+        Assert.Equal($"Learned for music-bed: {rule}", line.ToolTip);
+        Assert.Equal(line.ToolTip, line.AccessibleName);
+    }
+
+    [Fact]
     public void TheLearningsTabShowsRowsBadgeAndEvidence()
     {
         using var fixture = Open();

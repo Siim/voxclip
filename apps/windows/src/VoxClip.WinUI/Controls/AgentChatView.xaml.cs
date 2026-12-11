@@ -732,24 +732,37 @@ public sealed partial class AgentChatView : UserControl
     }
 
     /// <summary>One quiet line under the turn (#113). It never blocks or asks; Review opens Settings → Learnings at the rule.</summary>
-    private StackPanel LearningLine(AgentTurn turn, AgentLearningLine line)
+    /// <remarks>
+    /// The text takes what the actions leave: it wraps to two lines and then trims, with the whole rule in its tooltip and name,
+    /// so Review and Decline stay visible at the 420 px chat minimum.
+    /// </remarks>
+    private Grid LearningLine(AgentTurn turn, AgentLearningLine line)
     {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top };
+        Grid.SetColumn(actions, 1);
         var prefix = $"Chat.{turn.Id}.learning";
         if (line.ShowsDeclined)
         {
-            panel.Children.Add(Line("Declined.", small: true));
-            panel.Children.Add(ActionButton("Undo", null, () => model.UndoDeclineLearning(line.Id), $"Undo decline for {line.Skill}", $"{prefix}-undo"));
-            return panel;
+            grid.Children.Add(Line("Declined.", small: true));
+            actions.Children.Add(ActionButton("Undo", null, () => model.UndoDeclineLearning(line.Id), $"Undo decline for {line.Skill}", $"{prefix}-undo"));
+            grid.Children.Add(actions);
+            return grid;
         }
         var text = Line(line.Text, small: true);
-        text.MaxWidth = 420;
+        text.TextWrapping = TextWrapping.Wrap;
+        text.MaxLines = 2;
+        text.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(text, line.ToolTip);
         AutomationProperties.SetName(text, line.AccessibleName);
-        panel.Children.Add(text);
-        panel.Children.Add(ActionButton("Review", null, () => model.OpenLearning(line.Id), $"Review the rule for {line.Skill}", $"{prefix}-review"));
+        grid.Children.Add(text);
+        actions.Children.Add(ActionButton("Review", null, () => model.OpenLearning(line.Id), $"Review the rule for {line.Skill}", $"{prefix}-review"));
         if (line.State != LearningState.Approved)
-            panel.Children.Add(ActionButton("Decline", null, () => model.DeclineLearning(line.Id), $"Decline the rule for {line.Skill}", $"{prefix}-decline"));
-        return panel;
+            actions.Children.Add(ActionButton("Decline", null, () => model.DeclineLearning(line.Id), $"Decline the rule for {line.Skill}", $"{prefix}-decline"));
+        grid.Children.Add(actions);
+        return grid;
     }
 
     private StackPanel SkillDraftActions(AgentTurn turn, AgentSkillDraftRow skill)

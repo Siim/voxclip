@@ -14,6 +14,8 @@ internal sealed record AgentLearningLine(string Id, string Skill, string Rule, L
 {
     internal string Text => $"💡 {(State == LearningState.Approved ? "Added to" : "Learned for")} {Skill}: “{Rule}”";
     internal string AccessibleName => LearningsSettingsModel.LineLabel(Skill, Rule);
+    /// <summary>The whole rule, for the tooltip: at the 420 px chat minimum the visible line wraps and trims.</summary>
+    internal string ToolTip => AccessibleName;
     internal bool ShowsDeclined => DeclinedHere && State == LearningState.Declined;
 }
 

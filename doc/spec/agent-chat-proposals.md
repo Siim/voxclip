@@ -60,7 +60,9 @@ with **Review** and **Decline**. It never blocks, asks nothing and is the same
 in Claude mode. **Review** opens Settings → Learnings at that rule. **Decline**
 collapses the line to "Declined." with **Undo** for the rest of the session; a
 rule declined earlier shows no line. An approved rule reads "Added to <skill>"
-with **Review** only. VoiceOver and Narrator read "Learned for <skill>: <rule>",
+with **Review** only. At the chat's 420 px minimum the text wraps to two lines
+and then trims, with the whole rule in its tooltip and accessible name, and
+**Review** and **Decline** stay visible beside it. VoiceOver and Narrator read "Learned for <skill>: <rule>",
 name the actions "Review the rule for <skill>" and "Decline the rule for
 <skill>", and announce a new offer when the turn ends. See
 [ADR-R57](../adr/R57-taste-lives-in-skills.md#learnings) and the
