@@ -3055,6 +3055,90 @@ public sealed class AgentChatTests
         Assert.Contains("ResolveShowCutsSeek(seek, story, previewProject)", editorPage);
     }
 
+    // Five Questions with the later clip stored first, so storage order is the reverse of tab order (Clip 1 = earlyId).
+    private static Project ReversedClipsProject(string lateId, string earlyId)
+    {
+        var baseProject = FiveQuestions();
+        return baseProject with
+        {
+            Edits = baseProject.Edits with
+            {
+                Clips =
+                [
+                    baseProject.Edits.Clips.First(c => c.Id == "fq-clip-2") with { Id = lateId, Title = null },
+                    baseProject.Edits.Clips.First(c => c.Id == "fq-clip-1") with { Id = earlyId, Title = null },
+                ],
+                ActiveClipId = earlyId,
+            },
+        };
+    }
+
+    // Working, queued and question rows read in clip tab order even when Clip 2 started, queued and asked first. Only the
+    // presentation is sorted: the scheduler keeps its own order.
+    [Fact]
+    public async Task WorkingQueuedAndQuestionRowsAreListedInClipTabOrder()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string lateId = "late-clip", earlyId = "early-clip";
+        var lateRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var earlyRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var qReply = new JsonObject
+        {
+            ["say"] = "Which tone?",
+            ["done"] = false,
+            ["calls"] = new JsonArray(),
+            ["question"] = new JsonObject { ["text"] = "Pick a tone", ["answers"] = new JsonArray("Crisp", "Warm") },
+        };
+        var okReply = new JsonObject { ["say"] = "Done.", ["done"] = true, ["calls"] = new JsonArray() };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, token) =>
+        {
+            var message = CurrentPromptMessage(request.Instruction);
+            if (message.Contains("Ask", StringComparison.Ordinal))
+                return new RawCompletion(null, qReply.DeepClone(), model, new StopKind.Complete(), null, null);
+            if (message.Contains("Work late", StringComparison.Ordinal)) { lateRunning.TrySetResult(); await release.Task.WaitAsync(token); }
+            if (message.Contains("Work early", StringComparison.Ordinal)) { earlyRunning.TrySetResult(); await release.Task.WaitAsync(token); }
+            return new RawCompletion(null, okReply.DeepClone(), model, new StopKind.Complete(), null, null);
+        });
+        var editor = new EditorViewModel(ReversedClipsProject(lateId, earlyId));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        try
+        {
+            chat.SetAim(AgentAim.Clip(lateId));
+            var late = chat.SendAsync("Work late clip", ct);
+            await lateRunning.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            chat.SetAim(AgentAim.Clip(earlyId));
+            var early = chat.SendAsync("Work early clip", ct);
+            await earlyRunning.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await WaitUntilAsync(() => chat.WorkingRows.Count == 2, ct);
+            Assert.Equal(["Clip 1", "Clip 2"], chat.WorkingRows.Select(row => row.ScopeLabel));
+
+            chat.SetAim(AgentAim.Clip(lateId));
+            await chat.SendAsync("Follow up late clip", ct);
+            chat.SetAim(AgentAim.Clip(earlyId));
+            await chat.SendAsync("Follow up early clip", ct);
+            Assert.Equal(2, chat.QueuedBubbles.Count);
+            Assert.Equal(["Clip 1", "Clip 2"], chat.QueuedBubbles.Select(item => item.ScopeLabel));
+            Assert.Equal(["Follow up late clip", "Follow up early clip"], chat.Activity.QueuedTurns.Select(item => item.Request.Text));
+
+            release.TrySetResult();
+            await late.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await early.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            await chat.WaitUntilIdleAsync(ct);
+
+            chat.SetAim(AgentAim.Clip(lateId));
+            await chat.SendAsync("Ask late clip", ct);
+            chat.SetAim(AgentAim.Clip(earlyId));
+            await chat.SendAsync("Ask early clip", ct);
+            await WaitUntilAsync(() => chat.OpenQuestions.Count == 2, ct);
+            Assert.Equal(["Clip 1", "Clip 2"], chat.OpenQuestions.Select(paused => chat.ScopeLabel(paused.Scope)));
+        }
+        finally { release.TrySetResult(); }
+    }
+
     [Fact]
     public async Task WorkingQueuedAndQuestionRowsUseClipTabOrderRatherThanStorageOrder()
     {
@@ -3088,20 +3172,7 @@ public sealed class AgentChatTests
             return new RawCompletion(null, okReply, model, new StopKind.Complete(), null, null);
         });
 
-        var baseProject = FiveQuestions();
-        // Store the later clip at index 0 and the earlier clip at index 1.
-        var project = baseProject with
-        {
-            Edits = baseProject.Edits with
-            {
-                Clips =
-                [
-                    baseProject.Edits.Clips.First(c => c.Id == "fq-clip-2") with { Id = lateId, Title = null },
-                    baseProject.Edits.Clips.First(c => c.Id == "fq-clip-1") with { Id = earlyId, Title = null },
-                ],
-                ActiveClipId = earlyId,
-            },
-        };
+        var project = ReversedClipsProject(lateId, earlyId);
         var editor = new EditorViewModel(project);
         Assert.Equal(1, editor.Clips.First(row => row.Id == earlyId).Number);
         Assert.Equal(2, editor.Clips.First(row => row.Id == lateId).Number);

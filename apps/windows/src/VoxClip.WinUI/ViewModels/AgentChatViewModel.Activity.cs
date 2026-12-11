@@ -64,7 +64,16 @@ internal sealed partial class AgentChatViewModel
         return "All";
     }
 
-    internal IReadOnlyList<AgentWorkingTurnRow> WorkingRows => Activity.RunningTurns.Select(run =>
+    // Where a scope sits in the clip tabs: whole-project work first, then Clip 1, Clip 2…; a clip without a tab last.
+    internal int ClipTabRank(AgentChatScope scope) =>
+        scope is AgentChatScope.Clip clip ? ClipNumber(clip.ClipId) ?? int.MaxValue : 0;
+
+    // Rows in clip tab order, keeping their given order (start time or queue order) within a clip: OrderBy is stable.
+    // This sorts the presentation only; scheduler admission and queue placement keep their own order.
+    internal IEnumerable<T> InClipTabOrder<T>(IEnumerable<T> rows, Func<T, AgentChatScope> scope) =>
+        rows.OrderBy(row => ClipTabRank(scope(row)));
+
+    internal IReadOnlyList<AgentWorkingTurnRow> WorkingRows => InClipTabOrder(Activity.RunningTurns.OrderBy(run => run.StartedAt), run => run.Scope).Select(run =>
     {
         var label = run.ActiveStep is { } step ? StepLabelFor(step) :
             !string.IsNullOrWhiteSpace(run.ThoughtSummary) ? run.ThoughtSummary :
@@ -75,14 +84,16 @@ internal sealed partial class AgentChatViewModel
     internal IReadOnlyList<AgentQueuedBubble> QueuedBubbles => session is null
         ? (project().AgentThread?.Turns ?? [])
             .Where(turn => turn.State == AgentTurnState.Queued)
-            .Select(turn =>
+            .Select(turn => (turn, scope: AgentChatScope.Resolve(turn.Request, project(), project().Edits.ActiveClipId)))
+            .OrderBy(item => ClipTabRank(item.scope))
+            .Select(item =>
             {
-                var scope = AgentChatScope.Resolve(turn.Request, project(), project().Edits.ActiveClipId);
+                var (turn, scope) = item;
                 var scopeLabel = ScopeLabel(scope);
                 return new AgentQueuedBubble(turn.Id, turn.Request.Text, scopeLabel, "Queued", null,
                     $"Queued · {scopeLabel}", turn.Request.Skill?.Name, turn.Request.StyleKit?.MentionName());
             }).ToArray()
-        : Activity.QueuedTurns.Select(item =>
+        : InClipTabOrder(Activity.QueuedTurns, item => item.Scope).Select(item =>
         {
             var scopeLabel = ScopeLabel(item.Scope);
             var (statusLabel, detail, workingPrefix) = item.Placement switch
@@ -99,7 +110,7 @@ internal sealed partial class AgentChatViewModel
                 $"{workingPrefix} · {scopeLabel}", item.Request.Skill?.Name, item.Request.StyleKit?.MentionName());
         }).ToArray();
 
-    internal IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions => Activity.PausedQuestions;
+    internal IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions => InClipTabOrder(Activity.PausedQuestions, paused => paused.Scope).ToArray();
 
     internal static AgentQuestionPresentation PresentQuestion(AgentChatSession.Question question, bool inbox, string? scopeLabel)
     {
