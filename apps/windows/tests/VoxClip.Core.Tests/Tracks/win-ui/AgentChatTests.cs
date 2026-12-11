@@ -3311,6 +3311,31 @@ public sealed class AgentChatTests
         Assert.Contains("lineGrid.ColumnDefinitions", editCard);
     }
 
+    /// <summary>#114 A7: both version pills and version rows expose UI Automation SelectionItem (IsSelected) inside a
+    /// single-selection container so Narrator reads "selected" on open and after cycling.</summary>
+    [Fact]
+    public void VersionPillsAndRowsExposeSelectionItemToUiAutomation()
+    {
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var controlPath = Path.Combine(winui, "Controls", "VersionOptionButton.cs");
+        Assert.True(File.Exists(controlPath), "VersionOptionButton.cs must define the UIA SelectionItem control.");
+        var control = File.ReadAllText(controlPath);
+        Assert.Contains("ButtonAutomationPeer(owner), ISelectionItemProvider", control);
+        Assert.Contains("PatternInterface.SelectionItem", control);
+        Assert.Contains("public bool IsSelected => owner.Selected;", control);
+        Assert.Contains("SelectionItemPatternIdentifiers.IsSelectedProperty", control);
+        Assert.Contains("AutomationEvents.SelectionItemPatternOnElementSelected", control);
+        Assert.Contains("ISelectionProvider", control);
+        Assert.Contains("public bool CanSelectMultiple => false;", control);
+        Assert.Contains("public bool IsSelectionRequired => true;", control);
+
+        var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
+        Assert.Contains("VersionSelectionPanel PillsPanel", editCard);
+        Assert.Contains("VersionSelectionPanel VersionsPanel", editCard);
+        Assert.Contains("pill.UpdateSelection(selected);", editCard);
+        Assert.Contains("versionRow.UpdateSelection(selected);", editCard);
+    }
+
     [Fact]
     public void AgentToolDefinitionsInlineEffectSchemasAndIncludeBlurGuidance()
     {

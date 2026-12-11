@@ -56,10 +56,10 @@ public sealed partial class EditorPage
         internal TextBlock Heading { get; }
         internal Grid HeaderTrailing { get; } = new();
         internal Dictionary<string, UIElement> HeaderTrailingParts { get; } = new(StringComparer.Ordinal);
-        internal StackPanel PillsPanel { get; } = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
+        internal VersionSelectionPanel PillsPanel { get; } = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
         internal Dictionary<string, UIElement> PillParts { get; } = new(StringComparer.Ordinal);
         internal TextBlock HintText { get; } = new() { Text = "↑ ↓ step · Esc closes", FontSize = 12 };
-        internal StackPanel VersionsPanel { get; } = new() { Spacing = 3 };
+        internal VersionSelectionPanel VersionsPanel { get; } = new() { Spacing = 3 };
         internal Dictionary<string, UIElement> VersionRowParts { get; } = new(StringComparer.Ordinal);
         internal TextBlock VersionWaitText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         internal FlowPanel OfferActionsPanel { get; } = new() { Spacing = 6 };
@@ -90,6 +90,8 @@ public sealed partial class EditorPage
             Header.Children.Add(Heading);
             Grid.SetColumn(HeaderTrailing, 1);
             Header.Children.Add(HeaderTrailing);
+            AutomationProperties.SetName(PillsPanel, "Versions");
+            AutomationProperties.SetName(VersionsPanel, "Versions");
             AutomationProperties.SetAutomationId(VersionWaitText, "Chat.ChangeCard.VersionWait");
         }
 
@@ -192,16 +194,17 @@ public sealed partial class EditorPage
                             {
                                 var pillKeys = altList.Select(alt => alt.Id).ToArray();
                                 KeyedParts.Reconcile(card.PillsPanel.Children, card.PillParts, pillKeys,
-                                    altId => CreateCardButton(card, ChangeCardPresentation.PillAutomationId(altId), cornerRadius: 12, padding: new(8, 2, 8, 2)),
+                                    altId => CreateVersionPillButton(card, altId),
                                     (altId, element) =>
                                     {
                                         var alt = altList.First(item => item.Id == altId);
-                                        var pill = (Button)element;
+                                        var pill = (VersionOptionButton)element;
                                         var selected = alt.Id == activeId;
                                         var spoken = AgentChatViewModel.VersionSpoken(alt, altList.Count);
                                         UpdateCardButton(card, pill, ChangeCardPresentation.PillAutomationId(alt.Id), alt.Id, spoken,
                                             versionWait, versionWait ?? $"Version {alt.Id} of {altList.Count}",
                                             () => chat.SelectChangeAlternate(row, alt.Id), enabledById, pendingEnabled);
+                                        pill.UpdateSelection(selected);
                                         pill.FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
                                         if (selected) pill.Background = elevatedBrush;
                                         else pill.ClearValue(Control.BackgroundProperty);
@@ -220,7 +223,7 @@ public sealed partial class EditorPage
                         (altId, element) =>
                         {
                             var alt = altList.First(item => item.Id == altId);
-                            var versionRow = (Button)element;
+                            var versionRow = (VersionOptionButton)element;
                             var selected = alt.Id == activeId;
                             var spoken = AgentChatViewModel.VersionSpoken(alt, altList.Count);
                             var automationId = ChangeCardPresentation.VersionRowAutomationId(alt.Id);
@@ -241,6 +244,7 @@ public sealed partial class EditorPage
                             }
                             RegisterButton(card, versionRow, automationId, spoken, versionWait, versionWait ?? spoken,
                                 () => chat.SelectChangeAlternate(row, alt.Id), enabledById, pendingEnabled);
+                            versionRow.UpdateSelection(selected);
                         });
                     break;
                 case "versionWait":
@@ -402,7 +406,23 @@ public sealed partial class EditorPage
         return button;
     }
 
-    private static Button CreateVersionRowButton(ChangeCardView card, string altId)
+    private static VersionOptionButton CreateVersionPillButton(ChangeCardView card, string altId)
+    {
+        var automationId = ChangeCardPresentation.PillAutomationId(altId);
+        var pill = new VersionOptionButton
+        {
+            FontSize = 12,
+            Padding = new(8, 2, 8, 2),
+            CornerRadius = new(12),
+            Container = card.PillsPanel,
+            SelectAction = () => card.Invoke(automationId),
+        };
+        AutomationProperties.SetAutomationId(pill, automationId);
+        pill.Click += (_, _) => card.Invoke(automationId);
+        return pill;
+    }
+
+    private static VersionOptionButton CreateVersionRowButton(ChangeCardView card, string altId)
     {
         var automationId = ChangeCardPresentation.VersionRowAutomationId(altId);
         var lineGrid = new Grid { ColumnSpacing = 6 };
@@ -414,12 +434,14 @@ public sealed partial class EditorPage
         lineGrid.Children.Add(letter);
         lineGrid.Children.Add(label);
         card.VersionRowTexts[altId] = (letter, label);
-        var versionRow = new Button
+        var versionRow = new VersionOptionButton
         {
             Content = lineGrid,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new(4, 2, 4, 2),
+            Container = card.VersionsPanel,
+            SelectAction = () => card.Invoke(automationId),
         };
         AutomationProperties.SetAutomationId(versionRow, automationId);
         versionRow.Click += (_, _) => card.Invoke(automationId);
