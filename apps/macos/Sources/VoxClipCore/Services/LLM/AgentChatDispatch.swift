@@ -65,9 +65,18 @@ extension AgentChatSession {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
                 }
             }
-            let result = try await HarnessTools.call(tool, arguments: call.args, project: try revisionBasis(snapshot), shared: shared,
+            /// The revision's new effects and cues take the aimed change's ids; others get ids outside it.
+            func revisionIDs(_ applied: Project, basis: Project) -> (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? {
+                guard let revision, let changeID = aim?.changeId,
+                      let original = applied.agentThread?.turns.first(where: { $0.id == revision })?.changes.first(where: { $0.id == changeID })
+                else { return nil }
+                return AgentChangeContext.revisionIDs(original, basis: basis, applied: applied)
+            }
+            let toolBasis = try revisionBasis(snapshot)
+            let result = try await HarnessTools.call(tool, arguments: call.args, project: toolBasis, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
-                                                     music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit)
+                                                     music: music, check: check, postableCap: context.capLeft, styleKit: turn.request.styleKit,
+                                                     revisionIDs: revisionIDs(snapshot, basis: toolBasis))
             guard !stopping, !Task.isCancelled else { return nil }
             if timeline != nil {
                 try retarget(&run, publish: false)
@@ -87,8 +96,9 @@ extension AgentChatSession {
             let firstOffer = turn.offers.count
             var fields = result.fields
             if let proposal = result.proposal {
+                let basis = try revisionBasis(candidate)
                 let change = try apply(proposal, result: result, to: candidate, turn: &turn, revision: revision,
-                                       replacingChangeID: aim?.changeId, basis: try revisionBasis(candidate))
+                                       replacingChangeID: aim?.changeId, basis: basis, ids: revisionIDs(candidate, basis: basis))
                 candidate = change.project
                 fields["clipIds"] = .array(change.clipIDs.map(JSONValue.string))
                 fields["changes"] = .array(change.changes.map { change in
@@ -245,7 +255,8 @@ extension AgentChatSession {
     }
 
     private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,
-                       turn: inout AgentTurn, revision: String?, replacingChangeID: String?, basis: Project)
+                       turn: inout AgentTurn, revision: String?, replacingChangeID: String?, basis: Project,
+                       ids: (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])?)
         throws -> (project: Project, clipIDs: [String], changes: [AgentChange]) {
         let refused = Set(result.fields["refusals"]?.aiArray.compactMap { $0[ai: "timelineIndex"].aiInt } ?? [])
         var edited = basis
@@ -266,7 +277,8 @@ extension AgentChatSession {
                 checkpoints.append(($0, $1))
             }
             let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript,
-                                           preparedMusic: result.preparedMusic, styleKit: turn.request.styleKit, checkpoint: capture)
+                                           preparedMusic: result.preparedMusic, styleKit: turn.request.styleKit, ids: ids,
+                                           checkpoint: capture)
             let label = labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason
             var previous = edited
             let effectPrefix = "\(target.prefix(48))-plan-fx-"

@@ -1,5 +1,5 @@
 {
-  "about": "What a revision may touch (issue 110). Run each case on the review-decisions project: send the setup reply's proposal, then aim the case's message at the change it made and reply with the case's reply. A revision touches only the original change's items (clips, effects, motion cues and music by id, cut words by id), adds none except cut words inside the original cut, and each clip, effect or cue overlaps its own span before or after the original change. Items match by id first; each new item the revision adds then stands in, one to one and in order, for an item of the same kind on the same clip that the original change added and the revision drops, and must overlap that item's span. Refused revisions fail with the refusal and save nothing. {createdClip} is the clip the setup made. A case's project replaces those top-level fields of the project before the setup.",
+  "about": "What a revision may touch (issue 110). Run each case on the review-decisions project: send the setup reply's proposal, then aim the case's message at the change it made and reply with the case's reply. A revision touches only the original change's items (clips, effects, motion cues and music by id, cut words by id), adds none except cut words inside the original cut, and each clip, effect or cue overlaps its own span before or after the original change. Before the rule runs, each new effect or cue of the revision takes the id of an effect or cue of the same kind on the same clip that the original change added, in its patch order, and any other gets an id no item outside the change uses. Items then match by id; each new item left stands in, one to one and in order, for an item of the same kind on the same clip that the original change added and the revision drops, and must overlap that item's span. Refused revisions fail with the refusal and save nothing. {createdClip} is the clip the setup made. A case's project replaces those top-level fields of the project before the setup.",
   "refusal": "Outside what the creator pointed at",
   "cases": [
     {
@@ -64,6 +64,20 @@
       "setup": {"say": "Named this moment.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name this moment.", "effects": [{"kind": "motionTitle", "startWord": 6, "endWord": 9, "text": "The paper desk", "reason": "Name this moment."}]}}]},
       "message": "Make this title two shorter titles.",
       "reply": {"say": "Made two titles.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Two shorter titles.", "effects": [{"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The paper", "reason": "Two shorter titles."}, {"kind": "motionTitle", "startWord": 9, "endWord": 10, "text": "desk", "reason": "Two shorter titles."}]}}]},
+      "allowed": false
+    },
+    {
+      "name": "second of two titles moved by one word",
+      "setup": {"say": "Named two moments.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name two moments.", "effects": [{"kind": "motionTitle", "startWord": 2, "endWord": 3, "text": "The paper", "reason": "Name the first moment."}, {"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The desk", "reason": "Name the second moment.", "check": "Read whether the second title lands on the desk."}]}}]},
+      "message": "Start this title one word later.",
+      "reply": {"say": "Moved the second title.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Start the second title later.", "effects": [{"kind": "motionTitle", "startWord": 7, "endWord": 8, "text": "The desk", "reason": "Start the second title later."}]}}]},
+      "allowed": true
+    },
+    {
+      "name": "second of two titles moved far away",
+      "setup": {"say": "Named two moments.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Name two moments.", "effects": [{"kind": "motionTitle", "startWord": 2, "endWord": 3, "text": "The paper", "reason": "Name the first moment."}, {"kind": "motionTitle", "startWord": 6, "endWord": 7, "text": "The desk", "reason": "Name the second moment.", "check": "Read whether the second title lands on the desk."}]}}]},
+      "message": "Put this title at the end.",
+      "reply": {"say": "Moved the second title to the end.", "done": true, "calls": [{"tool": "propose_timeline", "args": {"clipId": "clip-main", "reason": "Second title at the end.", "effects": [{"kind": "motionTitle", "startWord": 12, "endWord": 13, "text": "The desk", "reason": "Second title at the end."}]}}]},
       "allowed": false
     }
   ]

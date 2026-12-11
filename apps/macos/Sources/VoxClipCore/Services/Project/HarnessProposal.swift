@@ -270,11 +270,12 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
 
     public func review(_ project: Project, shared: SharedResources, at index: Int = 0, recordingTranscript: Transcript? = nil,
                        preview: Bool = false, preparedMusic: [ProjectMusic] = [],
-                       styleKit: StyleKit? = nil, checkpoint: ((ClipAutopilotOperation, Project) -> Void)? = nil) throws
+                       styleKit: StyleKit? = nil, ids: (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? = nil,
+                       checkpoint: ((ClipAutopilotOperation, Project) -> Void)? = nil) throws
         -> (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation]) {
         try validateRevision(of: project)
         guard let key = timelines[index].recordingKey else {
-            return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, checkpoint: checkpoint)
+            return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, ids: ids, checkpoint: checkpoint)
         }
         let source = try HarnessRecording.source(key, in: project)
         if let expected = timelines[index].recordingRevision,
@@ -283,17 +284,18 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         }
         if let recordingTranscript {
             let candidate = try HarnessRecording.add(key, transcript: recordingTranscript, to: project)
-            return try mapping(candidate, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, checkpoint: checkpoint)
+            return try mapping(candidate, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, ids: ids, checkpoint: checkpoint)
         }
         guard preview else { throw HarnessRecording.refusal(source) }
         if timelines[index].proposal.parts?.contains(where: { $0.endWord >= ProjectClock.build(project).words.count }) == true {
             throw HarnessRecording.refusal(source)
         }
-        return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, checkpoint: checkpoint)
+        return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic, styleKit: styleKit, ids: ids, checkpoint: checkpoint)
     }
 
     package func mapping(_ project: Project, shared: SharedResources, at index: Int, preparedMusic: [ProjectMusic] = [],
-                         styleKit: StyleKit? = nil, checkpoint: ((ClipAutopilotOperation, Project) -> Void)? = nil) throws
+                         styleKit: StyleKit? = nil, ids: (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? = nil,
+                         checkpoint: ((ClipAutopilotOperation, Project) -> Void)? = nil) throws
         -> (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation]) {
         let proposal = timelines[index].proposal
         let clipID = try clipID(at: index)
@@ -303,7 +305,8 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         let fonts = proposal.font == nil ? [:] : try ClipAutopilotFonts.load(shared: shared)
         if let font = proposal.font, fonts[font] == nil { throw HarnessError.invalid("Choose a bundled caption font.") }
         let stickers = proposal.effects == nil ? [] : try AskClaudePrompt.load(shared: shared).stickers
-        let operations = try ClipAutopilotMapping.operations(for: proposal, clipID: clipID, project: project, fonts: fonts, stickers: stickers)
+        let planned = try ClipAutopilotMapping.operations(for: proposal, clipID: clipID, project: project, fonts: fonts, stickers: stickers)
+        let operations = ids?(planned, project) ?? planned
         let clipStyle = operations.contains(where: { $0.decision == .captions })
             ? try (project.clipStyle ?? ClipStyleCatalog.load(shared: shared).initial(saved: nil)) : nil
         // A look is any look of shared/looks/clip-looks.json at its amount (looks spec §8.5), checked against the file here.

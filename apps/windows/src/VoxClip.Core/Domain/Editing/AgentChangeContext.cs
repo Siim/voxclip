@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 
@@ -236,6 +238,72 @@ public sealed record AgentChangeContext(IReadOnlyList<AgentChangeContext.Segment
             else Insert(Item(tokens));
         }
         return items;
+    }
+
+    /// <summary>The ids a revision of <paramref name="original"/> gives the effects and motion cues it proposes, before the item
+    /// rule runs (doc/spec/agent-chat-proposals.md, Revise). Each takes, by kind and clip in the original's patch order, the id of
+    /// an effect or cue the original change added that the project does not hold yet. Any other keeps its id unless the project
+    /// or <paramref name="applied"/> already uses it for an item the original change did not touch; then it gets an id nothing
+    /// uses. <paramref name="basis"/> is the project without the original change and <paramref name="applied"/> with it.</summary>
+    internal static Func<IReadOnlyList<ClipAutopilotOperation>, Project, IReadOnlyList<ClipAutopilotOperation>> RevisionIds(
+        AgentChange original, Project basis, Project applied)
+    {
+        static string? EffectId(JsonElement effect) => effect.ValueKind == JsonValueKind.Object && effect.TryGetProperty("id", out var id) &&
+            id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+        static string EffectClip(JsonElement effect) => effect.TryGetProperty("clipId", out var clip) && clip.ValueKind == JsonValueKind.String
+            ? clip.GetString()! : "";
+        var basisEffects = basis.ClipEffects.Select(EffectId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var basisCues = basis.MotionCues.Select(cue => cue.Id).ToHashSet(StringComparer.Ordinal);
+        var added = new List<(string Scope, string Id)>();
+        var touched = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (kind, id) in Items(original))
+        {
+            if (kind == "effect" && basisEffects.Contains(id) || kind == "motion" && basisCues.Contains(id)) touched.Add(id);
+            else if (kind == "effect" && applied.ClipEffects.FirstOrDefault(effect => EffectId(effect) == id) is { ValueKind: JsonValueKind.Object } effect)
+                added.Add(($"effect {EffectClip(effect)}", id));
+            else if (kind == "motion" && applied.MotionCues.FirstOrDefault(cue => cue.Id == id) is { } cue)
+                added.Add(($"motion {cue.ClipID}", id));
+        }
+        var appliedIds = applied.ClipEffects.Select(EffectId).OfType<string>().Concat(applied.MotionCues.Select(cue => cue.Id)).ToHashSet(StringComparer.Ordinal);
+        return (operations, project) =>
+        {
+            var heldEffects = project.ClipEffects.Select(EffectId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+            var heldCues = project.MotionCues.Select(cue => cue.Id).ToHashSet(StringComparer.Ordinal);
+            var used = appliedIds.Concat(heldEffects).Concat(heldCues).ToHashSet(StringComparer.Ordinal);
+            var taken = new HashSet<string>(StringComparer.Ordinal);
+            string Assign(string proposed, string scope, HashSet<string> held)
+            {
+                var chosen = proposed;
+                var reused = added.FirstOrDefault(item => item.Scope == scope && !held.Contains(item.Id) && !taken.Contains(item.Id));
+                if (reused.Id is not null) chosen = reused.Id;
+                else if (taken.Contains(proposed) || used.Contains(proposed) && !touched.Contains(proposed))
+                {
+                    var suffix = 2;
+                    while (used.Contains(Suffixed(suffix)) || taken.Contains(Suffixed(suffix))) suffix++;
+                    chosen = Suffixed(suffix);
+                }
+                taken.Add(chosen);
+                return chosen;
+                string Suffixed(int value) => string.Concat(proposed, "-", value.ToString(CultureInfo.InvariantCulture));
+            }
+            return operations.Select(operation =>
+            {
+                switch (operation.Action)
+                {
+                    case ClipAutopilotAction.Effect { Value: var value } when EffectId(value) is { } id:
+                        var chosen = Assign(id, $"effect {EffectClip(value)}", heldEffects);
+                        if (chosen == id) return operation;
+                        var fields = JsonNode.Parse(value.GetRawText())!.AsObject();
+                        fields["id"] = chosen;
+                        using (var document = JsonDocument.Parse(fields.ToJsonString()))
+                            return operation with { Action = new ClipAutopilotAction.Effect(document.RootElement.Clone()) };
+                    case ClipAutopilotAction.Motion motion:
+                        var cueId = Assign(motion.Cue.Id, $"motion {motion.Cue.ClipID}", heldCues);
+                        return cueId == motion.Cue.Id ? operation : operation with { Action = motion with { Cue = motion.Cue with { Id = cueId } } };
+                    default: return operation;
+                }
+            }).ToList();
+        };
     }
 
     /// <summary>Whether a revision stays on its change (doc/spec/agent-chat-proposals.md, Revise): it touches only the original

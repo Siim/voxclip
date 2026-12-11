@@ -183,6 +183,61 @@ public struct AgentChangeContext: Equatable, Sendable {
         return items
     }
 
+    /// The ids a revision of `original` gives the effects and motion cues it proposes, before the item rule runs
+    /// (doc/spec/agent-chat-proposals.md, Revise). Each takes, by kind and clip in the original's patch order, the id of an
+    /// effect or cue the original change added that the project does not hold yet. Any other keeps its id unless the project
+    /// or `applied` already uses it for an item the original change did not touch; then it gets an id nothing uses.
+    /// `basis` is the project without the original change and `applied` with it.
+    static func revisionIDs(_ original: AgentChange, basis: Project, applied: Project)
+        -> @Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation] {
+        let originalItems = items(original)
+        let added = originalItems.compactMap { item -> (scope: String, id: String)? in
+            switch item {
+            case .effect(let id) where !basis.clipEffects.contains { $0.id == id }:
+                applied.clipEffects.first { $0.id == id }.map { ("effect \($0.clipId ?? "")", id) }
+            case .motion(let id) where !basis.motionCues.contains { $0.id == id }:
+                applied.motionCues.first { $0.id == id }.map { ("motion \($0.clipID)", id) }
+            default: nil
+            }
+        }
+        let touched = Set(originalItems.compactMap { item -> String? in
+            switch item {
+            case .effect(let id) where basis.clipEffects.contains { $0.id == id }: id
+            case .motion(let id) where basis.motionCues.contains { $0.id == id }: id
+            default: nil
+            }
+        })
+        let appliedIDs = Set(applied.clipEffects.map(\.id) + applied.motionCues.map(\.id))
+        return { operations, project in
+            let used = appliedIDs.union(project.clipEffects.map(\.id)).union(project.motionCues.map(\.id))
+            var taken = Set<String>()
+            func id(_ proposed: String, scope: String, held: Set<String>) -> String {
+                var chosen = proposed
+                if let reused = added.first(where: { $0.scope == scope && !held.contains($0.id) && !taken.contains($0.id) }) {
+                    chosen = reused.id
+                } else if taken.contains(proposed) || used.contains(proposed) && !touched.contains(proposed) {
+                    var suffix = 2
+                    while used.contains("\(proposed)-\(suffix)") || taken.contains("\(proposed)-\(suffix)") { suffix += 1 }
+                    chosen = "\(proposed)-\(suffix)"
+                }
+                taken.insert(chosen)
+                return chosen
+            }
+            return operations.map { operation in
+                switch operation.action {
+                case .effect(var effect):
+                    effect.id = id(effect.id, scope: "effect \(effect.clipId ?? "")", held: Set(project.clipEffects.map(\.id)))
+                    return .init(id: operation.id, decision: operation.decision, action: .effect(effect), reason: operation.reason)
+                case .motion(let cue):
+                    let renamed = MotionCue(id: id(cue.id, scope: "motion \(cue.clipID)", held: Set(project.motionCues.map(\.id))),
+                                            clipID: cue.clipID, sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd, keyframes: cue.keyframes)
+                    return .init(id: operation.id, decision: operation.decision, action: .motion(renamed), reason: operation.reason)
+                default: return operation
+                }
+            }
+        }
+    }
+
     /// Whether a revision stays on its change (doc/spec/agent-chat-proposals.md, Revise): it touches only the original change's
     /// items, adding none except cut words inside the original cut's span and replacements, and each clip, effect or cue
     /// overlaps its own span before or after the original change. Items match by id first. Each new item the revision adds

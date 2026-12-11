@@ -98,8 +98,14 @@ public sealed partial class AgentChatSession
                 if (aim is null && original?.IsPending != true)
                     throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
             }
+            // The revision's new effects and cues take the aimed change's ids; others get ids outside it.
+            Func<IReadOnlyList<ClipAutopilotOperation>, ClipProject, IReadOnlyList<ClipAutopilotOperation>>? RevisionIds(ClipProject applied, ClipProject without) =>
+                revision is not null && aim?.ChangeId is { } changeId && applied.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?
+                    .Changes.FirstOrDefault(change => change.Id == changeId) is { } original
+                    ? AgentChangeContext.RevisionIds(original, without, applied) : null;
             var basis = RevisionBasis(snapshot);
-            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct, styleKit: turn.Request.StyleKit);
+            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct,
+                styleKit: turn.Request.StyleKit, revisionIds: RevisionIds(snapshot, basis));
             if (stopping || ct.IsCancellationRequested) return null;
             if (tool == HarnessTool.ProposeTimeline)
             {
@@ -122,7 +128,8 @@ public sealed partial class AgentChatSession
             if (revision is not null && refusal is not null) throw new HarnessException(refusal);
             var firstOffer = turn.Offers.Count;
             if (result.Proposal is { } wire)
-                (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run, aim?.ChangeId);
+                (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run, aim?.ChangeId,
+                    RevisionIds(candidate, basis));
             if (tool == HarnessTool.Offer)
             {
                 var offer = AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", output, candidate);
@@ -279,7 +286,8 @@ public sealed partial class AgentChatSession
     private static string PartKey(int index) => $"part-{index.ToString(CultureInfo.InvariantCulture)}";
 
     private (ClipProject Project, AgentTurn Turn) Apply(HarnessProposal proposal, HarnessResult result, JsonObject fields, ClipProject basis,
-        ClipProject live, AgentTurn turn, string? revision, Run run, string? replacingChangeId)
+        ClipProject live, AgentTurn turn, string? revision, Run run, string? replacingChangeId,
+        Func<IReadOnlyList<ClipAutopilotOperation>, ClipProject, IReadOnlyList<ClipAutopilotOperation>>? ids)
     {
         var refused = (fields["refusals"] as JsonArray ?? []).Select(refusal => refusal?["timelineIndex"]?.GetValue<int>()).ToHashSet();
         var labels = fields["labels"] as JsonArray ?? [];
@@ -302,7 +310,8 @@ public sealed partial class AgentChatSession
             var checkpoints = new List<(ClipAutopilotOperation Operation, ClipProject Project)>();
             Action<ClipAutopilotOperation, ClipProject>? capture = checks is { Count: > 0 }
                 ? (operation, project) => checkpoints.Add((operation, project)) : null;
-            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic, styleKit: turn.Request.StyleKit, checkpoint: capture);
+            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic, styleKit: turn.Request.StyleKit, checkpoint: capture,
+                ids: ids);
             var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
             var previous = edited;
             var effectPrefix = $"{target[..Math.Min(48, target.Length)]}-plan-fx-";

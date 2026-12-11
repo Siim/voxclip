@@ -137,6 +137,7 @@ public sealed class AgentChatReviewTests
             var change = turn.Changes.Last();
             var saved = (JsonSerializer.Serialize(session.Project.Edits), JsonSerializer.Serialize(session.Project.ClipEffects),
                 JsonSerializer.Serialize(session.Project.MotionCues));
+            var before = session.Project;
             using var runner = live ? ProcessAndCliTests.RevisionScopeRunner() : null;
             using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
             var reply = JsonNode.Parse(scope["reply"]!.ToJsonString().Replace("{createdClip}", session.Project.Edits.Clips.Last().Id, StringComparison.Ordinal));
@@ -150,6 +151,13 @@ public sealed class AgentChatReviewTests
             {
                 Assert.True(step.Ok, $"{name}: {step.Digest}");
                 Assert.Equal(2, session.Project.AgentThread.Turns.First().Changes.Last().ReviewVersion);
+                // The effects and cues outside the aimed change stay as they were.
+                bool Outside(string id) => !change.Patch.Any(patch => patch.Path.Contains($"[id={id}]", StringComparison.Ordinal));
+                var effects = session.Project.ClipEffects.Select(effect => JsonSerializer.Serialize(effect)).ToList();
+                var cues = session.Project.MotionCues.Select(cue => JsonSerializer.Serialize(cue)).ToList();
+                Assert.All(before.ClipEffects.Where(effect => Outside(effect.GetProperty("id").GetString()!)),
+                    effect => Assert.Contains(JsonSerializer.Serialize(effect), effects));
+                Assert.All(before.MotionCues.Where(cue => Outside(cue.Id)), cue => Assert.Contains(JsonSerializer.Serialize(cue), cues));
             }
             else
             {

@@ -372,7 +372,8 @@ public sealed class HarnessProposal
     /// <summary>Validate the revision and map a single timeline through the shared operation apply path.</summary>
     public (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
         Review(Domain.Shared.Project snapshot, string sharedRoot, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
-            IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null)
+            IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null,
+            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null)
     {
         ValidateRevision(snapshot);
         var original = snapshot;
@@ -398,7 +399,8 @@ public sealed class HarnessProposal
         var fonts = proposal.Font is null ? new Dictionary<ClipAutopilotFont, string>() : ClipAutopilotFonts.Load(sharedRoot);
         if (proposal.Font is { } font && !fonts.ContainsKey(font)) throw new HarnessException("Choose a bundled caption font.");
         var stickers = proposal.Effects is null ? null : AskClaudePrompt.Load(sharedRoot).Stickers;
-        var operations = ClipAutopilotMapping.Operations(proposal, clipId, snapshot, fonts, stickers);
+        var planned = ClipAutopilotMapping.Operations(proposal, clipId, snapshot, fonts, stickers);
+        var operations = ids?.Invoke(planned, snapshot) ?? planned;
         var clipStyle = operations.Any(operation => operation.Decision == ClipAutopilotDecision.Captions)
             ? snapshot.ClipStyle ?? ClipStyleCatalog.Load(sharedRoot).Initial(null) : null;
         var looks = proposal.Look is null ? null : ClipLookLibrary.Load(sharedRoot);

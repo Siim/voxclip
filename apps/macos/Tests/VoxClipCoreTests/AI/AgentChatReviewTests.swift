@@ -248,6 +248,10 @@ import VoxClipTestSupport
             if scope[ai: "allowed"] == .bool(true) {
                 #expect(step.ok, "\(name): \(step.digest)")
                 #expect(revision.project.agentThread?.turns.first?.changes.last?.reviewVersion == 2, "\(name)")
+                // The effects and cues outside the aimed change stay as they were.
+                func outside(_ id: String) -> Bool { !change.patch.contains { $0.path.contains("[id=\(id)]") } }
+                #expect(saved.clipEffects.filter { outside($0.id) }.allSatisfy(revision.project.clipEffects.contains), "\(name)")
+                #expect(saved.motionCues.filter { outside($0.id) }.allSatisfy(revision.project.motionCues.contains), "\(name)")
             } else {
                 #expect(!step.ok && step.digest.contains(refusal), "\(name): \(step.digest)")
                 #expect(revision.project.edits == saved.edits && revision.project.clipEffects == saved.clipEffects, "\(name)")
