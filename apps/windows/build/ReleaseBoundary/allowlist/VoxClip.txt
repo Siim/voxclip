@@ -702,16 +702,31 @@ member VoxClip.App.Controls.InlineJobAction :: method public .ctor()
 member VoxClip.App.Controls.InputState :: method internal DescendsFrom(Microsoft.UI.Xaml.DependencyObject,Microsoft.UI.Xaml.DependencyObject)
 member VoxClip.App.Controls.InputState :: method internal Down(Windows.System.VirtualKey)
 member VoxClip.App.Controls.InputState :: method internal IsTextFocus(object)
+member VoxClip.App.Controls.LearningsSettingsPane :: field private EmptyText
 member VoxClip.App.Controls.LearningsSettingsPane :: field private lifetime
+member VoxClip.App.Controls.LearningsSettingsPane :: field private message
 member VoxClip.App.Controls.LearningsSettingsPane :: field private model
+member VoxClip.App.Controls.LearningsSettingsPane :: field private revealed
 member VoxClip.App.Controls.LearningsSettingsPane :: field private rows
+member VoxClip.App.Controls.LearningsSettingsPane :: field private views
 member VoxClip.App.Controls.LearningsSettingsPane :: method internal .ctor(VoxClip.App.ViewModels.LearningsSettingsModel,System.Threading.CancellationToken)
 member VoxClip.App.Controls.LearningsSettingsPane :: method internal Refresh()
-member VoxClip.App.Controls.LearningsSettingsPane :: method private Actions(VoxClip.Core.Domain.Editing.Learning)
+member VoxClip.App.Controls.LearningsSettingsPane :: method private Actions(VoxClip.Core.Domain.Editing.Learning,Microsoft.UI.Xaml.Controls.TextBox)
 member VoxClip.App.Controls.LearningsSettingsPane :: method private Button(string,System.Action,string,string)
-member VoxClip.App.Controls.LearningsSettingsPane :: method private Row(VoxClip.Core.Domain.Editing.Learning)
 member VoxClip.App.Controls.LearningsSettingsPane :: method private Run(System.Threading.Tasks.Task)
 member VoxClip.App.Controls.LearningsSettingsPane :: method private Text(string,bool,bool)
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: field private created
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: field private details
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: field private learning
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: field private names
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: field private pane
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: field private rule
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: field private shown
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: field private skill
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: field private updating
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: method internal .ctor(VoxClip.App.Controls.LearningsSettingsPane,VoxClip.Core.Domain.Editing.Learning)
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: method internal Update(VoxClip.Core.Domain.Editing.Learning)
+member VoxClip.App.Controls.LearningsSettingsPane+Row :: method internal get_Border()
 member VoxClip.App.Controls.MakeItPanel :: field private asking
 member VoxClip.App.Controls.MakeItPanel :: field private body
 member VoxClip.App.Controls.MakeItPanel :: field private queued
@@ -4680,6 +4695,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel+ShapeIdeas :: method public set
 member VoxClip.App.ViewModels.AgentLearningLine :: method internal get_AccessibleName()
 member VoxClip.App.ViewModels.AgentLearningLine :: method internal get_ShowsDeclined()
 member VoxClip.App.ViewModels.AgentLearningLine :: method internal get_Text()
+member VoxClip.App.ViewModels.AgentLearningLine :: method internal get_ToolTip()
 member VoxClip.App.ViewModels.AgentLearningLine :: method private .ctor(VoxClip.App.ViewModels.AgentLearningLine)
 member VoxClip.App.ViewModels.AgentLearningLine :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.AgentLearningLine :: method private get_EqualityContract()
@@ -6959,10 +6975,67 @@ member VoxClip.App.ViewModels.LatestTileRender :: field private pending
 member VoxClip.App.ViewModels.LatestTileRender :: method public .ctor()
 member VoxClip.App.ViewModels.LatestTileRender :: method public Dispose()
 member VoxClip.App.ViewModels.LatestTileRender :: method public RunAsync`1(System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<!!0>>,System.Action`1<!!0>,System.Threading.CancellationToken)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method private .ctor(VoxClip.App.ViewModels.LearnedNoteRow)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method private get_EqualityContract()
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public .ctor(string,string,string)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public Deconstruct(string&,string&,string&)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public Equals(VoxClip.App.ViewModels.LearnedNoteRow)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public Equals(object)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public GetHashCode()
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public ToString()
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public get_Id()
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public get_Spoken()
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public get_Text()
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public op_Equality(VoxClip.App.ViewModels.LearnedNoteRow,VoxClip.App.ViewModels.LearnedNoteRow)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public op_Inequality(VoxClip.App.ViewModels.LearnedNoteRow,VoxClip.App.ViewModels.LearnedNoteRow)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public set_Id(string)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public set_Spoken(string)
+member VoxClip.App.ViewModels.LearnedNoteRow :: method public set_Text(string)
+member VoxClip.App.ViewModels.LearningRowState :: method private .ctor(VoxClip.App.ViewModels.LearningRowState)
+member VoxClip.App.ViewModels.LearningRowState :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.LearningRowState :: method private get_EqualityContract()
+member VoxClip.App.ViewModels.LearningRowState :: method public .ctor(string,string,VoxClip.Core.Domain.Editing.LearningState,System.DateTimeOffset,string,string,bool,System.Nullable`1<System.Decimal>,string,bool,string,bool)
+member VoxClip.App.ViewModels.LearningRowState :: method public Deconstruct(string&,string&,VoxClip.Core.Domain.Editing.LearningState&,System.DateTimeOffset&,string&,string&,bool&,System.Nullable`1<System.Decimal>&,string&,bool&,string&,bool&)
+member VoxClip.App.ViewModels.LearningRowState :: method public Equals(VoxClip.App.ViewModels.LearningRowState)
+member VoxClip.App.ViewModels.LearningRowState :: method public Equals(object)
+member VoxClip.App.ViewModels.LearningRowState :: method public GetHashCode()
+member VoxClip.App.ViewModels.LearningRowState :: method public ToString()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_Busy()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_CreatedAt()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_Error()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_Evidence()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_Focused()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_Id()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_Price()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_ProjectOpen()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_Reason()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_Skill()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_State()
+member VoxClip.App.ViewModels.LearningRowState :: method public get_Status()
+member VoxClip.App.ViewModels.LearningRowState :: method public op_Equality(VoxClip.App.ViewModels.LearningRowState,VoxClip.App.ViewModels.LearningRowState)
+member VoxClip.App.ViewModels.LearningRowState :: method public op_Inequality(VoxClip.App.ViewModels.LearningRowState,VoxClip.App.ViewModels.LearningRowState)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_Busy(bool)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_CreatedAt(System.DateTimeOffset)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_Error(string)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_Evidence(string)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_Focused(bool)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_Id(string)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_Price(System.Nullable`1<System.Decimal>)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_ProjectOpen(bool)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_Reason(string)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_Skill(string)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_State(VoxClip.Core.Domain.Editing.LearningState)
+member VoxClip.App.ViewModels.LearningRowState :: method public set_Status(string)
+member VoxClip.App.ViewModels.LearningsSettingsModel :: field internal ConnectorFailure
 member VoxClip.App.ViewModels.LearningsSettingsModel :: field internal OpenProjectReason
+member VoxClip.App.ViewModels.LearningsSettingsModel :: field internal ReplyHeld
+member VoxClip.App.ViewModels.LearningsSettingsModel :: field internal UnsavedLearnings
 member VoxClip.App.ViewModels.LearningsSettingsModel :: field private Changed
+member VoxClip.App.ViewModels.LearningsSettingsModel :: field private approval
 member VoxClip.App.ViewModels.LearningsSettingsModel :: field private chats
 member VoxClip.App.ViewModels.LearningsSettingsModel :: field private declinedHere
+member VoxClip.App.ViewModels.LearningsSettingsModel :: field private held
 member VoxClip.App.ViewModels.LearningsSettingsModel :: field private rowErrors
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal ApproveAsync(VoxClip.Core.Domain.Editing.Learning,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal ApproveReason(VoxClip.Core.Domain.Editing.Learning)
@@ -6981,6 +7054,7 @@ member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal Register
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal Reload()
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal Retarget(string,string)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal Reword(string,string)
+member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal RowState(VoxClip.Core.Domain.Editing.Learning)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal StatusText(VoxClip.Core.Domain.Editing.Learning)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal UndoDecline(string)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal Unregister(string,VoxClip.App.ViewModels.ILearningsChat)
@@ -6996,22 +7070,23 @@ member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal get_Offe
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal get_Quote()
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal get_RowErrors()
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal get_SkillNames()
-member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal get_SkillsChanged()
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal get_Store()
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal get_TabName()
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal get_TabTitle()
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal remove_Changed(System.Action)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal set_CliUsesApiKey(System.Func`2<VoxClip.Core.Services.LLM.ConnectorId,System.Nullable`1<bool>>)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal set_Connector(System.Func`2<string,VoxClip.Core.Services.LLM.ILlmConnector>)
-member VoxClip.App.ViewModels.LearningsSettingsModel :: method internal set_SkillsChanged(System.Action)
+member VoxClip.App.ViewModels.LearningsSettingsModel :: method private Begin(string,string,string)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method private Change(string,System.Func`1<VoxClip.Core.Domain.Editing.Learning>)
-member VoxClip.App.ViewModels.LearningsSettingsModel :: method private Fail(string,System.Exception)
-member VoxClip.App.ViewModels.LearningsSettingsModel :: method private Finish(string,System.Text.Json.Nodes.JsonObject,VoxClip.Core.Services.Settings.SkillEditorStore)
+member VoxClip.App.ViewModels.LearningsSettingsModel :: method private Complete(string,string,System.Text.Json.Nodes.JsonObject,VoxClip.Core.Services.Settings.SkillEditorStore)
+member VoxClip.App.ViewModels.LearningsSettingsModel :: method private Fail(string,string,System.Exception)
+member VoxClip.App.ViewModels.LearningsSettingsModel :: method private Finish(string,string,VoxClip.Core.Services.Settings.SkillEditorStore)
+member VoxClip.App.ViewModels.LearningsSettingsModel :: method private Track(System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method private set_Busy(string)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method private set_Focused(string)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method private set_Learnings(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Learning>)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method private set_LoadError(string)
-member VoxClip.App.ViewModels.LearningsSettingsModel :: method private set_Quote(System.Nullable`1<System.ValueTuple`2<string,VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared>>)
+member VoxClip.App.ViewModels.LearningsSettingsModel :: method private set_Quote(System.Nullable`1<System.ValueTuple`4<string,string,string,VoxClip.Core.Services.LLM.AgentSkillDraft+Prepared>>)
 member VoxClip.App.ViewModels.LearningsSettingsModel :: method public .ctor(VoxClip.Core.Services.Settings.LearningsStore,string)
 member VoxClip.App.ViewModels.LeaveResult :: field public Proceed
 member VoxClip.App.ViewModels.LeaveResult :: field public ShowEditor
@@ -11115,6 +11190,7 @@ member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal DiscardCurr
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal DiscardDraft(System.Guid)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal DiscardEdit(string)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal IsUnsaved(string)
+member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal LearnedNotes(System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Editing.Learning>,System.Nullable`1<System.DateTime>)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal Load(VoxClip.Core.Services.Settings.SkillEditorStore)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal Open(string)
 member VoxClip.App.ViewModels.SkillsSettingsModel :: method internal OpenDraft(string)
@@ -13049,6 +13125,7 @@ type VoxClip.App.Controls.InlineEditorJob
 type VoxClip.App.Controls.InlineJobAction
 type VoxClip.App.Controls.InputState
 type VoxClip.App.Controls.LearningsSettingsPane
+type VoxClip.App.Controls.LearningsSettingsPane+Row
 type VoxClip.App.Controls.MakeItPanel
 type VoxClip.App.Controls.MeasuredRow
 type VoxClip.App.Controls.MediaRelinkBanner
@@ -13279,6 +13356,8 @@ type VoxClip.App.ViewModels.InlineJobLifetime
 type VoxClip.App.ViewModels.InlineJobLifetime+Worker
 type VoxClip.App.ViewModels.KeyboardHelp
 type VoxClip.App.ViewModels.LatestTileRender
+type VoxClip.App.ViewModels.LearnedNoteRow
+type VoxClip.App.ViewModels.LearningRowState
 type VoxClip.App.ViewModels.LearningsSettingsModel
 type VoxClip.App.ViewModels.LeaveResult
 type VoxClip.App.ViewModels.LipSyncAvailability
