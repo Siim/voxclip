@@ -98,6 +98,13 @@ import VoxClipTestSupport
         }
     }
 
+    @Test func scopesOverlapOnlyOnTheSameClipOrTheWholeProject() {
+        #expect(AgentChatScope.clip("a").overlaps(.clip("a")))
+        #expect(!AgentChatScope.clip("a").overlaps(.clip("b")))
+        #expect(AgentChatScope.wholeProject.overlaps(.clip("b")))
+        #expect(AgentChatScope.clip("a").overlaps(.wholeProject))
+    }
+
     @Test func resolvesScopeFromAimStyleKitAndChange() throws {
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let clipID = try #require(project.edits.clips.first?.id)

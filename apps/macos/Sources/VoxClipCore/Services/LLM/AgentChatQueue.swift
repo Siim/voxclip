@@ -9,6 +9,12 @@ public enum AgentChatScope: Hashable, Sendable, Codable {
         return nil
     }
 
+    /// Whether work in the two scopes could touch the same clip: the whole project overlaps everything.
+    public func overlaps(_ other: AgentChatScope) -> Bool {
+        if case .clip(let mine) = self, case .clip(let theirs) = other { return mine == theirs }
+        return true
+    }
+
     public static func resolve(request: AgentTurn.Request, in project: Project, defaultClipID: String? = nil) -> AgentChatScope {
         if request.styleKit != nil { return .wholeProject }
         let aim = request.aim ?? .clip(defaultClipID)

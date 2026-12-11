@@ -414,6 +414,13 @@ import Foundation
         return await send(request)
     }
 
+    /// Whether a request that is running, checking or waiting on a question could still publish over this change's clips: the
+    /// change card acts on any other change while other clips' turns run (#110 under #112).
+    public func mayPublishOver(turnID: String, changeID: String) -> Bool {
+        let scope = AgentChatScope.resolve(request: .init(text: "", aim: .change(turnID, change: changeID)), in: project)
+        return (scheduler.running + scheduler.paused).contains { $0.scope.overlaps(scope) }
+    }
+
     @discardableResult
     public func removeQueued(id: String) -> Bool {
         let removed: Bool

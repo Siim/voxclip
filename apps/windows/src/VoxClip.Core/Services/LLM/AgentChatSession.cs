@@ -388,6 +388,17 @@ public sealed partial class AgentChatSession : IDisposable
         return null;
     }
 
+    /// <summary>Whether a request that is running, checking or waiting on a question could still publish over this change's clips:
+    /// the change card acts on any other change while other clips' turns run (#110 under #112).</summary>
+    public bool MayPublishOver(string turnId, string changeId)
+    {
+        lock (gate)
+        {
+            var scope = AgentChatScope.Resolve(new AgentRequest("", [], AgentAim.Change(turnId, changeId)), project);
+            return scheduler.Running.Concat(scheduler.Paused).Any(entry => entry.Scope.Overlaps(scope));
+        }
+    }
+
     /// Returns the reason when the request is refused inline and nothing was queued or sent.
     public Task<string?> SteerAsync(AgentRequest request, CancellationToken ct = default)
     {

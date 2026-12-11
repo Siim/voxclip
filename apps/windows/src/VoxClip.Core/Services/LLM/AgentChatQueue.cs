@@ -10,6 +10,9 @@ public abstract record AgentChatScope
     public sealed record Clip(string ClipId) : AgentChatScope;
     public sealed record WholeProject : AgentChatScope;
 
+    /// <summary>Whether work in the two scopes could touch the same clip: the whole project overlaps everything.</summary>
+    public bool Overlaps(AgentChatScope other) => this is not Clip mine || other is not Clip theirs || mine.ClipId == theirs.ClipId;
+
     public string? TargetClipId => this is Clip clip ? clip.ClipId : null;
 
     public static AgentChatScope Resolve(AgentRequest request, ClipProject project, string? defaultClipId = null)

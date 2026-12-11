@@ -1261,10 +1261,17 @@ public sealed class AgentChatParallelReplayTests
         var instructions = new List<string>();
         var enteredClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredFollowUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFollowUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
         {
             lock (instructions) instructions.Add(request.Instruction);
             var current = CurrentMessage(request.Instruction);
+            if (current.Contains("Anything else on clip one?", StringComparison.Ordinal))
+            {
+                enteredFollowUp.TrySetResult();
+                await releaseFollowUp.Task.WaitAsync(ct);
+            }
             if (current.Contains(req2, StringComparison.Ordinal))
             {
                 enteredClip2.TrySetResult();
@@ -1285,7 +1292,8 @@ public sealed class AgentChatParallelReplayTests
             var clip2Run = session.SendAsync(new(req2, [], AgentAim.Clip(clip2)), Cancellation);
             await enteredClip2.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
 
-            // The card's Undo on Clip 1's change lands while Clip 2's turn is still running.
+            // The card's Undo on Clip 1's change lands while Clip 2's turn is still running: only Clip 1's work could publish over it.
+            Assert.False(session.MayPublishOver(t1.Id, change.Id));
             var decidedAt = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
             var plan = AgentTurns.PlanUndo(session.Project, t1.Id, change.Id);
             session.UpdateProject(AgentTurns.Undo(session.Project, plan, at: decidedAt));
@@ -1303,7 +1311,11 @@ public sealed class AgentChatParallelReplayTests
             Assert.Single(t2.Changes);
             Assert.Contains(session.Project.ClipControls, entry => entry.ClipId == clip2);
 
-            await session.SendAsync(new("Anything else on clip one?", [], AgentAim.Clip(clip1)), Cancellation);
+            var followUp = session.SendAsync(new("Anything else on clip one?", [], AgentAim.Clip(clip1)), Cancellation);
+            await enteredFollowUp.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.True(session.MayPublishOver(t1.Id, change.Id));
+            releaseFollowUp.SetResult();
+            await followUp.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
             string[] sent;
             lock (instructions) sent = [.. instructions];
             Assert.Equal(3, sent.Length);

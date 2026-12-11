@@ -942,11 +942,17 @@ import VoxClipTestSupport
         let done = reply("Nothing else to change.")
         let enteredClip2 = AsyncGate()
         let release = AsyncGate()
+        let enteredFollowUp = AsyncGate()
+        let releaseFollowUp = AsyncGate()
         let log = CallLog()
         let connector = ScriptedConnector(script: (0..<3).map { _ in
             { request, model in
                 log.add(request.instruction)
                 let current = Self.currentMessage(in: request.instruction)
+                if current.contains("Anything else on clip one?") {
+                    enteredFollowUp.open()
+                    await releaseFollowUp.wait()
+                }
                 if current.contains(fixture.twoClips.clip2Request) {
                     enteredClip2.open()
                     await release.wait()
@@ -966,7 +972,8 @@ import VoxClipTestSupport
         let clip2Run = Task { await session.send(.init(text: fixture.twoClips.clip2Request, aim: .clip(fixture.clip2))) }
         await enteredClip2.wait()
 
-        // The card's Undo on Clip 1's change lands while Clip 2's turn is still running.
+        // The card's Undo on Clip 1's change lands while Clip 2's turn is still running: only Clip 1's work could publish over it.
+        #expect(!session.mayPublishOver(turnID: t1.id, changeID: change.id))
         let decidedAt = Date(timeIntervalSince1970: 1_800_000_000)
         let plan = try AgentTurns.planUndo(session.project, turnId: t1.id, changeId: change.id)
         session.updateProject(try AgentTurns.undo(session.project, plan: plan, at: decidedAt))
@@ -983,7 +990,11 @@ import VoxClipTestSupport
         #expect(t2.state == .pending && t2.changes.count == 1)
         #expect(session.project.clipControls.first { $0.clipId == fixture.clip2 } != nil)
 
-        await session.send(.init(text: "Anything else on clip one?", aim: .clip(fixture.clip1)))
+        let followUp = Task { await session.send(.init(text: "Anything else on clip one?", aim: .clip(fixture.clip1))) }
+        await enteredFollowUp.wait()
+        #expect(session.mayPublishOver(turnID: t1.id, changeID: change.id))
+        releaseFollowUp.open()
+        _ = await followUp.value
         let instructions = log.all
         #expect(instructions.count == 3)
         let blocks = instructions.map(Self.learningsBlock)

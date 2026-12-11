@@ -106,6 +106,15 @@ public sealed class AgentChatQueueTests
     }
 
     [Fact]
+    public void ScopesOverlapOnlyOnTheSameClipOrTheWholeProject()
+    {
+        Assert.True(new AgentChatScope.Clip("a").Overlaps(new AgentChatScope.Clip("a")));
+        Assert.False(new AgentChatScope.Clip("a").Overlaps(new AgentChatScope.Clip("b")));
+        Assert.True(new AgentChatScope.WholeProject().Overlaps(new AgentChatScope.Clip("b")));
+        Assert.True(new AgentChatScope.Clip("a").Overlaps(new AgentChatScope.WholeProject()));
+    }
+
+    [Fact]
     public void ResolvesScopeFromAimStyleKitAndChange()
     {
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
