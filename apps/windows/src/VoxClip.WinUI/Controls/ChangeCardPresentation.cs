@@ -12,16 +12,14 @@ internal static class ChangeCardPresentation
     internal static string VersionRowAutomationId(string alternateId) => $"Chat.ChangeCard.VersionRow.{alternateId}";
     internal static string ControlAutomationId(string key) => $"Chat.ChangeCard.{key}";
 
-    internal static string[] SectionKeys(bool hasAlternates, bool hasVersionWait, bool hasOffer, bool hasOfferReason,
-        bool hasCheck, bool hasDisabled, bool hasUndoConfirmation)
+    internal static string[] SectionKeys(bool hasAlternates, bool hasVersionWait, bool hasCheck, bool hasDisabled,
+        bool hasUndoConfirmation)
     {
         var keys = new List<string> { "header" };
         if (hasAlternates)
         {
             keys.Add("versions");
             if (hasVersionWait) keys.Add("versionWait");
-            if (hasOffer) keys.Add("offerActions");
-            if (hasOffer && hasOfferReason) keys.Add("offerReason");
         }
         else
         {
@@ -44,7 +42,6 @@ internal static class ChangeCardPresentation
         ? ["Compare", "NextVersion", "Revise", "Undo", "Keep"]
         : ["Compare", "Revise", "Undo", "Keep"];
     internal static int ControlTrailingStart(bool hasAlternates) => hasAlternates ? 2 : 1;
-    internal static string[] OfferActionKeys(bool hasTopUp) => hasTopUp ? ["GenerateToHear", "GenerateToHearTopUp"] : ["GenerateToHear"];
     internal static string[] UndoConfirmationKeys() => ["UndoBoth", "Cancel"];
 
     internal readonly record struct CardItemRect(double X, double Y, double Width, double Height);

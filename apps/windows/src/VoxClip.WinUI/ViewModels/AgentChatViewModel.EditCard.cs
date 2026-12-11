@@ -39,30 +39,6 @@ internal sealed partial class AgentChatViewModel
 
     internal string? ActiveAlternateId(ReviewRow row) => ActiveAlternate(row)?.Id;
 
-    internal AgentOffer? ShowingAlternateOffer(ReviewRow row)
-    {
-        if (ActiveAlternate(row)?.OfferId is not { } offerId) return null;
-        var offer = row.Entry.Turn.Offers.FirstOrDefault(item => item.Id == offerId);
-        return offer is { State: not AgentOfferState.Bought } ? offer : null;
-    }
-
-    internal AgentChatOfferRow? ShowingAlternateOfferRow(ReviewRow row)
-    {
-        if (ShowingAlternateOffer(row) is not { } offer) return null;
-        return PresentOffer(offer) with { Label = GenerateToHearTitle(offer) };
-    }
-
-    internal static string GenerateToHearTitle(AgentOffer offer)
-    {
-        var prefix = offer.Kind switch
-        {
-            AgentOfferKind.Revoice or AgentOfferKind.LipSync => "about ",
-            AgentOfferKind.MakeItPostable => "up to ",
-            _ => "",
-        };
-        return $"Generate to hear · {prefix}${offer.QuoteUSD}";
-    }
-
     internal string? CardCheckReason(ReviewRow row) =>
         row.Change.HasAlternates ? ActiveAlternate(row)?.Check : row.Change.Check;
 
@@ -112,7 +88,7 @@ internal sealed partial class AgentChatViewModel
         }
         showingAlternateId = alternateId;
         Announced?.Invoke(this, new(VersionSpoken(alt, alternates.Count), "chat.change.version"));
-        if (ChangeCompareReason(row, alternateId) is null)
+        if (ChangeCompareReason(row) is null)
         {
             ComparingBefore = false;
             changePreview = Key(row.Entry);
@@ -164,7 +140,6 @@ internal sealed partial class AgentChatViewModel
         if (row.Change.HasAlternates)
         {
             if (VersionWaitReason(row) is { } wait) return wait;
-            if (ShowingAlternateOffer(row) is not null) return "Generate this version before keeping it.";
             if (ActiveAlternateId(row) is { } altId && altId != row.Change.ChosenAlternate)
             {
                 try
@@ -256,14 +231,9 @@ internal sealed partial class AgentChatViewModel
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    internal string? ChangeCompareReason(ReviewRow row, string? alternateId = null)
+    internal string? ChangeCompareReason(ReviewRow row)
     {
         if (PlaybackReason() is { } reason) return reason;
-        var altId = alternateId ?? ActiveAlternateId(row);
-        if (altId is not null &&
-            row.Change.Alternates?.FirstOrDefault(item => item.Id == altId) is { OfferId: { } offerId, Patch.Count: 0 } &&
-            row.Entry.Turn.Offers.FirstOrDefault(item => item.Id == offerId)?.State != AgentOfferState.Bought)
-            return "Generate to hear this version first.";
         try
         {
             return AgentTurns.PlanUndo(project(), row.Entry.Turn.Id, row.Change.Id).RequiresConfirmation
@@ -275,7 +245,7 @@ internal sealed partial class AgentChatViewModel
     internal void CompareChangeCard(ReviewRow row)
     {
         var altId = ActiveAlternateId(row);
-        if (ChangeCompareReason(row, altId) is not null) return;
+        if (ChangeCompareReason(row) is not null) return;
         var nextBefore = !ChangeShowingBefore || changePreview != Key(row.Entry);
         ComparingBefore = nextBefore;
         changePreview = Key(row.Entry);

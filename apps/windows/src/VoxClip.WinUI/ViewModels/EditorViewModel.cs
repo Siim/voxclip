@@ -475,17 +475,15 @@ public sealed partial class EditorViewModel : ObservableObject
     }
     public bool ApplyVoiceLab(IReadOnlyList<VoiceLabSegment> segments, IReadOnlyList<VoiceLabAsset> assets, VoiceLabVoiceReference? voice,
         VoiceLabOutputScope scope, string actionName, Project? expectedProject = null, IReadOnlyList<EditOperation>? localOperations = null,
-        IReadOnlyDictionary<string, IReadOnlyList<VoiceLabRateSample>>? speakingRateSamples = null, Func<Project, Project>? binding = null)
-        => ApplyVoiceLabCore(new VoiceLabEditCommand.AcceptAll(segments, assets, voice), expectedProject, localOperations, scope, actionName, speakingRateSamples,
-            binding);
+        IReadOnlyDictionary<string, IReadOnlyList<VoiceLabRateSample>>? speakingRateSamples = null)
+        => ApplyVoiceLabCore(new VoiceLabEditCommand.AcceptAll(segments, assets, voice), expectedProject, localOperations, scope, actionName, speakingRateSamples);
     public bool ApplyVoiceLab(VoiceLabEditCommand command, Project? expectedProject = null, IReadOnlyList<EditOperation>? localOperations = null)
     {
         if (command is VoiceLabEditCommand.AcceptAll) return false;
         return ApplyVoiceLabCore(command, expectedProject, localOperations, project.Edits.ActiveClipId is { } clipId ? VoiceLabOutputScope.Clip(clipId) : VoiceLabOutputScope.Full, null);
     }
     private bool ApplyVoiceLabCore(VoiceLabEditCommand command, Project? expectedProject, IReadOnlyList<EditOperation>? localOperations,
-        VoiceLabOutputScope scope, string? actionName, IReadOnlyDictionary<string, IReadOnlyList<VoiceLabRateSample>>? speakingRateSamples = null,
-        Func<Project, Project>? binding = null)
+        VoiceLabOutputScope scope, string? actionName, IReadOnlyDictionary<string, IReadOnlyList<VoiceLabRateSample>>? speakingRateSamples = null)
     {
         if (!Monitor.TryEnter(voiceLabEdits)) return false;
         try
@@ -517,16 +515,12 @@ public sealed partial class EditorViewModel : ObservableObject
                     ? history.Apply(all.Segments, all.Assets, all.Voice, scope, actionName!, modifiedAt)
                     : history.Apply(command, modifiedAt, scope);
                 if (ReferenceEquals(change.Present, combined) && nextState == state) return false;
-                // A chat version's tagged Rewrite session binds the placed takes to that version (#114 S3) before anything
-                // is pushed, so a refusal leaves no undo step.
-                var bound = binding?.Invoke(CommittingCutEdges(snapshot, change.Present));
                 CaptionDrag.Cancel();
                 if (!ReferenceEquals(project, snapshot) || isLeaving || IsReadOnly || Busy) return false;
                 PushHistory(actionName ?? command.ActionName);
                 // A local cut accepted with the takes is seated in the same step; the new segments' ranges are frozen.
-                var present = bound ?? CommittingCutEdges(snapshot, change.Present);
-                state = bound is not null ? EditingEngine.FromProject(bound) ?? nextState
-                    : ReferenceEquals(present, change.Present) ? nextState
+                var present = CommittingCutEdges(snapshot, change.Present);
+                state = ReferenceEquals(present, change.Present) ? nextState
                     : nextState with { CutEdges = present.Edits.CutEdges ?? System.Collections.ObjectModel.ReadOnlyDictionary<string, double>.Empty };
                 project = present;
                 Refresh();

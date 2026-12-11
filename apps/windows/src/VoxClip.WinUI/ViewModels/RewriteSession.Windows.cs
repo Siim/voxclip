@@ -6,10 +6,6 @@ using VoxClip.Core.Services.VoiceLab;
 
 namespace VoxClip.App.ViewModels;
 
-/// <summary>The chat version a tagged Rewrite session makes a take for (#114 S3). <see cref="Bind"/> binds the placed project
-/// to the version (<see cref="AgentTurns.BindAlternateTake"/>) and returns the project to show.</summary>
-internal sealed record RewriteVersionTake(string TurnId, string ChangeId, string AlternateId, Func<Project, Project> Bind);
-
 internal sealed partial class RewriteSession
 {
     private (AgentOffer Offer, AgentChatViewModel Chat)? chatOffer;
@@ -19,23 +15,7 @@ internal sealed partial class RewriteSession
     internal bool HasChatOffer => chatOffer is not null;
     internal bool ChatOfferApproved { get; private set; }
     internal Action<string?, decimal>? PostablePurchaseSaved { get; set; }
-    /// <summary>Set when chat's Generate to hear opened this session for one version's words: Use Takes binds the placed
-    /// take to that version instead of applying a separate edit.</summary>
-    internal RewriteVersionTake? VersionTake { get; private set; }
-    internal void ConfigureChatOffer(AgentOffer offer, AgentChatViewModel chat)
-    {
-        chatOffer = (offer, chat);
-        VersionTake = chat.VersionTake(offer);
-    }
-
-    /// <summary>Why a tagged session's take didn't go on its version (Mac <c>RewriteSession.versionTakeCopy</c>); the takes
-    /// stay in Rewrite.</summary>
-    internal static string VersionTakeCopy(AgentTurnException refusal) => refusal.Error switch
-    {
-        AgentTurnError.Unavailable => refusal.Message,
-        AgentTurnError.Conflict or AgentTurnError.ConfirmationRequired => "A later change touches these words. Undo it first, then use the take.",
-        _ => "This take couldn't go on its version. The take is kept here.",
-    };
+    internal void ConfigureChatOffer(AgentOffer offer, AgentChatViewModel chat) => chatOffer = (offer, chat);
 
     internal void RecordChatVoiceCharge(Guid request, decimal amount)
     {
@@ -557,29 +537,12 @@ internal sealed partial class RewriteSession
             var paidFinish = CaptureFinish();
             committingReviewedTakes = true;
             bool applied;
-            // A chat version's tagged session binds the placed take to that version (#114 S3) instead of a separate edit.
-            AgentTurnException? refusal = null;
-            Func<Project, Project>? binding = VersionTake is { } version ? placed =>
-            {
-                try { return version.Bind(placed); }
-                catch (AgentTurnException exception) { refusal = exception; throw; }
-            } : null;
             try
             {
                 applied = Editor.ApplyRewriteFinish(paidFinish, () => Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(),
-                    assets.DistinctBy(asset => asset.Id).ToArray(), voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates(),
-                    binding));
+                    assets.DistinctBy(asset => asset.Id).ToArray(), voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates()));
             }
             finally { committingReviewedTakes = false; }
-            if (!applied && refusal is not null)
-            {
-                // Chat refused the take for its version: the takes and receipts stay here. A withdrawn version can't take
-                // it any more, so Use places it as an ordinary Rewrite edit from now on.
-                Log?.Write(VoxClip.Core.Services.Logging.LogLevel.Warn, "rewrite", $"rewrite failure stage=use type=AgentTurnException case={refusal.Error}");
-                if (refusal.Message == AgentTurns.WithdrawnTake) VersionTake = null;
-                reviewProblem = VersionTakeCopy(refusal);
-                return false;
-            }
             if (applied)
             {
                 var appliedIndices = prepared.Select(item => item.Index).ToHashSet();

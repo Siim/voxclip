@@ -1021,8 +1021,6 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
             cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
         session.ConfigureChatOffer(offer, chat);
-        // An offer outside a version set opens an untagged session: Use Takes applies its own edit.
-        Assert.Null(session.VersionTake);
         AgentOffer CurrentOffer() => Assert.Single(Assert.Single(project.AgentThread!.Turns).Offers);
         var approvals = 0;
         Task Generate() => session.GenerateWindowsAsync((_, _, _, _) => { approvals++; return Task.FromResult(true); },
@@ -2786,36 +2784,33 @@ public sealed class AgentChatTests
         Assert.Contains("AgentEffect-{row.Turn.Id}-", chatView);
     }
 
-    /// <summary>#114 S8: B's purchase is still running when the creator keeps A, which declines B's offer. The receipt is
-    /// recorded by the offer's ID and the asset kept; B does not come back.</summary>
+    /// <summary>#114 S8: a purchase still running when its offer is declined settles by the offer's ID, and the asset is
+    /// kept.</summary>
     [Fact]
-    public async Task LateReceiptForAWithdrawnVersionIsRecorded()
+    public async Task LateReceiptForADeclinedOfferIsRecorded()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
-        var section = replay["delayedPurchaseAfterWithdraw"]!;
+        var section = replay["lateReceiptOnDeclinedOffer"]!;
         var session = new AgentChatSession(ProjectSerialization.Deserialize(replay["project"]!.ToJsonString()), FixtureLoader.SharedRoot,
             new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
         var cancellation = TestContext.Current.CancellationToken;
         await session.SendAsync(new(section["request"]!.GetValue<string>(), []), cancellation);
         var project = session.Project;
         var turn = Assert.Single(project.AgentThread!.Turns);
-        var change = Assert.Single(turn.Changes);
-        var offerA = turn.Offers.Single(offer => offer.Id == change.Alternates!.Single(alt => alt.Id == "A").OfferId);
-        var offerB = turn.Offers.Single(offer => offer.Id == change.Alternates!.Single(alt => alt.Id == "B").OfferId);
-        project = AgentOffers.RecordPurchase(project, offerA, new("take-a", 0.03m), DateTimeOffset.UnixEpoch);
+        var offered = Assert.Single(turn.Offers);
         var budget = new MakeItBudget(2m);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; }, cap: () => budget);
-        var quote = decimal.Parse(offerB.QuoteUSD, System.Globalization.CultureInfo.InvariantCulture);
+        var quote = decimal.Parse(offered.QuoteUSD, System.Globalization.CultureInfo.InvariantCulture);
         var gate = new TaskCompletionSource<AgentOffers.Receipt?>();
-        var buying = chat.PurchaseOfferAsync(offerB, quote, _ => gate.Task, cancellation);
-        project = AgentTurns.ChooseAlternate(project, turn.Id, change.Id, "A");
-        gate.SetResult(new(section["receiptB"]!["assetId"]!.GetValue<string>(), quote));
+        var buying = chat.PurchaseOfferAsync(offered, quote, _ => gate.Task, cancellation);
+        project = project with { AgentThread = project.AgentThread! with
+            { Turns = [turn with { Offers = [offered with { State = AgentOfferState.Declined }] }] } };
+        var assetId = section["receipt"]!["assetId"]!.GetValue<string>();
+        gate.SetResult(new(assetId, quote));
         Assert.True(await buying);
-        var after = project.AgentThread!.Turns[0];
-        var offer = after.Offers.Single(item => item.Id == offerB.Id);
+        var offer = project.AgentThread!.Turns[0].Offers.Single(item => item.Id == offered.Id);
         Assert.Equal(AgentOfferState.Bought, offer.State);
-        Assert.Equal(section["receiptB"]!["assetId"]!.GetValue<string>(), offer.AssetId);
-        Assert.Null(after.Changes[0].Alternates);
+        Assert.Equal(assetId, offer.AssetId);
     }
 
     /// <summary>#114 S6: while the turn that published the versions is parked on a question, its pills, Tab and Keep wait
@@ -2943,7 +2938,7 @@ public sealed class AgentChatTests
         Assert.True(chat.HandleChangeKey("x"));
         Assert.Equal(basis.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
 
-        // Verify WinUI page wiring for pills, Tab, Generate to hear, and temporary preview override.
+        // Verify WinUI page wiring for pills, Tab and temporary preview override.
         var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
         var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
         Assert.Contains("VirtualKey.Tab => \"tab\"", editCard);
@@ -2951,13 +2946,12 @@ public sealed class AgentChatTests
         Assert.Contains("ChangeCardPresentation.VersionRowAutomationId", editCard);
         Assert.Contains("Next version, Tab", editCard);
         Assert.Contains("chat.KeepCardTitle(row)", editCard);
-        Assert.Contains("chat.ShowingAlternateOfferRow(row)", editCard);
         var editorPage = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.xaml.cs"));
         Assert.Contains("UsesTemporaryPreview", editorPage);
     }
 
     [Fact]
-    public void ClaudeModeDoneRowShowsOtherVersionsAndPaidAlternateShowsGenerateToHear()
+    public void ClaudeModeDoneRowShowsOtherVersions()
     {
         var basis = Basis();
         var clipId = basis.Edits.Clips[0].Id;
@@ -2966,21 +2960,20 @@ public sealed class AgentChatTests
 
         var projectA = basis with { Edits = basis.Edits with { CutWordIds = [words[0].Id] } };
         var projectB = basis with { Edits = basis.Edits with { CutWordIds = [words[1].Id] } };
+        var projectC = basis with { Edits = basis.Edits with { CutWordIds = [words[2].Id] } };
         var patchA = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectA, "a", "A", "Cut")).Patch;
         var patchB = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectB, "b", "B", "Cut")).Patch;
-
-        var offer = new AgentOffer("t1-o1", AgentOfferKind.Revoice, "Revoice in Rewrite", "0.05",
-            AgentOfferState.Offered, Target: clipId, Brief: "Spoken C", Words: [words[0].Id]);
+        var patchC = Assert.IsType<AgentChange>(AgentTurns.Change(basis, projectC, "c", "C", "Cut")).Patch;
         var claudeChange = new AgentChange("t1-c1", "Hook", "Agent edit", AgentChangeState.Applied, patchA,
             Review: AgentReviewState.Kept, Version: 1, ClipId: clipId,
             Alternates: [
                 new("A", "First hook", patchA),
                 new("B", "Second hook", patchB),
-                new("C", "Spoken C", [], OfferId: offer.Id),
+                new("C", "Third hook", patchC),
             ],
             ChosenAlternate: "A");
         var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Pick a hook", []),
-            "fixture", "fixture", "Picked A", [], AgentTurnState.Kept, [claudeChange], [offer], [], WasKept: true);
+            "fixture", "fixture", "Picked A", [], AgentTurnState.Kept, [claudeChange], [], [], WasKept: true);
         var saved = AgentTurns.Record(turn, projectA, "fixture");
 
         var editor = new EditorViewModel(saved);
@@ -2993,16 +2986,12 @@ public sealed class AgentChatTests
         Assert.Equal("2 other versions", marker);
         Assert.Equal($"{time}, Hook, Kept, 2 other versions", doneRow.AccessibilityName(time, marker));
 
-        // Previewing free B then switching to ungenerated paid C ends B's temporary preview and shows Generate to hear.
+        // Previewing B then going back to the applied A ends B's temporary preview.
         chat.OpenReviewRow(doneRow);
         chat.SelectChangeAlternate(doneRow, "B");
         Assert.True(chat.UsesTemporaryPreview);
-        chat.SelectChangeAlternate(doneRow, "C");
+        chat.SelectChangeAlternate(doneRow, "A");
         Assert.False(chat.UsesTemporaryPreview);
-        var offerRow = Assert.IsType<AgentChatOfferRow>(chat.ShowingAlternateOfferRow(doneRow));
-        Assert.Equal("Generate to hear · about $0.05", offerRow.Label);
-        Assert.Equal("Generate this version before keeping it.", chat.KeepCardReason(doneRow));
-        Assert.Equal("Generate to hear this version first.", chat.ChangeCompareReason(doneRow));
 
         // Switching to free B from Done enables Keep B in one undo step.
         chat.SelectChangeAlternate(doneRow, "B");
@@ -3196,30 +3185,31 @@ public sealed class AgentChatTests
         var sections = new List<object>();
         var sectionParts = new Dictionary<string, object>(StringComparer.Ordinal);
         KeyedParts.Reconcile(sections, sectionParts,
-            ChangeCardPresentation.SectionKeys(hasAlternates: true, hasVersionWait: false, hasOffer: false, hasOfferReason: false,
+            ChangeCardPresentation.SectionKeys(hasAlternates: true, hasVersionWait: false,
                 hasCheck: false, hasDisabled: false, hasUndoConfirmation: false),
             _ => new object(), (_, _) => { });
         var headerInstance = sectionParts["header"];
         var versionsInstance = sectionParts["versions"];
         var controlsInstance = sectionParts["controls"];
 
-        // Cycling from free A to paid B inserts offerActions without recreating header, versions, or controls.
+        // Cycling from A to a flagged B that a later edit overlaps inserts the check and the disabled reason without
+        // recreating header, versions, or controls.
         KeyedParts.Reconcile(sections, sectionParts,
-            ChangeCardPresentation.SectionKeys(hasAlternates: true, hasVersionWait: false, hasOffer: true, hasOfferReason: false,
-                hasCheck: false, hasDisabled: true, hasUndoConfirmation: false),
+            ChangeCardPresentation.SectionKeys(hasAlternates: true, hasVersionWait: false,
+                hasCheck: true, hasDisabled: true, hasUndoConfirmation: false),
             _ => new object(), (_, _) => { });
         Assert.Same(headerInstance, sectionParts["header"]);
         Assert.Same(versionsInstance, sectionParts["versions"]);
         Assert.Same(controlsInstance, sectionParts["controls"]);
-        Assert.True(sectionParts.ContainsKey("offerActions"));
+        Assert.True(sectionParts.ContainsKey("check"));
+        Assert.True(sectionParts.ContainsKey("disabled"));
 
-        // Focused Compare or Keep on free A -> cycle to ungenerated paid B where Compare & Keep are disabled:
-        // focus moves to the selected version pill B.
-        var paidBEnabled = new Dictionary<string, bool>(StringComparer.Ordinal)
+        // Focused Compare or Keep on A -> cycle to B where Compare & Keep are disabled: focus moves to the selected
+        // version pill B.
+        var blockedBEnabled = new Dictionary<string, bool>(StringComparer.Ordinal)
         {
             [ChangeCardPresentation.PillAutomationId("A")] = true,
             [ChangeCardPresentation.PillAutomationId("B")] = true,
-            [ChangeCardPresentation.ControlAutomationId("GenerateToHear")] = true,
             [ChangeCardPresentation.ControlAutomationId("Compare")] = false,
             [ChangeCardPresentation.NextVersionAutomationId] = true,
             [ChangeCardPresentation.ControlAutomationId("Revise")] = true,
@@ -3227,12 +3217,12 @@ public sealed class AgentChatTests
             [ChangeCardPresentation.ControlAutomationId("Keep")] = false,
         };
         Assert.Equal(ChangeCardPresentation.PillAutomationId("B"),
-            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Compare"), paidBEnabled, "B"));
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Compare"), blockedBEnabled, "B"));
         Assert.Equal(ChangeCardPresentation.PillAutomationId("B"),
-            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Keep"), paidBEnabled, "B"));
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Keep"), blockedBEnabled, "B"));
 
         // When the selected pill is also disabled (e.g. turn still publishing), focus falls back to Next version.
-        var waitingEnabled = new Dictionary<string, bool>(paidBEnabled, StringComparer.Ordinal)
+        var waitingEnabled = new Dictionary<string, bool>(blockedBEnabled, StringComparer.Ordinal)
         {
             [ChangeCardPresentation.PillAutomationId("A")] = false,
             [ChangeCardPresentation.PillAutomationId("B")] = false,
@@ -3242,8 +3232,8 @@ public sealed class AgentChatTests
 
         // An enabled focused control stays focused; focus outside the card is never stolen.
         Assert.Equal(ChangeCardPresentation.ControlAutomationId("Revise"),
-            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Revise"), paidBEnabled, "B"));
-        Assert.Null(ChangeCardPresentation.ResolveFocusTarget(null, paidBEnabled, "B"));
+            ChangeCardPresentation.ResolveFocusTarget(ChangeCardPresentation.ControlAutomationId("Revise"), blockedBEnabled, "B"));
+        Assert.Null(ChangeCardPresentation.ResolveFocusTarget(null, blockedBEnabled, "B"));
 
         // EditorPage.EditCard.cs updates in place via KeyedParts rather than replacing ChangeCardHost.Child every refresh.
         var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
@@ -3302,11 +3292,10 @@ public sealed class AgentChatTests
         Assert.Equal(wideInner, wide.Rects[^1].X + wide.Rects[^1].Width, 2);
         AssertNoOverlapOrOverflow(wide.Rects, wideInner);
 
-        // Verify EditorPage.EditCard.cs uses the wrapping panel for actions/offers and a Star-column Grid for version text.
+        // Verify EditorPage.EditCard.cs uses the wrapping panel for actions and a Star-column Grid for version text.
         var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
         var editCard = File.ReadAllText(Path.Combine(winui, "Pages", "EditorPage.EditCard.cs"));
         Assert.Contains("CardActionsPanel", editCard);
-        Assert.Contains("FlowPanel OfferActionsPanel", editCard);
         Assert.Contains("FlowPanel UndoButtonsPanel", editCard);
         Assert.DoesNotContain("LeftControlsPanel", editCard);
         Assert.Contains("HorizontalContentAlignment = HorizontalAlignment.Stretch", editCard);

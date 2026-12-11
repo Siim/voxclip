@@ -62,9 +62,6 @@ public sealed partial class EditorPage
         internal VersionSelectionPanel VersionsPanel { get; } = new() { Spacing = 3 };
         internal Dictionary<string, UIElement> VersionRowParts { get; } = new(StringComparer.Ordinal);
         internal TextBlock VersionWaitText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        internal FlowPanel OfferActionsPanel { get; } = new() { Spacing = 6 };
-        internal Dictionary<string, UIElement> OfferActionParts { get; } = new(StringComparer.Ordinal);
-        internal TextBlock OfferReasonText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         internal TextBlock BeforeText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
         internal TextBlock AfterText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
         internal TextBlock CheckText { get; } = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
@@ -144,7 +141,6 @@ public sealed partial class EditorPage
         if (row.Change.ReviewVersion > 1) title += $" · v{row.Change.ReviewVersion}";
 
         var versionWait = chat.VersionWaitReason(row);
-        var offerRow = hasAlternates ? chat.ShowingAlternateOfferRow(row) : null;
         var check = chat.CardCheckReason(row);
         var before = chat.ChangeShowingBefore;
         var compareReason = chat.ChangeCompareReason(row);
@@ -163,15 +159,13 @@ public sealed partial class EditorPage
         var secondaryBrush = Ui.ThemeBrush(this, "VcTextSecondaryBrush");
         var elevatedBrush = Ui.ThemeBrush(this, "VcBgElevatedBrush");
 
-        var sectionKeys = ChangeCardPresentation.SectionKeys(hasAlternates, versionWait is not null, offerRow is not null,
-            offerRow?.Reason is not null, check is not null, disabled.Length > 0, confirmation is not null);
+        var sectionKeys = ChangeCardPresentation.SectionKeys(hasAlternates, versionWait is not null, check is not null,
+            disabled.Length > 0, confirmation is not null);
         KeyedParts.Reconcile(card.Root.Children, card.Sections, sectionKeys, key => key switch
         {
             "header" => card.Header,
             "versions" => card.VersionsPanel,
             "versionWait" => card.VersionWaitText,
-            "offerActions" => card.OfferActionsPanel,
-            "offerReason" => card.OfferReasonText,
             "before" => card.BeforeText,
             "after" => card.AfterText,
             "check" => card.CheckText,
@@ -250,34 +244,6 @@ public sealed partial class EditorPage
                 case "versionWait":
                     card.VersionWaitText.Text = versionWait!;
                     card.VersionWaitText.Foreground = secondaryBrush;
-                    break;
-                case "offerActions":
-                    var hasTopUp = offerRow!.TopUpLabel is not null && offerRow.TopUpUSD is not null;
-                    KeyedParts.Reconcile(card.OfferActionsPanel.Children, card.OfferActionParts,
-                        ChangeCardPresentation.OfferActionKeys(hasTopUp),
-                        buttonKey => CreateCardButton(card, ChangeCardPresentation.ControlAutomationId(buttonKey)),
-                        (buttonKey, element) =>
-                        {
-                            var button = (Button)element;
-                            if (buttonKey == "GenerateToHear")
-                            {
-                                UpdateCardButton(card, button, ChangeCardPresentation.ControlAutomationId(buttonKey),
-                                    offerRow.Label, offerRow.Label, offerRow.Reason, offerRow.Reason ?? offerRow.Label,
-                                    () => { _ = chat.BuyAsync(offerRow.Offer, lifetime.Token); }, enabledById, pendingEnabled);
-                            }
-                            else
-                            {
-                                var topUp = offerRow.TopUpLabel!;
-                                var amount = offerRow.TopUpUSD!.Value;
-                                UpdateCardButton(card, button, ChangeCardPresentation.ControlAutomationId(buttonKey),
-                                    topUp, topUp, null, topUp,
-                                    () => { _ = chat.ContinueOfferAsync(offerRow.Offer, amount, lifetime.Token); }, enabledById, pendingEnabled);
-                            }
-                        });
-                    break;
-                case "offerReason":
-                    card.OfferReasonText.Text = offerRow!.Reason!;
-                    card.OfferReasonText.Foreground = secondaryBrush;
                     break;
                 case "before":
                     var beforeContext = AgentChangeContext.Build(row.Change, ViewModel.Project);

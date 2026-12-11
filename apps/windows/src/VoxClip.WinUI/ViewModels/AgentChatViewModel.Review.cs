@@ -54,21 +54,6 @@ internal sealed partial class AgentChatViewModel
         current => AgentTurns.ChooseAlternate(current, row.Entry.Turn.Id, row.Change.Id, alternateId, PublishingTurnId),
         afterEdit: (_, _) => Announced?.Invoke(this, new($"You kept version {alternateId} of {row.Change.Label}.", "chat.change.keep")));
 
-    /// <summary>The version a voice offer generates (#114 S3, Mac <c>versionTake(for:)</c>): Rewrite's Use Takes binds the take
-    /// to it through Core, with the same pricing, cap and charge as any chat purchase.</summary>
-    internal RewriteVersionTake? VersionTake(AgentOffer offer)
-    {
-        foreach (var turn in project().AgentThread?.Turns ?? [])
-            foreach (var change in turn.Changes)
-                if (change.Alternates?.FirstOrDefault(alternate => alternate.OfferId == offer.Id) is { } version)
-                {
-                    var (turnId, changeId, alternateId) = (turn.Id, change.Id, version.Id);
-                    return new(turnId, changeId, alternateId,
-                        placed => AgentTurns.BindAlternateTake(project(), placed, turnId, changeId, alternateId, PublishingTurnId));
-                }
-        return null;
-    }
-
     internal (string Time, string Marker) ReviewRowDetails(ReviewRow row)
     {
         var current = project();
