@@ -6,6 +6,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 - Open a chat change above the timeline to hear it before and after, then keep, revise, or undo just that change.
 - Keep a revised chat change and still see its version in Changes.
+- Revise a chat change and only that change moves: no extra titles, no clip, title or zoom sent somewhere else, and notes you add meanwhile stay.
 - Take timestamped notes while watching a raw recording. Claude reads them when you ask for an edit, spoken notes stay on your device, and **Edit now instead** starts a separate request at the saved moment.
 - Clip requests keep recording names and notes separate from instructions, even when a name or note contains a line break.
 - Updating a style kit can turn captions back to Auto; Undo restores the previous kit and caption choice together.
