@@ -41,6 +41,31 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void DeletedOverlayChangePlaysWhereTheOverlayWas()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/deleted-item-preview.json"))!;
+        var source = ProjectSerialization.Deserialize(FixtureLoader.ReadText(vector["project"]!.GetValue<string>()));
+        var prior = VoxClip.Core.Domain.ContextDemo.ContextDemoProject.UpgradeToV4(source) with
+            { ClipEffects = [JsonSerializer.SerializeToElement(vector["effect"])] };
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(prior, prior with { ClipEffects = [] }, "t1-c1", "Remove title", "Remove title"));
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Remove the title.", []), "fixture", "fixture",
+            "Removed the title.", [], AgentTurnState.Pending, [change], [], []);
+        var project = prior with { SchemaVersion = 8, ClipEffects = [], AgentThread = new("thread", AgentMode.Propose, [turn]) };
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var at = vector["at"]!.GetValue<double>();
+        var within = vector["within"]!.GetValue<double>();
+        foreach (var before in new[] { true, false })
+        {
+            chat.SetBefore(before);
+            Assert.Equal(before, chat.ComparingBefore);
+            var timeline = RenderCallerInputs.Timeline(before ? prior : project, null);
+            var (start, end) = chat.ChangePreviewSpan(new(turn, change), timeline, null);
+            var mapped = timeline.MapTime(at);
+            Assert.True(start <= mapped && mapped <= end && start >= mapped - within, $"{before} {start}-{end}");
+        }
+    }
+
+    [Fact]
     public void OlderChangeRowWithoutOneOwningClipDisablesReviseWithAReason()
     {
         var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/change-owner-cases.json"))!;

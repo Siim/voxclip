@@ -144,7 +144,8 @@ public sealed partial class EditorPage
         {
             if (request != reviewRequest || preview is null || loadedSnapshot is null || !ReviewPreviewIsLoaded()) return;
             var timeline = loadedSnapshot.Timeline;
-            var (start, end) = AgentChangeContext.PreviewSpan(entry.Change, ViewModel.Project, timeline, ViewModel.State?.ActiveClipId);
+            var (start, end) = agentChat?.ChangePreviewSpan(entry, timeline, ViewModel.State?.ActiveClipId)
+                ?? AgentChangeContext.PreviewSpan(entry.Change, ViewModel.Project, timeline, ViewModel.State?.ActiveClipId);
             if (end <= start) return;
             await preview.SeekAsync(start, true, token);
             if (request != reviewRequest) return;

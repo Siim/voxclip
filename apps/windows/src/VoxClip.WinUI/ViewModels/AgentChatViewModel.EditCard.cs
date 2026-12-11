@@ -1,5 +1,7 @@
 using VoxClip.App.Controls;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.App.ViewModels;
 
@@ -74,6 +76,17 @@ internal sealed partial class AgentChatViewModel
         else if (!remaining.Any(item => Key(item.Entry) == Key(row.Entry)))
             OpenChangeCard(remaining[Math.Min(index, remaining.Length - 1)].Entry,
                 changeCard?.Source == ChangeCardSource.Changes ? ChangeCardSource.Changes : ChangeCardSource.NeedsYou);
+    }
+
+    /// <summary>Core's Before/After span, given the version that plays and the project before the change (its checkpoint), so a
+    /// deleted item plays where it was.</summary>
+    internal (double Start, double End) ChangePreviewSpan(AgentProposalChange entry, RenderTimeline timeline, string? clipId)
+    {
+        var current = project();
+        Project? checkpoint = null;
+        try { checkpoint = AgentTurns.Undo(current, AgentTurns.PlanUndo(current, entry.Turn.Id, entry.Change.Id)); }
+        catch (Exception exception) when (exception is AgentTurnException or InvalidOperationException) { }
+        return AgentChangeContext.PreviewSpan(entry.Change, ComparingBefore ? checkpoint ?? current : current, timeline, clipId, checkpoint);
     }
 
     internal string? ReviseCardReason(ReviewRow row)
