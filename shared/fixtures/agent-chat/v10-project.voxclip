@@ -337,7 +337,32 @@
                 "after": "vox-bold"
               }
             ],
-            "clipId": "clip-main"
+            "clipId": "clip-main",
+            "alternates": [
+              {
+                "id": "A",
+                "label": "Vox Bold",
+                "patch": [
+                  {
+                    "path": "/captions/styleId",
+                    "before": "vox-highlight",
+                    "after": "vox-bold"
+                  }
+                ]
+              },
+              {
+                "id": "B",
+                "label": "Vox Clean",
+                "patch": [
+                  {
+                    "path": "/captions/styleId",
+                    "before": "vox-highlight",
+                    "after": "vox-clean"
+                  }
+                ]
+              }
+            ],
+            "chosenAlternate": "A"
           }
         ],
         "offers": [],

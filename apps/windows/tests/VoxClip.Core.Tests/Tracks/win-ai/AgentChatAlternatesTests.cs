@@ -1,0 +1,192 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Music;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinAi;
+
+[Trait("Track", "win-ai")]
+public sealed class AgentChatAlternatesTests
+{
+    [Fact]
+    public async Task AlternatesValidationVectors()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/alternates-cases.json"))!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        foreach (var entry in fixture["cases"]!.AsArray())
+        {
+            var name = entry!["name"]!.GetValue<string>();
+            var valid = entry["valid"]!.GetValue<bool>();
+            var args = JsonElement.Parse(entry["args"]!.ToJsonString());
+            if (valid)
+            {
+                var result = await HarnessTools.Call(HarnessTool.ProposeTimeline, args, project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken);
+                Assert.False(result.Fields.ContainsKey("refusals"), $"Expected valid case '{name}' to succeed");
+                var expectedCount = entry["count"]!.GetValue<int>();
+                var expectedLabels = entry["labels"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray();
+                var reply = new JsonObject
+                {
+                    ["say"] = name,
+                    ["calls"] = new JsonArray(new JsonObject { ["tool"] = "propose_timeline", ["args"] = entry["args"]!.DeepClone() }),
+                    ["done"] = true,
+                };
+                var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([reply]), "fixture");
+                await session.SendAsync(new AgentRequest(name, []), TestContext.Current.CancellationToken);
+                var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+                var change = Assert.Single(saved.AgentThread!.Turns[^1].Changes);
+                Assert.NotNull(change.Alternates);
+                Assert.Equal(expectedCount, change.Alternates!.Count);
+                Assert.Equal(expectedLabels, change.Alternates.Select(alt => alt.Label).ToArray());
+                Assert.Equal("A", change.ChosenAlternate);
+            }
+            else
+            {
+                var threw = false;
+                try { _ = await HarnessTools.Call(HarnessTool.ProposeTimeline, args, project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken); }
+                catch (HarnessException) { threw = true; }
+                Assert.True(threw, $"Expected invalid case '{name}' to be refused");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ProposeHookVersionsPreviewKeepBAsOneStepAndUndoWithBApplied()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["proposeHooks"]!;
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        Assert.Equal(10, saved.SchemaVersion);
+        var turn = Assert.Single(saved.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        Assert.Equal(AgentReviewState.NeedsYou, turn.ReviewState(change));
+        Assert.Equal("A", change.ChosenAlternate);
+        Assert.Equal(section["expectedLabels"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray(),
+            change.Alternates!.Select(alt => alt.Label).ToArray());
+        // Version A applied at dispatch.
+        Assert.Equal("w1", saved.Edits.Clips[0].Parts![0].StartWordId);
+        Assert.Equal("w6", saved.Edits.Clips[0].Parts![0].EndWordId);
+
+        // Preview B does not mutate the saved project.
+        var previewB = AgentTurns.PreviewAlternate(saved, turn.Id, change.Id, "B");
+        Assert.Equal(section["hookBStartWordId"]!.GetValue<string>(), previewB.Edits.Clips[0].Parts![0].StartWordId);
+        Assert.Equal(section["hookBEndWordId"]!.GetValue<string>(), previewB.Edits.Clips[0].Parts![0].EndWordId);
+        Assert.Equal("w1", saved.Edits.Clips[0].Parts![0].StartWordId);
+
+        // Keep B applies B, keeps it, and withdraws A in one step.
+        var keptB = AgentTurns.ChooseAlternate(saved, turn.Id, change.Id, "B");
+        var reopenedKeptB = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(keptB));
+        Assert.Equal(section["hookBStartWordId"]!.GetValue<string>(), reopenedKeptB.Edits.Clips[0].Parts![0].StartWordId);
+        Assert.Equal(section["hookBEndWordId"]!.GetValue<string>(), reopenedKeptB.Edits.Clips[0].Parts![0].EndWordId);
+        var keptRow = Assert.Single(reopenedKeptB.AgentThread!.Turns[0].Changes);
+        Assert.Equal(AgentReviewState.Kept, reopenedKeptB.AgentThread.Turns[0].ReviewState(keptRow));
+        Assert.Null(keptRow.Alternates);
+        Assert.Null(keptRow.ChosenAlternate);
+
+        // Undo with B applied removes the change and restores the original opening.
+        var undoPlan = AgentTurns.PlanUndo(reopenedKeptB, turn.Id, keptRow.Id);
+        Assert.False(undoPlan.RequiresConfirmation);
+        var undone = AgentTurns.Undo(reopenedKeptB, undoPlan);
+        Assert.Equal(section["originalStartWordId"]!.GetValue<string>(), undone.Edits.Clips[0].Parts![0].StartWordId);
+        Assert.Equal(section["originalEndWordId"]!.GetValue<string>(), undone.Edits.Clips[0].Parts![0].EndWordId);
+        Assert.Equal(AgentChangeState.Undone, undone.AgentThread!.Turns[0].Changes[0].State);
+    }
+
+    [Fact]
+    public async Task ClaudeModePicksFirstCleanAndOffersOthersUnderDone()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["claudePicksFirst"]!;
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture", defaultMode: AgentMode.Claude);
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var turn = Assert.Single(saved.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        Assert.Equal(AgentTurnState.Kept, turn.State);
+        Assert.Equal(AgentReviewState.Kept, turn.ReviewState(change));
+        Assert.Equal(section["chosen"]!.GetValue<string>(), change.ChosenAlternate);
+        Assert.Equal(section["otherCount"]!.GetValue<int>(), change.OtherVersionCount);
+
+        // Choosing another version from Done switches in one step and withdraws the others.
+        var switched = AgentTurns.ChooseAlternate(saved, turn.Id, change.Id, section["switchTo"]!.GetValue<string>());
+        Assert.Equal(section["switchedStartWordId"]!.GetValue<string>(), switched.Edits.Clips[0].Parts![0].StartWordId);
+        Assert.Null(switched.AgentThread!.Turns[0].Changes[0].Alternates);
+    }
+
+    [Fact]
+    public async Task ClaudeModeSkipsVersionFlaggedByCheck()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+
+        var musicSection = replay["claudeSkipsFlaggedMusic"]!;
+        var musicSession = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(musicSection["replies"]!.AsArray()), "fixture", defaultMode: AgentMode.Claude);
+        await musicSession.SendAsync(new AgentRequest(musicSection["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var musicChange = Assert.Single(musicSession.Project.AgentThread!.Turns[0].Changes);
+        Assert.Equal(musicSection["chosen"]!.GetValue<string>(), musicChange.ChosenAlternate);
+        Assert.Equal("Warm acoustic", MusicProject.Entry("clip-main", musicSession.Project)?.Title);
+        Assert.Equal(1, musicChange.OtherVersionCount);
+
+        var hookSection = replay["claudeSkipsCheckedHook"]!;
+        var hookSession = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(hookSection["replies"]!.AsArray()), "fixture", defaultMode: AgentMode.Claude);
+        await hookSession.SendAsync(new AgentRequest(hookSection["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var hookChange = Assert.Single(hookSession.Project.AgentThread!.Turns[0].Changes);
+        Assert.Equal(hookSection["chosen"]!.GetValue<string>(), hookChange.ChosenAlternate);
+        Assert.Equal(hookSection["expectedStartWordId"]!.GetValue<string>(), hookSession.Project.Edits.Clips[0].Parts![0].StartWordId);
+    }
+
+    [Fact]
+    public async Task ReviseReplacesTheWholeAlternateSet()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["reviseReplacesSet"]!;
+        var replies = section["initialReplies"]!.AsArray().Concat(section["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var original = Assert.Single(turn.Changes);
+        Assert.True(original.HasAlternates);
+
+        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, original.Id)),
+            TestContext.Current.CancellationToken);
+        var revised = Assert.Single(session.Project.AgentThread!.Turns[0].Changes);
+        Assert.Equal(section["expectedStartWordId"]!.GetValue<string>(), session.Project.Edits.Clips[0].Parts![0].StartWordId);
+        Assert.Equal(section["expectedVersion"]!.GetValue<int>(), revised.ReviewVersion);
+        Assert.Equal(section["expectedPreviousLabel"]!.GetValue<string>(), revised.PreviousLabel);
+        Assert.Null(revised.Alternates);
+        Assert.Null(revised.ChosenAlternate);
+    }
+
+    [Fact]
+    public async Task PaidVoiceAlternatesQuoteLocallyWithoutSpendingAtDispatch()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["paidVoiceAlternates"]!;
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        Assert.Equal(2, change.Alternates!.Count);
+        Assert.Equal(section["expectedLabels"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray(),
+            change.Alternates.Select(alt => alt.Label).ToArray());
+        Assert.All(change.Alternates, alt => Assert.NotNull(alt.OfferId));
+        Assert.Equal(2, turn.Offers.Count);
+        Assert.All(turn.Offers, offer => Assert.Equal(AgentOfferState.Offered, offer.State));
+        // Cannot keep an ungenerated paid alternate before buying it.
+        var error = Assert.Throws<AgentTurnException>(() => AgentTurns.ChooseAlternate(session.Project, turn.Id, change.Id, "B"));
+        Assert.Equal(AgentTurnError.Unavailable, error.Error);
+    }
+}

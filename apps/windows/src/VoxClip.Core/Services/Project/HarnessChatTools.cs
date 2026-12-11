@@ -8,6 +8,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Music;
 using VoxClip.Core.Services.VoiceLab;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
@@ -36,7 +37,8 @@ internal static class HarnessChatTools
     }
 
     internal static (JsonElement Arguments, string? Revises, IReadOnlyList<string?> Labels,
-        IReadOnlyList<IReadOnlyDictionary<string, string>> ReviewChecks) Timeline(JsonElement arguments)
+        IReadOnlyList<IReadOnlyDictionary<string, string>> ReviewChecks,
+        IReadOnlyList<IReadOnlyList<AgentAlternates.AlternateInput>> Alternates) Timeline(JsonElement arguments)
     {
         if (arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("timelines", out var series))
         {
@@ -46,20 +48,44 @@ internal static class HarnessChatTools
             var timelines = new JsonArray();
             var labels = new List<string?>();
             var checks = new List<IReadOnlyDictionary<string, string>>();
+            var alternates = new List<IReadOnlyList<AgentAlternates.AlternateInput>>();
+            var withAlternates = 0;
             foreach (var timeline in series.EnumerateArray())
             {
-                HarnessTimeline.RequireObject(timeline, [.. HarnessTimeline.Keys, "label"]);
+                HarnessTimeline.RequireObject(timeline, [.. HarnessTimeline.Keys, "label", "alternates"]);
                 labels.Add(Text(timeline, "label", 120));
+                var items = TakeAlternates(timeline);
+                if (items.Count > 0 && ++withAlternates > 1)
+                    throw new HarnessException("Offer alternates on at most one change per turn.");
+                alternates.Add(items);
                 var fields = EditFields(timeline);
                 checks.Add(TakeChecks(fields));
                 timelines.Add((JsonNode)fields);
             }
-            return (JsonElement.Parse(new JsonObject { ["timelines"] = timelines }.ToJsonString()), Text(arguments, "revises", 200), labels, checks);
+            return (JsonElement.Parse(new JsonObject { ["timelines"] = timelines }.ToJsonString()), Text(arguments, "revises", 200), labels, checks, alternates);
         }
-        HarnessTimeline.RequireObject(arguments, [.. HarnessTimeline.Keys, "label", "revises"]);
+        HarnessTimeline.RequireObject(arguments, [.. HarnessTimeline.Keys, "label", "revises", "alternates"]);
+        var singleAlternates = TakeAlternates(arguments);
         var single = EditFields(arguments);
         var singleChecks = TakeChecks(single);
-        return (JsonElement.Parse(single.ToJsonString()), Text(arguments, "revises", 200), [Text(arguments, "label", 120)], [singleChecks]);
+        return (JsonElement.Parse(single.ToJsonString()), Text(arguments, "revises", 200), [Text(arguments, "label", 120)], [singleChecks], [singleAlternates]);
+    }
+
+    private static IReadOnlyList<AgentAlternates.AlternateInput> TakeAlternates(JsonElement timeline)
+    {
+        if (!timeline.TryGetProperty("alternates", out var raw)) return [];
+        if (raw.ValueKind != JsonValueKind.Array || raw.GetArrayLength() is < 1 or > 2)
+            throw new HarnessException("Offer 2 or 3 versions (1 or 2 alternates) for one change.");
+        var result = new List<AgentAlternates.AlternateInput>();
+        foreach (var item in raw.EnumerateArray())
+        {
+            HarnessTimeline.RequireObject(item, [.. HarnessTimeline.Keys, "label"]);
+            var label = Text(item, "label", 120);
+            var fields = EditFields(item);
+            var checks = TakeChecks(fields);
+            result.Add(new(JsonElement.Parse(fields.ToJsonString()), label, checks));
+        }
+        return result;
     }
 
     private static IReadOnlyDictionary<string, string> TakeChecks(JsonObject timeline)
@@ -89,6 +115,7 @@ internal static class HarnessChatTools
         var fields = JsonNode.Parse(arguments.GetRawText())!.AsObject();
         fields.Remove("label");
         fields.Remove("revises");
+        fields.Remove("alternates");
         return fields;
     }
 

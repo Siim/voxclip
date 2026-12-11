@@ -30,7 +30,9 @@ enum ProjectMigrations {
     /// a marked region on footage or a motion cue.
     static func usesAgentFields(_ project: Project) -> Bool {
         project.agentThread?.turns.contains(where: { turn in
-            turn.request.aim.map(hasMarkFields) == true || turn.changes.contains { $0.clipId != nil || $0.previousLabel != nil }
+            turn.request.aim.map(hasMarkFields) == true || turn.changes.contains {
+                $0.clipId != nil || $0.previousLabel != nil || $0.alternates != nil || $0.chosenAlternate != nil
+            }
         }) == true ||
             project.media.footage.contains(where: { $0.region != nil }) || project.motionCues.contains(where: { $0.region != nil })
     }

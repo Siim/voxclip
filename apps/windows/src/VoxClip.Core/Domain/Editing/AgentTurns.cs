@@ -211,7 +211,7 @@ public static class AgentTurns
             if (!turn.IsPending) return turn;
             var changes = turn.Changes.Select(change =>
             {
-                if (change.Check is not null || turn.ReviewState(change) != AgentReviewState.Applied) return change;
+                if (change.Check is not null || change.HasAlternates || turn.ReviewState(change) != AgentReviewState.Applied) return change;
                 changed = true;
                 turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
                 return change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
@@ -231,10 +231,86 @@ public static class AgentTurns
         var changeIndex = Array.FindIndex(changes, change => change.Id == changeId);
         if (changeIndex < 0 || !turn.IsPending || turn.ReviewState(changes[changeIndex]) is not (AgentReviewState.NeedsYou or AgentReviewState.Applied)) return project;
         var change = changes[changeIndex];
+        if (change.HasAlternates && change.ChosenAlternate is { } chosen)
+            return ChooseAlternate(project, turnId, changeId, chosen);
         turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
         changes[changeIndex] = change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
         turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
         return Finish(project, thread with { Turns = turns });
+    }
+
+    public static Project PreviewAlternate(Project project, string turnId, string changeId, string alternateId)
+    {
+        var thread = Thread(project);
+        var turnIndex = Index(thread, turnId);
+        var turn = thread.Turns[turnIndex];
+        var change = turn.Changes.FirstOrDefault(item => item.Id == changeId && item.State == AgentChangeState.Applied)
+            ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
+        var alternate = change.Alternates?.FirstOrDefault(item => item.Id == alternateId)
+            ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
+        if (alternate.Id == change.ChosenAlternate) return project;
+        if (alternate.OfferId is { } offerId && alternate.Patch.Count == 0 &&
+            turn.Offers.FirstOrDefault(offer => offer.Id == offerId)?.State != AgentOfferState.Bought)
+            throw new AgentTurnException(AgentTurnError.Unavailable, "Generate to hear this version first.");
+        var prepared = PrepareUndo(project, turnId, changeId);
+        if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
+        var wire = prepared.Document;
+        foreach (var patch in alternate.Patch) AgentPatchPath.Apply(patch, wire, reverse: false);
+        return ProjectFrom(wire);
+    }
+
+    public static Project ChooseAlternate(Project project, string turnId, string changeId, string alternateId)
+    {
+        var thread = Thread(project);
+        var turns = thread.Turns.ToArray();
+        var turnIndex = Index(thread, turnId);
+        var turn = turns[turnIndex];
+        var changes = turn.Changes.ToArray();
+        var changeIndex = Array.FindIndex(changes, item => item.Id == changeId && item.State == AgentChangeState.Applied);
+        if (changeIndex < 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
+        var change = changes[changeIndex];
+        var alternates = change.Alternates;
+        var chosen = alternates?.FirstOrDefault(item => item.Id == alternateId)
+            ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
+        if (chosen.OfferId is { } chosenOfferId &&
+            turn.Offers.FirstOrDefault(offer => offer.Id == chosenOfferId)?.State != AgentOfferState.Bought)
+            throw new AgentTurnException(AgentTurnError.Unavailable, "Generate this version before keeping it.");
+
+        var next = project;
+        if (chosen.Id != change.ChosenAlternate)
+        {
+            var prepared = PrepareUndo(project, turnId, changeId);
+            if (prepared.Plan.RequiresConfirmation) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
+            var wire = prepared.Document;
+            foreach (var patch in chosen.Patch) AgentPatchPath.Apply(patch, wire, reverse: false);
+            next = ProjectFrom(wire);
+            var later = turns.Skip(turnIndex + 1).SelectMany(item => item.Changes)
+                .Where(item => item.State == AgentChangeState.Applied).SelectMany(item => item.Patch).ToArray();
+            var conflict = Diff(project, next).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
+            if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
+        }
+
+        var withdrawnOfferIds = alternates!
+            .Where(item => item.Id != chosen.Id && item.OfferId is not null)
+            .Select(item => item.OfferId!)
+            .ToHashSet(StringComparer.Ordinal);
+        var updatedOffers = withdrawnOfferIds.Count == 0 ? turn.Offers
+            : turn.Offers.Select(offer => withdrawnOfferIds.Contains(offer.Id) && offer.State == AgentOfferState.Offered
+                ? offer with { State = AgentOfferState.Declined } : offer).ToArray();
+
+        var updated = change with
+        {
+            Patch = chosen.Patch,
+            Check = chosen.Check,
+            Review = AgentReviewState.Kept,
+            Version = change.ReviewVersion,
+            Alternates = null,
+            ChosenAlternate = null,
+        };
+        turn = AgentClipReference.KeepAddedClips(ref next, turn with { Offers = updatedOffers }, updated);
+        changes[changeIndex] = updated;
+        turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
+        return Finish(next, thread with { Turns = turns });
     }
 
     public static Project RecoveringAfterRelaunch(Project project) => project.AgentThread is { } thread
@@ -315,7 +391,7 @@ public static class AgentTurns
 
     public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label,
         string undoName, Func<Project, string?>? checkFromBasis = null, AgentReviewState reviewIfChecked = AgentReviewState.Applied,
-        string? replacingChangeId = null)
+        string? replacingChangeId = null, IReadOnlyList<AgentChangeAlternate>? alternates = null, string? chosenAlternate = null)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
@@ -332,17 +408,27 @@ public static class AgentTurns
         var version = oldChange?.ReviewVersion ?? turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
         if (revised is not null)
         {
-            revised = revised with { PreviousLabel = oldChange?.Label, ClipId = oldChange?.ClipId };
+            revised = revised with
+            {
+                PreviousLabel = oldChange?.Label,
+                ClipId = oldChange?.ClipId,
+                Alternates = alternates,
+                ChosenAlternate = chosenAlternate,
+            };
             var check = checkFromBasis?.Invoke(basis);
             revised = revised with { Version = Math.Min(version, int.MaxValue - 1) + 1, Check = check,
-                Review = check is null ? AgentReviewState.Applied : reviewIfChecked };
+                Review = alternates is { Count: > 1 } || check is not null ? reviewIfChecked : AgentReviewState.Applied };
         }
         var later = turns.Skip(index + 1).SelectMany(turn => turn.Changes).Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
         var conflict = Diff(project, proposed).FirstOrDefault(item => later.Any(other => AgentPatchPath.Overlaps(item, other)));
         if (conflict is not null) throw new AgentTurnException(AgentTurnError.Conflict, conflict.Path);
         if (oldChange is not null && revised is null) return project;
         var original = turns[index];
-        turns[index] = original with { Changes = oldChange is null ? (revised is null ? [] : [revised]) :
+        var oldOfferIds = (oldChange?.Alternates ?? []).Select(item => item.OfferId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var updatedOffers = oldOfferIds.Count == 0 ? original.Offers
+            : original.Offers.Select(offer => oldOfferIds.Contains(offer.Id) && offer.State == AgentOfferState.Offered
+                ? offer with { State = AgentOfferState.Declined } : offer).ToArray();
+        turns[index] = original with { Offers = updatedOffers, Changes = oldChange is null ? (revised is null ? [] : [revised]) :
             original.Changes.Select(change => change.Id == replacingChangeId ? revised! :
                 original.ReviewState(change) == AgentReviewState.Kept && change.Review != AgentReviewState.Kept
                     ? change with { Review = AgentReviewState.Kept } : change).ToArray(),
@@ -378,7 +464,8 @@ public static class AgentTurns
         var selected = target.Changes.Index().Where(item => item.Item.State == AgentChangeState.Applied && (changeId is null || item.Item.Id == changeId)
             && (!pendingOnly || !target.IsIndividuallyKept(item.Item))).ToArray();
         if (selected.Length == 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
-        if (selected.Any(item => item.Item.Patch.Count == 0)) throw new AgentTurnException(AgentTurnError.Unavailable, PrunedReason);
+        if (selected.Any(item => item.Item.Patch.Count == 0 && !IsUnboughtPaidAlternate(item.Item)))
+            throw new AgentTurnException(AgentTurnError.Unavailable, PrunedReason);
         IReadOnlyList<AgentPatch> TargetPatch(AgentChange change) => pendingOnly
             ? change.Patch.Where(patch => !target.IsIndividuallyKept(patch)).ToArray() : change.Patch;
         var paths = selected.SelectMany(item => TargetPatch(item.Item)).ToList();
@@ -500,7 +587,10 @@ public static class AgentTurns
         return thread with { Turns = turns.AsReadOnly() };
     }
 
-    private static AgentTurn Prune(AgentTurn turn) => turn with { Changes = turn.Changes.Select(change => change with { Patch = [] }).ToArray(),
+    private static bool IsUnboughtPaidAlternate(AgentChange change) =>
+        change.Alternates is { Count: > 1 } list && list.All(item => item.OfferId is not null);
+
+    private static AgentTurn Prune(AgentTurn turn) => turn with { Changes = turn.Changes.Select(change => change with { Patch = [], Alternates = null, ChosenAlternate = null }).ToArray(),
         Events = turn.Events.Select(item => item with { Patch = null }).ToArray() };
 
     public static Func<Project, Project> HistoryRebase(Project before, Project after)

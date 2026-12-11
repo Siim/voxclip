@@ -83,6 +83,11 @@ v10["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="mark", clipId="clip-main", seconds=0.3, shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25),
     recordingKey=v10_key, sourceSeconds=0.3)
 v10["agentThread"]["turns"][0]["changes"][0]["clipId"] = "clip-main"
+v10["agentThread"]["turns"][0]["changes"][0]["alternates"] = [
+    dict(id="A", label="Vox Bold", patch=deepcopy(v10["agentThread"]["turns"][0]["changes"][0]["patch"])),
+    dict(id="B", label="Vox Clean", patch=[dict(path="/captions/styleId", before="vox-highlight", after="vox-clean")]),
+]
+v10["agentThread"]["turns"][0]["changes"][0]["chosenAlternate"] = "A"
 v10["notes"] = [dict(id="note-mark", recordingKey=v10_key, seconds=0.3, text="Try the marked corner closer.", spoken=False,
                      createdAt="2026-10-25T09:14:00Z")]
 write(ROOT / "agent-chat/v10-project.voxclip", v10)
@@ -91,11 +96,15 @@ del noncanonical["notes"]
 del noncanonical["media"]["footage"][0]["region"]
 del noncanonical["motionCues"][0]["region"]
 del noncanonical["agentThread"]["turns"][0]["changes"][0]["clipId"]
+del noncanonical["agentThread"]["turns"][0]["changes"][0]["alternates"]
+del noncanonical["agentThread"]["turns"][0]["changes"][0]["chosenAlternate"]
 noncanonical["agentThread"]["turns"][0]["request"]["aim"] = dict(
     kind="clip", clipId="clip-main", shape=dict(kind="box", x=0.25, y=0.125, w=0.5, h=0.25), sourceSeconds=0.3)
 write(ROOT / "agent-chat/v10-noncanonical.json", noncanonical)
 v10_fields = dict(markAim="/agentThread/turns/0/request/aim", footageRegion="/media/footage/0/region",
-                  motionCueRegion="/motionCues/0/region", changeClip="/agentThread/turns/0/changes/0/clipId", notes="/notes")
+                  motionCueRegion="/motionCues/0/region", changeClip="/agentThread/turns/0/changes/0/clipId",
+                  changeAlternates="/agentThread/turns/0/changes/0/alternates",
+                  changeChosenAlternate="/agentThread/turns/0/changes/0/chosenAlternate", notes="/notes")
 write(ROOT / "agent-chat/v10-cases.json", dict(
     project="agent-chat/v10-project.voxclip", version=10, previous=9, fields=v10_fields,
     cases=[dict(name=name, keep=keep, writes=10 if set(keep) - {"notes"} else 9 if keep else 8) for name, keep in [
@@ -106,6 +115,7 @@ write(ROOT / "agent-chat/v10-cases.json", dict(
         ("a marked B-roll region", ["footageRegion"]),
         ("a marked zoom region", ["motionCueRegion"]),
         ("a change row's clip", ["changeClip"]),
+        ("a change row's alternates", ["changeAlternates", "changeChosenAlternate"]),
         ("no v10 field", []),
     ]],
     # A file another producer wrote: a clip aim left with a mark's source time or shape, and no other v10 field. Either one
@@ -631,4 +641,187 @@ write(ROOT / "agent-chat/change-clip-versions.json", dict(
         dict(name="v8 refuses a previous label", schemaVersion=8, clipId=False, previousLabel=True, opens=False),
         dict(name="v11 is from a newer VoxClip", schemaVersion=11, clipId=True, previousLabel=True, opens=False, tooNew=True),
     ],
+))
+
+# Issue #114 ("Hear it both ways"): shared alternates validation vectors and agent-chat replays.
+alt_example = speech[0]["words"][0]
+alt_word_specs = [
+    # 0..5: Hook A (0.0..3.0)
+    ("We", 0.0, 0.4), ("got", 0.4, 0.8), ("two", 0.8, 1.2), ("clients", 1.2, 1.8), ("every", 1.8, 2.3), ("week.", 2.3, 3.0),
+    # 6..11: Body with two 1.5s pauses inside it (after word 7 and after word 9)
+    ("Every", 3.5, 4.0), ("um", 4.0, 4.5), ("call", 6.0, 6.5), ("started", 6.5, 7.0), ("with", 8.5, 9.0), ("questions.", 9.0, 9.6),
+    # 12..17: Hook B (10.5..13.5)
+    ("Nobody", 10.5, 11.0), ("tells", 11.0, 11.4), ("you", 11.4, 11.8), ("the", 11.8, 12.1), ("partner", 12.1, 12.7), ("sells.", 12.7, 13.5),
+    # 18..23: Hook C / Ending B (14.5..17.5)
+    ("Start", 14.5, 15.0), ("small", 15.0, 15.5), ("and", 15.5, 16.0), ("keep", 16.0, 16.5), ("it", 16.5, 17.0), ("simple.", 17.0, 17.5),
+]
+alt_words = [dict(alt_example, id=f"w{idx}", text=text, start=start, end=end)
+             for idx, (text, start, end) in enumerate(alt_word_specs, 1)]
+alt_project = project_from([dict(key="0014", duration=18, words=alt_words)])
+alt_project["schemaVersion"] = 6
+alt_project["edits"].update(
+    activeClipId="clip-main",
+    clips=[
+        dict(id="clip-main", kind="story", startWordId="w1", endWordId="w12", title="Client story",
+             origin="manual", aiResultId=None, aiClipIndex=None, selected=True,
+             parts=[dict(id="p1", startWordId="w1", endWordId="w3"), dict(id="p2", startWordId="w7", endWordId="w12")]),
+        dict(id="clip-other", startWordId="w13", endWordId="w18", title="Other clip",
+             origin="manual", aiResultId=None, aiClipIndex=None, selected=True),
+        dict(id="clip-loud", startWordId="w19", endWordId="w24", title="Third clip",
+             origin="manual", aiResultId=None, aiClipIndex=None, selected=True),
+    ],
+)
+alt_project_id = alt_project["id"]
+alt_project["music"] = [
+    dict(track, id="track-warm", clipId=None, title="Warm acoustic", gainDb=-20, ducking=True,
+         asset=dict(track["asset"], file=f"{alt_project_id}/music-warm.mp3")),
+    dict(track, id="track-pulse", clipId="clip-other", title="Upbeat pulse", gainDb=-20, ducking=True,
+         asset=dict(track["asset"], file=f"{alt_project_id}/music-pulse.mp3")),
+    dict(track, id="track-loud", clipId="clip-loud", title="Loud synth", gainDb=-4, ducking=True,
+         asset=dict(track["asset"], file=f"{alt_project_id}/music-loud.mp3")),
+]
+alt_project = canonical_times(alt_project)
+
+hook_a = dict(clipId="clip-main", label="Hook", reason="Open with the client result.",
+              parts=[dict(startWord=0, endWord=5), dict(startWord=6, endWord=11)])
+hook_b = dict(clipId="clip-main", reason="Open with the partner twist.",
+              parts=[dict(startWord=12, endWord=17), dict(startWord=6, endWord=11)])
+hook_c = dict(clipId="clip-main", reason="Open with the simple takeaway.",
+              parts=[dict(startWord=18, endWord=23), dict(startWord=6, endWord=11)])
+
+ending_a = dict(clipId="clip-main", label="Ending", reason="Close on the question beat.",
+                parts=[dict(startWord=0, endWord=2), dict(startWord=6, endWord=10)])
+ending_b = dict(clipId="clip-main", reason="Close on the simple takeaway.",
+                parts=[dict(startWord=0, endWord=2), dict(startWord=18, endWord=23)])
+
+pause_a = dict(clipId="clip-main", label="Pause", reason="Tighten the pause.",
+               pauseCuts=[dict(afterWord=7, reason="Shorten the pause after um.")])
+pause_b = dict(clipId="clip-main", label="Tighter pause without filler", reason="Drop um and the pause.",
+               pauseCuts=[dict(afterWord=7, reason="Shorten the pause after um.")],
+               cuts=[dict(startWord=7, endWord=7, kind="filler", reason="Remove hesitation.")])
+
+music_a = dict(clipId="clip-main", label="Music", reason="Warm acoustic bed.",
+               music=dict(trackId="track-warm", duckDb=-12))
+music_b = dict(clipId="clip-main", reason="Upbeat pulse bed.",
+               music=dict(trackId="track-pulse", duckDb=-12))
+
+join_a = dict(clipId="clip-main", label="Join", reason="Smooth dissolve between moments.",
+              parts=[dict(startWord=0, endWord=2), dict(startWord=6, endWord=11, transition="dissolve", transitionSeconds=0.4)])
+join_b = dict(clipId="clip-main", reason="Lead audio with a J-cut.",
+              parts=[dict(startWord=0, endWord=2), dict(startWord=6, endWord=11, audioOffsetSeconds=-0.2)])
+
+voice_a = dict(clipId="clip-main", label="Hook voice", reason="Punchier spoken hook.",
+               rewrites=[dict(startWord=0, endWord=2, text="Two clients weekly", reason="Shorter phrasing.")])
+voice_b = dict(clipId="clip-main", reason="Direct spoken hook.",
+               rewrites=[dict(startWord=0, endWord=2, text="One call changed everything", reason="Direct hook.")])
+
+write(ROOT / "agent-chat/alternates-cases.json", dict(
+    project=alt_project,
+    cases=[
+        dict(name="two hook versions", valid=True, count=2, labels=["We got two clients every week.", "Nobody tells you the partner sells."],
+             args=dict(hook_a, alternates=[hook_b])),
+        dict(name="three hook versions", valid=True, count=3,
+             labels=["We got two clients every week.", "Nobody tells you the partner sells.", "Start small and keep it simple."],
+             args=dict(hook_a, alternates=[hook_b, hook_c])),
+        dict(name="two ending versions", valid=True, count=2,
+             labels=["Every um call started with", "Start small and keep it simple."],
+             args=dict(ending_a, alternates=[ending_b])),
+        dict(name="two pause lengths", valid=True, count=2,
+             labels=["Tighten the pause.", "Tighter pause without filler"],
+             args=dict(pause_a, alternates=[pause_b])),
+        dict(name="two music beds", valid=True, count=2,
+             labels=["Warm acoustic", "Upbeat pulse"],
+             args=dict(music_a, alternates=[music_b])),
+        dict(name="two joins", valid=True, count=2,
+             labels=["Dissolve 0.4 s", "J-cut −0.2 s"],
+             args=dict(join_a, alternates=[join_b])),
+        dict(name="two voice rewrites", valid=True, count=2,
+             labels=["Two clients weekly", "One call changed everything"],
+             args=dict(voice_a, alternates=[voice_b])),
+        dict(name="empty alternates", valid=False,
+             args=dict(hook_a, alternates=[])),
+        dict(name="more than three versions", valid=False,
+             args=dict(hook_a, alternates=[hook_b, hook_c,
+                  dict(clipId="clip-main", reason="Fourth hook.", parts=[dict(startWord=0, endWord=4), dict(startWord=6, endWord=11)])])),
+        dict(name="duplicate hook versions", valid=False,
+             args=dict(hook_a, alternates=[dict(clipId="clip-main", reason="Same opening.", parts=[dict(startWord=0, endWord=5), dict(startWord=6, endWord=11)])])),
+        dict(name="duplicate music beds", valid=False,
+             args=dict(music_a, alternates=[dict(clipId="clip-main", reason="Same track.", music=dict(trackId="track-warm", duckDb=-12))])),
+        dict(name="mixed slots hook and ending", valid=False,
+             args=dict(hook_a, alternates=[ending_b])),
+        dict(name="mixed slots two pauses", valid=False,
+             args=dict(pause_a, alternates=[dict(clipId="clip-main", reason="Different pause.", pauseCuts=[dict(afterWord=9, reason="Later pause.")])])),
+        dict(name="mixed kinds hook and music", valid=False,
+             args=dict(hook_a, alternates=[music_b])),
+        dict(name="mixed targets", valid=False,
+             args=dict(music_a, alternates=[dict(clipId="clip-other", reason="Music on other clip.", music=dict(trackId="track-pulse", duckDb=-12))])),
+        dict(name="mechanical fix caption style", valid=False,
+             args=dict(clipId="clip-main", label="Captions", reason="Bold captions.", captionStyle="vox-bold",
+                       alternates=[dict(clipId="clip-main", reason="Clean captions.", captionStyle="vox-clean")])),
+        dict(name="invalid alternate word index", valid=False,
+             args=dict(hook_a, alternates=[dict(clipId="clip-main", reason="Bad range.", parts=[dict(startWord=0, endWord=99), dict(startWord=6, endWord=11)])])),
+        dict(name="nested alternates", valid=False,
+             args=dict(hook_a, alternates=[dict(hook_b, alternates=[hook_c])])),
+    ],
+))
+
+write(replays / "alternates.json", dict(
+    project=alt_project,
+    proposeHooks=dict(
+        request="Give me two ways to open this clip.",
+        replies=[step("I put two hooks on the card so you can hear them both ways.",
+                      call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)],
+        expectedLabels=["We got two clients every week.", "Nobody tells you the partner sells."],
+        hookBStartWordId="w13",
+        hookBEndWordId="w18",
+        originalStartWordId="w1",
+        originalEndWordId="w3",
+    ),
+    claudePicksFirst=dict(
+        request="Open on the strongest hook.",
+        replies=[step("I opened on the client result and kept two other hooks under Done.",
+                      call("propose_timeline", **dict(hook_a, alternates=[hook_b, hook_c])), done=True)],
+        chosen="A",
+        otherCount=2,
+        switchTo="B",
+        switchedStartWordId="w13",
+    ),
+    claudeSkipsFlaggedMusic=dict(
+        request="Add background music.",
+        replies=[step("I added the acoustic bed that sits cleanly under your voice.",
+                      call("propose_timeline",
+                           clipId="clip-main", label="Music", reason="Loud synth bed.",
+                           music=dict(trackId="track-loud", duckDb=-12),
+                           alternates=[dict(clipId="clip-main", reason="Warm acoustic bed.",
+                                            music=dict(trackId="track-warm", duckDb=-12))]), done=True)],
+        chosen="B",
+        expectedTrackId="track-warm",
+    ),
+    claudeSkipsCheckedHook=dict(
+        request="Pick the opening hook.",
+        replies=[step("I went with the clean partner hook.",
+                      call("propose_timeline",
+                           clipId="clip-main", label="Hook", reason="Open with the client result.",
+                           parts=[dict(startWord=0, endWord=5, check="Check whether the opening feels abrupt."), dict(startWord=6, endWord=11)],
+                           alternates=[hook_b]), done=True)],
+        chosen="B",
+        expectedStartWordId="w13",
+    ),
+    reviseReplacesSet=dict(
+        initialRequest="Give me two hooks.",
+        initialReplies=[step("Two hooks ready.", call("propose_timeline", **dict(hook_a, alternates=[hook_b])), done=True)],
+        reviseRequest="Use the simple takeaway instead.",
+        reviseReplies=[step("Updated the hook to the simple takeaway.",
+                            call("propose_timeline", clipId="clip-main", label="Simple hook", reason="Open on the takeaway.",
+                                 parts=[dict(startWord=18, endWord=23), dict(startWord=6, endWord=11)]), done=True)],
+        expectedStartWordId="w19",
+        expectedVersion=2,
+        expectedPreviousLabel="Hook",
+    ),
+    paidVoiceAlternates=dict(
+        request="Try two spoken rewrites for the opening line.",
+        replies=[step("Two voice options are quoted on the card.",
+                      call("propose_timeline", **dict(voice_a, alternates=[voice_b])), done=True)],
+        expectedLabels=["Two clients weekly", "One call changed everything"],
+    ),
 ))

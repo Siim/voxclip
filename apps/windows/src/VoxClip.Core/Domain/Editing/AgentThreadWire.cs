@@ -35,6 +35,26 @@ internal static class AgentThreadWire
             turn.Request.StyleKit?.Validate();
             Require(turn.Changes.All(change => (change.Version ?? 1) > 0 && (change.Check is null || AgentChange.IsValidCheck(change.Check))),
                 "Invalid change review metadata.");
+            foreach (var change in turn.Changes)
+            {
+                if (change.Alternates is null)
+                {
+                    Require(change.ChosenAlternate is null, "Invalid change alternates.");
+                    continue;
+                }
+                Require(change.Alternates.Count is >= 2 and <= 3, "Invalid change alternates.");
+                string[] expectedIds = change.Alternates.Count == 2 ? ["A", "B"] : ["A", "B", "C"];
+                Require(change.Alternates.All(alt => alt is not null && !string.IsNullOrEmpty(alt.Label) &&
+                    (alt.Check is null || AgentChange.IsValidCheck(alt.Check)) &&
+                    (alt.OfferId is null || alt.OfferId.Length > 0)) &&
+                    change.Alternates.Select(alt => alt.Id).SequenceEqual(expectedIds, StringComparer.Ordinal) &&
+                    change.ChosenAlternate is not null && expectedIds.Contains(change.ChosenAlternate, StringComparer.Ordinal),
+                    "Invalid change alternates.");
+                foreach (var alt in change.Alternates)
+                    Require(alt.Patch is not null && alt.Patch.All(item => item is not null && AgentPatchPath.IsValid(item)) &&
+                        alt.Patch.Select(item => item.Path).Distinct(StringComparer.Ordinal).Count() == alt.Patch.Count,
+                        "Invalid alternate checkpoint patch.");
+            }
             Require(turn.Request.Context.All(item => item is not null && (item.Part ?? 1) > 0 && (item.Line ?? 1) > 0 &&
                 (item.ItemId is null || item.ItemId.Length > 0) && (item.ItemKind is null || item.ItemKind.Length > 0) &&
                 ((item.StartSeconds is null && item.EndSeconds is null) ||

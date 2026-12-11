@@ -1,0 +1,244 @@
+import Foundation
+import Testing
+import VoxClipTestSupport
+@testable import VoxClipCore
+
+@Suite(.offlineFixtures) @MainActor struct AgentChatAlternatesTests {
+    private struct ValidationCases: Decodable {
+        struct Entry: Decodable {
+            let name: String
+            let valid: Bool
+            let count: Int?
+            let labels: [String]?
+            let args: JSONValue
+        }
+        let project: JSONValue
+        let cases: [Entry]
+    }
+
+    private struct ReplayFixture: Decodable {
+        struct ProposeHooks: Decodable {
+            let request: String
+            let replies: [JSONValue]
+            let expectedLabels: [String]
+            let hookBStartWordId: String
+            let hookBEndWordId: String
+            let originalStartWordId: String
+            let originalEndWordId: String
+        }
+        struct ClaudeFirst: Decodable {
+            let request: String
+            let replies: [JSONValue]
+            let chosen: String
+            let otherCount: Int
+            let switchTo: String
+            let switchedStartWordId: String
+        }
+        struct ClaudeMusic: Decodable {
+            let request: String
+            let replies: [JSONValue]
+            let chosen: String
+            let expectedTrackId: String
+        }
+        struct ClaudeHook: Decodable {
+            let request: String
+            let replies: [JSONValue]
+            let chosen: String
+            let expectedStartWordId: String
+        }
+        struct ReviseSet: Decodable {
+            let initialRequest: String
+            let initialReplies: [JSONValue]
+            let reviseRequest: String
+            let reviseReplies: [JSONValue]
+            let expectedStartWordId: String
+            let expectedVersion: Int
+            let expectedPreviousLabel: String
+        }
+        struct PaidVoice: Decodable {
+            let request: String
+            let replies: [JSONValue]
+            let expectedLabels: [String]
+        }
+        let project: JSONValue
+        let proposeHooks: ProposeHooks
+        let claudePicksFirst: ClaudeFirst
+        let claudeSkipsFlaggedMusic: ClaudeMusic
+        let claudeSkipsCheckedHook: ClaudeHook
+        let reviseReplacesSet: ReviseSet
+        let paidVoiceAlternates: PaidVoice
+    }
+
+    @Test func alternatesValidationVectors() async throws {
+        let fixture = try FixtureLoader.decode(ValidationCases.self, at: "fixtures/agent-chat/alternates-cases.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(fixture.project))
+        let shared = try SharedResources.locate()
+        for entry in fixture.cases {
+            if entry.valid {
+                let result = try await HarnessTools.call(.proposeTimeline, arguments: entry.args, project: project, shared: shared)
+                #expect(result.fields["refusals"] == nil, "Expected valid case '\(entry.name)' to succeed")
+                let reply = JSONValue.object([
+                    "say": .string(entry.name),
+                    "calls": .array([.object(["tool": .string("propose_timeline"), "args": entry.args])]),
+                    "done": .bool(true),
+                ])
+                let session = try AgentChatSession(project: project, shared: shared,
+                                                   connector: ScriptedConnector(replies: [reply]), model: "fixture")
+                await session.send(.init(text: entry.name))
+                let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+                let turn = try #require(saved.agentThread?.turns.last)
+                let change = try #require(turn.changes.first)
+                let alternates = try #require(change.alternates)
+                #expect(alternates.count == entry.count)
+                #expect(alternates.map(\.label) == entry.labels)
+                #expect(change.chosenAlternate == "A")
+            } else {
+                var threw = false
+                do {
+                    _ = try await HarnessTools.call(.proposeTimeline, arguments: entry.args, project: project, shared: shared)
+                } catch is HarnessError {
+                    threw = true
+                }
+                #expect(threw, "Expected invalid case '\(entry.name)' to be refused")
+            }
+        }
+    }
+
+    @Test func proposeHookVersionsPreviewKeepBAsOneStepAndUndoWithBApplied() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.proposeHooks
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: section.replies), model: "fixture")
+        await session.send(.init(text: section.request))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        #expect(saved.schemaVersion == 10)
+        let turn = try #require(saved.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        #expect(turn.reviewState(for: change) == .needsYou)
+        #expect(change.chosenAlternate == "A")
+        #expect(change.alternates?.map(\.label) == section.expectedLabels)
+        let appliedFirstPart = try #require(saved.edits.clips.first?.parts?.first)
+        #expect(appliedFirstPart.startWordId == "w1")
+        #expect(appliedFirstPart.endWordId == "w6")
+
+        // Preview B does not mutate the saved project.
+        let previewB = try AgentTurns.previewAlternate(saved, turnId: turn.id, changeId: change.id, alternateId: "B")
+        let previewPart = try #require(previewB.edits.clips.first?.parts?.first)
+        #expect(previewPart.startWordId == section.hookBStartWordId)
+        #expect(previewPart.endWordId == section.hookBEndWordId)
+        #expect(saved.edits.clips.first?.parts?.first?.startWordId == "w1")
+
+        // Keep B applies B, keeps it, and withdraws A in one step.
+        let keptB = try AgentTurns.chooseAlternate(saved, turnId: turn.id, changeId: change.id, alternateId: "B")
+        let reopened = try ProjectJSON.decode(ProjectJSON.encode(keptB))
+        let keptPart = try #require(reopened.edits.clips.first?.parts?.first)
+        #expect(keptPart.startWordId == section.hookBStartWordId)
+        #expect(keptPart.endWordId == section.hookBEndWordId)
+        let keptTurn = try #require(reopened.agentThread?.turns.first)
+        let keptRow = try #require(keptTurn.changes.first)
+        #expect(keptTurn.reviewState(for: keptRow) == .kept)
+        #expect(keptRow.alternates == nil)
+        #expect(keptRow.chosenAlternate == nil)
+
+        // Undo with B applied removes the change and restores the original opening.
+        let undoPlan = try AgentTurns.planUndo(reopened, turnId: turn.id, changeId: keptRow.id)
+        #expect(!undoPlan.requiresConfirmation)
+        let undone = try AgentTurns.undo(reopened, plan: undoPlan)
+        let restoredPart = try #require(undone.edits.clips.first?.parts?.first)
+        #expect(restoredPart.startWordId == section.originalStartWordId)
+        #expect(restoredPart.endWordId == section.originalEndWordId)
+        #expect(undone.agentThread?.turns.first?.changes.first?.state == .undone)
+    }
+
+    @Test func claudeModePicksFirstCleanAndOffersOthersUnderDone() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.claudePicksFirst
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: section.replies), model: "fixture", defaultMode: .claude)
+        await session.send(.init(text: section.request))
+
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(session.project))
+        let turn = try #require(saved.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        #expect(turn.state == .kept)
+        #expect(turn.reviewState(for: change) == .kept)
+        #expect(change.chosenAlternate == section.chosen)
+        #expect(change.otherVersionCount == section.otherCount)
+
+        let switched = try AgentTurns.chooseAlternate(saved, turnId: turn.id, changeId: change.id, alternateId: section.switchTo)
+        #expect(switched.edits.clips.first?.parts?.first?.startWordId == section.switchedStartWordId)
+        #expect(switched.agentThread?.turns.first?.changes.first?.alternates == nil)
+    }
+
+    @Test func claudeModeSkipsVersionFlaggedByCheck() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let shared = try SharedResources.locate()
+
+        let musicSection = replay.claudeSkipsFlaggedMusic
+        let musicSession = try AgentChatSession(project: basis, shared: shared,
+                                                connector: ScriptedConnector(replies: musicSection.replies), model: "fixture", defaultMode: .claude)
+        await musicSession.send(.init(text: musicSection.request))
+        let musicChange = try #require(musicSession.project.agentThread?.turns.first?.changes.first)
+        #expect(musicChange.chosenAlternate == musicSection.chosen)
+        #expect(MusicProject.entry(for: "clip-main", in: musicSession.project)?.title == "Warm acoustic")
+        #expect(musicChange.otherVersionCount == 1)
+
+        let hookSection = replay.claudeSkipsCheckedHook
+        let hookSession = try AgentChatSession(project: basis, shared: shared,
+                                               connector: ScriptedConnector(replies: hookSection.replies), model: "fixture", defaultMode: .claude)
+        await hookSession.send(.init(text: hookSection.request))
+        let hookChange = try #require(hookSession.project.agentThread?.turns.first?.changes.first)
+        #expect(hookChange.chosenAlternate == hookSection.chosen)
+        #expect(hookSession.project.edits.clips.first?.parts?.first?.startWordId == hookSection.expectedStartWordId)
+    }
+
+    @Test func reviseReplacesTheWholeAlternateSet() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.reviseReplacesSet
+        let allReplies = section.initialReplies + section.reviseReplies
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: allReplies), model: "fixture")
+        await session.send(.init(text: section.initialRequest))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let original = try #require(turn.changes.first)
+        #expect(original.hasAlternates)
+
+        await session.send(.init(text: section.reviseRequest, aim: .change(turn.id, change: original.id)))
+        let revised = try #require(session.project.agentThread?.turns.first?.changes.first)
+        #expect(session.project.edits.clips.first?.parts?.first?.startWordId == section.expectedStartWordId)
+        #expect(revised.reviewVersion == section.expectedVersion)
+        #expect(revised.previousLabel == section.expectedPreviousLabel)
+        #expect(revised.alternates == nil)
+        #expect(revised.chosenAlternate == nil)
+    }
+
+    @Test func paidVoiceAlternatesQuoteLocallyWithoutSpendingAtDispatch() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.paidVoiceAlternates
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: section.replies), model: "fixture")
+        await session.send(.init(text: section.request))
+
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        let alternates = try #require(change.alternates)
+        #expect(alternates.count == 2)
+        #expect(alternates.map(\.label) == section.expectedLabels)
+        #expect(alternates.allSatisfy { $0.offerId != nil })
+        #expect(turn.offers.count == 2)
+        #expect(turn.offers.allSatisfy { $0.state == .offered })
+        var unavailable = false
+        do {
+            _ = try AgentTurns.chooseAlternate(session.project, turnId: turn.id, changeId: change.id, alternateId: "B")
+        } catch AgentTurns.Refusal.unavailable {
+            unavailable = true
+        }
+        #expect(unavailable)
+    }
+}

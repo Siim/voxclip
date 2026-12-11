@@ -509,7 +509,7 @@ internal static class ProjectValidation
                 throw Problem("agentThread", "picture marks need schema version 10");
             if (!turn.TryGetProperty("changes", out var changes) || changes.ValueKind != JsonValueKind.Array) continue;
             foreach (var (change, c) in changes.EnumerateArray().Select((change, c) => (change, c)))
-                foreach (var field in (string[])["clipId", "previousLabel"])
+                foreach (var field in (string[])["clipId", "previousLabel", "alternates", "chosenAlternate"])
                     if (change.ValueKind == JsonValueKind.Object && change.TryGetProperty(field, out _))
                         throw Problem($"agentThread/turns/{t}/changes/{c}", "unknown field");
         }

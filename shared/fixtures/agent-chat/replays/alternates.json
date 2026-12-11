@@ -1,0 +1,811 @@
+{
+  "project": {
+    "format": "voxclip-project",
+    "schemaVersion": 6,
+    "id": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11",
+    "title": "Synthetic clip controls wire fixture",
+    "createdAt": "2026-10-25T09:12:03.000Z",
+    "modifiedAt": "2026-10-25T09:31:47.000Z",
+    "savedBy": {
+      "app": "VoxClip",
+      "version": "0.1.0",
+      "platform": "macos"
+    },
+    "media": {
+      "source": {
+        "absolutePath": "/synthetic/DJI_0014.MOV",
+        "relativePath": "DJI_0014.MOV",
+        "sizeBytes": 9437184,
+        "durationSeconds": 18,
+        "contentKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "video": {
+          "width": 1920,
+          "height": 1080,
+          "frameRate": 30,
+          "rotationDegrees": 0
+        },
+        "audio": {
+          "sampleRate": 48000,
+          "channels": 1
+        }
+      }
+    },
+    "transcript": {
+      "schemaVersion": 1,
+      "words": [
+        {
+          "id": "w1",
+          "text": "We",
+          "kind": "word",
+          "start": 0.0,
+          "end": 0.4,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w2",
+          "text": "got",
+          "kind": "word",
+          "start": 0.4,
+          "end": 0.8,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w3",
+          "text": "two",
+          "kind": "word",
+          "start": 0.8,
+          "end": 1.2,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w4",
+          "text": "clients",
+          "kind": "word",
+          "start": 1.2,
+          "end": 1.8,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w5",
+          "text": "every",
+          "kind": "word",
+          "start": 1.8,
+          "end": 2.3,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w6",
+          "text": "week.",
+          "kind": "word",
+          "start": 2.3,
+          "end": 3.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w7",
+          "text": "Every",
+          "kind": "word",
+          "start": 3.5,
+          "end": 4.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w8",
+          "text": "um",
+          "kind": "word",
+          "start": 4.0,
+          "end": 4.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w9",
+          "text": "call",
+          "kind": "word",
+          "start": 6.0,
+          "end": 6.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w10",
+          "text": "started",
+          "kind": "word",
+          "start": 6.5,
+          "end": 7.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w11",
+          "text": "with",
+          "kind": "word",
+          "start": 8.5,
+          "end": 9.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w12",
+          "text": "questions.",
+          "kind": "word",
+          "start": 9.0,
+          "end": 9.6,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w13",
+          "text": "Nobody",
+          "kind": "word",
+          "start": 10.5,
+          "end": 11.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w14",
+          "text": "tells",
+          "kind": "word",
+          "start": 11.0,
+          "end": 11.4,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w15",
+          "text": "you",
+          "kind": "word",
+          "start": 11.4,
+          "end": 11.8,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w16",
+          "text": "the",
+          "kind": "word",
+          "start": 11.8,
+          "end": 12.1,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w17",
+          "text": "partner",
+          "kind": "word",
+          "start": 12.1,
+          "end": 12.7,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w18",
+          "text": "sells.",
+          "kind": "word",
+          "start": 12.7,
+          "end": 13.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w19",
+          "text": "Start",
+          "kind": "word",
+          "start": 14.5,
+          "end": 15.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w20",
+          "text": "small",
+          "kind": "word",
+          "start": 15.0,
+          "end": 15.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w21",
+          "text": "and",
+          "kind": "word",
+          "start": 15.5,
+          "end": 16.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w22",
+          "text": "keep",
+          "kind": "word",
+          "start": 16.0,
+          "end": 16.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w23",
+          "text": "it",
+          "kind": "word",
+          "start": 16.5,
+          "end": 17.0,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        },
+        {
+          "id": "w24",
+          "text": "simple.",
+          "kind": "word",
+          "start": 17.0,
+          "end": 17.5,
+          "rawStart": null,
+          "rawEnd": null,
+          "conf": null,
+          "speaker": null,
+          "timing": "native"
+        }
+      ],
+      "language": "en",
+      "languageProbability": 0.99,
+      "durationSeconds": 18,
+      "engine": {
+        "id": "elevenlabs",
+        "modelId": "scribe_v2",
+        "modelSha256": null,
+        "engineVersion": "scribe_v2",
+        "locale": null
+      },
+      "verbatim": true,
+      "refined": true,
+      "pipelineVersion": 1,
+      "rawKey": "1c030c022ede1c5e2e0277f1c50750593503573d674b82084a060e9c67351d4d",
+      "createdAt": "2026-10-25T09:12:41.000Z"
+    },
+    "edits": {
+      "pauseThresholdSeconds": 0.8,
+      "pauseKeepSeconds": 0.15,
+      "cutWordIds": [],
+      "cutPauseIds": [],
+      "corrections": {},
+      "clips": [
+        {
+          "id": "clip-main",
+          "kind": "story",
+          "startWordId": "w1",
+          "endWordId": "w12",
+          "title": "Client story",
+          "origin": "manual",
+          "aiResultId": null,
+          "aiClipIndex": null,
+          "selected": true,
+          "parts": [
+            {
+              "id": "p1",
+              "startWordId": "w1",
+              "endWordId": "w3"
+            },
+            {
+              "id": "p2",
+              "startWordId": "w7",
+              "endWordId": "w12"
+            }
+          ]
+        },
+        {
+          "id": "clip-other",
+          "startWordId": "w13",
+          "endWordId": "w18",
+          "title": "Other clip",
+          "origin": "manual",
+          "aiResultId": null,
+          "aiClipIndex": null,
+          "selected": true
+        },
+        {
+          "id": "clip-loud",
+          "startWordId": "w19",
+          "endWordId": "w24",
+          "title": "Third clip",
+          "origin": "manual",
+          "aiResultId": null,
+          "aiClipIndex": null,
+          "selected": true
+        }
+      ],
+      "activeClipId": "clip-main"
+    },
+    "captions": {
+      "styleId": "vox-bold",
+      "overrides": {},
+      "position": null,
+      "positionByAspect": {}
+    },
+    "export": {
+      "aspect": "9:16",
+      "quality": "standard",
+      "srt": false,
+      "folder": null
+    },
+    "share": {
+      "captions": {
+        "full": "Today we shipped the clipper. Thanks"
+      }
+    },
+    "ai": {
+      "results": []
+    },
+    "voiceLab": {
+      "segments": [],
+      "assets": [],
+      "cleanAudio": {
+        "mode": "off",
+        "assetId": null,
+        "mix": null
+      },
+      "voices": [],
+      "videoAssets": []
+    },
+    "extensions": {},
+    "music": [
+      {
+        "id": "track-warm",
+        "clipId": null,
+        "asset": {
+          "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/music-warm.mp3",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "durationSeconds": 222
+        },
+        "source": "library",
+        "title": "Warm acoustic",
+        "creator": "Synthetic artist",
+        "license": "by",
+        "attribution": "\"Synthetic calm intro\" by Synthetic artist is licensed under CC BY 3.0.",
+        "sourceUrl": "https://example.com/track/1",
+        "prompt": null,
+        "gainDb": -20,
+        "ducking": true,
+        "fadeInSeconds": 0.5,
+        "fadeOutSeconds": 1.5,
+        "startOffsetSeconds": 0
+      },
+      {
+        "id": "track-pulse",
+        "clipId": "clip-other",
+        "asset": {
+          "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/music-pulse.mp3",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "durationSeconds": 222
+        },
+        "source": "library",
+        "title": "Upbeat pulse",
+        "creator": "Synthetic artist",
+        "license": "by",
+        "attribution": "\"Synthetic calm intro\" by Synthetic artist is licensed under CC BY 3.0.",
+        "sourceUrl": "https://example.com/track/1",
+        "prompt": null,
+        "gainDb": -20,
+        "ducking": true,
+        "fadeInSeconds": 0.5,
+        "fadeOutSeconds": 1.5,
+        "startOffsetSeconds": 0
+      },
+      {
+        "id": "track-loud",
+        "clipId": "clip-loud",
+        "asset": {
+          "file": "5b7e0f7a-3c1d-4b8e-9a51-2f6d0c8e4a11/music-loud.mp3",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "durationSeconds": 222
+        },
+        "source": "library",
+        "title": "Loud synth",
+        "creator": "Synthetic artist",
+        "license": "by",
+        "attribution": "\"Synthetic calm intro\" by Synthetic artist is licensed under CC BY 3.0.",
+        "sourceUrl": "https://example.com/track/1",
+        "prompt": null,
+        "gainDb": -4,
+        "ducking": true,
+        "fadeInSeconds": 0.5,
+        "fadeOutSeconds": 1.5,
+        "startOffsetSeconds": 0
+      }
+    ]
+  },
+  "proposeHooks": {
+    "request": "Give me two ways to open this clip.",
+    "replies": [
+      {
+        "say": "I put two hooks on the card so you can hear them both ways.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook",
+              "reason": "Open with the client result.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 5
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Open with the partner twist.",
+                  "parts": [
+                    {
+                      "startWord": 12,
+                      "endWord": 17
+                    },
+                    {
+                      "startWord": 6,
+                      "endWord": 11
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "expectedLabels": [
+      "We got two clients every week.",
+      "Nobody tells you the partner sells."
+    ],
+    "hookBStartWordId": "w13",
+    "hookBEndWordId": "w18",
+    "originalStartWordId": "w1",
+    "originalEndWordId": "w3"
+  },
+  "claudePicksFirst": {
+    "request": "Open on the strongest hook.",
+    "replies": [
+      {
+        "say": "I opened on the client result and kept two other hooks under Done.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook",
+              "reason": "Open with the client result.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 5
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Open with the partner twist.",
+                  "parts": [
+                    {
+                      "startWord": 12,
+                      "endWord": 17
+                    },
+                    {
+                      "startWord": 6,
+                      "endWord": 11
+                    }
+                  ]
+                },
+                {
+                  "clipId": "clip-main",
+                  "reason": "Open with the simple takeaway.",
+                  "parts": [
+                    {
+                      "startWord": 18,
+                      "endWord": 23
+                    },
+                    {
+                      "startWord": 6,
+                      "endWord": 11
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "chosen": "A",
+    "otherCount": 2,
+    "switchTo": "B",
+    "switchedStartWordId": "w13"
+  },
+  "claudeSkipsFlaggedMusic": {
+    "request": "Add background music.",
+    "replies": [
+      {
+        "say": "I added the acoustic bed that sits cleanly under your voice.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Music",
+              "reason": "Loud synth bed.",
+              "music": {
+                "trackId": "track-loud",
+                "duckDb": -12
+              },
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Warm acoustic bed.",
+                  "music": {
+                    "trackId": "track-warm",
+                    "duckDb": -12
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "chosen": "B",
+    "expectedTrackId": "track-warm"
+  },
+  "claudeSkipsCheckedHook": {
+    "request": "Pick the opening hook.",
+    "replies": [
+      {
+        "say": "I went with the clean partner hook.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook",
+              "reason": "Open with the client result.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 5,
+                  "check": "Check whether the opening feels abrupt."
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Open with the partner twist.",
+                  "parts": [
+                    {
+                      "startWord": 12,
+                      "endWord": 17
+                    },
+                    {
+                      "startWord": 6,
+                      "endWord": 11
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "chosen": "B",
+    "expectedStartWordId": "w13"
+  },
+  "reviseReplacesSet": {
+    "initialRequest": "Give me two hooks.",
+    "initialReplies": [
+      {
+        "say": "Two hooks ready.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook",
+              "reason": "Open with the client result.",
+              "parts": [
+                {
+                  "startWord": 0,
+                  "endWord": 5
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Open with the partner twist.",
+                  "parts": [
+                    {
+                      "startWord": 12,
+                      "endWord": 17
+                    },
+                    {
+                      "startWord": 6,
+                      "endWord": 11
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "reviseRequest": "Use the simple takeaway instead.",
+    "reviseReplies": [
+      {
+        "say": "Updated the hook to the simple takeaway.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Simple hook",
+              "reason": "Open on the takeaway.",
+              "parts": [
+                {
+                  "startWord": 18,
+                  "endWord": 23
+                },
+                {
+                  "startWord": 6,
+                  "endWord": 11
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "expectedStartWordId": "w19",
+    "expectedVersion": 2,
+    "expectedPreviousLabel": "Hook"
+  },
+  "paidVoiceAlternates": {
+    "request": "Try two spoken rewrites for the opening line.",
+    "replies": [
+      {
+        "say": "Two voice options are quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook voice",
+              "reason": "Punchier spoken hook.",
+              "rewrites": [
+                {
+                  "startWord": 0,
+                  "endWord": 2,
+                  "text": "Two clients weekly",
+                  "reason": "Shorter phrasing."
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Direct spoken hook.",
+                  "rewrites": [
+                    {
+                      "startWord": 0,
+                      "endWord": 2,
+                      "text": "One call changed everything",
+                      "reason": "Direct hook."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "expectedLabels": [
+      "Two clients weekly",
+      "One call changed everything"
+    ]
+  }
+}

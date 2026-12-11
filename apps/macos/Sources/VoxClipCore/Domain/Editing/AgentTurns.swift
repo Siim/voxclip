@@ -108,7 +108,7 @@ public enum AgentTurns {
             var turn = thread.turns[index]
             for changeIndex in turn.changes.indices {
                 let change = turn.changes[changeIndex]
-                guard change.check == nil, turn.reviewState(for: change) == .applied else { continue }
+                guard change.check == nil, !change.hasAlternates, turn.reviewState(for: change) == .applied else { continue }
                 turn.keepAddedClips(change, in: &next)
                 turn.changes[changeIndex].review = .kept
                 turn.changes[changeIndex].version = change.reviewVersion
@@ -126,11 +126,79 @@ public enum AgentTurns {
         var turn = thread.turns[turnIndex]
         guard turn.isPending, let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId }) else { return project }
         let change = turn.changes[changeIndex]
+        if change.hasAlternates, let chosen = change.chosenAlternate {
+            return try chooseAlternate(project, turnId: turnId, changeId: changeId, alternateId: chosen)
+        }
         guard [.applied, .needsYou].contains(turn.reviewState(for: change)) else { return project }
         var next = project
         turn.keepAddedClips(change, in: &next)
         turn.changes[changeIndex].review = .kept
         turn.changes[changeIndex].version = change.reviewVersion
+        resolveKeptClipChanges(&turn)
+        thread.turns[turnIndex] = turn
+        return try finish(next, thread)
+    }
+
+    public static func previewAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String) throws -> Project {
+        let thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        let turn = thread.turns[turnIndex]
+        guard let change = turn.changes.first(where: { $0.id == changeId && $0.state == .applied }),
+              let alternate = change.alternates?.first(where: { $0.id == alternateId }) else { throw Refusal.unknownChange }
+        if alternate.id == change.chosenAlternate { return project }
+        if let offerId = alternate.offerId, alternate.patch.isEmpty,
+           turn.offers.first(where: { $0.id == offerId })?.state != .bought {
+            throw Refusal.unavailable("Generate to hear this version first.")
+        }
+        let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
+        guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
+        var wire = prepared.document
+        for patch in alternate.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
+        return try Self.project(from: wire, basedOn: project)
+    }
+
+    public static func chooseAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String) throws -> Project {
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        var turn = thread.turns[turnIndex]
+        guard let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId && $0.state == .applied }) else {
+            throw Refusal.unknownChange
+        }
+        let change = turn.changes[changeIndex]
+        guard let alternates = change.alternates, let chosen = alternates.first(where: { $0.id == alternateId }) else {
+            throw Refusal.unknownChange
+        }
+        if let offerId = chosen.offerId, turn.offers.first(where: { $0.id == offerId })?.state != .bought {
+            throw Refusal.unavailable("Generate this version before keeping it.")
+        }
+        var next = project
+        if chosen.id != change.chosenAlternate {
+            let prepared = try prepareUndo(project, turnId: turnId, changeId: changeId)
+            guard !prepared.plan.requiresConfirmation else { throw Refusal.confirmationRequired }
+            var wire = prepared.document
+            for patch in chosen.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
+            next = try Self.project(from: wire, basedOn: project)
+            let swapDelta = try diff(project, next)
+            let later = thread.turns.dropFirst(turnIndex + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
+            if let conflict = swapDelta.first(where: { item in later.contains { AgentPatchPath.overlaps($0, item) } }) {
+                throw Refusal.conflict(conflict.path)
+            }
+        }
+        let withdrawnOffers = Set(alternates.filter { $0.id != chosen.id }.compactMap(\.offerId))
+        if !withdrawnOffers.isEmpty {
+            for idx in turn.offers.indices where withdrawnOffers.contains(turn.offers[idx].id) && turn.offers[idx].state == .offered {
+                turn.offers[idx].state = .declined
+            }
+        }
+        var updated = change
+        updated.patch = chosen.patch
+        updated.check = chosen.check
+        updated.review = .kept
+        updated.version = change.reviewVersion
+        updated.alternates = nil
+        updated.chosenAlternate = nil
+        turn.keepAddedClips(updated, in: &next)
+        turn.changes[changeIndex] = updated
         resolveKeptClipChanges(&turn)
         thread.turns[turnIndex] = turn
         return try finish(next, thread)
@@ -298,7 +366,9 @@ public enum AgentTurns {
                               changeId: String, label: String, undoName: String,
                               checkFromBasis: ((Project) -> String?)? = nil,
                               reviewIfChecked: AgentChange.Review = .applied,
-                              replacingChangeID: String? = nil) throws -> Project {
+                              replacingChangeID: String? = nil,
+                              alternates: [AgentChange.Alternate]? = nil,
+                              chosenAlternate: String? = nil) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard replacingChangeID != nil || thread.turns[index].isPending else { throw Refusal.notPending }
@@ -317,10 +387,12 @@ public enum AgentTurns {
         revised?.version = min(version, Int(Int32.max) - 1) + 1
         revised?.previousLabel = oldChange?.label
         revised?.clipId = oldChange?.clipId
+        revised?.alternates = alternates
+        revised?.chosenAlternate = chosenAlternate
         if revised != nil {
             let check = checkFromBasis?(basis)
             revised?.check = check
-            revised?.review = check == nil ? .applied : reviewIfChecked
+            revised?.review = (alternates?.count ?? 0) > 1 || check != nil ? reviewIfChecked : .applied
         }
         let revisionDelta = try diff(project, proposed)
         let later = thread.turns.dropFirst(index + 1).flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
@@ -330,6 +402,12 @@ public enum AgentTurns {
         if let selected {
             guard let revised else { return project }
             let original = thread.turns[index]
+            let oldOfferIDs = Set((oldChange?.alternates ?? []).compactMap(\.offerId))
+            if !oldOfferIDs.isEmpty {
+                for idx in thread.turns[index].offers.indices where oldOfferIDs.contains(thread.turns[index].offers[idx].id) && thread.turns[index].offers[idx].state == .offered {
+                    thread.turns[index].offers[idx].state = .declined
+                }
+            }
             for other in original.changes.indices where other != selected && original.reviewState(for: original.changes[other]) == .kept {
                 thread.turns[index].changes[other].review = .kept
             }
@@ -381,7 +459,9 @@ public enum AgentTurns {
                 && (!pendingOnly || !target.isIndividuallyKept(change))
         }
         guard !selected.isEmpty else { throw Refusal.unknownChange }
-        guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty }) else { throw Refusal.unavailable(prunedReason) }
+        guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty || isUnboughtPaidAlternate(target.changes[$0]) }) else {
+            throw Refusal.unavailable(prunedReason)
+        }
         func targetPatch(_ change: AgentChange) -> [AgentPatch] {
             pendingOnly ? change.patch.filter { !target.isIndividuallyKept($0) } : change.patch
         }
@@ -518,8 +598,17 @@ public enum AgentTurns {
         return result
     }
 
+    private static func isUnboughtPaidAlternate(_ change: AgentChange) -> Bool {
+        guard let list = change.alternates, list.count > 1 else { return false }
+        return list.allSatisfy { $0.offerId != nil }
+    }
+
     private static func prune(_ turn: inout AgentTurn) {
-        for index in turn.changes.indices { turn.changes[index].patch = [] }
+        for index in turn.changes.indices {
+            turn.changes[index].patch = []
+            turn.changes[index].alternates = nil
+            turn.changes[index].chosenAlternate = nil
+        }
         for index in turn.events.indices { turn.events[index].patch = nil }
     }
 

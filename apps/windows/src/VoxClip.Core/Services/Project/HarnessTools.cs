@@ -10,6 +10,7 @@ using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Services.VoiceLab;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
@@ -56,6 +57,7 @@ public sealed record HarnessResult(JsonObject Fields, IReadOnlyList<HarnessFrame
     IReadOnlyList<ProjectMusic>? PreparedMusic = null)
 {
     internal IReadOnlyList<IReadOnlyDictionary<string, string>>? ReviewChecks { get; init; }
+    internal IReadOnlyList<IReadOnlyList<AgentAlternates.ValidatedAlternate>>? Alternates { get; init; }
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
@@ -121,12 +123,27 @@ public static class HarnessTools
                 string? revises = null;
                 IReadOnlyList<string?> labels = [];
                 IReadOnlyList<IReadOnlyDictionary<string, string>>? reviewChecks = null;
-                if (chat) (arguments, revises, labels, reviewChecks) = HarnessChatTools.Timeline(arguments);
+                IReadOnlyList<IReadOnlyList<AgentAlternates.AlternateInput>> rawAlternates = [];
+                if (chat) (arguments, revises, labels, reviewChecks, rawAlternates) = HarnessChatTools.Timeline(arguments);
                 var timelines = HarnessTimeline.ReadSeries(arguments).Select(timeline =>
                     timeline.RecordingKey is { } key && HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) is { } cached
                         ? timeline.PinRecordingTranscript(cached) : timeline).ToArray();
+                var validatedAlternates = new List<IReadOnlyList<AgentAlternates.ValidatedAlternate>>();
+                for (var index = 0; index < timelines.Length; index++)
+                {
+                    var items = index < rawAlternates.Count ? rawAlternates[index] : [];
+                    var parsed = items.Select(item =>
+                    {
+                        var parsedTimeline = HarnessTimeline.Read(item.Timeline);
+                        if (parsedTimeline.RecordingKey is { } key && HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) is { } cached)
+                            parsedTimeline = parsedTimeline.PinRecordingTranscript(cached);
+                        return new AgentAlternates.ValidatedAlternate(parsedTimeline, item.Label, item.Checks);
+                    }).ToArray();
+                    validatedAlternates.Add(parsed);
+                }
                 var shared = sharedRoot ?? SharedResources.ResolveRoot();
-                var requestedTracks = timelines.Select(timeline => timeline.Proposal.Music?.TrackId).OfType<string>()
+                var requestedTracks = timelines.Concat(validatedAlternates.SelectMany(list => list.Select(item => item.Timeline)))
+                    .Select(timeline => timeline.Proposal.Music?.TrackId).OfType<string>()
                     .Except(project.Music.Select(track => track.Id), StringComparer.Ordinal).Order(StringComparer.Ordinal);
                 var imported = musicLibrary is null ? [] : await musicLibrary.PrepareAsync(requestedTracks, project.Id, ct).ConfigureAwait(false);
                 var proposal = new HarnessProposal(timelines, project);
@@ -145,6 +162,32 @@ public static class HarnessTools
                     {
                         refusals.Add((JsonNode)new JsonObject { ["timelineIndex"] = index, ["reason"] = refusal.Message });
                         continue;
+                    }
+                    if (validatedAlternates[index].Count > 0)
+                    {
+                        var targetClipId = proposal.ClipIdAt(index);
+                        var mainLabel = index < labels.Count ? labels[index] : null;
+                        var mainChecks = reviewChecks is not null && index < reviewChecks.Count ? reviewChecks[index] : new Dictionary<string, string>();
+                        var versions = new List<AgentAlternates.VersionInput>
+                        {
+                            new(timelines[index], review.Project, review.Pending, mainLabel, mainChecks)
+                        };
+                        foreach (var alt in validatedAlternates[index])
+                        {
+                            var altProposal = new HarnessProposal([alt.Timeline], project);
+                            var altKey = alt.Timeline.RecordingKey;
+                            var altTranscript = altKey is null ? null : HarnessRecording.CachedTranscript(altKey, cache ?? DataLocations.Resolve().Cache);
+                            (ClipProject Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending) altReview;
+                            try
+                            {
+                                altReview = altProposal.ReviewForClip(project, shared, targetClipId, 0, altTranscript, preview: true,
+                                    preparedMusic: imported, styleKit: chat ? styleKit : null, ids: revisionIds);
+                            }
+                            catch (HarnessException) { throw; }
+                            catch (Exception) { throw new HarnessException("An alternate version isn't valid on its own."); }
+                            versions.Add(new(alt.Timeline, altReview.Project, altReview.Pending, alt.Label, alt.Checks));
+                        }
+                        _ = AgentAlternates.Validate(versions, project, targetClipId);
                     }
                     if (key is not null) freeActions.Add((JsonNode)new JsonObject { ["kind"] = "useRecording", ["key"] = key, ["timelineIndex"] = index });
                     foreach (var operation in review.Pending.OrderBy(operation => operation.Decision == ClipAutopilotDecision.Music ? 0 : 1))
@@ -176,7 +219,8 @@ public static class HarnessTools
                 if (refusals.Count != 0) response["refusals"] = refusals;
                 if (revises is not null) response["revises"] = revises;
                 if (labels.Any(label => label is not null)) response["labels"] = new JsonArray([.. labels.Select(label => JsonValue.Create(label))]);
-                return new(response, Proposal: wire, PreparedMusic: imported) { ReviewChecks = reviewChecks };
+                var hasAlternates = validatedAlternates.Any(list => list.Count > 0);
+                return new(response, Proposal: wire, PreparedMusic: imported) { ReviewChecks = reviewChecks, Alternates = hasAlternates ? validatedAlternates : null };
             case HarnessTool.Check:
                 HarnessTimeline.RequireObject(arguments, ["clipId", "targets"]);
                 var clipId = HarnessChatTools.Text(arguments, "clipId", 200) ?? throw new HarnessException("Unexpected or invalid text argument.");

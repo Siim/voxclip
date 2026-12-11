@@ -289,6 +289,7 @@ public sealed class HarnessProposal
 
     /// <summary>The validated canonical intent for each timeline.</summary>
     public IReadOnlyList<ClipProposal> Timelines => timelines.Select(timeline => timeline.Proposal).ToArray();
+    internal HarnessTimeline ParsedTimelineAt(int index) => timelines[index];
 
     /// <summary>The existing clip ID, or a stable ID for the clip to be created.</summary>
     public string ClipIdAt(int index)
@@ -374,7 +375,19 @@ public sealed class HarnessProposal
     public (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
         Review(Domain.Shared.Project snapshot, string sharedRoot, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
             IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null,
-            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null)
+            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null) =>
+        ReviewCore(snapshot, sharedRoot, index, recordingTranscript, preview, preparedMusic, styleKit, checkpoint, ids, null);
+
+    internal (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
+        ReviewForClip(Domain.Shared.Project snapshot, string sharedRoot, string clipIdOverride, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
+            IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null,
+            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null) =>
+        ReviewCore(snapshot, sharedRoot, index, recordingTranscript, preview, preparedMusic, styleKit, checkpoint, ids, clipIdOverride);
+
+    private (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
+        ReviewCore(Domain.Shared.Project snapshot, string sharedRoot, int index, Transcript? recordingTranscript, bool preview,
+            IReadOnlyList<ProjectMusic>? preparedMusic, StyleKit? styleKit, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint,
+            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids, string? clipIdOverride)
     {
         ValidateRevision(snapshot);
         var original = snapshot;
@@ -394,7 +407,7 @@ public sealed class HarnessProposal
             }
         }
         var proposal = timelines[index].Proposal;
-        var clipId = ClipIdAt(index);
+        var clipId = clipIdOverride ?? ClipIdAt(index);
         if (proposal.CaptionStyle is { } style && style != "off" && CaptionStyleLibrary.Load(sharedRoot).Find(style) is null)
             throw new HarnessException("Choose a bundled caption style or off.");
         var fonts = proposal.Font is null ? new Dictionary<ClipAutopilotFont, string>() : ClipAutopilotFonts.Load(sharedRoot);

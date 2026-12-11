@@ -7,6 +7,8 @@
     "footageRegion": "/media/footage/0/region",
     "motionCueRegion": "/motionCues/0/region",
     "changeClip": "/agentThread/turns/0/changes/0/clipId",
+    "changeAlternates": "/agentThread/turns/0/changes/0/alternates",
+    "changeChosenAlternate": "/agentThread/turns/0/changes/0/chosenAlternate",
     "notes": "/notes"
   },
   "cases": [
@@ -17,6 +19,8 @@
         "footageRegion",
         "motionCueRegion",
         "changeClip",
+        "changeAlternates",
+        "changeChosenAlternate",
         "notes"
       ],
       "writes": 10
@@ -61,6 +65,14 @@
       "name": "a change row's clip",
       "keep": [
         "changeClip"
+      ],
+      "writes": 10
+    },
+    {
+      "name": "a change row's alternates",
+      "keep": [
+        "changeAlternates",
+        "changeChosenAlternate"
       ],
       "writes": 10
     },

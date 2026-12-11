@@ -44,6 +44,10 @@ def generate():
         timeline["properties"][key]["properties"]["check"] = check
     metadata = {key: timeline.pop(key) for key in ("$schema", "$id")}
     timeline["properties"]["label"] = text(120, "Short label for this timeline's changes on the turn card.")
+    alternate = copy.deepcopy(timeline)
+    alternates = array(alternate, 2, 1)
+    alternates["description"] = "One or two complete replacement versions for the same taste-call slot (up to three versions in all including the main timeline)."
+    timeline["properties"]["alternates"] = alternates
     revises = text(200, "ID of a pending turn to replace in the live project.")
     single = copy.deepcopy(timeline)
     single["properties"]["revises"] = revises
