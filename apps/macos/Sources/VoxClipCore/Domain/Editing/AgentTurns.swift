@@ -128,7 +128,7 @@ public enum AgentTurns {
         guard turn.isPending, let changeIndex = turn.changes.firstIndex(where: { $0.id == changeId }) else { return project }
         let change = turn.changes[changeIndex]
         if change.hasAlternates, let chosen = change.chosenAlternate {
-            return try chooseAlternate(project, turnId: turnId, changeId: changeId, alternateId: chosen)
+            return try chooseAlternate(project, turnId: turnId, changeId: changeId, alternateId: chosen, at: at)
         }
         guard [.applied, .needsYou].contains(turn.reviewState(for: change)) else { return project }
         var next = project
@@ -177,8 +177,10 @@ public enum AgentTurns {
     /// Why a revision is refused when its aimed change was kept, chosen or undone while the turn ran (#114 T4).
     public static let staleRevision = "stale: the aimed change was kept or undone while this turn ran. Nothing changed."
 
+    /// Keeps one version of a change. `at` is when the creator chose it; Claude mode's own keep passes nil, so it records no
+    /// decision (#113).
     public static func chooseAlternate(_ project: Project, turnId: String, changeId: String, alternateId: String,
-                                       publishingTurnID: String? = nil) throws -> Project {
+                                       publishingTurnID: String? = nil, at: Date? = Date()) throws -> Project {
         if let publishingTurnID, publishingTurnID == turnId { throw Refusal.unavailable(waitForTurn) }
         var thread = try thread(in: project)
         let turnIndex = try index(of: turnId, in: thread)
@@ -214,7 +216,7 @@ public enum AgentTurns {
         turn.changes[changeIndex] = updated
         resolveKeptClipChanges(&turn)
         thread.turns[turnIndex] = turn
-        return try finish(next, thread)
+        return try finish(next, thread, decidedAt: at)
     }
 
     public static func keepEffect(_ card: AgentEffectCard, in project: Project, at time: Date = Date()) throws -> Project {

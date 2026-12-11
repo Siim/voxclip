@@ -332,6 +332,41 @@ public sealed class AgentChatAlternatesTests
         Assert.NotEqual(true, after.WasKept);
     }
 
+    /// <summary>A card Keep on a change with versions is the creator's decision: it stamps <c>decidedAt</c> whichever version is
+    /// kept. Claude mode's own keep of a revised version set records none (#113, #114).</summary>
+    [Fact]
+    public async Task CardKeepOfAVersionStampsDecidedAtButClaudeModeVersionKeepsDoNot()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var hooks = replay["proposeHooks"]!;
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(hooks["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(hooks["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        Assert.True(change.HasAlternates);
+        Assert.Null(change.DecidedAt);
+        var at = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+        var keptChosen = AgentTurns.KeepChange(session.Project, turn.Id, change.Id, at);
+        Assert.Equal(at, keptChosen.AgentThread!.Turns[0].Changes[0].DecidedAt);
+        var keptB = AgentTurns.ChooseAlternate(session.Project, turn.Id, change.Id, "B");
+        Assert.NotNull(keptB.AgentThread!.Turns[0].Changes[0].DecidedAt);
+
+        var section = replay["claudeReviseKeepsOneRow"]!;
+        var replies = section["initialReplies"]!.AsArray().Concat(section["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
+        var claudeSession = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        await claudeSession.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var first = Assert.Single(claudeSession.Project.AgentThread!.Turns);
+        var opening = Assert.Single(first.Changes, item => item.Check is null);
+        claudeSession.UpdateProject(claudeSession.Project with { AgentThread = claudeSession.Project.AgentThread! with { Mode = AgentMode.Claude } });
+        await claudeSession.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(first.Id, opening.Id)),
+            TestContext.Current.CancellationToken);
+        var revised = Assert.Single(claudeSession.Project.AgentThread!.Turns[0].Changes, item => item.Id == opening.Id);
+        Assert.Equal(AgentReviewState.Kept, revised.Review);
+        Assert.True(revised.HasAlternates);
+        Assert.Null(revised.DecidedAt);
+    }
+
     [Fact]
     public async Task ReviseRefusesASetWhoseOtherVersionLeavesTheChange()
     {

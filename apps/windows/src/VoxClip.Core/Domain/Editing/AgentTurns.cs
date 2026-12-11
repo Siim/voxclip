@@ -234,7 +234,7 @@ public static class AgentTurns
         if (changeIndex < 0 || !turn.IsPending || turn.ReviewState(changes[changeIndex]) is not (AgentReviewState.NeedsYou or AgentReviewState.Applied)) return project;
         var change = changes[changeIndex];
         if (change.HasAlternates && change.ChosenAlternate is { } chosen)
-            return ChooseAlternate(project, turnId, changeId, chosen);
+            return ChooseAlternate(project, turnId, changeId, chosen, at: at, automatic: automatic);
         turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
         changes[changeIndex] = change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
         turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
@@ -281,7 +281,10 @@ public static class AgentTurns
     /// <summary>Why a revision is refused when its aimed change was kept, chosen or undone while the turn ran (#114 T4).</summary>
     public const string StaleRevision = "stale: the aimed change was kept or undone while this turn ran. Nothing changed.";
 
-    public static Project ChooseAlternate(Project project, string turnId, string changeId, string alternateId, string? publishingTurnId = null)
+    /// <summary>Keeps one version of a change. A creator's choice records <c>decidedAt</c>; <paramref name="automatic"/> is Claude
+    /// mode's own keep, which records none (#113).</summary>
+    public static Project ChooseAlternate(Project project, string turnId, string changeId, string alternateId, string? publishingTurnId = null,
+        DateTimeOffset? at = null, bool automatic = false)
     {
         if (publishingTurnId is not null && publishingTurnId == turnId)
             throw new AgentTurnException(AgentTurnError.Unavailable, WaitForTurn);
@@ -323,7 +326,7 @@ public static class AgentTurns
         turn = AgentClipReference.KeepAddedClips(ref next, turn, updated);
         changes[changeIndex] = updated;
         turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
-        return Finish(next, thread with { Turns = turns });
+        return Finish(next, thread with { Turns = turns }, Decided(at, automatic));
     }
 
     public static Project RecoveringAfterRelaunch(Project project) => project.AgentThread is { } thread

@@ -391,6 +391,40 @@ import VoxClipTestSupport
         #expect(after.wasKept != true)
     }
 
+    /// A card Keep on a change with versions is the creator's decision: it stamps `decidedAt` whichever version is kept.
+    /// Claude mode's own keep of a revised version set records none (#113, #114).
+    @Test func cardKeepOfAVersionStampsDecidedAtButClaudeModeVersionKeepsDoNot() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let hooks = replay.proposeHooks
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: hooks.replies), model: "fixture")
+        await session.send(.init(text: hooks.request))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        #expect(change.hasAlternates && change.decidedAt == nil)
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let keptChosen = try AgentTurns.keepChange(session.project, turnId: turn.id, changeId: change.id, at: at)
+        #expect(keptChosen.agentThread?.turns.first?.changes.first?.decidedAt == at)
+        let keptB = try AgentTurns.chooseAlternate(session.project, turnId: turn.id, changeId: change.id, alternateId: "B")
+        #expect(keptB.agentThread?.turns.first?.changes.first?.decidedAt != nil)
+
+        let section = replay.claudeReviseKeepsOneRow
+        let replies = section[ai: "initialReplies"].aiArray + section[ai: "reviseReplies"].aiArray
+        let claudeSession = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                                 connector: ScriptedConnector(replies: replies), model: "fixture")
+        await claudeSession.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+        let first = try #require(claudeSession.project.agentThread?.turns.first)
+        let opening = try #require(first.changes.first { $0.check == nil })
+        var claude = claudeSession.project
+        claude.agentThread?.mode = .claude
+        claudeSession.updateProject(claude)
+        await claudeSession.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(first.id, change: opening.id)))
+        let revised = try #require(claudeSession.project.agentThread?.turns.first?.changes.first { $0.id == opening.id })
+        #expect(revised.review == .kept && revised.hasAlternates)
+        #expect(revised.decidedAt == nil)
+    }
+
     @Test func reviseRefusesASetWhoseOtherVersionLeavesTheChange() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
