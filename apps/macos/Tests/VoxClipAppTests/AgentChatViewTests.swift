@@ -1736,6 +1736,24 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(!chat.skillPickerOpen && chat.draft == "/")
     }
 
+    @Test func pickedSkillSendsTheTextSavedAfterItWasPicked() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        chat.draft = "/stakes"
+        chat.pickHighlightedSkill()
+        try #require(chat.chosenSkill?.name == "hook")
+        let shared = try #require(editor.app.shared?.root)
+        let store = SkillEditorStore(shared: shared, data: editor.app.locations.root)
+        let shipped = try String(contentsOf: shared.appending(path: "skills/hook/SKILL.md"), encoding: .utf8)
+        let header = try #require(shipped.range(of: "\n---\n", range: shipped.index(after: shipped.startIndex)..<shipped.endIndex))
+        let body = "Open on the invented crash, then the fix."
+        _ = try store.save(String(shipped[..<header.upperBound]) + body + "\n", editing: "hook")
+        await chat.submitDraft()
+        #expect(chat.turns.last?.request.skill?.name == "hook")
+        #expect(chat.turns.last?.request.skill?.text == body)
+    }
+
     @Test func slashDraftSendsUnchangedAfterDismissingSkillPicker() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
         defer { editor.close() }

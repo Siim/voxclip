@@ -201,7 +201,7 @@ import VoxClipMedia
         if skillPickerOpen || chosenSkill != nil {
             skillLibrary = loadSkills()
             skillIndex = 0
-            if let chosenSkill, skillLibrary.enabledSkill(named: chosenSkill.name) == nil { self.chosenSkill = nil }
+            if let chosenSkill { self.chosenSkill = skillLibrary.enabledSkill(named: chosenSkill.name) }
         }
     }
 
@@ -618,12 +618,13 @@ import VoxClipMedia
     }
 
     func submitDraft(steer: Bool = false) async {
-        if let chosenSkill, loadSkills().enabledSkill(named: chosenSkill.name) == nil {
-            self.chosenSkill = nil
+        // The draft keeps the skill's name; its effective text is read at send, so a Save or Restore in Settings reaches it.
+        let skill = chosenSkill.flatMap { loadSkills().enabledSkill(named: $0.name) }
+        if chosenSkill != nil, skill == nil {
+            chosenSkill = nil
             return
         }
         guard !closed, draftReason == nil else { return }
-        let skill = chosenSkill
         let kit = chosenStyleKit
         let preserveWhitespace = skillQuery != nil
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? skill.map { "/\($0.name)" } ?? kit.map { "Apply @\($0.mentionName)." } ?? "" : draft
