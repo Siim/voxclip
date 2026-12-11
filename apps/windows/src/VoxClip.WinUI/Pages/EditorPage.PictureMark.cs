@@ -197,9 +197,11 @@ public sealed partial class EditorPage
         RefreshPictureMark();
     }
 
+    // The still and its label take the edited time from the Core mapping of the mark's source frame (ADR-R48); this viewer's
+    // still reads the edit plan's clock, so the clip's speed doesn't move the frame.
     private Task<LlmImage?> RecaptureMark(AgentAim aim, CancellationToken ct) =>
-        preview is PreviewEngine engine && aim.ClipId == previewClipId && aim is { Seconds: { } seconds, Shape: { } shape }
-            ? engine.RecaptureMarkAsync(seconds, shape, ct) : Task.FromResult<LlmImage?>(null);
+        preview is PreviewEngine engine && aim.ClipId == previewClipId && aim.Shape is { } shape && aim.FrameTime(ViewModel.Project) is { } time
+            ? engine.RecaptureMarkAsync(time.Edited, shape, ct) : Task.FromResult<LlmImage?>(null);
 
     private void MarkKeyDown(object sender, KeyRoutedEventArgs args)
     {
