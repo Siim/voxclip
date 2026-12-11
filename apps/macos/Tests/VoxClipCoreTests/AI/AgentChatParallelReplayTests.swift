@@ -796,4 +796,105 @@ import VoxClipTestSupport
         await session2.waitUntilIdle()
         #expect(pool.remaining == Decimal(2))
     }
+
+    @Test func cancellingOneTurnSendStopsOnlyThatTurnAndNeverOtherClip() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let reply1 = reply(fixture.twoClips.clip1Say, calls: [fixture.twoClips.clip1Proposal])
+        let reply2 = reply(fixture.twoClips.clip2Say, calls: [fixture.twoClips.clip2Proposal])
+
+        // Case 1: Cancel Clip 1's send while both Clip 1 and Clip 2 are running.
+        do {
+            let barrier = BarrierState()
+            let bothIn = AsyncGate()
+            let releaseClip2 = AsyncGate()
+            let clip2Cancelled = Mutex(false)
+
+            let connector = ScriptedConnector(script: (0..<2).map { _ in
+                { request, model in
+                    let current = Self.currentMessage(in: request.instruction)
+                    if current.contains("Cancel Clip 1") {
+                        if barrier.enter(fixture.clip1) == 2 { bothIn.open() }
+                        try await Task.sleep(for: .seconds(30))
+                        return RawCompletion(object: reply1, model: model, stop: .complete)
+                    }
+                    if barrier.enter(fixture.clip2) == 2 { bothIn.open() }
+                    await releaseClip2.wait()
+                    if Task.isCancelled { clip2Cancelled.withLock { $0 = true }; throw LLMError.cancelled }
+                    barrier.leave(fixture.clip2)
+                    return RawCompletion(object: reply2, model: model, stop: .complete)
+                }
+            })
+
+            let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+            let send1 = Task { await session.send(.init(text: "Cancel Clip 1", aim: .clip(fixture.clip1))) }
+            let startDeadline = ContinuousClock.now + .seconds(2)
+            while session.runningTurns.count < 1 && ContinuousClock.now < startDeadline { await Task.yield() }
+            let send2 = Task { await session.send(.init(text: "Keep Clip 2", aim: .clip(fixture.clip2))) }
+            await bothIn.wait()
+
+            send1.cancel()
+            await send1.value
+
+            #expect(!clip2Cancelled.withLock { $0 })
+            #expect(session.runningTurns.contains { $0.scope == .clip(fixture.clip2) })
+            releaseClip2.open()
+            await send2.value
+            await session.waitUntilIdle()
+
+            #expect(!clip2Cancelled.withLock { $0 })
+            #expect(session.project.clipControls.first(where: { $0.clipId == fixture.clip2 })?.colorGrade?.preset == "softSkin")
+            #expect(session.project.agentThread?.turns.first(where: { $0.request.text == "Cancel Clip 1" })?.state == .stopped)
+        }
+
+        // Case 2: Cancel Clip 1's send after Clip 1 finishes while Clip 2 is still running.
+        do {
+            let barrier = BarrierState()
+            let bothIn = AsyncGate()
+            let releaseClip1 = AsyncGate()
+            let releaseClip2 = AsyncGate()
+            let clip2Cancelled = Mutex(false)
+
+            let connector = ScriptedConnector(script: (0..<2).map { _ in
+                { request, model in
+                    let current = Self.currentMessage(in: request.instruction)
+                    if current.contains("Finish Clip 1") {
+                        if barrier.enter(fixture.clip1) == 2 { bothIn.open() }
+                        await releaseClip1.wait()
+                        barrier.leave(fixture.clip1)
+                        return RawCompletion(object: reply1, model: model, stop: .complete)
+                    }
+                    if barrier.enter(fixture.clip2) == 2 { bothIn.open() }
+                    await releaseClip2.wait()
+                    if Task.isCancelled { clip2Cancelled.withLock { $0 = true }; throw LLMError.cancelled }
+                    barrier.leave(fixture.clip2)
+                    return RawCompletion(object: reply2, model: model, stop: .complete)
+                }
+            })
+
+            let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+            let send1 = Task { await session.send(.init(text: "Finish Clip 1", aim: .clip(fixture.clip1))) }
+            let startDeadline = ContinuousClock.now + .seconds(2)
+            while session.runningTurns.count < 1 && ContinuousClock.now < startDeadline { await Task.yield() }
+            let send2 = Task { await session.send(.init(text: "Keep Clip 2 running", aim: .clip(fixture.clip2))) }
+            await bothIn.wait()
+
+            releaseClip1.open()
+            let clip1Deadline = ContinuousClock.now + .seconds(2)
+            while !session.project.clipControls.contains(where: { $0.clipId == fixture.clip1 && ($0.speed ?? 1.0) > 1.0 }) && ContinuousClock.now < clip1Deadline {
+                await Task.yield()
+            }
+            send1.cancel()
+            await send1.value
+
+            #expect(!clip2Cancelled.withLock { $0 })
+            #expect(session.runningTurns.contains { $0.scope == .clip(fixture.clip2) })
+            releaseClip2.open()
+            await send2.value
+            await session.waitUntilIdle()
+
+            #expect(!clip2Cancelled.withLock { $0 })
+            #expect(session.project.clipControls.first(where: { $0.clipId == fixture.clip2 })?.colorGrade?.preset == "softSkin")
+        }
+    }
 }

@@ -537,6 +537,7 @@ internal sealed partial class AgentChatViewModel
             var work = run();
             if (!work.IsCompleted) Refresh();
             await work;
+            if (session is { IsRunning: true } active) await active.WaitUntilIdleAsync();
         }
         finally { dispatching = false; stopRequested = false; Refresh(); }
     }

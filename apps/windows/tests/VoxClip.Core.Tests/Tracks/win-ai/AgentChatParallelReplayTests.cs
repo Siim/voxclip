@@ -901,4 +901,122 @@ public sealed class AgentChatParallelReplayTests
         Assert.Equal(2.00m, pool.Remaining);
         Assert.Single(session.Project.AgentThread!.Turns);
     }
+
+    [Fact]
+    public async Task CancellingOneTurnSendStopsOnlyThatTurnAndNeverOtherClip()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var two = fixture["twoClips"]!;
+        var reply1 = Reply(two["clip1Say"]!.GetValue<string>(), true, [two["clip1Proposal"]!]);
+        var reply2 = Reply(two["clip2Say"]!.GetValue<string>(), true, [two["clip2Proposal"]!]);
+
+        // Case 1: Cancel Clip 1's send while both Clip 1 and Clip 2 are running.
+        {
+            var barrier = new BarrierState();
+            var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clip2Cancelled = false;
+
+            var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+            {
+                var current = CurrentMessage(request.Instruction);
+                if (current.Contains("Cancel Clip 1", StringComparison.Ordinal))
+                {
+                    if (barrier.Enter(clip1) == 2) bothIn.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                    return new RawCompletion(null, reply1.DeepClone(), model, new StopKind.Complete(), null, null);
+                }
+                if (barrier.Enter(clip2) == 2) bothIn.TrySetResult();
+                try
+                {
+                    await releaseClip2.Task.WaitAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    clip2Cancelled = true;
+                    throw;
+                }
+                barrier.Leave(clip2);
+                return new RawCompletion(null, reply2.DeepClone(), model, new StopKind.Complete(), null, null);
+            });
+
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+            using var cts1 = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
+            var send1 = session.SendAsync(new("Cancel Clip 1", [], AgentAim.Clip(clip1)), cts1.Token);
+            await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
+            var send2 = session.SendAsync(new("Keep Clip 2", [], AgentAim.Clip(clip2)), Cancellation);
+            await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+            await cts1.CancelAsync();
+            await send1.WaitAsync(TimeSpan.FromSeconds(3), Cancellation);
+
+            // Clip 2 must still be running untouched.
+            Assert.False(clip2Cancelled);
+            Assert.Contains(session.RunningTurns, run => run.Scope == new AgentChatScope.Clip(clip2));
+            releaseClip2.SetResult();
+            await send2.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            await session.WaitUntilIdleAsync(Cancellation);
+
+            Assert.False(clip2Cancelled);
+            Assert.Equal("softSkin", session.Project.ClipControls.Single(c => c.ClipId == clip2).ColorGrade!.Preset);
+            Assert.Equal(AgentTurnState.Stopped, session.Project.AgentThread!.Turns.Single(t => t.Request.Text == "Cancel Clip 1").State);
+        }
+
+        // Case 2: Cancel Clip 1's send token after Clip 1 finishes while Clip 2 is still running.
+        {
+            var barrier = new BarrierState();
+            var bothIn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseClip1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseClip2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clip2Cancelled = false;
+
+            var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (request, model, ct) =>
+            {
+                var current = CurrentMessage(request.Instruction);
+                if (current.Contains("Finish Clip 1", StringComparison.Ordinal))
+                {
+                    if (barrier.Enter(clip1) == 2) bothIn.TrySetResult();
+                    await releaseClip1.Task.WaitAsync(ct);
+                    barrier.Leave(clip1);
+                    return new RawCompletion(null, reply1.DeepClone(), model, new StopKind.Complete(), null, null);
+                }
+                if (barrier.Enter(clip2) == 2) bothIn.TrySetResult();
+                try
+                {
+                    await releaseClip2.Task.WaitAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    clip2Cancelled = true;
+                    throw;
+                }
+                barrier.Leave(clip2);
+                return new RawCompletion(null, reply2.DeepClone(), model, new StopKind.Complete(), null, null);
+            });
+
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+            using var cts1 = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
+            var send1 = session.SendAsync(new("Finish Clip 1", [], AgentAim.Clip(clip1)), cts1.Token);
+            await WaitUntilAsync(() => session.RunningTurns.Count >= 1, Cancellation);
+            var send2 = session.SendAsync(new("Keep Clip 2 running", [], AgentAim.Clip(clip2)), Cancellation);
+            await bothIn.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+            releaseClip1.SetResult();
+            await WaitUntilAsync(() => session.Project.ClipControls.Any(c => c.ClipId == clip1 && c.Speed > 1.0), Cancellation);
+            await cts1.CancelAsync();
+            await send1.WaitAsync(TimeSpan.FromSeconds(3), Cancellation);
+
+            Assert.False(clip2Cancelled);
+            Assert.Contains(session.RunningTurns, run => run.Scope == new AgentChatScope.Clip(clip2));
+            releaseClip2.SetResult();
+            await send2.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            await session.WaitUntilIdleAsync(Cancellation);
+
+            Assert.False(clip2Cancelled);
+            Assert.Equal("softSkin", session.Project.ClipControls.Single(c => c.ClipId == clip2).ColorGrade!.Preset);
+        }
+    }
 }

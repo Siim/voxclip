@@ -171,7 +171,19 @@ import Foundation
     private var preflightingCount: Int { preflightingIDs.count }
     private var pendingApproval: AgentChatApproval?
     private var lastTerminalStatus: Status = .idle
+    private final class EntryWaiter {
+        let requestID: String
+        let scope: AgentChatScope
+        var cancelled = false
+        let continuation: CheckedContinuation<Void, Never>
+        init(requestID: String, scope: AgentChatScope, continuation: CheckedContinuation<Void, Never>) {
+            self.requestID = requestID
+            self.scope = scope
+            self.continuation = continuation
+        }
+    }
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    private var entryWaiters: [EntryWaiter] = []
 
     struct CheckInput: Equatable {
         private let project: Project
@@ -319,7 +331,9 @@ import Foundation
         }
         launch(started)
         refreshStatusAndNotify()
-        if shouldWait && !started.isEmpty { await waitUntilIdle(cancelStopsActive: true) }
+        if shouldWait && started.contains(where: { $0.id == requestID }) {
+            await waitForEntry(requestID: requestID, scope: scope)
+        }
     }
 
     public func steer(_ request: AgentTurn.Request) async {
@@ -448,7 +462,9 @@ import Foundation
         let started = scheduler.resume(id: paused.run.requestID)
         launch(started)
         refreshStatusAndNotify()
-        if shouldWait { await waitUntilIdle(cancelStopsActive: true) }
+        if shouldWait && started.contains(where: { $0.id == paused.run.requestID }) {
+            await waitForEntry(requestID: paused.run.requestID, scope: paused.run.scope)
+        }
     }
 
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
@@ -474,7 +490,9 @@ import Foundation
             let started = scheduler.schedule()
             launch(started)
             refreshStatusAndNotify()
-            await waitUntilIdle(cancelStopsActive: true)
+            for entry in started {
+                await waitForEntry(requestID: entry.id, scope: entry.scope)
+            }
         }
     }
 
@@ -503,24 +521,60 @@ import Foundation
     }
 
     public func waitUntilIdle() async {
-        await waitUntilIdle(cancelStopsActive: false)
+        guard isRunning else { return }
+        await withCheckedContinuation { continuation in
+            if !isRunning { continuation.resume() }
+            else { idleWaiters.append(continuation) }
+        }
     }
 
-    private func waitUntilIdle(cancelStopsActive: Bool) async {
-        guard isRunning else { return }
-        if cancelStopsActive {
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    if !isRunning { continuation.resume() }
-                    else { idleWaiters.append(continuation) }
-                }
-            } onCancel: {
-                Task { @MainActor [weak self] in self?.stop() }
-            }
-        } else {
+    private func isEntryRunning(_ requestID: String) -> Bool {
+        preflightingIDs.contains(requestID) || activeRuns[requestID] != nil
+    }
+
+    private func isScopeRunning(_ scope: AgentChatScope, requestID: String) -> Bool {
+        if isEntryRunning(requestID) { return true }
+        return scheduler.running.contains { $0.scope == scope }
+    }
+
+    private func stopEntry(id: String) {
+        if preflightingIDs.contains(id) {
+            preflightStoppingIDs.insert(id)
+            preflightTasks[id]?.cancel()
+            refreshStatusAndNotify()
+            return
+        }
+        if let live = activeRuns[id] {
+            live.stopping = true
+            live.activeHarness?.stop()
+            live.harnessTask?.cancel()
+            live.task?.cancel()
+            refreshStatusAndNotify()
+        }
+    }
+
+    private func waitForEntry(requestID: String, scope: AgentChatScope) async {
+        if Task.isCancelled {
+            stopEntry(id: requestID)
+        }
+        let shouldWait = Task.isCancelled ? isEntryRunning(requestID) : isScopeRunning(scope, requestID: requestID)
+        guard shouldWait else { return }
+        await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if !isRunning { continuation.resume() }
-                else { idleWaiters.append(continuation) }
+                let waiter = EntryWaiter(requestID: requestID, scope: scope, continuation: continuation)
+                if Task.isCancelled { waiter.cancelled = true }
+                let stillWaiting = waiter.cancelled ? isEntryRunning(requestID) : isScopeRunning(scope, requestID: requestID)
+                if !stillWaiting { continuation.resume() }
+                else { entryWaiters.append(waiter) }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                for waiter in self.entryWaiters where waiter.requestID == requestID {
+                    waiter.cancelled = true
+                }
+                self.stopEntry(id: requestID)
+                self.finishIdleIfNeeded()
             }
         }
     }
@@ -531,7 +585,9 @@ import Foundation
         let started = scheduler.enqueueFront(entry)
         launch(started)
         refreshStatusAndNotify()
-        await waitUntilIdle(cancelStopsActive: true)
+        if started.contains(where: { $0.id == entry.id }) {
+            await waitForEntry(requestID: entry.id, scope: entry.scope)
+        }
     }
 
     private func matchingPausedQuestion(for scope: AgentChatScope) -> LiveRun? {
@@ -1093,6 +1149,19 @@ import Foundation
     }
 
     private func finishIdleIfNeeded() {
+        if !entryWaiters.isEmpty {
+            var remaining: [EntryWaiter] = []
+            var ready: [EntryWaiter] = []
+            for waiter in entryWaiters {
+                let active = waiter.cancelled
+                    ? isEntryRunning(waiter.requestID)
+                    : isScopeRunning(waiter.scope, requestID: waiter.requestID)
+                if active { remaining.append(waiter) }
+                else { ready.append(waiter) }
+            }
+            entryWaiters = remaining
+            for waiter in ready { waiter.continuation.resume() }
+        }
         guard !isRunning, !idleWaiters.isEmpty else { return }
         let waiters = idleWaiters
         idleWaiters.removeAll()

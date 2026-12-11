@@ -145,7 +145,15 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly Dictionary<string, CancellationTokenSource> entryCancellations = new(StringComparer.Ordinal);
     private AgentChatApproval? pendingApproval;
     private SessionStatus lastTerminalStatus = new SessionStatus.Idle();
+    private sealed class EntryWaiter(string requestId, AgentChatScope scope, TaskCompletionSource completion)
+    {
+        internal string RequestId { get; } = requestId;
+        internal AgentChatScope Scope { get; } = scope;
+        internal TaskCompletionSource Completion { get; } = completion;
+        internal bool Cancelled;
+    }
     private readonly List<TaskCompletionSource> idleWaiters = [];
+    private readonly List<EntryWaiter> entryWaiters = [];
 
     private sealed class Run(AgentTurn turn, AgentAimBounds.Range? range, string requestId = "", AgentChatScope? scope = null)
     {
@@ -267,6 +275,8 @@ public sealed partial class AgentChatSession : IDisposable
         bool shouldWait;
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
         string? answerTurnId = null;
+        string? ownRequestId = null;
+        AgentChatScope? ownScope = null;
         AgentTurn? queuedTurnToSave = null;
 
         lock (gate)
@@ -286,6 +296,8 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 var quote = Math.Max(0m, spendQuoteUsd ?? this.spendQuote?.Invoke(stamped) ?? 0m);
                 var requestId = AllocateRequestIdLocked();
+                ownRequestId = requestId;
+                ownScope = scope;
                 pendingRequests[requestId] = (stamped, quote, null);
                 var entry = new AgentChatScheduler.Entry(requestId, scope, quote);
                 if (pendingApproval is not null || awaitingResume)
@@ -318,7 +330,8 @@ public sealed partial class AgentChatSession : IDisposable
         }
         Launch(started);
         RefreshStatusAndNotify();
-        if (shouldWait && started.Count > 0) await WaitUntilIdleAsync(cancelStopsActive: true, ct);
+        if (shouldWait && ownRequestId is not null && ownScope is not null && started.Any(item => item.Id == ownRequestId))
+            await WaitForEntryAsync(ownRequestId, ownScope, ct);
     }
 
     public Task SteerAsync(AgentRequest request, CancellationToken ct = default)
@@ -495,12 +508,16 @@ public sealed partial class AgentChatSession : IDisposable
     {
         bool shouldWait;
         IReadOnlyList<AgentChatScheduler.Entry> started;
+        string ownRequestId;
+        AgentChatScope ownScope;
         lock (gate)
         {
             if (pausedRuns.Values.FirstOrDefault(item => item.Run.Turn.Id == turnId) is not { } paused ||
                 project.AgentThread?.Turns.FirstOrDefault(item => item.Id == turnId) is not { } current)
                 return;
             shouldWait = !IsRunningLocked;
+            ownRequestId = paused.Run.RequestId;
+            ownScope = paused.Run.Scope;
             pausedRuns.Remove(paused.Run.RequestId);
             paused.Run.Turn = current;
             paused.PendingQuestion = null;
@@ -510,7 +527,8 @@ public sealed partial class AgentChatSession : IDisposable
         }
         Launch(started);
         RefreshStatusAndNotify();
-        if (shouldWait && started.Count > 0) await WaitUntilIdleAsync(cancelStopsActive: true, ct);
+        if (shouldWait && started.Any(item => item.Id == ownRequestId))
+            await WaitForEntryAsync(ownRequestId, ownScope, ct);
     }
 
     public async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
@@ -559,7 +577,8 @@ public sealed partial class AgentChatSession : IDisposable
         }
         Launch(started);
         RefreshStatusAndNotify();
-        if (started.Count > 0) await WaitUntilIdleAsync(cancelStopsActive: true, ct);
+        foreach (var entry in started)
+            await WaitForEntryAsync(entry.Id, entry.Scope, ct);
     }
 
     public async Task ResumeAsync(AgentRequest? answer = null, CancellationToken ct = default)
@@ -605,9 +624,7 @@ public sealed partial class AgentChatSession : IDisposable
         RefreshStatusAndNotify();
     }
 
-    public Task WaitUntilIdleAsync(CancellationToken ct = default) => WaitUntilIdleAsync(cancelStopsActive: false, ct);
-
-    private async Task WaitUntilIdleAsync(bool cancelStopsActive, CancellationToken ct)
+    public async Task WaitUntilIdleAsync(CancellationToken ct = default)
     {
         Task waitTask;
         lock (gate)
@@ -617,27 +634,80 @@ public sealed partial class AgentChatSession : IDisposable
             idleWaiters.Add(waiter);
             waitTask = waiter.Task;
         }
-        if (!cancelStopsActive)
+        await waitTask.WaitAsync(ct);
+    }
+
+    private bool IsEntryRunningLocked(string requestId) =>
+        preflightingIds.Contains(requestId) || activeRuns.ContainsKey(requestId);
+
+    private bool IsScopeRunningLocked(AgentChatScope scope, string requestId) =>
+        IsEntryRunningLocked(requestId) || scheduler.Running.Any(entry => entry.Scope == scope);
+
+    private void StopEntry(string requestId, bool cancelActiveStepToken)
+    {
+        HarnessHttp? harnessToDispose = null;
+        CancellationTokenSource? harnessCts = null;
+        CancellationTokenSource? runCts = null;
+        var changed = false;
+        lock (gate)
         {
-            await waitTask.WaitAsync(ct);
-            return;
+            if (preflightingIds.Contains(requestId))
+            {
+                preflightStoppingIds.Add(requestId);
+                entryCancellations.TryGetValue(requestId, out runCts);
+                changed = true;
+            }
+            else if (activeRuns.TryGetValue(requestId, out var live))
+            {
+                live.Stopping = true;
+                harnessToDispose = live.ActiveHarness;
+                harnessCts = live.HarnessCancellation;
+                runCts = cancelActiveStepToken ? live.RunCancellation : null;
+                changed = true;
+            }
         }
-        using var registration = ct.CanBeCanceled ? ct.Register(() => StopInternal(cancelActiveStepTokens: true)) : default;
-        await waitTask;
+        harnessToDispose?.Dispose();
+        try { harnessCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { runCts?.Cancel(); } catch (ObjectDisposedException) { }
+        if (changed) RefreshStatusAndNotify();
+    }
+
+    private async Task WaitForEntryAsync(string requestId, AgentChatScope scope, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) StopEntry(requestId, cancelActiveStepToken: true);
+        EntryWaiter waiter;
+        lock (gate)
+        {
+            var cancelled = ct.IsCancellationRequested;
+            var stillRunning = cancelled ? IsEntryRunningLocked(requestId) : IsScopeRunningLocked(scope, requestId);
+            if (!stillRunning) return;
+            waiter = new EntryWaiter(requestId, scope, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+            {
+                Cancelled = cancelled
+            };
+            entryWaiters.Add(waiter);
+        }
+        using var registration = ct.CanBeCanceled ? ct.Register(() =>
+        {
+            lock (gate) waiter.Cancelled = true;
+            StopEntry(requestId, cancelActiveStepToken: true);
+            FinishIdleIfNeeded();
+        }) : default;
+        await waiter.Completion.Task;
     }
 
     private async Task ResumeLiveAsync(LiveRun live, CancellationToken ct)
     {
         IReadOnlyList<AgentChatScheduler.Entry> started;
+        var entry = new AgentChatScheduler.Entry(live.Run.RequestId, live.Run.Scope, live.SpendQuoteUsd, IsResume: true);
         lock (gate)
         {
-            var entry = new AgentChatScheduler.Entry(live.Run.RequestId, live.Run.Scope, live.SpendQuoteUsd, IsResume: true);
             resumingRuns[entry.Id] = live;
             started = scheduler.EnqueueFront(entry);
         }
         Launch(started);
         RefreshStatusAndNotify();
-        if (started.Count > 0) await WaitUntilIdleAsync(cancelStopsActive: true, ct);
+        if (started.Any(item => item.Id == entry.Id)) await WaitForEntryAsync(entry.Id, entry.Scope, ct);
     }
 
     private bool IsRunningLocked => activeRuns.Count > 0 || preflightingIds.Count > 0;
@@ -1425,14 +1495,36 @@ public sealed partial class AgentChatSession : IDisposable
 
     private void FinishIdleIfNeeded()
     {
-        TaskCompletionSource[] waiters;
+        TaskCompletionSource[]? waiters = null;
+        List<TaskCompletionSource>? readyEntries = null;
         lock (gate)
         {
-            if (IsRunningLocked || idleWaiters.Count == 0) return;
-            waiters = [.. idleWaiters];
-            idleWaiters.Clear();
+            if (entryWaiters.Count > 0)
+            {
+                for (var idx = entryWaiters.Count - 1; idx >= 0; idx--)
+                {
+                    var waiter = entryWaiters[idx];
+                    var active = waiter.Cancelled
+                        ? IsEntryRunningLocked(waiter.RequestId)
+                        : IsScopeRunningLocked(waiter.Scope, waiter.RequestId);
+                    if (!active)
+                    {
+                        readyEntries ??= [];
+                        readyEntries.Add(waiter.Completion);
+                        entryWaiters.RemoveAt(idx);
+                    }
+                }
+            }
+            if (!IsRunningLocked && idleWaiters.Count > 0)
+            {
+                waiters = [.. idleWaiters];
+                idleWaiters.Clear();
+            }
         }
-        foreach (var waiter in waiters) waiter.TrySetResult();
+        if (readyEntries is not null)
+            foreach (var completion in readyEntries) completion.TrySetResult();
+        if (waiters is not null)
+            foreach (var waiter in waiters) waiter.TrySetResult();
     }
 
     private void BeginActivityStep(AgentChatReply.Call call, LiveRun live)
