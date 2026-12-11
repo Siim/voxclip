@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Hear up to three versions of a taste-call chat edit on the change card, cycle them with Tab or A/B/C pills without saving, and keep the one you want in a single undo step.
 - Open a chat change above the timeline to hear it before and after, then keep, revise, or undo just that change.
 - Keep a revised chat change and still see its version in Changes.
 - Revise a chat change and only that change moves: no extra titles, no clip, title or zoom sent somewhere else, and notes you add meanwhile stay.
