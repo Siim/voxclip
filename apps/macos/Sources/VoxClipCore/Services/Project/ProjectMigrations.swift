@@ -7,14 +7,14 @@ enum ProjectMigrations {
     static let frameVersion = 8
     static let agentThreadVersion = frameVersion
     static let colorGradeVersion = frameVersion
-    /// v10: queued turns
+    /// v10: queued turns and a thread's evicted chat spend
     static let queuedTurnsVersion = 10
     static let currentVersion = queuedTurnsVersion
 
-    /// The version the fields present need: 10 with queued chat turns, 8 with cut edges, an agent thread or a clip's
+    /// The version the fields present need: 10 with queued chat turns or evicted chat spend, 8 with cut edges, an agent thread or a clip's
     /// colour grade, 7 with spoken recordings, otherwise none (1); story parts and timeline edit fields promote on their own.
     static func requiredVersion(_ project: Project) -> Int {
-        if project.agentThread?.turns.contains(where: { $0.state == .queued }) == true {
+        if project.agentThread?.turns.contains(where: { $0.state == .queued }) == true || project.agentThread?.evictedSpend != nil {
             return queuedTurnsVersion
         }
         if project.agentThread != nil || !project.edits.cutEdges.isEmpty || project.clipControls.contains(where: { $0.colorGrade != nil }) {

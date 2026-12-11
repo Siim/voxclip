@@ -183,6 +183,14 @@ public static class AgentTurns
         return Finish(project, thread with { Turns = turns });
     }
 
+    /// <summary>Records a charge whose terminal checkpoint was refused in the thread's evicted spend, so it stays durable.</summary>
+    public static Project RecordEvictedSpend(Project project, decimal usd)
+    {
+        var thread = Thread(project);
+        if (usd <= 0m) return project;
+        return Finish(project, thread with { EvictedSpend = AgentSpend.Adding(usd, thread) });
+    }
+
     public static Project RemoveQueued(Project project, string turnId)
     {
         if (project.AgentThread is not { } thread) return project;
@@ -476,6 +484,8 @@ public static class AgentTurns
         {
             var index = turns.FindIndex(turn => !turn.IsPending && turn.State is not (AgentTurnState.Running or AgentTurnState.Queued));
             if (index < 0) throw new AgentTurnException(AgentTurnError.ThreadFull);
+            // The row goes, but what it bought still counts against the video's cap on reopen.
+            source = source with { EvictedSpend = AgentSpend.Adding(AgentSpend.Spent(turns[index]), source) };
             turns.RemoveAt(index);
         }
         var kept = turns.Index().Where(item => item.Item.State == AgentTurnState.Kept || item.Item.WasKept == true).ToArray();

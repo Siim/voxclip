@@ -5,6 +5,75 @@ import Testing
 @Suite(.offlineFixtures) struct AgentTurnsTests {
     private static let at = Date(timeIntervalSince1970: 1_795_790_000)
 
+    private struct EvictedSpendCases: Decodable {
+        struct Eviction: Decodable {
+            let boughtUndoNames: [String]
+            let freeTurns: Int
+            let newTurns: Int
+            let evictedSpend: String
+            let spentUSD: String
+        }
+        struct Reopen: Decodable {
+            let project: String
+            let evictedSpend: String
+            let spentUSD: String
+            let schemaVersion: Int
+        }
+        let eviction: Eviction
+        let reopen: Reopen
+        let invalidEvictedSpend: [String]
+    }
+
+    private static func usd(_ text: String) -> Decimal { Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")) ?? -1 }
+
+    @Test func evictingPaidTurnsKeepsTheirSpendInTheThread() throws {
+        let vector = try FixtureLoader.decode(EvictedSpendCases.self, at: "fixtures/agent-chat/evicted-spend-cases.json").eviction
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/agent-chat/pending-turn.voxclip"))
+        let threadID = try #require(project.agentThread?.id)
+        func turn(_ id: String, events: [AgentTurn.Event] = []) -> AgentTurn {
+            AgentTurn(id: id, createdAt: Self.at, request: .init(text: id), connector: "anthropic", model: "claude-sonnet-5-5",
+                      summary: "Done.", state: .kept, events: events)
+        }
+        var thread = AgentThread(id: threadID)
+        for (index, name) in vector.boughtUndoNames.enumerated() {
+            thread.turns.append(turn("paid-\(index)", events: [.init(kind: .bought, undoName: name, target: "Chat reply", at: Self.at)]))
+        }
+        for index in 0..<vector.freeTurns { thread.turns.append(turn("free-\(index)")) }
+        project.agentThread = thread
+        for index in 0..<vector.newTurns { project = try AgentTurns.record(turn("new-\(index)"), in: project, threadId: threadID) }
+
+        let saved = try #require(project.agentThread)
+        #expect(saved.turns.count == 200)
+        #expect(!saved.turns.contains { $0.id.hasPrefix("paid-") })
+        #expect(saved.evictedSpend == vector.evictedSpend)
+        #expect(AgentSpend.spentUSD(in: project) == Self.usd(vector.spentUSD))
+        let raw = try JSONDecoder().decode(JSONValue.self, from: ProjectJSON.encode(project))
+        #expect(raw[ai: "schemaVersion"] == .number(10))
+        #expect(raw[ai: "agentThread"][ai: "evictedSpend"] == .string(vector.evictedSpend))
+    }
+
+    @Test func reopenedProjectCountsEvictedSpendAndGatesItAtVersionTen() throws {
+        let vectors = try FixtureLoader.decode(EvictedSpendCases.self, at: "fixtures/agent-chat/evicted-spend-cases.json")
+        let data = try FixtureLoader.data(vectors.reopen.project)
+        let project = try ProjectJSON.decode(data)
+        #expect(project.agentThread?.evictedSpend == vectors.reopen.evictedSpend)
+        #expect(AgentSpend.spentUSD(in: project) == Self.usd(vectors.reopen.spentUSD))
+        let raw = try JSONDecoder().decode(JSONValue.self, from: ProjectJSON.encode(project))
+        #expect(raw[ai: "schemaVersion"] == .number(Double(vectors.reopen.schemaVersion)))
+
+        let source = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var older = source
+        older["schemaVersion"] = 8
+        #expect(throws: (any Error).self) { try ProjectJSON.decode(JSONSerialization.data(withJSONObject: older)) }
+        for invalid in vectors.invalidEvictedSpend {
+            var document = source
+            var thread = try #require(document["agentThread"] as? [String: Any])
+            thread["evictedSpend"] = invalid
+            document["agentThread"] = thread
+            #expect(throws: (any Error).self, "\(invalid)") { try ProjectJSON.decode(JSONSerialization.data(withJSONObject: document)) }
+        }
+    }
+
     @Test func reviewFieldsSurviveProjectRoundTrip() throws {
         struct Vector: Decodable {
             let name: String

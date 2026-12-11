@@ -27,7 +27,10 @@ public enum AgentOfferState { Offered, Bought, Declined, Failed }
 [JsonConverter(typeof(AgentEnumConverter<AgentEventKind>))]
 public enum AgentEventKind { Hand, Keep, Undo, Redo, Bought }
 
-public sealed record AgentThread(string Id, AgentMode Mode, IReadOnlyList<AgentTurn> Turns);
+/// <summary>A video's chat history. <c>EvictedSpend</c> is what evicted history rows and refused terminal saves had spent,
+/// as a decimal string (schema v10, ADR-R58).</summary>
+public sealed record AgentThread(string Id, AgentMode Mode, IReadOnlyList<AgentTurn> Turns,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EvictedSpend = null);
 public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset CreatedAt, AgentRequest Request,
     string Connector, string Model, string Summary, IReadOnlyList<AgentStep> Steps, AgentTurnState State,
     IReadOnlyList<AgentChange> Changes, IReadOnlyList<AgentOffer> Offers, IReadOnlyList<AgentEvent> Events,

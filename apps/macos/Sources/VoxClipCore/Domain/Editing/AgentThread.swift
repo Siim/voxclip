@@ -7,9 +7,11 @@ public struct AgentThread: Codable, Sendable, Equatable {
     public var id: String
     public var mode: Mode
     public var turns: [AgentTurn]
+    /// What evicted history rows and refused terminal saves had spent, as a decimal string (schema v10, ADR-R58).
+    public var evictedSpend: String?
 
-    public init(id: String, mode: Mode = .propose, turns: [AgentTurn] = []) {
-        self.id = id; self.mode = mode; self.turns = turns
+    public init(id: String, mode: Mode = .propose, turns: [AgentTurn] = [], evictedSpend: String? = nil) {
+        self.id = id; self.mode = mode; self.turns = turns; self.evictedSpend = evictedSpend
     }
 }
 

@@ -981,10 +981,12 @@ import VoxClipTestSupport
 
     /// Starts a paid "First pass" on Clip 1 and allows spending when asked, so that turn holds its own quote.
     /// `replies` answers each request, numbered from 1; `running` ends when the turn stops or pauses.
-    private func approvedPaidTurn(cap: Decimal, replies: @escaping @Sendable (Int, String) async throws -> RawCompletion)
+    private func approvedPaidTurn(cap: Decimal, prepare: (inout Project) throws -> Void = { _ in },
+                                  replies: @escaping @Sendable (Int, String) async throws -> RawCompletion)
         async throws -> (session: AgentChatSession, pool: AgentSpendPool, connector: ScriptedConnector, clip1: String, running: Task<Void, Never>) {
         let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
-        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        var project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        try prepare(&project)
         let pool = AgentSpendPool(cap: cap)
         let calls = Mutex(0)
         let connector = ScriptedConnector(id: .anthropic, script: (0..<12).map { _ in
@@ -1207,6 +1209,34 @@ import VoxClipTestSupport
         #expect(pool.reserved == 0)
         let turn = try #require(session.project.agentThread?.turns.first { $0.id == paused.turnID })
         #expect(turn.events.filter { $0.kind == .bought }.map(\.undoName) == money.boughtEvents)
+    }
+
+    @Test func aRefusedTerminalSaveStillRecordsTheChargeDurably() async throws {
+        struct Cases: Decodable {
+            struct Refused: Decodable { let capUSD: String; let spentUSD: String; let evictedSpend: String }
+            let refusedSave: Refused
+        }
+        let vector = try FixtureLoader.decode(Cases.self, at: "fixtures/agent-chat/evicted-spend-cases.json").refusedSave
+        // A protected pending row fills the thread close to its 2 MiB cap, so the final checkpoint with its long
+        // summary is refused while the running row still fits.
+        let done = reply(String(repeating: "x", count: 600))
+        let (session, pool, _, _, running) = try await approvedPaidTurn(cap: usd(vector.capUSD), prepare: { project in
+            var thread = project.agentThread ?? AgentThread(id: "agent-\(project.id)")
+            var pad = AgentTurn(id: "pad", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: ""),
+                                connector: "anthropic", model: "claude-sonnet-5-5", state: .pending)
+            thread.turns.append(pad)
+            pad.request.text = String(repeating: "p", count: AgentThreadWire.maxBytes - (try AgentThreadWire.size(thread)) - 450)
+            thread.turns[thread.turns.count - 1] = pad
+            project.agentThread = thread
+        }) { _, model in RawCompletion(object: done, model: model, stop: .complete) }
+        await running.value
+        await session.waitUntilIdle()
+
+        #expect(pool.spent == usd(vector.spentUSD))
+        #expect(!(session.project.agentThread?.turns.contains { $0.summary == String(repeating: "x", count: 600) } ?? true))
+        // What a reopened editor counts: surviving bought events plus the thread's evicted spend.
+        #expect(AgentSpend.spentUSD(in: session.project) == usd(vector.spentUSD))
+        #expect(session.project.agentThread?.evictedSpend == vector.evictedSpend)
     }
 
     @Test func queuedSeatRequestIsRequotedAndHeldWhenTheCLISwitchesToAKey() async throws {

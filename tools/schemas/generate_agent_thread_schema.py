@@ -49,8 +49,10 @@ def populate(schema):
     selector = rf'(?:\[id={token}\])?'
     path = {'type': 'string', 'pattern': rf'^/(?:{roots}){selector}(?:/{token}{selector})*$'}
     defs = schema['$defs']
+    # evictedSpend (v10, ADR-R58): what evicted history rows and refused terminal saves spent, as a decimal string.
     defs['agentThread'] = obj({'id': identifier, 'mode': choice('propose', 'claude', 'askFirst'),
-                               'turns': arr(ref('agentTurn'), maxItems=200)})
+                               'turns': arr(ref('agentTurn'), maxItems=200)},
+                              {'evictedSpend': {'type': 'string', 'pattern': r'^(0|[1-9][0-9]*)(\.[0-9]+)?$'}})
     defs['agentTurn'] = obj({
         'id': identifier, 'kind': choice('agent', 'run', 'outside'), 'createdAt': ref('timestamp'),
         'request': obj({'text': text, 'context': arr(ref('agentContext'))},
@@ -93,7 +95,7 @@ def populate(schema):
     })
     defs['agentEvent'] = obj({'kind': choice('hand', 'keep', 'undo', 'redo', 'bought'), 'undoName': text,
                               'target': text, 'at': ref('timestamp')}, {'patch': nullable(patch)})
-    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Schema v8 and later, optional. Queued turns require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
+    schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Schema v8 and later, optional. Queued turns and evictedSpend require schema v10. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}
 
     legacy_parts = {'items': {'not': {'required': ['takeReason']}}}
     without_spoken = {'properties': {'edits': {'properties': {'clips': {'items': {
@@ -107,7 +109,7 @@ def populate(schema):
     }
     queued_rule = {
         'if': {'properties': {'schemaVersion': {'maximum': 9}}},
-        'then': {'properties': {'agentThread': {'properties': {'turns': {'items': {
+        'then': {'properties': {'agentThread': {'not': {'required': ['evictedSpend']}, 'properties': {'turns': {'items': {
             'properties': {'state': {'not': {'const': 'queued'}}}}}}}}},
     }
     replaced = {

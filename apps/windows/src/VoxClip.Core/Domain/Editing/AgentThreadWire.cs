@@ -26,6 +26,7 @@ internal static class AgentThreadWire
             values.Distinct(StringComparer.Ordinal).Count() == values.Count();
         Require(!string.IsNullOrEmpty(thread.Id) && thread.Turns.Count <= MaxTurns && thread.Turns.All(turn => turn is not null) &&
             Ids(thread.Turns.Select(turn => turn.Id)), "Invalid thread id or turns.");
+        Require(thread.EvictedSpend is null || AgentSpend.Parse(thread.EvictedSpend) is not null, "Invalid evicted spend.");
         foreach (var turn in thread.Turns)
         {
             Require(turn.Summary.EnumerateRunes().Count() <= 600 && turn.Steps.Count <= 24 &&

@@ -1728,6 +1728,7 @@ public sealed partial class AgentChatSession : IDisposable
         // Paid chat output counts against the same video budget as other AI jobs, and the bought event
         // lets a reopened editor count it again.
         AgentEvent[] charged = [];
+        var chargeUsd = 0m;
         if (live.Metered)
         {
             LlmUsage?[] usage;
@@ -1743,12 +1744,31 @@ public sealed partial class AgentChatSession : IDisposable
             var charge = AgentChatPricing.ChatChargeUsd(usage, connector.Id, model, sharedRoot, quote);
             if (charge > 0m)
             {
+                chargeUsd = charge;
                 live.ChargedUsd += charge;
                 var amount = charge.ToString("0.00##########################", System.Globalization.CultureInfo.InvariantCulture);
                 charged = [new(AgentEventKind.Bought, $"Bought: {ChatChargeLabel} · ${amount}", ChatChargeLabel, now())];
             }
         }
-        Save(live.Run.Turn, appendingEvents: charged);
+        try { Save(live.Run.Turn, appendingEvents: charged); }
+        catch (Exception) when (chargeUsd > 0m)
+        {
+            // The checkpoint was refused (the chat may be at its size cap), but the charge was made: keep it durable.
+            var recorded = false;
+            lock (commitGate)
+            lock (gate)
+            {
+                try
+                {
+                    project = AgentTurns.RecordEvictedSpend(project, chargeUsd);
+                    projectRevision++;
+                    recorded = true;
+                }
+                catch (Exception) { }
+            }
+            if (recorded) OnChange?.Invoke();
+            throw;
+        }
     }
 
     internal const string ChatChargeLabel = "Chat reply";

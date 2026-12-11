@@ -1461,10 +1461,12 @@ public sealed class AgentChatParallelReplayTests
 
     // Starts a paid "First pass" on Clip 1 and allows spending when asked, so that turn holds its own quote.
     // `replies` answers each request, numbered from 1; `Running` ends when the turn stops or pauses.
-    private static async Task<ApprovedPaidRig> ApprovedPaidTurnAsync(decimal cap, Func<int, string, CancellationToken, Task<RawCompletion>> replies)
+    private static async Task<ApprovedPaidRig> ApprovedPaidTurnAsync(decimal cap, Func<int, string, CancellationToken, Task<RawCompletion>> replies,
+        Func<Project, Project>? prepare = null)
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        if (prepare is not null) project = prepare(project);
         var clip1 = fixture["clip1"]!.GetValue<string>();
         var pool = new AgentSpendPool(cap);
         var calls = 0;
@@ -1591,6 +1593,34 @@ public sealed class AgentChatParallelReplayTests
         var turn = rig.Session.Project.AgentThread!.Turns.Single(item => item.Id == paused.TurnId);
         Assert.Equal(money["boughtEvents"]!.AsArray().Select(item => item!.GetValue<string>()),
             turn.Events.Where(item => item.Kind == AgentEventKind.Bought).Select(item => item.UndoName));
+    }
+
+    [Fact]
+    public async Task ARefusedTerminalSaveStillRecordsTheChargeDurably()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/evicted-spend-cases.json"))!["refusedSave"]!;
+        var summary = new string('x', 600);
+        // A protected pending row fills the thread close to its 2 MiB cap, so the final checkpoint with its long
+        // summary is refused while the running row still fits.
+        var rig = await ApprovedPaidTurnAsync(Usd(vector["capUSD"]!.GetValue<string>()), (_, model, _) =>
+            Task.FromResult(new RawCompletion(null, Reply(summary), model, new StopKind.Complete(), null, null)),
+            project =>
+            {
+                var thread = project.AgentThread ?? new AgentThread($"agent-{project.Id}", AgentMode.Propose, []);
+                var pad = new AgentTurn("pad", AgentTurnKind.Agent, DateTimeOffset.FromUnixTimeSeconds(1_795_790_000), new AgentRequest("", []),
+                    "anthropic", "claude-sonnet-5-5", "", [], AgentTurnState.Pending, [], [], []);
+                thread = thread with { Turns = [.. thread.Turns, pad] };
+                var room = AgentThreadWire.MaxBytes - AgentThreadWire.Size(thread) - 450;
+                return project with { AgentThread = thread with { Turns = [.. thread.Turns.SkipLast(1), pad with { Request = new AgentRequest(new string('p', room), []) }] } };
+            });
+        await rig.Running.WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10), Cancellation);
+
+        Assert.Equal(Usd(vector["spentUSD"]!.GetValue<string>()), rig.Pool.Spent);
+        Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Summary == summary);
+        // What a reopened editor counts: surviving bought events plus the thread's evicted spend.
+        Assert.Equal(Usd(vector["spentUSD"]!.GetValue<string>()), AgentOffers.Spent(rig.Session.Project));
+        Assert.Equal(vector["evictedSpend"]!.GetValue<string>(), rig.Session.Project.AgentThread!.EvictedSpend);
     }
 
     [Fact]

@@ -20,7 +20,12 @@ enum AgentThreadWire {
                 _ = try fields(item, "path before after", "beforeMissing afterMissing beforeIndex afterIndex previousId nextId")
             }
         }
-        let thread = try fields(raw, "id mode turns")
+        let thread = try fields(raw, "id mode turns", "evictedSpend")
+        if let spend = thread["evictedSpend"] {
+            guard case .string(let text) = spend, AgentSpend.parse(text) != nil else {
+                try ProjectValidation.fail("Invalid evicted spend.", at: "agentThread")
+            }
+        }
         for item in try ProjectValidation.array(thread["turns"], at: "agentThread/turns") {
             let turn = try fields(item, "id kind createdAt request connector model summary steps state changes offers events", "revisionOf check wasKept links proposedClips completedAt")
             if let clips = turn["proposedClips"], clips != .null {

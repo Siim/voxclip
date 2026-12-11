@@ -1260,6 +1260,7 @@ import Foundation
         // Paid chat output counts against the same video budget as other AI jobs, and the bought event
         // lets a reopened editor count it again.
         var charged: [AgentTurn.Event] = []
+        var chargeUSD: Decimal = 0
         if live.metered {
             // Unknown usage falls back to the quotes of work actually sent, never a steer still waiting.
             let charge = AgentChatPricing.chatChargeUSD(usage: live.usage, connector: connector.id, model: model, shared: shared,
@@ -1267,6 +1268,7 @@ import Foundation
             live.usage.removeAll()
             live.deliveredSteerQuoteUSD = 0
             if charge > 0 {
+                chargeUSD = charge
                 live.chargedUSD += charge
                 charged.append(.init(kind: .bought, undoName: "Bought: \(Self.chatChargeLabel) · $" + NSDecimalNumber(decimal: charge).stringValue,
                                      target: Self.chatChargeLabel, at: now()))
@@ -1283,7 +1285,16 @@ import Foundation
         default:
             live.run.turn.state = .stopped
         }
-        try save(live.run.turn, appendingEvents: charged)
+        do { try save(live.run.turn, appendingEvents: charged) }
+        catch {
+            // The checkpoint was refused (the chat may be at its size cap), but the charge was made: keep it durable.
+            if chargeUSD > 0, let next = try? AgentTurns.recordingEvictedSpend(chargeUSD, in: project) {
+                project = next
+                projectRevision &+= 1
+                onChange?()
+            }
+            throw error
+        }
     }
 
     static let chatChargeLabel = "Chat reply"

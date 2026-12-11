@@ -11,6 +11,59 @@ public sealed class AgentTurnsTests
 {
     private static readonly DateTimeOffset At = DateTimeOffset.FromUnixTimeSeconds(1_795_790_000);
 
+    private static JsonNode SpendCases() =>
+        JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "evicted-spend-cases.json")))!;
+
+    private static decimal Usd(JsonNode? value) => decimal.Parse(value!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
+
+    [Fact]
+    public void EvictingPaidTurnsKeepsTheirSpendInTheThread()
+    {
+        var vector = SpendCases()["eviction"]!;
+        var project = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "agent-chat", "pending-turn.voxclip")));
+        var threadId = project.AgentThread!.Id;
+        AgentTurn Turn(string id, params AgentEvent[] events) => new(id, AgentTurnKind.Agent, At, new AgentRequest(id, []), "anthropic",
+            "claude-sonnet-5-5", "Done.", [], AgentTurnState.Kept, [], [], events);
+        var turns = new List<AgentTurn>();
+        foreach (var (index, name) in vector["boughtUndoNames"]!.AsArray().Select(item => item!.GetValue<string>()).Index())
+            turns.Add(Turn($"paid-{index}", new AgentEvent(AgentEventKind.Bought, name, "Chat reply", At)));
+        for (var index = 0; index < vector["freeTurns"]!.GetValue<int>(); index++) turns.Add(Turn($"free-{index}"));
+        project = project with { AgentThread = new AgentThread(threadId, AgentMode.Propose, turns) };
+        for (var index = 0; index < vector["newTurns"]!.GetValue<int>(); index++)
+            project = AgentTurns.Record(Turn($"new-{index}"), project, threadId);
+
+        var saved = project.AgentThread!;
+        Assert.Equal(200, saved.Turns.Count);
+        Assert.DoesNotContain(saved.Turns, turn => turn.Id.StartsWith("paid-", StringComparison.Ordinal));
+        Assert.Equal(vector["evictedSpend"]!.GetValue<string>(), saved.EvictedSpend);
+        Assert.Equal(Usd(vector["spentUSD"]), AgentSpend.Spent(project));
+        var raw = JsonNode.Parse(ProjectSerialization.Serialize(project))!;
+        Assert.Equal(10, raw["schemaVersion"]!.GetValue<int>());
+        Assert.Equal(vector["evictedSpend"]!.GetValue<string>(), raw["agentThread"]!["evictedSpend"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ReopenedProjectCountsEvictedSpendAndGatesItAtVersionTen()
+    {
+        var vectors = SpendCases();
+        var reopen = vectors["reopen"]!;
+        var source = FixtureLoader.ReadText(reopen["project"]!.GetValue<string>());
+        var project = ProjectSerialization.Deserialize(source);
+        Assert.Equal(reopen["evictedSpend"]!.GetValue<string>(), project.AgentThread!.EvictedSpend);
+        Assert.Equal(Usd(reopen["spentUSD"]), AgentSpend.Spent(project));
+        Assert.Equal(reopen["schemaVersion"]!.GetValue<int>(), JsonNode.Parse(ProjectSerialization.Serialize(project))!["schemaVersion"]!.GetValue<int>());
+
+        var older = JsonNode.Parse(source)!;
+        older["schemaVersion"] = 8;
+        Assert.ThrowsAny<Exception>(() => ProjectSerialization.Deserialize(older.ToJsonString()));
+        foreach (var invalid in vectors["invalidEvictedSpend"]!.AsArray().Select(item => item!.GetValue<string>()))
+        {
+            var document = JsonNode.Parse(source)!;
+            document["agentThread"]!["evictedSpend"] = invalid;
+            Assert.ThrowsAny<Exception>(() => ProjectSerialization.Deserialize(document.ToJsonString()));
+        }
+    }
+
     [Fact]
     public void ReviewFieldsSurviveProjectRoundTrip()
     {
