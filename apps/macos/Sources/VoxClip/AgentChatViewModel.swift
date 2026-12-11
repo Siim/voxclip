@@ -493,16 +493,31 @@ import VoxClipMedia
         }
     }
 
+    /// True when the composer holds nothing: no text, attachments, aim chip, skill or style kit.
+    var composerIsEmpty: Bool {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && aim == nil
+            && chosenSkill == nil && chosenStyleKit == nil
+    }
+
     /// A request Core refused after it was sent: its reason goes on the composer line, never in a status another turn
-    /// can hide, and its text comes back into an empty draft so nothing the creator typed is lost.
+    /// can hide. The whole request (text, attachments, aim, skill or kit) comes back only into an empty composer;
+    /// otherwise the notice quotes its text so the creator can copy it, and the two drafts are never mixed.
     private func showRefusal(_ refused: AgentChatSession.RefusedRequest) {
-        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            draft = refused.request.text
+        let request = refused.request
+        if composerIsEmpty {
+            let generated = request.skill.map { "/\($0.name)" } ?? request.styleKit.map { "Apply @\($0.mentionName)." }
+            draft = request.text == generated ? "" : request.text
             draftSelection = nil
-            if attachments.isEmpty { attachments = refused.request.context }
+            attachments = request.context
+            selectionAttachments = []
+            aim = request.aim
+            chosenSkill = request.skill
+            chosenStyleKit = request.styleKit
+            notice = refused.reason
+        } else {
+            notice = "\(refused.reason) Your request: “\(request.text)”"
         }
-        notice = refused.reason
-        editor.announce(refused.reason)
+        editor.announce(notice ?? refused.reason)
     }
 
     func submitDraft(steer: Bool = false) async {

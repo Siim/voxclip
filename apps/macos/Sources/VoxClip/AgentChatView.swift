@@ -49,7 +49,7 @@ import VoxClipCore
                     } else if let question = chat.reviewQuestion {
                         AgentChatQuestion(chat: chat, question: question)
                     }
-                    if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                    if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
                 }
                 .padding(12)
             }

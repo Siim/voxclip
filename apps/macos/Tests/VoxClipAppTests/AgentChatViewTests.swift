@@ -2102,7 +2102,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         return editor
     }
 
-    @Test func aFullChatRefusalDuringPreflightStaysOnTheComposerAndRestoresTheDraft() async throws {
+    @Test func aFullChatRefusalDuringPreflightStaysOnTheComposerWithItsText() async throws {
         let release = ParallelGate()
         let okReply = reply([])
         let connector = ScriptedConnector(authMethod: "plan", script: (0..<3).map { _ in
@@ -2136,15 +2136,90 @@ private struct ChatTestKeys: ProviderKeyStore {
         chat.draft = "Tighten Clip 2"
         await chat.submitDraft()
         try #require(await TestDeadline.until { chat.notice != nil })
-        #expect(chat.notice == "This chat is full. Start a new chat or remove queued requests.")
-        #expect(chat.draft == "Tighten Clip 2")
+        // The Clip 2 aim chip is still on the composer, so the request isn't restored: the notice quotes it instead.
+        let refusal = "This chat is full. Start a new chat or remove queued requests. Your request: “Tighten Clip 2”"
+        #expect(chat.notice == refusal)
+        #expect(chat.draft.isEmpty)
 
         release.open()
         await running.value
         await chat.waitUntilIdle()
         // Clip 1's finish doesn't overwrite the refusal.
-        #expect(chat.notice == "This chat is full. Start a new chat or remove queued requests.")
+        #expect(chat.notice == refusal)
         #expect(await !connector.requests.contains { Self.currentPromptMessage($0.instruction).contains("Tighten Clip 2") })
+    }
+
+    /// Parks connector checks made after `arm()` until `open()`.
+    private final class ArmedGate: Sendable {
+        private let armed = Mutex(false)
+        let gate = ParallelGate()
+        func arm() { armed.withLock { $0 = true } }
+        func open() { gate.open() }
+        func check() async { if armed.withLock({ $0 }) { await gate.wait() } }
+    }
+
+    /// A chat whose 200 rows are all pending, on a CLI billed to a key: a request's preflight asks for spending approval,
+    /// can't save the request to wait, and refuses it.
+    private func fullChatOnAKey(gate: ArmedGate? = nil) throws -> (EditorModel, AgentChatViewModel, ScriptedConnector) {
+        let connector = ScriptedConnector(authMethod: "api_key", script: [], availability: {
+            await gate?.check()
+            return .ready
+        })
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
+        var project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/five-questions.voxclip")))
+        project.agentThread = AgentThread(id: "agent-\(project.id)", turns: (1...200).map { index in
+            AgentTurn(id: "t\(index)", createdAt: Date(timeIntervalSince1970: 1_795_790_000), request: .init(text: "Earlier request \(index)"),
+                      connector: "claude-code", model: "default", state: .pending)
+        })
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        editor.mediaResolved = true
+        editor.refresh()
+        app.set("llm.connector", .string(connector.id.rawValue))
+        return (editor, editor.agentChat, connector)
+    }
+
+    @Test func aRefusalIntoAnEmptyComposerRestoresTheWholeRequest() async throws {
+        let (editor, chat, connector) = try fullChatOnAKey()
+        defer { editor.close() }
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        chat.draft = "Tighten the open clip"
+        chat.attachSelection([captions], adding: true)
+        let aim = chat.currentAim
+        await chat.submitDraft()
+        try #require(await TestDeadline.until { chat.notice != nil })
+
+        #expect(chat.notice == AgentChatSession.chatFullReason)
+        #expect(chat.draft == "Tighten the open clip")
+        #expect(chat.attachments == [captions])
+        #expect(chat.aim == aim)
+        #expect(await connector.requests.isEmpty)
+    }
+
+    @Test func aRefusalNeverMixesItsPayloadIntoAnotherDraft() async throws {
+        let gate = ArmedGate()
+        let (editor, chat, connector) = try fullChatOnAKey(gate: gate)
+        defer { editor.close(); gate.open() }
+        let captions = AgentTurn.Context(kind: .panel, panel: "captions")
+        let music = AgentTurn.Context(kind: .panel, panel: "music")
+        chat.draft = "Tighten the open clip"
+        chat.attachSelection([captions], adding: true)
+        gate.arm()
+        let sending = Task { await chat.submitDraft() }
+        // While the request is still checking its connector, the creator attaches something else to the empty composer.
+        try #require(await TestDeadline.until { chat.draft.isEmpty && chat.attachments.isEmpty })
+        chat.attachSelection([music], adding: true)
+        gate.open()
+        await sending.value
+        try #require(await TestDeadline.until { chat.notice != nil })
+
+        #expect(chat.draft.isEmpty)
+        #expect(chat.attachments == [music])
+        #expect(chat.notice?.hasPrefix(AgentChatSession.chatFullReason) == true)
+        #expect(chat.notice?.contains("Tighten the open clip") == true)
+        #expect(await connector.requests.isEmpty)
     }
 
     @Test func queuedSendIntoAFullChatShowsTheReasonInline() async throws {
