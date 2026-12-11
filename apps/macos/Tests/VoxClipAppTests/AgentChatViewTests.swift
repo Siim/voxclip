@@ -2058,6 +2058,8 @@ private struct ChatTestKeys: ProviderKeyStore {
         }
         private let state = Mutex(State())
 
+        var isOpen: Bool { state.withLock { $0.opened } }
+
         func wait() async {
             await withCheckedContinuation { continuation in
                 let ready = state.withLock { s -> Bool in
@@ -2856,6 +2858,57 @@ private struct ChatTestKeys: ProviderKeyStore {
             .appendingPathComponent("Sources/VoxClip/AgentChatComposer.swift").path, encoding: .utf8)
         #expect(source.contains("Button(chat.composerStopLabel) { chat.stopFromComposer() }"))
         #expect(source.contains("chat.stopFromComposer()"))
+    }
+
+    /// Stop all cancels a request still in its connector check as well as running ones, so the label, its help and the
+    /// announcement count it too.
+    @Test func composerStopCountsARequestStillInPreflight() async throws {
+        let clip1 = "fq-clip-1", clip2 = "fq-clip-2"
+        let clip1In = ParallelGate(), releaseAll = ParallelGate()
+        let probing = ParallelGate(), releaseProbe = ParallelGate()
+        let okReply = reply([])
+        let step: ScriptedConnector.Reply = { _, model in
+            clip1In.open()
+            try await withTaskCancellationHandler {
+                await releaseAll.wait()
+                try Task.checkCancellation()
+            } onCancel: {
+                releaseAll.open()
+            }
+            return .init(object: okReply, model: model, stop: .complete)
+        }
+        let connector = ScriptedConnector(script: Array(repeating: step, count: 4), availability: {
+            if clip1In.isOpen {
+                probing.open()
+                await releaseProbe.wait()
+            }
+            return .ready
+        })
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close(); releaseAll.open(); releaseProbe.open() }
+        let chat = editor.agentChat
+
+        chat.aim = .clip(clip1)
+        let first = Task { await chat.send("Polish Clip 1") }
+        await clip1In.wait()
+        try #require(await TestDeadline.until { chat.workingRows.count == 1 })
+
+        // Clip 2 is still checking its connector: it has no Working row yet, but Stop all cancels it too.
+        chat.aim = .clip(clip2)
+        let second = Task { await chat.send("Polish Clip 2") }
+        await probing.wait()
+        #expect(await TestDeadline.until { chat.composerStopLabel == "Stop all (2)" })
+        #expect(chat.workingRows.count == 1)
+        #expect(chat.composerStopHelp == "Stop all 2 running requests at the next safe point")
+
+        chat.stopFromComposer()
+        #expect(editor.announcements.contains("Stopping all 2 requests."))
+        releaseProbe.open()
+        await first.value
+        await second.value
+        await chat.waitUntilIdle()
+        #expect(chat.composerStopLabel == "Stop")
+        #expect(await connector.requests.count == 1)
     }
     #endif
 }

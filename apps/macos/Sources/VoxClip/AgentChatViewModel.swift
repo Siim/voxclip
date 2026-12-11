@@ -656,20 +656,23 @@ import VoxClipMedia
 
     func stop() { session?.stop() }
 
+    /// Requests the composer's Stop cancels: running turns and those still checking their connector.
+    var stopAllCount: Int { max(activity.stoppableRequestCount, workingRows.count) }
+
     var composerStopLabel: String {
-        let count = workingRows.count
+        let count = stopAllCount
         return count > 1 ? "Stop all (\(count))" : "Stop"
     }
 
     var composerStopHelp: String {
-        let count = workingRows.count
+        let count = stopAllCount
         return count > 1
             ? "Stop all \(count) running requests at the next safe point"
             : "Stop at the next safe point"
     }
 
     func stopFromComposer() {
-        let count = workingRows.count
+        let count = stopAllCount
         let wasRunning = isRunning
         stop()
         if count > 1 {
