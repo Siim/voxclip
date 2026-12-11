@@ -7,6 +7,9 @@ using VoxClip.Core.Services.Settings;
 namespace VoxClip.App.ViewModels;
 
 /// <summary>The quiet line under an agent turn: "💡 Learned for music-bed: “…”" with Review and Decline, or "Declined." with Undo.</summary>
+internal sealed record LearningRowState(string Id, string Skill, LearningState State, DateTimeOffset CreatedAt, string? Status,
+    string? Error, bool Busy, decimal? Price, string? Reason, bool Focused, string Evidence, bool ProjectOpen);
+
 internal sealed record AgentLearningLine(string Id, string Skill, string Rule, LearningState State, bool DeclinedHere)
 {
     internal string Text => $"💡 {(State == LearningState.Approved ? "Added to" : "Learned for")} {Skill}: “{Rule}”";
@@ -114,13 +117,26 @@ internal sealed class LearningsSettingsModel(LearningsStore store, string? share
         Changed?.Invoke();
     }
 
-    internal void Reword(string id, string rule)
+    /// <summary>Leaving the rule box: saves only when the text changed, and says whether it did.</summary>
+    internal bool Reword(string id, string rule)
     {
-        if (Learnings.FirstOrDefault(item => item.Id == id)?.Rule == rule.Trim()) return;
+        if (Learnings.FirstOrDefault(item => item.Id == id)?.Rule == rule.Trim()) return false;
         if (Quote?.Id == id) Quote = null;
         held.Remove(id);
         Change(id, () => store.Reword(id, rule));
+        return true;
     }
+
+    /// <summary>
+    /// What a Settings → Learnings row shows besides its rule box and skill picker. The pane rebuilds a row's status, evidence
+    /// and actions only when this changes, so typing, focus and the next click target survive a reword or another offer.
+    /// </summary>
+    internal LearningRowState RowState(Learning learning) => new(learning.Id, learning.Skill, learning.State, learning.CreatedAt,
+        StatusText(learning), rowErrors.GetValueOrDefault(learning.Id), Busy == learning.Id,
+        Quote is { } quote && quote.Id == learning.Id ? quote.Prepared.MaximumUsd : null,
+        Quote?.Id == learning.Id ? PriceReason(learning) : ApproveReason(learning), Focused == learning.Id,
+        string.Join("\n", learning.Evidence.Select(evidence => $"{evidence.TurnId}/{evidence.ChangeId}/{EvidenceLabel(evidence)}")),
+        OpenChat(learning.ProjectId) is not null);
 
     internal void Retarget(string id, string skill)
     {

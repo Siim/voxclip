@@ -94,6 +94,28 @@ public sealed class LearningsSettingsTests
     }
 
     [Fact]
+    public void RuleEditsAndNewOffersLeaveEachRowInPlace()
+    {
+        using var fixture = Open();
+        var changes = 0;
+        fixture.Model.Changed += () => changes++;
+        var shown = fixture.Model.RowState(fixture.Learning);
+        // Leaving the rule box with the same text saves nothing and refreshes nothing.
+        Assert.False(fixture.Model.Reword(fixture.Learning.Id, $"  {fixture.Learning.Rule} "));
+        Assert.Equal(0, changes);
+        // A changed rule is saved, and the row keeps its status and actions (so Approve stays the click target).
+        Assert.True(fixture.Model.Reword(fixture.Learning.Id, "Keep music at least 15 dB under my voice."));
+        var reworded = fixture.Model.Learnings.Single();
+        Assert.Equal("Keep music at least 15 dB under my voice.", reworded.Rule);
+        Assert.Equal(shown, fixture.Model.RowState(reworded));
+        // A new offer for another turn adds a row and leaves this one as it was.
+        var offer = AgentLearning.Offer.Create("Keep captions short.", "captions", [new(LearningEvidenceKind.Said, "t1", null, "Keep captions short.")])!;
+        fixture.Model.Store.Add(offer, fixture.Project.Id, "t1", "claude-code", "fixture", DateTimeOffset.UtcNow);
+        fixture.Model.Reload();
+        Assert.Equal(shown, fixture.Model.RowState(fixture.Model.Learnings.Single(item => item.Id == fixture.Learning.Id)));
+    }
+
+    [Fact]
     public void TheLearningsTabShowsRowsBadgeAndEvidence()
     {
         using var fixture = Open();
