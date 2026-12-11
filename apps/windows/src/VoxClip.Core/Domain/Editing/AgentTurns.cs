@@ -405,6 +405,20 @@ public static class AgentTurns
         var revised = Change(basis, proposed, replacingChangeId ?? changeId, label, undoName);
         if (oldChange is not null && revised is not null && !AgentChangeContext.RevisionStaysOnChange(oldChange, revised, basis, project, proposed))
             throw new AgentTurnException(AgentTurnError.OutsideAim);
+        // Every stored version must pass the same item rule a lone revised proposal gets, since choosing one later
+        // applies its patch over this basis (preview and Keep do the same).
+        if (oldChange is not null && alternates is { Count: > 1 })
+        {
+            foreach (var alternate in alternates.Where(item => item.Id != chosenAlternate && item.Patch.Count > 0))
+            {
+                var wire = (JsonObject)prepared.Document.DeepClone();
+                foreach (var patch in alternate.Patch) AgentPatchPath.Apply(patch, wire, reverse: false);
+                var versionProject = ProjectFrom(wire);
+                if (Change(basis, versionProject, oldChange.Id, label, undoName) is { } versionChange &&
+                    !AgentChangeContext.RevisionStaysOnChange(oldChange, versionChange, basis, project, versionProject))
+                    throw new AgentTurnException(AgentTurnError.OutsideAim);
+            }
+        }
         var version = oldChange?.ReviewVersion ?? turns[index].Changes.Select(change => change.ReviewVersion).DefaultIfEmpty(1).Max();
         if (revised is not null)
         {

@@ -383,6 +383,19 @@ public enum AgentTurns {
            !AgentChangeContext.revisionStaysOnChange(oldChange, revised: revised, basis: basis, applied: project, proposed: proposed) {
             throw Refusal.outsideAim
         }
+        // Every stored version must pass the same item rule a lone revised proposal gets, since choosing one later
+        // applies its patch over this basis (preview and Keep do the same).
+        if let oldChange, let alternates, alternates.count > 1 {
+            for alternate in alternates where alternate.id != chosenAlternate && !alternate.patch.isEmpty {
+                var wire = prepared.document
+                for patch in alternate.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
+                let version = try Self.project(from: wire, basedOn: project)
+                guard let versionChange = try change(from: basis, to: version, id: oldChange.id, label: label, undoName: undoName) else { continue }
+                if !AgentChangeContext.revisionStaysOnChange(oldChange, revised: versionChange, basis: basis, applied: project, proposed: version) {
+                    throw Refusal.outsideAim
+                }
+            }
+        }
         let version = oldChange?.reviewVersion ?? thread.turns[index].changes.map(\.reviewVersion).max() ?? 1
         revised?.version = min(version, Int(Int32.max) - 1) + 1
         revised?.previousLabel = oldChange?.label

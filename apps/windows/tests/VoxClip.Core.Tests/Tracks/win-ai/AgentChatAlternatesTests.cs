@@ -169,6 +169,31 @@ public sealed class AgentChatAlternatesTests
     }
 
     [Fact]
+    public async Task ReviseRefusesASetWhoseOtherVersionLeavesTheChange()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["reviseVersionsStayOnChange"]!;
+        var replies = section["initialReplies"]!.AsArray().Concat(section["reviseReplies"]!.AsArray()).Select(item => item!.DeepClone()).ToArray();
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var original = Assert.Single(turn.Changes);
+        var expectedCuts = section["expectedCutWordIds"]!.AsArray().Select(item => item!.GetValue<string>()).ToArray();
+        Assert.Equal(expectedCuts, session.Project.Edits.CutWordIds);
+
+        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, original.Id)),
+            TestContext.Current.CancellationToken);
+        // B cuts words outside the original change, so the whole set is refused with the aim rule's text.
+        var kept = session.Project.AgentThread!.Turns[0].Changes[0];
+        Assert.Null(kept.Alternates);
+        Assert.Equal(original.ReviewVersion, kept.ReviewVersion);
+        Assert.Equal(expectedCuts, session.Project.Edits.CutWordIds);
+        var refusal = section["expectedRefusal"]!.GetValue<string>();
+        Assert.Contains(session.Project.AgentThread!.Turns[^1].Steps, step => !step.Ok && step.Digest.Contains(refusal, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task PaidVoiceAlternatesQuoteLocallyWithoutSpendingAtDispatch()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;

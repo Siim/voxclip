@@ -774,6 +774,77 @@
     "expectedVersion": 2,
     "expectedPreviousLabel": "Hook"
   },
+  "reviseVersionsStayOnChange": {
+    "initialRequest": "Trim the first two words of the other clip.",
+    "initialReplies": [
+      {
+        "say": "Trimmed the first two words.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-other",
+              "label": "Trim",
+              "reason": "Drop the first two words.",
+              "cuts": [
+                {
+                  "startWord": 12,
+                  "endWord": 13,
+                  "kind": "falseStart",
+                  "reason": "Start on you."
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "reviseRequest": "Give me two ways to trim it.",
+    "reviseReplies": [
+      {
+        "say": "Two trims are on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-other",
+              "label": "Trim",
+              "reason": "Drop the first word.",
+              "cuts": [
+                {
+                  "startWord": 12,
+                  "endWord": 12,
+                  "kind": "falseStart",
+                  "reason": "Start on tells."
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-other",
+                  "reason": "Drop the first four words.",
+                  "cuts": [
+                    {
+                      "startWord": 12,
+                      "endWord": 15,
+                      "kind": "falseStart",
+                      "reason": "Start on partner."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "expectedCutWordIds": [
+      "w13",
+      "w14"
+    ],
+    "expectedRefusal": "Outside what the creator pointed at (this change). Change only inside it, or ask."
+  },
   "paidVoiceAlternates": {
     "request": "Try two spoken rewrites for the opening line.",
     "replies": [

@@ -61,6 +61,7 @@ import VoxClipTestSupport
             let expectedLabels: [String]
         }
         let project: JSONValue
+        let reviseVersionsStayOnChange: JSONValue
         let proposeHooks: ProposeHooks
         let claudePicksFirst: ClaudeFirst
         let claudeSkipsFlaggedMusic: ClaudeMusic
@@ -215,6 +216,30 @@ import VoxClipTestSupport
         #expect(revised.previousLabel == section.expectedPreviousLabel)
         #expect(revised.alternates == nil)
         #expect(revised.chosenAlternate == nil)
+    }
+
+    @Test func reviseRefusesASetWhoseOtherVersionLeavesTheChange() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.reviseVersionsStayOnChange
+        let replies = section[ai: "initialReplies"].aiArray + section[ai: "reviseReplies"].aiArray
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: replies), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let original = try #require(turn.changes.first)
+        let expectedCuts = section[ai: "expectedCutWordIds"].aiArray.compactMap(\.aiString)
+        #expect(session.project.edits.cutWordIds == expectedCuts)
+
+        await session.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(turn.id, change: original.id)))
+        // B cuts words outside the original change, so the whole set is refused with the aim rule's text.
+        let kept = try #require(session.project.agentThread?.turns.first?.changes.first)
+        #expect(kept.alternates == nil)
+        #expect(kept.reviewVersion == original.reviewVersion)
+        #expect(session.project.edits.cutWordIds == expectedCuts)
+        let refusal = try #require(section[ai: "expectedRefusal"].aiString)
+        let steps = session.project.agentThread?.turns.last?.steps ?? []
+        #expect(steps.contains { !$0.ok && $0.digest.contains(refusal) })
     }
 
     @Test func paidVoiceAlternatesQuoteLocallyWithoutSpendingAtDispatch() async throws {

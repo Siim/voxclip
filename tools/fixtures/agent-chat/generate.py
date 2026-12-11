@@ -838,6 +838,22 @@ write(replays / "alternates.json", dict(
         expectedVersion=2,
         expectedPreviousLabel="Hook",
     ),
+    # S2: every stored version of a revision passes the revision item rule (original items plus the exact inverse).
+    reviseVersionsStayOnChange=dict(
+        initialRequest="Trim the first two words of the other clip.",
+        initialReplies=[step("Trimmed the first two words.",
+                             call("propose_timeline", clipId="clip-other", label="Trim", reason="Drop the first two words.",
+                                  cuts=[dict(startWord=12, endWord=13, kind="falseStart", reason="Start on you.")]), done=True)],
+        reviseRequest="Give me two ways to trim it.",
+        reviseReplies=[step("Two trims are on the card.",
+                            call("propose_timeline", clipId="clip-other", label="Trim", reason="Drop the first word.",
+                                 cuts=[dict(startWord=12, endWord=12, kind="falseStart", reason="Start on tells.")],
+                                 alternates=[dict(clipId="clip-other", reason="Drop the first four words.",
+                                                  cuts=[dict(startWord=12, endWord=15, kind="falseStart", reason="Start on partner.")])]),
+                            done=True)],
+        expectedCutWordIds=["w13", "w14"],
+        expectedRefusal="Outside what the creator pointed at (this change). Change only inside it, or ask.",
+    ),
     paidVoiceAlternates=dict(
         request="Try two spoken rewrites for the opening line.",
         replies=[step("Two voice options are quoted on the card.",
