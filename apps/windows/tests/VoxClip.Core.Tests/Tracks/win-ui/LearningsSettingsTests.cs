@@ -185,6 +185,24 @@ public sealed class LearningsSettingsTests
         Assert.EndsWith("Keep music at least 12 dB under my voice Learned, approved today.", note.Spoken);
     }
 
+    /// <summary>N9: the editor's note sits on the line the approval changed, not on an earlier copy of the same text.</summary>
+    [Fact]
+    public async Task TheEditorNoteSitsWhereTheApprovalChangedTheSkill()
+    {
+        var edit = new JsonObject { ["replace"] = new JsonArray(new JsonObject { ["old"] = "Lift the bed.", ["new"] = "Duck the bed." }), ["append"] = null };
+        using var fixture = Open(false, edit);
+        var skills = new SkillEditorStore(FixtureLoader.SharedRoot, fixture.Root);
+        var shipped = skills.Library().Entries.Single(entry => entry.Name == "music-bed").Markdown;
+        var header = string.Join("---\n", shipped.Split("---\n").Take(2)) + "---\n";
+        skills.Save(header + "## Intro\nDuck the bed.\n## Outro\nLift the bed.\n", editing: "music-bed");
+        await fixture.Model.ApproveAsync(fixture.Learning, Cancellation);
+        Assert.Equal(LearningState.Approved, fixture.Model.Learnings.Single().State);
+        var editor = new SkillsSettingsModel();
+        editor.Load(skills);
+        editor.Open("music-bed");
+        Assert.Equal(["Line 9: Duck the bed.  ← learned, approved today"], editor.LearnedNotes(fixture.Model.Learnings).Select(note => note.Text));
+    }
+
     private sealed class PricedChat : ILearningsChat
     {
         public MakeItBudget? Cap { get; } = new(5m);
