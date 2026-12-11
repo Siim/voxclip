@@ -2418,6 +2418,42 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.last?.request.skill == skill)
     }
 
+    @Test func paidChatReplyChargesTheVideoBudgetAndAReopenedEditorCountsIt() async throws {
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
+        let editor = try openFiveQuestions(connector)
+        defer { editor.close() }
+        editor.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        editor.app.set("clips.autopilot.capUSD", .number(1))
+        let chat = editor.agentChat
+        // Leave exactly $0.06 of the $1 cap: the price of one reply.
+        let used = try #require(editor.videoSpendBudget.reservePurchase(Decimal(string: "0.94")!, extra: 0))
+        used.capture(Decimal(string: "0.94")!)
+        used.release()
+        #expect(chat.capLeft == Decimal(string: "0.06")!)
+
+        chat.aim = .clip("fq-clip-1")
+        chat.draft = "First pass"
+        await chat.submitDraft()
+        guard case .approvalRequired(let approval) = chat.status else {
+            Issue.record("Expected inline API-key approval"); return
+        }
+        await chat.respond(approval, allow: true)
+        await chat.waitUntilIdle()
+        #expect(await connector.requests.count == 1)
+        #expect(chat.capLeft == 0)
+
+        chat.aim = .clip("fq-clip-1")
+        chat.draft = "Second pass"
+        await chat.submitDraft()
+        #expect(await connector.requests.count == 1)
+        #expect(chat.queuedBubbles.first?.workingRowLabel == "Waiting for cap · Clip 1")
+
+        let reopened = EditorModel(document: VoxClipDocument(project: editor.project, demo: true), app: editor.app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        // The reopened editor counts the saved chat charge (the $0.94 here was never recorded as a purchase).
+        #expect(reopened.videoSpendBudget.spent == Decimal(string: "0.06")!)
+    }
+
     @Test func paidComposerRequestsCarryQuoteAndHoldUnknownModelAtConnectorMax() async throws {
         // 1. Known paid Claude model ($0.02–$0.06 -> quote $0.06) through the real composer path.
         let sonnetConnector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
@@ -2437,9 +2473,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         await chat.waitUntilIdle()
         #expect(await sonnetConnector.requests.count == 1)
 
-        // Spend down to $0.04 remaining — below the $0.06 displayed quote.
-        let used = try #require(editor.videoSpendBudget.reservePurchase(Decimal(string: "1.96")!, extra: 0))
-        used.capture(Decimal(string: "1.96")!)
+        // The first pass charged its $0.06 quote. Spend down to $0.04 remaining — below the $0.06 displayed quote.
+        let used = try #require(editor.videoSpendBudget.reservePurchase(Decimal(string: "1.90")!, extra: 0))
+        used.capture(Decimal(string: "1.90")!)
         used.release()
         #expect(chat.capLeft == Decimal(string: "0.04")!)
 
