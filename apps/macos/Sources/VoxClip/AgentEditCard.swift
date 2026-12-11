@@ -71,7 +71,6 @@ extension AgentChatViewModel {
     func closeChangeCard() {
         changeCard = nil
         showingAlternateID = nil
-        changeCardFocused = false
         proposalCursor = nil
         proposalFocus = nil
         cancelUndo()
@@ -81,7 +80,15 @@ extension AgentChatViewModel {
     /// While the row's turn can still publish (running, or parked on a question), its versions can't be chosen: its next
     /// save would bring the others back (#114 S6). The pills and Keep stay visible, disabled with this reason.
     func versionWaitReason(for row: ReviewRow) -> String? {
-        guard row.change.hasAlternates, publishingTurnID == row.turnID else { return nil }
+        guard row.change.hasAlternates else { return nil }
+        if publishingTurnID == row.turnID { return AgentTurns.waitForTurn }
+        return revisionWaitReason(row.turnID, change: row.change.id)
+    }
+
+    /// While a Revise turn that can still publish is aimed at this row (or, with no change named, at a row of this turn), its
+    /// revision replaces the row: the row's Keep, choose and Undo wait for the turn (#114 T4).
+    func revisionWaitReason(_ turnID: String, change changeID: String?) -> String? {
+        guard let aim = revisingAim, aim.turnId == turnID, changeID == nil || aim.changeId == changeID else { return nil }
         return AgentTurns.waitForTurn
     }
 
@@ -99,9 +106,10 @@ extension AgentChatViewModel {
         }
     }
 
+    /// False when there is nothing to cycle, or cycling waits for a turn (#114 B5): Tab then stays focus traversal.
     @discardableResult
     func cycleChangeAlternate(_ row: ReviewRow) -> Bool {
-        guard let alternates = row.change.alternates, alternates.count > 1 else { return false }
+        guard let alternates = row.change.alternates, alternates.count > 1, versionWaitReason(for: row) == nil else { return false }
         let currentID = activeAlternateID(for: row) ?? alternates[0].id
         let currentIndex = alternates.firstIndex(where: { $0.id == currentID }) ?? 0
         let nextIndex = (currentIndex + 1) % alternates.count
@@ -144,6 +152,7 @@ extension AgentChatViewModel {
     }
 
     func keepCardReason(_ row: ReviewRow) -> String? {
+        if let reason = revisionWaitReason(row.turnID, change: row.change.id) { return reason }
         if let reason = reviewEditReason { return reason }
         if row.state == .undone { return "This change is undone." }
         if row.change.hasAlternates {
@@ -181,7 +190,7 @@ extension AgentChatViewModel {
     func handleChangeKey(_ key: String, editingText: Bool = false, focusInCard: Bool = false, isRepeat: Bool = false) -> Bool {
         guard !editingText, let row = openChange else { return false }
         if key == "tab" {
-            guard focusInCard, row.change.hasAlternates else { return false }
+            guard focusInCard, row.change.hasAlternates, versionWaitReason(for: row) == nil else { return false }
             return isRepeat ? true : cycleChangeAlternate(row)
         }
         if isRepeat && key != "up" && key != "down" { return false }
@@ -237,8 +246,6 @@ extension AgentChatViewModel {
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
         .padding(.horizontal, 6)
         .accessibilityIdentifier("agent-change-card")
-        .onChange(of: focusedControl) { _, next in chat.changeCardFocused = next != nil }
-        .onDisappear { chat.changeCardFocused = false }
     }
 
     private func cardTitle(alternatesCount: Int) -> String {
@@ -351,8 +358,9 @@ extension AgentChatViewModel {
                         }
                     }
                     .buttonStyle(.plain)
+                    .disabled(chat.versionWaitReason(for: row) != nil)
                     .focused($focusedControl, equals: .nextVersion)
-                    .help("Switch to the next version (Tab)")
+                    .help(chat.versionWaitReason(for: row) ?? "Switch to the next version (Tab)")
                     .accessibilityLabel("Next version, Tab")
                     .accessibilityIdentifier("agent-change-next-version")
                 }
@@ -419,5 +427,27 @@ extension AgentChatViewModel {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label): \(spoken)")
+    }
+}
+
+/// The change card in its own AppKit host, so the key monitor can tell from the first responder's ancestry alone that focus
+/// is inside the card (#114 B2): Tab cycles versions only there.
+struct ChangeCardHost: NSViewControllerRepresentable {
+    static let identifier = NSUserInterfaceItemIdentifier("agent-change-card")
+    let card: AgentEditCard
+
+    func makeNSViewController(context: Context) -> NSHostingController<AgentEditCard> {
+        let controller = NSHostingController(rootView: card)
+        controller.sizingOptions = []
+        controller.view.identifier = Self.identifier
+        return controller
+    }
+
+    func updateNSViewController(_ controller: NSHostingController<AgentEditCard>, context: Context) {
+        controller.rootView = card
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsViewController: NSHostingController<AgentEditCard>, context: Context) -> CGSize? {
+        nsViewController.sizeThatFits(in: CGSize(width: proposal.width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
     }
 }

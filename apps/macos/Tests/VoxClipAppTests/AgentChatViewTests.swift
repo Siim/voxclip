@@ -2565,7 +2565,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         chat.openReviewRow(row)
         #expect(chat.versionWaitReason(for: row) == AgentTurns.waitForTurn)
         #expect(chat.keepCardReason(row) == AgentTurns.waitForTurn)
-        #expect(chat.cycleChangeAlternate(row))
+        // #114 B5: cycling is unavailable, so Tab stays focus traversal and Next version waits with the same reason.
+        #expect(!chat.cycleChangeAlternate(row))
+        #expect(!chat.handleChangeKey("tab", focusInCard: true))
         #expect(chat.activeAlternateID(for: row) == "A")
         chat.keepChangeCard(row)
         #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.change.alternates?.count == 2)
@@ -2575,6 +2577,58 @@ private struct ChatTestKeys: ProviderKeyStore {
         let after = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
         #expect(chat.versionWaitReason(for: after) == nil)
         #expect(chat.keepCardReason(after) == nil)
+        #expect(chat.handleChangeKey("tab", focusInCard: true))
+    }
+
+    /// #114 T4: while a Revise turn aimed at a row can still publish (here parked on a question), that row's Keep, choose,
+    /// Undo and Tab wait for it; the turn's other rows don't.
+    @Test func aRowBeingRevisedWaitsForItsReviseTurn() async throws {
+        let probe = try open()
+        let clip = try #require(probe.project.edits.clips.first)
+        let clipID = clip.id
+        let first = try #require(probe.index(clip.startWordId))
+        probe.close()
+        func cut(_ end: Int) -> JSONValue {
+            .array([.object(["startWord": .number(Double(first)), "endWord": .number(Double(first + end)), "kind": .string("falseStart"),
+                             "reason": .string("Start later.")])])
+        }
+        let args: JSONValue = .object([
+            "clipId": .string(clipID), "label": .string("Opening"), "reason": .string("Start on the second word."), "cuts": cut(0),
+            "alternates": .array([.object(["clipId": .string(clipID), "reason": .string("Start on the third word."), "cuts": cut(1)])]),
+        ])
+        let connector = ScriptedConnector(replies: [
+            .object(["say": .string("Two openings are on the card."), "done": .bool(true),
+                     "calls": .array([.object(["tool": .string("propose_timeline"), "args": args])])]),
+            .object(["say": .string("Before I revise it:"), "done": .bool(false), "calls": .array([]),
+                     "question": .object(["text": .string("Keep the false start?"), "answers": .array([.string("Yes"), .string("No")])])]),
+            .object(["say": .string("Left it as it is."), "calls": .array([]), "done": .bool(true)]),
+        ])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Give me two ways to open this clip.")
+        let row = try #require(chat.waitingReviewRows.first { $0.change.hasAlternates })
+        #expect(chat.keepCardReason(row) == nil)
+        #expect(chat.undoReason(row.turnID, change: row.change.id) == nil)
+
+        chat.openReviewRow(row)
+        chat.reviseChangeCard(row)
+        await chat.send("Make the opening tighter.")
+        guard case .question = chat.status else { Issue.record("Expected a waiting question"); return }
+        let waiting = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
+        chat.openReviewRow(waiting)
+        #expect(chat.keepCardReason(waiting) == AgentTurns.waitForTurn)
+        #expect(chat.versionWaitReason(for: waiting) == AgentTurns.waitForTurn)
+        #expect(chat.undoReason(waiting.turnID, change: waiting.change.id) == AgentTurns.waitForTurn)
+        #expect(!chat.handleChangeKey("tab", focusInCard: true))
+        chat.keepChangeCard(waiting)
+        #expect(chat.reviewRows.first { $0.change.id == row.change.id }?.change.alternates?.count == 2)
+
+        await chat.send("Yes")
+        #expect(chat.status == .finished)
+        let after = try #require(chat.reviewRows.first { $0.change.id == row.change.id })
+        #expect(chat.keepCardReason(after) == nil)
+        #expect(chat.undoReason(after.turnID, change: after.change.id) == nil)
     }
 
     /// #114 S8: a Rewrite purchase that settles after its offer was declined is recorded by the offer's ID, and the asset
@@ -2829,13 +2883,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
         #expect(chat.activeAlternateID(for: row) == "A")
 
-        // Focus inside a versioned card: plain Tab cycles versions, Shift-Tab stays ordinary focus traversal.
-        let cardContainer = NSView()
-        cardContainer.identifier = NSUserInterfaceItemIdentifier("agent-change-card")
+        // #114 B2: focus inside the open card's own AppKit host in the real window. Plain Tab cycles versions, Shift-Tab
+        // stays ordinary focus traversal. (SwiftUI keyboard focus needs Full Keyboard Access, so the responder here is an
+        // AppKit control placed in the card's host; with it on, SwiftUI's focused control lives in that same host.)
+        let window = try #require(controller.window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let cardHost = try #require(window.contentView.map(views)?.first { $0.identifier == ChangeCardHost.identifier })
         let cardButton = NSButton(title: "Keep A", target: nil, action: nil)
-        cardContainer.addSubview(cardButton)
-        controller.window?.contentView?.addSubview(cardContainer)
-        controller.window?.makeFirstResponder(cardButton)
+        cardHost.addSubview(cardButton)
+        #expect(window.makeFirstResponder(cardButton))
+        #expect(window.firstResponder === cardButton)
         #expect(delegate.handleCompareKey(try tabEvent()))
         #expect(chat.activeAlternateID(for: row) == "B")
         #expect(delegate.handleCompareKey(try tabEvent(repeating: true)))
@@ -2848,12 +2906,11 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(!delegate.handleCompareKey(try tabEvent()))
         #expect(chat.activeAlternateID(for: row) == "B")
 
-        // SwiftUI FocusState tracking inside the card also enables Tab cycling on a versioned card.
-        chat.changeCardFocused = true
+        // Back inside the card, Tab cycles again.
+        #expect(window.makeFirstResponder(cardButton))
         #expect(delegate.handleCompareKey(try tabEvent()))
         #expect(chat.activeAlternateID(for: row) == "A")
         #expect(!delegate.handleCompareKey(try tabEvent(shift: true)))
-        chat.changeCardFocused = false
 
         // On a single-version card, Tab is never taken even with focus inside the card or held.
         chat.keepChangeCard(row)

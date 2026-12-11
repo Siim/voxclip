@@ -43,7 +43,6 @@ import VoxClipMedia
     var proposalFocus: ProposalFocus?
     var changeCard: (cursor: ProposalCursor, source: ChangeCardSource)?
     var showingAlternateID: String?
-    var changeCardFocused = false
     var reviewDoneOpen = false
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
@@ -155,6 +154,7 @@ import VoxClipMedia
     /// The turn that can still publish a checkpoint (running, or parked on a question). Read with `status` so views
     /// update when it finishes.
     var publishingTurnID: String? { _ = status; return session?.publishingTurnID }
+    var revisingAim: AgentAim? { _ = status; return session?.revisingAim }
 
     func elapsedTime(at time: Date = Date()) -> TimeInterval {
         activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
@@ -981,6 +981,7 @@ import VoxClipMedia
     }
 
     func undoReason(_ id: String, change: String? = nil) -> String? {
+        if let reason = revisionWaitReason(id, change: change) { return reason }
         if isRunning { return "Stop the running turn to undo a change." }
         if let reason = reviewEditReason { return reason }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }

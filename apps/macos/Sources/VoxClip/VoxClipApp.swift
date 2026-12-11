@@ -495,7 +495,7 @@ import VoxClipCore
            event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
            let key = event.charactersIgnoringModifiers {
             let action = switch event.keyCode { case 126: "up"; case 125: "down"; case 53: "escape"; case 48: "tab"; default: key.lowercased() }
-            let focusInCard = Self.changeCardHasFocus(in: editor, responder: responder)
+            let focusInCard = Self.changeCardHasFocus(responder)
             if event.type == .keyDown,
                editor.agentChat.handleChangeKey(action, focusInCard: focusInCard, isRepeat: event.isARepeat) { return true }
             if action == "\\" {
@@ -509,19 +509,15 @@ import VoxClipCore
         if event.type == .keyUp { editor.setLookCompare(false) } else if !event.isARepeat { editor.setLookCompare(true) }
         return true
     }
-    /// Tab cycles versions only while focus is inside the open change card; everywhere else Tab stays focus traversal.
-    static func changeCardHasFocus(in editor: EditorModel, responder: NSResponder?) -> Bool {
-        if let view = responder as? NSView {
-            var current: NSView? = view
-            while let candidate = current {
-                if candidate.identifier?.rawValue == "agent-change-card" || candidate.accessibilityIdentifier() == "agent-change-card" {
-                    return true
-                }
-                current = candidate.superview
-            }
+    /// Tab cycles versions only while focus is inside the open change card; everywhere else Tab stays focus traversal. Only
+    /// the current first responder decides: its view is the card's host or inside it (#114 B2).
+    static func changeCardHasFocus(_ responder: NSResponder?) -> Bool {
+        var current = responder as? NSView
+        while let candidate = current {
+            if candidate.identifier == ChangeCardHost.identifier { return true }
+            current = candidate.superview
         }
-        if responder is TranscriptNSTextView || responder is TimelineCanvas { return false }
-        return editor.agentChat.changeCardFocused
+        return false
     }
     /// Text fields, other text views and an input method's composition keep the key.
     static func compareKeyAllowed(_ responder: NSResponder?) -> Bool {
