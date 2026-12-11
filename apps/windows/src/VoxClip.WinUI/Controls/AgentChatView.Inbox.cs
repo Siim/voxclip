@@ -266,16 +266,19 @@ public sealed partial class AgentChatView
 
     private void RenderReviewQuestion(Panel panel, AgentChatSession.Question question, bool inbox, string? turnId = null, string? scopeLabel = null)
     {
-        var scope = scopeLabel ?? "All";
-        panel.Children.Add(Line(inbox ? $"{scope} · {question.Text} · Needs your answer" : question.Text, strong: true));
-        for (var index = 0; index < question.Answers.Count; index++)
+        var presented = AgentChatViewModel.PresentQuestion(question, inbox, scopeLabel);
+        var heading = Line(presented.HeaderText, strong: true);
+        AutomationProperties.SetName(heading, presented.SpokenHeader);
+        panel.Children.Add(heading);
+        for (var index = 0; index < presented.Answers.Count; index++)
         {
-            var answer = question.Answers[index];
-            panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.SendReason, () =>
+            var option = presented.Answers[index];
+            var actionId = turnId is not null ? $"Chat.Question.{turnId}.{index}" : null;
+            panel.Children.Add(ActionRow(option.Label, model.SendReason, () =>
             {
-                if (turnId is not null) _ = model.AnswerQuestionAsync(turnId, answer, lifetime);
-                else _ = send(new(answer, []), false);
-            }));
+                if (turnId is not null) _ = model.AnswerQuestionAsync(turnId, option.Answer, lifetime);
+                else _ = send(new(option.Answer, []), false);
+            }, actionId: actionId, accessibleName: option.SpokenName));
         }
     }
 }

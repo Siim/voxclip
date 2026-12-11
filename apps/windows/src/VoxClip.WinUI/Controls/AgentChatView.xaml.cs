@@ -771,10 +771,10 @@ public sealed partial class AgentChatView : UserControl
         return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
     }
 
-    private static StackPanel ActionRow(string label, string? reason, Action action, string? explanation = null, string? actionId = null)
+    private static StackPanel ActionRow(string label, string? reason, Action action, string? explanation = null, string? actionId = null, string? accessibleName = null)
     {
         var row = Ui.Stack(2);
-        row.Children.Add(ActionButton(label, reason, action, actionId: actionId));
+        row.Children.Add(ActionButton(label, reason, action, accessibleName: accessibleName, actionId: actionId));
         if ((reason ?? explanation) is { } line) row.Children.Add(Line(line, small: true));
         return row;
     }

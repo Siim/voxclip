@@ -14,6 +14,9 @@ internal sealed record AgentWorkingTurnRow(string Id, string ScopeLabel, string 
 internal sealed record AgentQueuedBubble(string Id, string Text, string ScopeLabel, string StatusLabel, string? StatusDetail,
     string WorkingRowLabel, string? SkillName, string? StyleKitName);
 
+internal sealed record AgentQuestionPresentation(string ScopeLabel, string HeaderText, string SpokenHeader,
+    IReadOnlyList<(string Label, string SpokenName, string Answer)> Answers);
+
 internal sealed partial class AgentChatViewModel
 {
     internal IReadOnlySet<string> ActiveWorkerClipIds
@@ -97,6 +100,19 @@ internal sealed partial class AgentChatViewModel
         }).ToArray();
 
     internal IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions => Activity.PausedQuestions;
+
+    internal static AgentQuestionPresentation PresentQuestion(AgentChatSession.Question question, bool inbox, string? scopeLabel)
+    {
+        var scope = string.IsNullOrWhiteSpace(scopeLabel) ? "All" : scopeLabel;
+        var header = inbox ? $"{scope} · {question.Text} · Needs your answer" : $"{scope} · {question.Text}";
+        var spokenHeader = inbox ? $"{scope}, {question.Text}, Needs your answer" : $"{scope}, {question.Text}";
+        var answers = question.Answers.Select((answer, index) =>
+        {
+            var letter = (char)('A' + index);
+            return ($"{letter} · {answer}", $"{scope}, {letter}, {answer}", answer);
+        }).ToArray();
+        return new(scope, header, spokenHeader, answers);
+    }
 
     internal AgentWorkingHeader? WorkingHeader(DateTimeOffset time, bool reduceMotion)
     {

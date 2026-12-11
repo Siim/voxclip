@@ -3065,5 +3065,63 @@ public sealed class AgentChatTests
             if (Directory.Exists(tempData)) Directory.Delete(tempData, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task DuplicateQuestionsOnDifferentClipsAlwaysShowAndSpeakClipLabel()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string clip1 = "fq-clip-1", clip2 = "fq-clip-2";
+        var sameQuestionReply = new JsonObject
+        {
+            ["say"] = "Pick a tone.",
+            ["done"] = false,
+            ["calls"] = new JsonArray(),
+            ["question"] = new JsonObject
+            {
+                ["text"] = "Pick a tone",
+                ["answers"] = new JsonArray("Crisp", "Warm"),
+            },
+        };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) =>
+            Task.FromResult(new RawCompletion(null, sameQuestionReply, model, new StopKind.Complete(), null, null)));
+
+        var editor = new EditorViewModel(FiveQuestions());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
+            saveProposal: editor.SaveChatProposal) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        chat.SetAim(AgentAim.Clip(clip1));
+        await chat.SendAsync("Ask Clip 1", ct);
+        chat.SetAim(AgentAim.Clip(clip2));
+        await chat.SendAsync("Ask Clip 2", ct);
+
+        Assert.Equal(2, chat.OpenQuestions.Count);
+        var q1Scope = chat.ScopeLabel(chat.OpenQuestions[0].Scope);
+        var q2Scope = chat.ScopeLabel(chat.OpenQuestions[1].Scope);
+        Assert.Equal("Clip 1", q1Scope);
+        Assert.Equal("Clip 2", q2Scope);
+
+        // Both Chat (inbox: false) and Changes (inbox: true) always display and speak the clip label.
+        var chatQ1 = AgentChatViewModel.PresentQuestion(chat.OpenQuestions[0].Question, inbox: false, q1Scope);
+        var chatQ2 = AgentChatViewModel.PresentQuestion(chat.OpenQuestions[1].Question, inbox: false, q2Scope);
+        Assert.Equal("Clip 1 · Pick a tone", chatQ1.HeaderText);
+        Assert.Equal("Clip 2 · Pick a tone", chatQ2.HeaderText);
+        Assert.Equal("Clip 1, Pick a tone", chatQ1.SpokenHeader);
+        Assert.Equal("Clip 2, Pick a tone", chatQ2.SpokenHeader);
+        Assert.Equal("Clip 1, A, Crisp", chatQ1.Answers[0].SpokenName);
+        Assert.Equal("Clip 2, A, Crisp", chatQ2.Answers[0].SpokenName);
+
+        var inboxQ1 = AgentChatViewModel.PresentQuestion(chat.OpenQuestions[0].Question, inbox: true, q1Scope);
+        Assert.Equal("Clip 1 · Pick a tone · Needs your answer", inboxQ1.HeaderText);
+        Assert.Equal("Clip 1, Pick a tone, Needs your answer", inboxQ1.SpokenHeader);
+
+        var winui = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI"));
+        var inboxView = File.ReadAllText(Path.Combine(winui, "Controls", "AgentChatView.Inbox.cs"));
+        Assert.DoesNotContain("inbox ? $\"{scope} · {question.Text} · Needs your answer\" : question.Text", inboxView);
+        Assert.Contains("AgentChatViewModel.PresentQuestion", inboxView);
+        Assert.Contains("AutomationProperties.SetName(heading, presented.SpokenHeader)", inboxView);
+        Assert.Contains("accessibleName: option.SpokenName", inboxView);
+    }
 }
 #endif
