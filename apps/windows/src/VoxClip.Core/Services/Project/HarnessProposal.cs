@@ -375,19 +375,22 @@ public sealed class HarnessProposal
     public (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
         Review(Domain.Shared.Project snapshot, string sharedRoot, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
             IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null,
-            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null) =>
-        ReviewCore(snapshot, sharedRoot, index, recordingTranscript, preview, preparedMusic, styleKit, checkpoint, ids, null);
+            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null,
+            bool asVersion = false) =>
+        ReviewCore(snapshot, sharedRoot, index, recordingTranscript, preview, preparedMusic, styleKit, checkpoint, ids, null, asVersion);
 
     internal (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
         ReviewForClip(Domain.Shared.Project snapshot, string sharedRoot, string clipIdOverride, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
             IReadOnlyList<ProjectMusic>? preparedMusic = null, StyleKit? styleKit = null, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint = null,
-            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null) =>
-        ReviewCore(snapshot, sharedRoot, index, recordingTranscript, preview, preparedMusic, styleKit, checkpoint, ids, clipIdOverride);
+            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids = null,
+            bool asVersion = false) =>
+        ReviewCore(snapshot, sharedRoot, index, recordingTranscript, preview, preparedMusic, styleKit, checkpoint, ids, clipIdOverride, asVersion);
 
     private (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
         ReviewCore(Domain.Shared.Project snapshot, string sharedRoot, int index, Transcript? recordingTranscript, bool preview,
             IReadOnlyList<ProjectMusic>? preparedMusic, StyleKit? styleKit, Action<ClipAutopilotOperation, Domain.Shared.Project>? checkpoint,
-            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids, string? clipIdOverride)
+            Func<IReadOnlyList<ClipAutopilotOperation>, Domain.Shared.Project, IReadOnlyList<ClipAutopilotOperation>>? ids, string? clipIdOverride,
+            bool asVersion)
     {
         ValidateRevision(snapshot);
         var original = snapshot;
@@ -434,7 +437,8 @@ public sealed class HarnessProposal
         _ = ProjectSerialization.Serialize(candidate);
         if (BaseRevision == Revision(candidate, timelines, version) && Equals(candidate.StyleKit, original.StyleKit))
         {
-            if (result.Pending.Count == 0 && !awaitingRecording) throw new HarnessException("The timeline doesn't change the project.");
+            // A version that changes nothing is refused with the version set's own reason, whichever slot holds it (#114 V4).
+            if (result.Pending.Count == 0 && !awaitingRecording && !asVersion) throw new HarnessException("The timeline doesn't change the project.");
             return (original, operations, result.Pending);
         }
         return (candidate, operations, result.Pending);

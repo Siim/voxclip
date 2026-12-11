@@ -706,6 +706,9 @@ hook_a = dict(clipId="clip-main", label="Hook", reason="Open with the client res
               parts=[dict(startWord=0, endWord=5), dict(startWord=6, endWord=11)])
 hook_b = dict(clipId="clip-main", reason="Open with the partner twist.",
               parts=[dict(startWord=12, endWord=17), dict(startWord=6, endWord=11)])
+# The clip's own parts: a version with nothing to play.
+hook_same = dict(clipId="clip-main", reason="Keep the opening.", parts=[dict(startWord=0, endWord=2), dict(startWord=6, endWord=11)])
+no_op = "Every alternate version must change the project."
 hook_c = dict(clipId="clip-main", reason="Open with the simple takeaway.",
               parts=[dict(startWord=18, endWord=23), dict(startWord=6, endWord=11)])
 
@@ -765,6 +768,13 @@ write(ROOT / "agent-chat/alternates-cases.json", dict(
                        alternates=[bed_b])),
         dict(name="empty alternates", valid=False,
              args=dict(hook_a, alternates=[])),
+        # A version that keeps the clip as it is changes nothing, whichever slot holds it (#114 V4).
+        dict(name="a version that changes nothing as B", valid=False, refusal=no_op,
+             args=dict(hook_a, alternates=[hook_same])),
+        dict(name="a version that changes nothing as A", valid=False, refusal=no_op,
+             args=dict(hook_same, label="Hook", alternates=[hook_b])),
+        dict(name="a version that changes nothing as C", valid=False, refusal=no_op,
+             args=dict(hook_a, alternates=[hook_b, hook_same])),
         dict(name="more than three versions", valid=False,
              args=dict(hook_a, alternates=[hook_b, hook_c,
                   dict(clipId="clip-main", reason="Fourth hook.", parts=[dict(startWord=0, endWord=4), dict(startWord=6, endWord=11)])])),

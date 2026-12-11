@@ -152,7 +152,8 @@ public enum HarnessTools {
                     refusals.append(.object(["timelineIndex": .number(Double(index)), "reason": .string(refusal.copy)]))
                     continue
                 }
-                guard recording != nil || review.project != project || !review.pending.isEmpty else {
+                // A version set judges its own no-op, so the reason doesn't depend on which slot holds it (#114 V4).
+                guard recording != nil || review.project != project || !review.pending.isEmpty || !validatedAlternates[index].isEmpty else {
                     throw HarnessError.invalid("The timeline doesn't change the project.")
                 }
                 if !validatedAlternates[index].isEmpty {

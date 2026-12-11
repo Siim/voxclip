@@ -157,7 +157,7 @@ public static class HarnessTools
                     var key = timelines[index].RecordingKey;
                     var transcript = key is null ? null : HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache);
                     try { review = proposal.Review(project, shared, index, transcript, preview: true, preparedMusic: imported, styleKit: chat ? styleKit : null,
-                        ids: revisionIds); }
+                        ids: revisionIds, asVersion: validatedAlternates[index].Count > 0); }
                     catch (HarnessTimelineEditException refusal)
                     {
                         refusals.Add((JsonNode)new JsonObject { ["timelineIndex"] = index, ["reason"] = refusal.Message });
@@ -181,7 +181,7 @@ public static class HarnessTools
                             try
                             {
                                 altReview = altProposal.ReviewForClip(project, shared, targetClipId, 0, altTranscript, preview: true,
-                                    preparedMusic: imported, styleKit: chat ? styleKit : null, ids: revisionIds);
+                                    preparedMusic: imported, styleKit: chat ? styleKit : null, ids: revisionIds, asVersion: true);
                             }
                             catch (HarnessException) { throw; }
                             catch (Exception) { throw new HarnessException("An alternate version isn't valid on its own."); }

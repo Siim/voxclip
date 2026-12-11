@@ -825,6 +825,128 @@
       }
     },
     {
+      "name": "a version that changes nothing as B",
+      "valid": false,
+      "refusal": "Every alternate version must change the project.",
+      "args": {
+        "clipId": "clip-main",
+        "label": "Hook",
+        "reason": "Open with the client result.",
+        "parts": [
+          {
+            "startWord": 0,
+            "endWord": 5
+          },
+          {
+            "startWord": 6,
+            "endWord": 11
+          }
+        ],
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "Keep the opening.",
+            "parts": [
+              {
+                "startWord": 0,
+                "endWord": 2
+              },
+              {
+                "startWord": 6,
+                "endWord": 11
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a version that changes nothing as A",
+      "valid": false,
+      "refusal": "Every alternate version must change the project.",
+      "args": {
+        "clipId": "clip-main",
+        "reason": "Keep the opening.",
+        "parts": [
+          {
+            "startWord": 0,
+            "endWord": 2
+          },
+          {
+            "startWord": 6,
+            "endWord": 11
+          }
+        ],
+        "label": "Hook",
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "Open with the partner twist.",
+            "parts": [
+              {
+                "startWord": 12,
+                "endWord": 17
+              },
+              {
+                "startWord": 6,
+                "endWord": 11
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a version that changes nothing as C",
+      "valid": false,
+      "refusal": "Every alternate version must change the project.",
+      "args": {
+        "clipId": "clip-main",
+        "label": "Hook",
+        "reason": "Open with the client result.",
+        "parts": [
+          {
+            "startWord": 0,
+            "endWord": 5
+          },
+          {
+            "startWord": 6,
+            "endWord": 11
+          }
+        ],
+        "alternates": [
+          {
+            "clipId": "clip-main",
+            "reason": "Open with the partner twist.",
+            "parts": [
+              {
+                "startWord": 12,
+                "endWord": 17
+              },
+              {
+                "startWord": 6,
+                "endWord": 11
+              }
+            ]
+          },
+          {
+            "clipId": "clip-main",
+            "reason": "Keep the opening.",
+            "parts": [
+              {
+                "startWord": 0,
+                "endWord": 2
+              },
+              {
+                "startWord": 6,
+                "endWord": 11
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "more than three versions",
       "valid": false,
       "args": {
