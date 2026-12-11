@@ -453,15 +453,10 @@ public sealed class HarnessProposal
 
     internal static double? RenderedSeconds(Domain.Shared.Project candidate, string clipId)
     {
-        if (EditingEngine.FromProject(candidate) is not { } state) return null;
-        var source = candidate.Media.Source;
-        state = state with { ActiveClipId = clipId };
-        var rate = source.Audio?.SampleRate ?? 48_000;
-        var edit = EditingEngine.BuildEditPlan(EditingEngine.BuildSegments(state, source.DurationSeconds), source.DurationSeconds, rate, state.PauseKeepSeconds);
+        if (EditingEngine.FromProject(candidate) is null || candidate.Edits.Clips.All(clip => clip.Id != clipId)) return null;
+        // The clip as it renders (Mac `RenderCallerInputs.timeline`): a story clip's parts only, or its rewritten voice.
+        var rendered = RenderCallerInputs.Timeline(candidate, clipId);
         var speed = ClipControlsProject.Controls(clipId, candidate)?.Speed ?? 1;
-        RenderTimeline rendered = new RenderTimeline.Legacy(edit);
-        if (candidate.SchemaVersion >= 3 && VoiceLabOutputPlanner.Build(candidate, VoiceLabOutputScope.Clip(clipId)) is
-            { RequiresSyntheticRendering: true } reviewed) rendered = new RenderTimeline.VoiceLab(reviewed);
         var timing = ClipSpeedTiming.ForEffects(speed, rendered.MapTime, ClipEffects.Rendered(candidate, clipId));
         return timing.Rendered(rendered.Duration);
     }

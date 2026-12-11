@@ -334,6 +334,26 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal(AgentTurnError.Unavailable, error.Error);
     }
 
+    /// <summary>Parity (#114): a music version whose bed must be made is a priced offer on both Cores, quoted on the story clip's
+    /// rendered parts.</summary>
+    [Fact]
+    public async Task APaidBedMusicVersionIsQuotedOnTheClipsRenderedParts()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["paidBedMusicVersions"]!;
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var offer = Assert.Single(turn.Offers);
+        Assert.Equal(AgentOfferKind.GenerateMusic, offer.Kind);
+        Assert.Equal(section["expectedQuoteUSD"]!.GetValue<string>(), offer.QuoteUSD);
+        var version = section["expectedOfferVersion"]!.GetValue<string>();
+        var versions = Assert.Single(turn.Changes).Alternates!;
+        Assert.Equal([version], versions.Where(alt => alt.OfferId is not null).Select(alt => alt.Id));
+        Assert.Equal(offer.Id, versions.Single(alt => alt.Id == version).OfferId);
+    }
+
     private sealed record PaidVoiceSetup(Project Project, string TurnId, string ChangeId, IReadOnlyDictionary<string, AgentOffer> Offers,
         JsonNode Asset, JsonNode Segment)
     {

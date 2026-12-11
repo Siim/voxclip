@@ -61,6 +61,12 @@ import VoxClipTestSupport
             let expectedLabels: [String]
             let placedTakeB: JSONValue
         }
+        struct PaidBed: Decodable {
+            let request: String
+            let replies: [JSONValue]
+            let expectedOfferVersion: String
+            let expectedQuoteUSD: String
+        }
         let project: JSONValue
         let reviseVersionsStayOnChange: JSONValue
         let claudeReviseKeepsOneRow: JSONValue
@@ -73,6 +79,7 @@ import VoxClipTestSupport
         let claudeSkipsCheckedHook: ClaudeHook
         let reviseReplacesSet: ReviseSet
         let paidVoiceAlternates: PaidVoice
+        let paidBedMusicVersions: PaidBed
     }
 
     @Test func alternatesValidationVectors() async throws {
@@ -397,6 +404,25 @@ import VoxClipTestSupport
             unavailable = true
         }
         #expect(unavailable)
+    }
+
+    /// Parity (#114): a music version whose bed must be made is a priced offer on both Cores, quoted on the story clip's
+    /// rendered parts.
+    @Test func aPaidBedMusicVersionIsQuotedOnTheClipsRenderedParts() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.paidBedMusicVersions
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: section.replies), model: "fixture")
+        await session.send(.init(text: section.request))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let offer = try #require(turn.offers.first)
+        #expect(turn.offers.count == 1)
+        #expect(offer.kind == .generateMusic)
+        #expect(offer.quoteUSD == section.expectedQuoteUSD)
+        let versions = try #require(turn.changes.first?.alternates)
+        #expect(versions.filter { $0.offerId != nil }.map(\.id) == [section.expectedOfferVersion])
+        #expect(versions.first { $0.id == section.expectedOfferVersion }?.offerId == offer.id)
     }
 
     @MainActor private struct PaidVoiceSetup {

@@ -868,6 +868,19 @@ write(replays / "alternates.json", dict(
         chosen="B",
         expectedTrackId="track-warm",
     ),
+    # A version whose bed must be made is a priced offer on both Cores, quoted on the story clip's rendered parts
+    # (7.67 s of w1-w3 and w7-w12, so 8 s of music), not on its whole word span.
+    paidBedMusicVersions=dict(
+        request="Try a library bed and a new one.",
+        replies=[step("Two music versions are on the card.",
+                      call("propose_timeline",
+                           clipId="clip-main", label="Music", reason="Loud synth bed.",
+                           music=dict(trackId="track-loud", duckDb=-12),
+                           alternates=[dict(clipId="clip-main", reason="New soft piano bed.",
+                                            music=dict(brief="Soft piano bed", duckDb=-12))]), done=True)],
+        expectedOfferVersion="B",
+        expectedQuoteUSD="0.02",
+    ),
     claudeSkipsCheckedHook=dict(
         request="Pick the opening hook.",
         replies=[step("I went with the clean partner hook.",

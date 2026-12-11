@@ -651,6 +651,41 @@
     "chosen": "B",
     "expectedTrackId": "track-warm"
   },
+  "paidBedMusicVersions": {
+    "request": "Try a library bed and a new one.",
+    "replies": [
+      {
+        "say": "Two music versions are on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Music",
+              "reason": "Loud synth bed.",
+              "music": {
+                "trackId": "track-loud",
+                "duckDb": -12
+              },
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "New soft piano bed.",
+                  "music": {
+                    "brief": "Soft piano bed",
+                    "duckDb": -12
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "expectedOfferVersion": "B",
+    "expectedQuoteUSD": "0.02"
+  },
   "claudeSkipsCheckedHook": {
     "request": "Pick the opening hook.",
     "replies": [
