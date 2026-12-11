@@ -168,13 +168,15 @@ public final class EffectFrames: Sendable {
                       controls: ProjectClipControls? = nil, motionCrop: ClipEffect.Rect? = nil,
                       caption: ClipEffect.Rect? = nil, overlayFailed: () -> Void = {}) -> CIImage {
         var result = image
-        for effect in input.picture where (effect.kind.usesPosition || effect.kind == .motionTemplate) && time >= effect.start && time < effect.end {
+        let window = FrameCompositor.normalizedCrop(crop, in: source)
+        for var effect in input.picture where (effect.kind.usesPosition || effect.kind == .motionTemplate) && time >= effect.start && time < effect.end {
+            if (effect.kind == .title || effect.kind == .lowerThird), let rect = effect.rect,
+               let window, let shown = FrameMark.renderedRegion(rect, controls: controls, crop: window, motion: motionCrop) {
+                effect.position = FrameMark.titlePosition(shown)
+            }
             let opacity = effect.opacity(at: time)
             guard opacity > 0 else { continue }
             if effect.kind == .motionTemplate {
-                let window: ClipEffect.Rect? = source.width > 0 && source.height > 0
-                    ? .init(x: (crop.minX - source.minX) / source.width, y: (source.maxY - crop.maxY) / source.height,
-                            width: crop.width / source.width, height: crop.height / source.height) : nil
                 let face = templateFaces[effect.id].map { controls?.mapRect($0) ?? $0 }
                 guard let graphic = motionTemplate(effect, output: output, time: time, crop: window, face: face,
                                                    motionCrop: motionCrop, caption: caption) else {

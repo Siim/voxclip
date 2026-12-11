@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Siim/voxclip/main/shared/schemas/project.schema.json",
-  "title": "VoxClip project file (.voxclip), schemaVersion 1, 2, 3, 4, 5, 6, 7, 8 or 9",
+  "title": "VoxClip project file (.voxclip), schemaVersion 1, 2, 3, 4, 5, 6, 7, 8, 9 or 10",
   "description": "One portable UTF-8 JSON document per project, identical on macOS and Windows. It references the source media (never embeds it) and stores the transcript, the edits (cut set, corrections, clip range layer), caption choices, export choices, share captions and cached AI clip results. Caches (levels, thumbnails, proxies) live in the app support directory, never here. Secrets never appear in this file. Semantics that JSON Schema cannot express are normative in doc/spec/editing.md section 10. The apps do not run a JSON Schema engine at runtime; they decode strictly into typed models (doc/architecture.md section 2.1), and tests validate every file the apps write against this schema.",
   "type": "object",
   "additionalProperties": false,
@@ -36,7 +36,8 @@
         6,
         7,
         8,
-        9
+        9,
+        10
       ]
     },
     "id": {
@@ -270,7 +271,8 @@
               6,
               7,
               8,
-              9
+              9,
+              10
             ]
           }
         }
@@ -741,6 +743,86 @@
           "required": [
             "notes"
           ]
+        }
+      }
+    },
+    {
+      "$comment": "Change-row clips (ADR-R60) and picture marks (ADR-R61) need v10.",
+      "if": {
+        "properties": {
+          "schemaVersion": {
+            "maximum": 9
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "agentThread": {
+            "properties": {
+              "turns": {
+                "items": {
+                  "properties": {
+                    "request": {
+                      "properties": {
+                        "aim": {
+                          "not": {
+                            "required": [
+                              "kind"
+                            ],
+                            "properties": {
+                              "kind": {
+                                "const": "mark"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "changes": {
+                      "items": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "clipId"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "previousLabel"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "media": {
+            "properties": {
+              "footage": {
+                "items": {
+                  "not": {
+                    "required": [
+                      "region"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "motionCues": {
+            "items": {
+              "not": {
+                "required": [
+                  "region"
+                ]
+              }
+            }
+          }
         }
       }
     }
@@ -3588,6 +3670,9 @@
           },
           "minContains": 1,
           "maxContains": 1
+        },
+        "region": {
+          "$ref": "#/$defs/clipEffectRect"
         }
       },
       "description": "Canonical wire only: duration is 0.1...120 seconds with 1e-9 arithmetic tolerance; progress is strictly ascending with first 0 and last 1. Runtime rejects noncanonical arrays before model normalization. Overlap is permitted for defensive evaluation; authored UI rejects it."
@@ -4497,6 +4582,7 @@
                 "text",
                 "position",
                 "animation",
+                "rect",
                 "fadeInSeconds",
                 "fadeOutSeconds"
               ]
@@ -4536,6 +4622,7 @@
                 "text",
                 "position",
                 "animation",
+                "rect",
                 "fadeInSeconds",
                 "fadeOutSeconds"
               ]
@@ -5283,6 +5370,9 @@
           "type": "number",
           "minimum": 0,
           "maximum": 2
+        },
+        "region": {
+          "$ref": "#/$defs/clipEffectRect"
         }
       }
     },
@@ -6046,6 +6136,29 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 2147483647
+        },
+        "previousLabel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Schema v10 and later (ADR-R60)."
+        },
+        "clipId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Schema v10 and later (ADR-R60)."
         }
       }
     },
@@ -6591,6 +6704,160 @@
             "changeId": {
               "type": "string",
               "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "seconds",
+            "shape"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "mark"
+              ]
+            },
+            "seconds": {
+              "type": "number"
+            },
+            "shape": {
+              "$ref": "#/$defs/frameMark"
+            },
+            "clipId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "recordingKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sourceSeconds": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    },
+    "frameMark": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "x",
+            "y",
+            "w",
+            "h"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "box"
+              ]
+            },
+            "x": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "y": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "w": {
+              "type": "number",
+              "minimum": 0.01,
+              "maximum": 1
+            },
+            "h": {
+              "type": "number",
+              "minimum": 0.01,
+              "maximum": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "x1",
+            "y1",
+            "x2",
+            "y2"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "arrow"
+              ]
+            },
+            "x1": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "y1": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "x2": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "y2": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "points"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "scribble"
+              ]
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "x",
+                  "y"
+                ],
+                "properties": {
+                  "x": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "y": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                }
+              },
+              "minItems": 2,
+              "maxItems": 256
             }
           }
         }

@@ -1,7 +1,7 @@
 import Foundation
 
 enum AgentPatchPath {
-    enum Token: Equatable { case key(String), member(String) }
+    enum Token: Hashable { case key(String), member(String) }
     static let roots: Set<String> = ["edits", "captions", "clipStyle", "styleKit", "clipControls", "clipEffects", "music", "motionCues", "captionTranslations", "voiceLab", "export"]
     static let optionalCollections: Set<String> = ["clipControls", "clipEffects", "music", "motionCues", "captionTranslations"]
     static let voiceUses: Set<String> = ["segments", "cleanAudio", "wholeClipRevoices"]
@@ -69,6 +69,9 @@ enum AgentPatchPath {
     }
 
     static func overlaps(_ first: AgentPatch, _ second: AgentPatch) -> Bool {
+        if first.path == second.path, let firstIDs = cutDelta(first), let secondIDs = cutDelta(second) {
+            return !firstIDs.isDisjoint(with: secondIDs)
+        }
         guard let left = tokens(first.path), let right = tokens(second.path) else { return false }
         if left.starts(with: right) || right.starts(with: left) { return true }
         func orderTouchesMembership(_ order: [Token], _ member: [Token]) -> Bool {
@@ -76,6 +79,25 @@ enum AgentPatchPath {
             return false
         }
         return orderTouchesMembership(left, right) || orderTouchesMembership(right, left)
+    }
+
+    static func cutDelta(_ patch: AgentPatch) -> Set<JSONValue>? {
+        guard patch.path == "/edits/cutWordIds" || patch.path == "/edits/cutPauseIds",
+              case .array(let before) = patch.before, case .array(let after) = patch.after else { return nil }
+        return Set(before).symmetricDifference(after)
+    }
+
+    static func handFields(_ patch: AgentPatch, watched: [AgentPatch], remainder: Bool = false) -> AgentPatch? {
+        let matches = watched.filter { overlaps(patch, $0) }
+        guard !matches.isEmpty else { return remainder ? patch : nil }
+        guard let changed = cutDelta(patch), matches.allSatisfy({ $0.path == patch.path && cutDelta($0) != nil }) else {
+            return remainder ? nil : patch
+        }
+        let watchedIDs = matches.reduce(into: Set<JSONValue>()) { $0.formUnion(cutDelta($1) ?? []) }
+        let selected = remainder ? changed.subtracting(watchedIDs) : changed.intersection(watchedIDs)
+        guard !selected.isEmpty else { return nil }
+        return AgentPatch(path: patch.path, before: .array(patch.before.aiArray.filter(selected.contains)),
+                          after: .array(patch.after.aiArray.filter(selected.contains)))
     }
 
     static func diff(_ before: JSONValue?, _ after: JSONValue?, path: String, into patches: inout [AgentPatch]) {
@@ -133,6 +155,27 @@ enum AgentPatchPath {
         return ids.count == values.count && Set(ids).count == ids.count ? ids : nil
     }
 
+    static func value(at path: String, in document: JSONValue) -> JSONValue? {
+        guard let tokens = tokens(path) else { return nil }
+        var value = document
+        for (index, token) in tokens.enumerated() {
+            let key = identityKey(tokens[..<index])
+            switch (token, value) {
+            case (.key(let name), .object(let fields)):
+                guard let field = fields[name] else { return nil }
+                value = field
+            case (.key("@order"), .array(let items)):
+                guard let ids = identities(items, key: key) else { return nil }
+                value = .array(ids.map(JSONValue.string))
+            case (.member(let member), .array(let items)):
+                guard let item = items.first(where: { id($0, key: key) == member }) else { return nil }
+                value = item
+            default: return nil
+            }
+        }
+        return value
+    }
+
     private static func defaultControls(_ clipID: String) -> JSONValue? {
         guard let data = try? ProjectJSON.encoder().encode(ProjectClipControls(clipId: clipID)) else { return nil }
         return try? JSONDecoder().decode(JSONValue.self, from: data)
@@ -147,7 +190,19 @@ enum AgentPatchPath {
             if !force && actual != expected { throw AgentTurns.Refusal.conflict(patch.path) }
         }
         func replace(_ value: JSONValue?, _ remaining: ArraySlice<Token>) throws -> JSONValue? {
-            guard let token = remaining.first else { try check(value); return desired }
+            guard let token = remaining.first else {
+                if value != expected, case .array(let live) = value, let changed = cutDelta(patch) {
+                    let existing = Set(live), was = Set(expected?.aiArray ?? [])
+                    let wanted = desired?.aiArray ?? [], wantedSet = Set(wanted)
+                    if !force && !existing.symmetricDifference(was).isDisjoint(with: changed) {
+                        throw AgentTurns.Refusal.conflict(patch.path)
+                    }
+                    return .array(live.filter { !changed.contains($0) || wantedSet.contains($0) }
+                                  + wanted.filter { changed.contains($0) && !existing.contains($0) })
+                }
+                try check(value)
+                return desired
+            }
             let tail = remaining.dropFirst()
             let key = identityKey(tokens[..<remaining.startIndex])
             switch (token, value) {

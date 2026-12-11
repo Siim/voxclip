@@ -8,6 +8,7 @@ using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
@@ -23,6 +24,277 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    [Fact]
+    public async Task KeptClaudeRevisionShowsItsVersion()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot,
+            new ScriptedConnector(replay["replies"]!.AsArray().Concat([replay["aimedRevisionReply"]])), "fixture", defaultMode: AgentMode.Claude);
+        var cancellation = TestContext.Current.CancellationToken;
+        await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), cancellation);
+        var original = session.Project.AgentThread!.Turns.Last();
+        var selected = original.Changes.Last();
+        await session.SendAsync(new("Reconsider this word.", [], Aim: AgentAim.Change(original.Id, selected.Id)), cancellation);
+        project = AgentTurns.KeepChange(session.Project, original.Id, selected.Id);
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var row = Assert.Single(chat.ReviewRows, row => row.Change.Id == selected.Id);
+        Assert.Equal(2, row.Change.ReviewVersion);
+        Assert.Equal("Kept · v2", chat.ReviewRowDetails(row).Marker);
+    }
+
+    [Fact]
+    public void DeletedOverlayChangePlaysWhereTheOverlayWas()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/deleted-item-preview.json"))!;
+        var source = ProjectSerialization.Deserialize(FixtureLoader.ReadText(vector["project"]!.GetValue<string>()));
+        var prior = VoxClip.Core.Domain.ContextDemo.ContextDemoProject.UpgradeToV4(source) with
+            { ClipEffects = [JsonSerializer.SerializeToElement(vector["effect"])] };
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(prior, prior with { ClipEffects = [] }, "t1-c1", "Remove title", "Remove title"));
+        var turn = new AgentTurn("t1", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Remove the title.", []), "fixture", "fixture",
+            "Removed the title.", [], AgentTurnState.Pending, [change], [], []);
+        var project = prior with { SchemaVersion = 8, ClipEffects = [], AgentThread = new("thread", AgentMode.Propose, [turn]) };
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var at = vector["at"]!.GetValue<double>();
+        var within = vector["within"]!.GetValue<double>();
+        foreach (var before in new[] { true, false })
+        {
+            chat.SetBefore(before);
+            Assert.Equal(before, chat.ComparingBefore);
+            var timeline = RenderCallerInputs.Timeline(before ? prior : project, null);
+            var (start, end) = chat.ChangePreviewSpan(new(turn, change), timeline, null);
+            var mapped = timeline.MapTime(at);
+            Assert.True(start <= mapped && mapped <= end && start >= mapped - within, $"{before} {start}-{end}");
+        }
+    }
+
+    [Fact]
+    public void OlderChangeRowWithoutOneOwningClipDisablesReviseWithAReason()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/change-owner-cases.json"))!;
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        foreach (var item in vector["cases"]!.AsArray())
+        {
+            var wire = replay["project"]!.DeepClone();
+            var clips = wire["edits"]!["clips"]!.AsArray();
+            clips.Add(vector["clip"]!.DeepClone());
+            foreach (var removed in item!["remove"]?.AsArray().Select(id => id!.GetValue<string>()) ?? [])
+                clips.Remove(clips.Single(clip => clip!["id"]!.GetValue<string>() == removed));
+            wire["edits"]!["cutWordIds"] = item["cut"]!.DeepClone();
+            var turn = vector["turn"]!.DeepClone();
+            turn["changes"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "t1-c1", ["label"] = "Cut a word.", ["undoName"] = "Cut", ["state"] = "applied",
+                ["patch"] = new JsonArray(new JsonObject { ["path"] = "/edits/cutWordIds", ["before"] = new JsonArray(), ["after"] = item["cut"]!.DeepClone() }),
+            });
+            wire["agentThread"] = new JsonObject { ["id"] = "thread", ["mode"] = "propose", ["turns"] = new JsonArray(turn) };
+            wire["schemaVersion"] = 8;
+            var project = ProjectSerialization.Deserialize(wire.ToJsonString());
+            var chat = new AgentChatViewModel(() => project, (_, _) => false) { ShowChanges = true };
+            var row = Assert.Single(chat.ReviewRows, row => row.Change.Id == "t1-c1");
+            var expected = item["owner"] is null ? vector["reason"]!.GetValue<string>() : null;
+            Assert.True(expected == chat.ReviseCardReason(row), item["name"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
+    public async Task MarkedFrameGoesOnlyToTheChosenConnector()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        JsonObject Done(string say) => new() { ["say"] = say, ["calls"] = new JsonArray(), ["done"] = true };
+        var chosen = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector([Done("Blurred it.")]) { SupportsImages = true };
+        var unchosen = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector([Done("Not chosen.")], ConnectorId.Codex) { SupportsImages = true };
+        // Both are registered, so a Send that picked the wrong one would reach it.
+        var registered = new Dictionary<ConnectorId, ILlmConnector> { [ConnectorId.ClaudeCode] = chosen, [ConnectorId.Codex] = unchosen };
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, id => registered[id], ConnectorId.ClaudeCode, "fixture",
+            recapture: (_, _) => Task.FromResult<LlmImage?>(image));
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(project.Edits.ActiveClipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        await session.SendAsync(new("Blur this.", [], mark), TestContext.Current.CancellationToken);
+        Assert.Same(image, Assert.Single(Assert.Single(chosen.Requests).Images));
+        Assert.Empty(unchosen.Requests);
+    }
+
+    [Fact]
+    public async Task SteerWhoseMarkedFrameWasCutAsksToMarkAgain()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject Step(string say, bool done) => new() { ["say"] = say, ["done"] = done, ["calls"] = done ? new JsonArray()
+            : new JsonArray(new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }) };
+        RawCompletion Completion(JsonNode reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);
+        var connector = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector(new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Step("Reading the clip.", false), model)),
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Step("Reading the clip.", false), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Step("Which part should I blur?", true), model)),
+        });
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, _ => connector, ConnectorId.ClaudeCode, "fixture");
+        chat.AttachSession(session);
+        var clipId = project.Edits.ActiveClipId!;
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        var cancellation = TestContext.Current.CancellationToken;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            await session.SteerAsync(new("Blur this.", [], mark), cancellation);
+            var later = project.Transcript!.Words.First(word => word.Start > mark.SourceSeconds!.Value + 0.5);
+            project = project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = later.Id } : clip).ToArray() } };
+            chat.UpdateProject();
+            Assert.Null(chat.Notice);
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Equal(AgentChatViewModel.MarkCutNotice, chat.Notice?.Text);
+    }
+
+    [Fact]
+    public async Task MoreMarkedSteersThanPicturesSaySoInTheComposer()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject Step(string say, bool done) => new() { ["say"] = say, ["done"] = done, ["calls"] = done ? new JsonArray()
+            : new JsonArray(new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() }) };
+        RawCompletion Completion(JsonNode reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);
+        var connector = new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector(new VoxClip.Core.Tests.Tracks.WinAi.ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Step("Reading the clip.", false), model)),
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Step("Reading the clip.", false), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Step("Blurred the marked parts.", true), model)),
+        }) { SupportsImages = true };
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        var session = chat.NewSession(project, FixtureLoader.SharedRoot, _ => connector, ConnectorId.ClaudeCode, "fixture",
+            recapture: (_, _) => Task.FromResult<LlmImage?>(image));
+        chat.AttachSession(session);
+        var clipId = project.Edits.ActiveClipId!;
+        var cancellation = TestContext.Current.CancellationToken;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        try
+        {
+            for (var index = 1; index <= AgentChatSession.MaxMarkPictures + 1; index++)
+            {
+                var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clipId, 1, FrameMark.Box(new(0.1 * index, 0.25, 0.2, 0.25)), project));
+                await session.SteerAsync(new("And this one.", [], mark), cancellation);
+            }
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Assert.Equal(AgentChatSession.MaxMarkPictures, connector.Requests[^1].Images.Count);
+        Assert.Equal(AgentChatViewModel.PicturesCappedNotice, chat.Notice?.Text);
+    }
+
+    [Fact]
+    public async Task RestoredMarkPicturesComeOnlyFromThePausedViewerOnItsClip()
+    {
+        var project = Basis();
+        var clip = project.Edits.ActiveClipId!;
+        var other = project.Edits.Clips.First(entry => entry.Id != clip).Id;
+        var shape = FrameMark.Box(new(0.25, 0.25, 0.5, 0.5));
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        var ct = TestContext.Current.CancellationToken;
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var composer = new FrameMarkComposer();
+        var calls = new List<string>();
+        Task<LlmImage?> Viewer(double seconds, FrameMark _, CancellationToken __) { calls.Add($"viewer {seconds:0.###}"); return Task.FromResult<LlmImage?>(image); }
+        Task<LlmImage?> Send(AgentAim mark, bool paused = true, bool after = true) => chat.MarkedImageAsync(mark, composer,
+            (aim, token) => AgentChatViewModel.RecaptureMarkAsync(aim, project, clip, paused, after, Viewer, token), ct);
+        // Ask again on a mark from another clip: the viewer shows the active clip, so Claude gets the mark's position. The
+        // recording's raw frame would skip the clip's crop, blur and look, so it is never read (ADR-R48).
+        var offClip = Assert.IsType<AgentAim>(AgentAim.Mark(other, 1, shape, project));
+        Assert.Null(await Send(offClip));
+        Assert.Empty(calls);
+        Assert.Equal(AgentChatViewModel.PictureUnavailableNotice, chat.Notice?.Text);
+        // On the mark's clip while playing, or while Before shows: text too.
+        var onClip = Assert.IsType<AgentAim>(AgentAim.Mark(clip, 1, shape, project));
+        Assert.Null(await Send(onClip, paused: false));
+        Assert.Null(await Send(onClip, after: false));
+        Assert.Empty(calls);
+        // Paused on the mark's clip in the After state: the viewer's still at the mapped edited time.
+        Assert.Same(image, await Send(onClip));
+        Assert.Equal($"viewer {onClip.FrameTime(project)!.Value.Edited:0.###}", Assert.Single(calls));
+    }
+
+    [Fact]
+    public void MarkOverlayFollowsTheViewerMapping()
+    {
+        var project = Basis();
+        var clip = project.Edits.ActiveClipId;
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clip, 2, FrameMark.Box(new(0.1, 0.4, 0.2, 0.2)), project));
+        var time = mark.Seconds!.Value;
+        var whole = new ClipEffectRect(0, 0, 1, 1);
+        Assert.Equal(0.1, FrameMarkComposer.Shown(mark, clip, time, (null, whole))!.Region()!.Value.X, 9);
+        var flipped = new ProjectClipControls(clip!, 1, ClipShape.Square, ClipLook.Original, 0, 0, 0, false, true, 0);
+        Assert.Equal(0.7, FrameMarkComposer.Shown(mark, clip, time, (flipped, whole))!.Region()!.Value.X, 9);
+        Assert.Null(FrameMarkComposer.Shown(mark, clip, time + 1, (flipped, whole)));
+    }
+
+    [Fact]
+    public async Task RestoredMarkWithoutAPictureSendsItsPositionAndUndoes()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var composer = new FrameMarkComposer();
+        // As after Ask again or a reopened project: the mark has no capture from this session.
+        var restored = Assert.IsType<AgentAim>(AgentAim.Mark(project.Edits.ActiveClipId, 1, FrameMark.Box(new(0.25, 0.25, 0.5, 0.5)), project));
+        chat.SetAim(restored);
+        var recaptures = 0;
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        Assert.Same(image, await chat.MarkedImageAsync(restored, composer, (_, _) => { recaptures++; return Task.FromResult<LlmImage?>(image); },
+            TestContext.Current.CancellationToken));
+        Assert.Null(await chat.MarkedImageAsync(restored, composer, (_, _) => { recaptures++; return Task.FromResult<LlmImage?>(null); },
+            TestContext.Current.CancellationToken));
+        Assert.Equal(2, recaptures);
+        Assert.Equal("Picture not available, so Claude gets the mark’s position.", chat.Notice?.Text);
+        Assert.True(chat.UndoMark(composer));
+        Assert.Equal(AgentAimKind.Clip, chat.CurrentAim.Kind);
+    }
+
+    [Fact]
+    public void PictureMarkPausesMovesResizesAndClearsInComposer()
+    {
+        var project = Basis();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        Assert.True(FrameMarkComposer.ShowsTool(false, true));
+        Assert.False(FrameMarkComposer.ShowsTool(true, true));
+        Assert.False(FrameMarkComposer.ShowsTool(false, false));
+        var moved = FrameMarkComposer.Nudge(FrameMarkComposer.KeyboardBox, 0.02, 0, resize: false);
+        var resized = FrameMarkComposer.Nudge(moved, 0.02, 0, resize: true);
+        var source = resized.Region()!.Value;
+        Assert.Equal(0.395, source.X, 9);
+        Assert.Equal(0.27, source.Width, 9);
+        var clip = project.Edits.ActiveClipId;
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clip, 2, resized, project));
+        var previous = new AgentAim(AgentAimKind.Moment, ClipId: clip, Seconds: 2);
+        var composer = new FrameMarkComposer();
+        composer.Remember(new(mark, previous, new("Mark", "image/jpeg", [], 320, 180)));
+        chat.SetAim(mark);
+        Assert.StartsWith("Mark at 0:02 · ", chat.AimLabel(chat.CurrentAim));
+        chat.SetAim(composer.Undo(chat.Aim)!.Previous);
+        Assert.Equal(previous, chat.CurrentAim);
+        chat.SetAim(mark);
+        chat.SetAim(null);
+        Assert.Equal(AgentAimKind.Clip, chat.CurrentAim.Kind);
+    }
+
     [Fact]
     public async Task PaidSkillCancellationAtTheWindowsLaunchLockReleasesTheHold()
     {
@@ -161,7 +433,8 @@ public sealed class AgentChatTests
         var thread = fixture.AgentThread!;
         var turn = Assert.Single(thread.Turns);
         var safe = Assert.Single(turn.Changes);
-        var flagged = safe with { Id = "flagged", Check = "Listen for a rough join.", Review = AgentReviewState.NeedsYou };
+        // A current row names its clip; an older row in this clipless project could not be revised (OlderRevisionReason).
+        var flagged = safe with { Id = "flagged", Check = "Listen for a rough join.", Review = AgentReviewState.NeedsYou, ClipId = "clip-flagged" };
         project = fixture with { AgentThread = thread with { Turns = [turn with { Changes = [safe, flagged] }] } };
         Assert.True(chat.ShowChanges);
         var row = Assert.Single(chat.ReviewRows, row => row.State == AgentReviewState.NeedsYou);
@@ -169,8 +442,47 @@ public sealed class AgentChatTests
         chat.ReviewRequested += (entry, _) => revealed = entry;
         chat.OpenReviewRow(row);
         Assert.Equal(flagged.Id, revealed?.Change.Id);
+        Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("down"));
+        Assert.Equal(safe.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("up"));
+        Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
+        var composer = new Microsoft.UI.Xaml.Controls.TextBox();
+        var composerFocus = new Microsoft.UI.Xaml.DependencyObject { Parent = composer };
+        Assert.False(chat.HandleChangeKey("r", focusedElement: composerFocus));
+        Assert.True(chat.HandleChangeKey("r"));
+        Assert.Equal(AgentAim.Change(turn.Id, flagged.Id), chat.CurrentAim);
+        var saved = project;
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.True(chat.ComparingBefore);
+        Assert.Same(saved, project);
+        Assert.True(chat.HandleChangeKey("\\"));
+        Assert.False(chat.ComparingBefore);
+        Assert.True(chat.HandleChangeKey("escape"));
+        Assert.Null(chat.OpenChange);
+        chat.OpenChangeCard(row.Entry, AgentChatViewModel.ChangeCardSource.Turn);
+        Assert.True(chat.HandleChangeKey("up"));
+        Assert.Equal(safe.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("down"));
+        Assert.Equal(flagged.Id, chat.OpenChange?.Change.Id);
         chat.KeepSafeReviewRows();
         Assert.Equal([AgentReviewState.Kept, AgentReviewState.NeedsYou], chat.ReviewRows.Select(row => row.State));
+        Assert.True(chat.HandleChangeKey("k"));
+        Assert.Null(chat.OpenChange);
+        Assert.Equal([AgentReviewState.Kept, AgentReviewState.Kept], chat.ReviewRows.Select(row => row.State));
+    }
+
+    [Fact]
+    public void TimelineMarkerInvokesTheChangeCardCommand()
+    {
+        var basis = TimelineBasis("full");
+        var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
+        var (_, chat) = OpenReview(basis, proposed);
+        var row = Assert.Single(chat.ReviewRows);
+        chat.OpenTimelineChangeCard("missing");
+        Assert.Null(chat.OpenChange);
+        chat.OpenTimelineChangeCard(row.Change.Id);
+        Assert.Equal(row.Change.Id, chat.OpenChange?.Change.Id);
     }
 
     [Fact]
@@ -180,18 +492,20 @@ public sealed class AgentChatTests
         var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
         var (editor, chat) = OpenReview(basis, proposed);
         Assert.True(editor.Apply(new EditOperation.Correct("w3", "first hand edit")));
-        var displayed = chat.UndoAction("turn", "change");
-        Assert.True(displayed.Confirmed);
-        var plan = Assert.IsType<AgentTurns.UndoPlan>(displayed.Plan);
+        var row = Assert.Single(chat.ReviewRows);
+        chat.OpenChangeCard(row.Entry, AgentChatViewModel.ChangeCardSource.Timeline);
+        Assert.Equal(row.Change.Id, chat.OpenChange?.Change.Id);
+        Assert.True(chat.HandleChangeKey("x"));
+        var displayed = Assert.IsType<AgentTurns.UndoPlan>(chat.ChangeUndoConfirmation);
+        Assert.True(displayed.RequiresConfirmation);
         Assert.True(editor.Apply(new EditOperation.Correct("w3", "second hand edit")));
 
-        chat.UndoReviewed(plan);
+        chat.ResolveChangeUndo(true);
 
         Assert.Equal("second hand edit", editor.Project.Edits.Corrections["w3"]);
-        Assert.Equal("The affected changes have changed. Review them again before undoing.", chat.Notice?.Text);
-        var inbox = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.Inbox.cs"));
-        Assert.Contains("reviewUndoConfirmation = undo", inbox);
-        Assert.Contains("model.UndoReviewed(plan)", inbox);
+        var refreshed = Assert.IsType<AgentTurns.UndoPlan>(chat.ChangeUndoConfirmation);
+        Assert.True(refreshed.RequiresConfirmation);
+        Assert.False(refreshed.Matches(displayed));
     }
 
     [Theory]

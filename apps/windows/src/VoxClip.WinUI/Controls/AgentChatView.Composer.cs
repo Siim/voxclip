@@ -29,6 +29,7 @@ public sealed partial class AgentChatView
         chooseMode = mode;
         chooseAgent = agent;
         AimTag.Click += (_, _) => { model.SetAim(null); FocusComposer(); };
+        UndoMark.Click += (_, _) => { model.UndoPictureMark?.Invoke(); FocusComposer(); };
         Composer.TextCompositionStarted += (_, _) => { composingText = true; compositionJustEnded = false; };
         Composer.TextCompositionEnded += (_, _) => { composingText = false; compositionJustEnded = true; };
         Composer.KeyUp += (_, _) => compositionJustEnded = false;
@@ -162,9 +163,15 @@ public sealed partial class AgentChatView
         AimTag.Visibility = label is null ? Visibility.Collapsed : Visibility.Visible;
         if (label is not null)
         {
-            var icon = aim.Kind switch { AgentAimKind.Moment => "◷", AgentAimKind.Range => "⟷", AgentAimKind.Words => "❝", _ => "⊙" };
+            var icon = aim.Kind switch { AgentAimKind.Moment => "◷", AgentAimKind.Range => "⟷", AgentAimKind.Words => "❝", AgentAimKind.Mark => "▢", _ => "⊙" };
             SetButtonText(AimTag, $"{icon} {label} ×", $"Clear aim: {label}");
         }
+        MarkSendNote.Visibility = aim.Kind == AgentAimKind.Mark && model.Provider is not null ? Visibility.Visible : Visibility.Collapsed;
+        UndoMark.Visibility = aim.Kind == AgentAimKind.Mark ? Visibility.Visible : Visibility.Collapsed;
+        if (MarkSendNote.Visibility == Visibility.Visible && model.Provider is { } markedProvider)
+            MarkSendNote.Text = new LlmCatalog().SupportsImages(markedProvider.Id)
+                ? "On send: one small marked frame goes to this connector if it accepts images. Otherwise, only the time and coordinates go."
+                : "On send: only the mark’s time and coordinates go to this connector.";
         SetAvailable(Composer, blocked);
         RefreshDraftActions();
         RefreshSkills();

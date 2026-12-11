@@ -342,6 +342,28 @@
       }
     }
   ],
+  "aimedRevisionReply": {
+    "say": "Adjusted the opening.",
+    "calls": [
+      {
+        "tool": "propose_timeline",
+        "args": {
+          "clipId": "clip-main",
+          "reason": "Reconsider this word.",
+          "cuts": [
+            {
+              "startWord": 2,
+              "endWord": 2,
+              "kind": "other",
+              "reason": "Reconsider this word.",
+              "check": "Listen to the new join."
+            }
+          ]
+        }
+      }
+    ],
+    "done": true
+  },
   "revisionReply": {
     "say": "Adjusted the opening.",
     "calls": [

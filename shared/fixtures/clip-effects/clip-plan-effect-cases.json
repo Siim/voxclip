@@ -21,6 +21,8 @@
     {"id": "blur", "entry": {"kind":"blur","startWord":1,"endWord":2,"rect":{"x":0.1,"y":0.2,"width":0.25,"height":0.3},"reason":"Hide the screen details."}, "placement":{"start":1.2,"end":4.5,"overlayKind":"blur"}},
     {"id": "tiny-blur-rect", "entry": {"kind":"blur","startWord":1,"endWord":2,"rect":{"x":0.1,"y":0.2,"width":0.005,"height":0.005},"reason":"Hide a tiny dot."}, "invalid":true},
     {"id": "fade-on-blur", "entry": {"kind":"blur","startWord":1,"endWord":2,"rect":{"x":0.1,"y":0.2,"width":0.25,"height":0.3},"reason":"Hide the screen details.","fadeIn":0.5}, "invalid":true},
+    {"id": "blur-region", "entry": {"kind":"blur","startWord":1,"endWord":2,"region":{"x":0.1,"y":0.2,"width":0.25,"height":0.3},"reason":"Hide the marked screen."}, "placement": {"start":1.2,"end":4.5,"overlayKind":"blur"}},
+    {"id": "blur-null-rect", "entry": {"kind":"blur","startWord":1,"endWord":2,"rect":null,"region":{"x":0.1,"y":0.2,"width":0.25,"height":0.3},"reason":"Hide the marked screen."}, "invalid":true},
     {"id": "cut-anchor", "entry": {"kind":"motionTitle","startWord":0,"endWord":2,"text":"The catch","reason":"Introduce the reversal."}, "cutWords":[1]},
     {"id": "unlisted-anchor", "entry": {"kind":"punchIn","startWord":0,"endWord":4,"scale":1.25,"reason":"Land the claim."}},
     {"id": "unsupported-emoji", "entry": {"kind":"emojiPop","startWord":1,"endWord":1,"text":"plain","reason":"Punctuate the result."}},

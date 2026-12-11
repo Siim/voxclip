@@ -1,0 +1,17 @@
+{
+  "project": "projects/five-questions.voxclip",
+  "clipId": "fq-clip-1",
+  "speed": 2,
+  "seconds": 6,
+  "shape": {
+    "kind": "box",
+    "x": 0.25,
+    "y": 0.25,
+    "w": 0.5,
+    "h": 0.5
+  },
+  "edited": 6,
+  "rendered": 3,
+  "clip": "Clip 1",
+  "label": "Mark at 0:06 · Clip 1"
+}

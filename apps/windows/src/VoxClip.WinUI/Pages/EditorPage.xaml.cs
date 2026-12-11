@@ -1365,10 +1365,15 @@ public sealed partial class EditorPage : Page
         else Transcript.Zoom(direction);
     }
     /// <summary>Releasing the backslash key ends Picture's Compare.</summary>
-    private void EditorKeyUp(object sender, KeyRoutedEventArgs args) => PictureCompareKey(args, false);
+    private void EditorKeyUp(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key == Backslash && agentChat?.OpenChange is not null) return;
+        PictureCompareKey(args, false);
+    }
     private async void EditorKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (!ready || args.Handled || ViewModel.NotesMode is not null || args.Key == VirtualKey.F6 || Timeline.ItemBarHasFocus()) return;
+        if (ChangeCardKey(args)) { args.Handled = true; return; }
         if (PictureCompareKey(args, true)) return;
         if (ViewModel.PartPickRecording is not null && !InputState.IsTextFocus(FocusManager.GetFocusedElement(XamlRoot)))
         {

@@ -29,7 +29,19 @@ enum AgentAimBounds {
         return Range(wordIDs: wordIDs, pauses: pauses, caption: AgentAim.span(lower, upper), context: AgentAimContext.build(aim, project: project))
     }
 
+    static let changeRefusal = "Outside what the creator pointed at (this change). Change only inside it, or ask."
+
     static func require(_ aim: AgentAim?, range: Range?, project: Project, arguments: JSONValue, revision: String?, appliesStyleKit: Bool) throws {
+        if let aim, aim.kind == .change {
+            let change = project.agentThread?.turns.first { $0.id == aim.turnId }?.changes.first { $0.id == aim.changeId }
+            let clips = project.edits.clips
+            let target = change.map { AgentTurns.revisionClipID($0, in: project) } ?? (clips.count == 1 ? clips.first?.id : nil)
+            let proposals = arguments[ai: "timelines"].aiArray.isEmpty ? [arguments] : arguments[ai: "timelines"].aiArray
+            guard !appliesStyleKit, let target, proposals.count == 1, proposals.first?[ai: "clipId"].aiString == target else {
+                throw HarnessError.invalid(changeRefusal)
+            }
+            return
+        }
         guard let aim, aim.kind == .range || aim.kind == .words else { return }
         let proposals = arguments[ai: "timelines"].aiArray.isEmpty ? [arguments] : arguments[ai: "timelines"].aiArray
         let clock = ProjectClock.build(project)

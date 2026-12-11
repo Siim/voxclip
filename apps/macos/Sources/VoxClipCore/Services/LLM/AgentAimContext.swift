@@ -1,17 +1,21 @@
+import Foundation
+
 enum AgentAimContext {
-    static func timeline(_ project: Project, clipID: String?) -> RenderTimeline? {
-        if let clipID, !project.edits.clips.contains(where: { $0.id == clipID }) { return nil }
-        return try? RenderCallerInputs.timeline(project: project, clipID: clipID)
-    }
+    static func timeline(_ project: Project, clipID: String?) -> RenderTimeline? { AgentAim.timeline(project, clipID: clipID) }
 
     static func build(_ aim: AgentAim, project: Project) -> JSONValue {
         var result: [String: JSONValue] = ["kind": .string(aim.kind.rawValue)]
         if let clipID = aim.clipId { result["clipId"] = .string(clipID) }
         switch aim.kind {
         case .clip: break
-        case .moment:
+        case .moment, .mark:
             if let seconds = aim.seconds {
                 result["seconds"] = .number(min(max(0, seconds), timeline(project, clipID: aim.clipId)?.duration ?? 0))
+            }
+            if let shape = aim.shape, let region = shape.region {
+                let encoder = JSONEncoder(), decoder = JSONDecoder()
+                result["shape"] = (try? encoder.encode(shape)).flatMap { try? decoder.decode(JSONValue.self, from: $0) }
+                result["region"] = (try? encoder.encode(region)).flatMap { try? decoder.decode(JSONValue.self, from: $0) }
             }
         case .range:
             var words: [JSONValue] = []

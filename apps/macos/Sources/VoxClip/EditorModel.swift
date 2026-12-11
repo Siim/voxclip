@@ -188,8 +188,19 @@ struct EditorRenderSnapshot {
         active?.decline()
     }
     var agentPreviewChoice = AgentPreviewMode.proposed
+    var changePreviewCursor: ProposalCursor?
     var agentPreviewNote: String?
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
+    /// The viewer shows the After state: After is chosen and no Before composition is still installed.
+    var viewerShowsAfter: Bool { agentPreviewMode == .proposed && beforePreviewTimeline == nil }
+    /// The project of the After composition this editor last installed, with the viewer's install count at that moment.
+    @ObservationIgnored private var viewerInstall: (project: Project, install: Int)?
+    /// The project whose After composition the viewer shows now; nil once anything else is installed (a Before composition,
+    /// a Rewrite preview) or the viewer closed. A restored mark's picture and its time both come from it (ADR-R48).
+    var viewerProject: Project? {
+        guard let viewerInstall, let native = nativePreview, native.installs == viewerInstall.install else { return nil }
+        return viewerInstall.project
+    }
     private var beforePlaybackPosition: (time: Double, duration: Double)?
     @ObservationIgnored var agentPreviewScopes: [String: AgentPreviewScope] = [:]
     /// The Rewrite thread's input, request and fold for the focused change (design.md §6.3 "Talk back to Claude").
@@ -831,6 +842,8 @@ struct EditorRenderSnapshot {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var updateTask: Task<Void, Never>?
     @ObservationIgnored private var previewRevision: UInt64 = 0
+    /// Moves each time the preview installs a new render, so overlays that read its picture mapping read it again.
+    private(set) var previewInstalls = 0
     var stagedTimelineDucking: (revision: Int, contour: TimelineDuckingContour)?
     @ObservationIgnored var workTask: Task<Void, Never>?
     @ObservationIgnored var exportTask: Task<Void, Never>?
@@ -2002,6 +2015,47 @@ struct EditorRenderSnapshot {
         }
     }
 
+    func playChangePreview(_ cursor: ProposalCursor, change: AgentChange) {
+        let before = changePreviewCursor != cursor || agentPreviewChoice != .before
+        preview.pause()
+        isPlaying = false
+        previewStop = nil
+        changePreviewCursor = cursor
+        agentPreviewChoice = before ? .before : .proposed
+        schedulePreviewUpdate(mediaChanged: false)
+        seekIntent &+= 1
+        let intent = seekIntent
+        let update = updateTask
+        Task { [weak self] in
+            await update?.value
+            guard let self, isCurrentSeek(intent), changePreviewCursor == cursor,
+                  agentPreviewChoice == (before ? .before : .proposed),
+                  let timeline = before ? beforePreviewTimeline : renderTimeline else { return }
+            let span = changePreviewSpan(cursor, change: change, before: before, on: timeline)
+            let start = span.lowerBound, end = span.upperBound
+            guard end > start else { return }
+            seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: end, play: true)
+        }
+    }
+
+    /// Core's Before/After span, given the version that plays and the project before the change (its checkpoint), so a deleted
+    /// item plays where it was.
+    func changePreviewSpan(_ cursor: ProposalCursor, change: AgentChange, before: Bool, on timeline: RenderTimeline) -> ClosedRange<Double> {
+        let checkpoint = try? AgentTurns.undo(project, plan: AgentTurns.planUndo(project, turnId: cursor.turnID, changeId: change.id))
+        return AgentChangeContext.previewSpan(change, in: before ? checkpoint ?? project : project, before: checkpoint, on: timeline,
+                                              clipID: project.edits.activeClipId)
+    }
+
+    func endChangePreview() {
+        guard changePreviewCursor != nil else { return }
+        seekIntent &+= 1
+        preview.pause()
+        isPlaying = false
+        previewStop = nil
+        resetAgentPreviewMode()
+        schedulePreviewUpdate(mediaChanged: false)
+    }
+
     func playEffectRange(clipID: String?, start sourceStart: Double, end sourceEnd: Double) {
         setAgentPreviewMode(.proposed)
         if project.edits.activeClipId != clipID { _ = setScope(clipID) }
@@ -2340,6 +2394,7 @@ struct EditorRenderSnapshot {
                 if load { try await preview.load(request) } else { try await preview.update(request) }
                 guard isCurrent() else { return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
+                viewerInstall = mode == .proposed ? nativePreview.map { (snapshot.project, $0.installs) } : nil
                 if mode == .proposed {
                     beforePreviewTimeline = nil
                     beforePlaybackPosition = nil
@@ -2349,6 +2404,7 @@ struct EditorRenderSnapshot {
                 }
                 previewRecordingRebinding = false
                 previewError = nil
+                previewInstalls &+= 1
                 return
             } catch is CancellationError { return } catch {
                 guard isCurrent() else { return }

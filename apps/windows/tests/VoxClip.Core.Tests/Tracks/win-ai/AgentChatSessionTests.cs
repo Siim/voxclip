@@ -1,7 +1,10 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
@@ -16,6 +19,36 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class AgentChatSessionTests
 {
+    [Fact]
+    public void SharedMarkMapping()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/mark-mapping.json"))!.AsArray();
+        foreach (var row in fixture.OfType<JsonObject>())
+        {
+            var controls = new ProjectClipControls("c1", 1, null, ClipLook.Original, 0, 0, 0, false,
+                row["flipped"]!.GetValue<bool>(), row["rotation"]!.GetValue<int>());
+            var crop = row["crop"].Deserialize<ClipEffectRect>(JsonSerializerOptions.Web);
+            foreach (var item in row["marks"]!.AsArray())
+            {
+                var mark = item.Deserialize<FrameMark>(JsonSerializerOptions.Web)!;
+                var source = mark.Unmap(controls, crop);
+                Assert.NotNull(source.Region());
+                var shown = source.Map(controls, crop);
+                Assert.Equal(mark.Vertices().Count, shown.Vertices().Count);
+                foreach (var (actual, expected) in shown.Vertices().Zip(mark.Vertices()))
+                {
+                    Assert.Equal(expected.X, actual.X, 9);
+                    Assert.Equal(expected.Y, actual.Y, 9);
+                }
+            }
+        }
+        var arrow = FrameMark.Arrow(new(0.25, 0.26), new(0.3, 0.75));
+        var turned = new ProjectClipControls("c1", 1, null, ClipLook.Original, 0, 0, 0, false, false, 90);
+        var start = arrow.Unmap(turned, new(0.2, 0, 0.5, 1)).Vertices()[0];
+        Assert.Equal(0.26, start.X, 9);
+        Assert.Equal(0.675, start.Y, 9);
+    }
+
     [Fact]
     public async Task PreparesAnUnsavedSkillFromAFinishedTurn()
     {
@@ -304,14 +337,16 @@ public sealed class AgentChatSessionTests
     [Fact]
     public void SharedAimValidationAndLabels()
     {
-        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/aim-cases.json"))!.AsArray();
-        foreach (var row in fixture.OfType<JsonObject>())
+        var fixture = new[] { "aim-cases", "mark-cases" }.SelectMany(name =>
+            JsonNode.Parse(FixtureLoader.ReadText($"fixtures/agent-chat/{name}.json"))!.AsArray().OfType<JsonObject>());
+        foreach (var row in fixture)
         {
             var aim = row["aim"].Deserialize<AgentAim>(JsonSerializerOptions.Web)!;
             var normalized = aim.Normalized(row["duration"]!.GetValue<double>(), 30);
             Assert.Equal(row["valid"]!.GetValue<bool>(), normalized is not null);
             Assert.Equal(row["label"]?.GetValue<string>(), normalized?.Label(row["clip"]?.GetValue<string>(),
                 row["words"]?.GetValue<string>() ?? "", row["change"]?.GetValue<string>()));
+            if (row["region"] is { } region) Assert.Equal(region.Deserialize<ClipEffectRect>(JsonSerializerOptions.Web), normalized!.Shape!.Region());
         }
     }
 
@@ -343,6 +378,262 @@ public sealed class AgentChatSessionTests
         Assert.DoesNotContain("\"id\":\"w12\"", Block(3));
         Assert.Contains("\"before\":", Block(4));
         Assert.Contains("\"after\":\"orbit\"", Block(4));
+    }
+
+    [Fact]
+    public async Task MarkedFrameReachesOnlyImageCapableSelectedConnector()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var region = fixture["region"].Deserialize<ClipEffectRect>(JsonSerializerOptions.Web);
+        var selected = new ScriptedConnector([Reply("Blurred. The blur holds still.", true, fixture["call"]!.DeepClone())]) { SupportsImages = true };
+        var session = SyntheticSession(selected);
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(aim.IsSameMark(request.Aim) ? image : null);
+        var placed = request.Aim!.ResolvingMark(session.Project)!.Seconds;
+        Assert.NotEqual(request.Aim.Seconds, placed);
+        await session.SendAsync(request, TestContext.Current.CancellationToken);
+        Assert.Contains("\"kind\":\"mark\"", selected.Requests[0].Instruction);
+        Assert.DoesNotContain("\"seconds\":9.9", selected.Requests[0].Instruction);
+        Assert.Equal(placed, session.Project.AgentThread!.Turns[^1].Request.Aim!.Seconds);
+        Assert.Contains("\"shape\":", selected.Requests[0].Instruction);
+        Assert.Same(image, Assert.Single(selected.Requests[0].Images));
+        Assert.Equal(region, session.Project.ClipEffects.Select(ClipEffect.Parse).First(effect => effect.Kind == "blur").Rect);
+
+        var fallback = new ScriptedConnector([Reply("I see the coordinates.")], ConnectorId.Ollama);
+        var textSession = SyntheticSession(fallback);
+        textSession.MarkedFrame = (_, _) => throw new InvalidOperationException("Text-only connector should not read a marked frame");
+        await textSession.SendAsync(request, TestContext.Current.CancellationToken);
+        var text = Assert.Single(fallback.Requests);
+        Assert.Empty(text.Images);
+        Assert.Contains("\"region\":", text.Instruction);
+    }
+
+    [Fact]
+    public async Task SteeredMarkSendsItsPictureWithTheSteer()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(ReadStep(), model)),
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked screen."), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(aim.IsSameMark(request.Aim) ? image : null);
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(request.Aim!.ClipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { await session.SteerAsync(request, Cancellation); }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Equal([0, 0, 1], connector.Requests.Select(sent => sent.Images.Count));
+        Assert.Same(image, connector.Requests[2].Images[0]);
+        Assert.Contains("\"kind\":\"mark\"", connector.Requests[2].Instruction);
+    }
+
+    [Fact]
+    public void MarkOnASpedUpClipNamesOneFrameAndItsEditedTime()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/mark-speed.json"))!;
+        var clipId = vector["clipId"]!.GetValue<string>();
+        var speed = vector["speed"]!.GetValue<double>();
+        var project = ContextDemoProject.UpgradeToV4(ProjectSerialization.Deserialize(FixtureLoader.ReadText($"fixtures/{vector["project"]!.GetValue<string>()}")));
+        project = project with { ClipControls = [new(clipId, speed, null, ClipLook.Original, 0, 0, 0, false, false, 0)] };
+        var shape = vector["shape"].Deserialize<FrameMark>(JsonSerializerOptions.Web)!;
+        var mark = Assert.IsType<AgentAim>(AgentAim.Mark(clipId, vector["seconds"]!.GetValue<double>(), shape, project));
+        var time = Assert.IsType<MarkFrameTime>(mark.FrameTime(project));
+        Assert.Equal(vector["edited"]!.GetValue<double>(), time.Edited, 6);
+        Assert.Equal(vector["rendered"]!.GetValue<double>(), time.Rendered, 6);
+        var timeline = RenderCallerInputs.Timeline(project, clipId);
+        var timing = ClipSpeedTiming.ForEffects(speed, timeline.MapTime, ClipEffects.Rendered(project, clipId), timeline.MapEndTime);
+        var clock = ProjectClock.Build(project).ClockTime(mark.RecordingKey!, mark.SourceSeconds!.Value)!.Value;
+        Assert.True(Math.Abs(timeline.SourceTime(timing.Edited(time.Rendered)) - clock) < 0.002);
+        Assert.Equal(vector["label"]!.GetValue<string>(), mark.ResolvingMark(project)!.Label(vector["clip"]!.GetValue<string>(), "", null));
+    }
+
+    [Fact]
+    public async Task MarkedSteersInOneStepEachSendTheirPictureInOrder()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark-steers.json"))!;
+        Assert.Equal(AgentChatSession.MaxMarkPictures, replay["maxPictures"]!.GetValue<int>());
+        var steers = replay["steers"]!.AsArray().Select(steer => steer.Deserialize<AgentRequest>(JsonSerializerOptions.Web)!).ToArray();
+        static string Label(AgentAim? aim) => FormattableString.Invariant($"Marked {aim?.Shape?.Region()?.X ?? -1}");
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        foreach (var vector in replay["cases"]!.AsArray())
+        {
+            // Steps 2 and 3 each wait while the test steers: the batch, then the same marks again.
+            TaskCompletionSource[] entered = [new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously)];
+            TaskCompletionSource[] release = [new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously)];
+            ScriptedConnector.Reply Held(int index) => async (_, model, cancellationToken) =>
+            {
+                entered[index].SetResult();
+                await release[index].Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            };
+            var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+            {
+                (_, model, _) => Task.FromResult(Completion(ReadStep(), model)), Held(0), Held(1),
+                (_, model, _) => Task.FromResult(Completion(Reply("Blurred the marked parts."), model)),
+            }) { SupportsImages = true };
+            var session = SyntheticSession(connector);
+            session.MarkedFrame = (aim, _) => Task.FromResult<LlmImage?>(new(Label(aim), "image/jpeg", [255, 216, 255, 217], 320, 180));
+            var capped = 0;
+            session.PicturesCapped = () => capped++;
+            var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(steers[0].Aim!.ClipId)), Cancellation);
+            try
+            {
+                await entered[0].Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+                foreach (var steer in steers.Take(vector!["steers"]!.GetValue<int>())) await session.SteerAsync(steer, Cancellation);
+                release[0].SetResult();
+                await entered[1].Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+                foreach (var index in vector["again"]!.AsArray()) await session.SteerAsync(steers[index!.GetValue<int>()], Cancellation);
+            }
+            finally { release[0].TrySetResult(); release[1].TrySetResult(); }
+            await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            Assert.Equal(4, connector.Requests.Count);
+            Assert.Equal(steers.Take(vector["pictures"]!.GetValue<int>()).Select(steer => Label(steer.Aim)), connector.Requests[2].Images.Select(image => image.Label));
+            Assert.Equal(vector["againPictures"]!.AsArray().Select(index => Label(steers[index!.GetValue<int>()].Aim)),
+                connector.Requests[3].Images.Select(image => image.Label));
+            Assert.Equal(vector["capped"]!.GetValue<bool>() ? 1 : 0, capped);
+        }
+    }
+
+    [Fact]
+    public async Task QueuedSteerRechecksItsMarkWhenItGoesOut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(ReadStep(), model)),
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Which part should I blur?"), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        session.MarkedFrame = (_, _) => throw new InvalidOperationException("A cut mark should not read a frame");
+        var cuts = 0;
+        session.MarkCut = () => cuts++;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            var project = session.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        var steered = connector.Requests[2];
+        var steer = steered.Instruction.Split("The user added while you worked:\n")[^1].Split("\n\n")[0];
+        Assert.Empty(steered.Images);
+        Assert.DoesNotContain("\"kind\":\"mark\"", steered.Instruction);
+        Assert.Contains("Blur this.", steer);
+        Assert.DoesNotContain("\"shape\"", steer);
+        Assert.DoesNotContain("\"sourceSeconds\"", steer);
+        Assert.Equal(1, cuts);
+    }
+
+    [Fact]
+    public async Task MarkCutDuringANetworkRetryIsDroppedFromTheRetry()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, _, _) => throw new LlmException(new(LlmErrorKind.Network, VoxClipErrorCode.Offline, "You're offline. Your edits are saved.")),
+            (_, model, _) => Task.FromResult(Completion(Reply("Which part should I blur?"), model)),
+        }) { SupportsImages = true };
+        AgentChatSession? session = null;
+        // The first request fails on the network; the marked frame is cut while chat waits to try again.
+        Task Cut(TimeSpan _, CancellationToken __)
+        {
+            var project = session!.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+            return Task.CompletedTask;
+        }
+        session = SyntheticSession(connector, Cut);
+        var image = new LlmImage("Marked frame", "image/jpeg", [255, 216, 255, 217], 320, 180);
+        session.MarkedFrame = (_, _) => Task.FromResult<LlmImage?>(image);
+        var cuts = 0;
+        session.MarkCut = () => cuts++;
+        await session.SendAsync(request, Cancellation);
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Same(image, Assert.Single(connector.Requests[0].Images));
+        Assert.Empty(connector.Requests[1].Images);
+        Assert.DoesNotContain("\"kind\":\"mark\"", connector.Requests[1].Instruction);
+        Assert.DoesNotContain("\"sourceSeconds\"", connector.Requests[1].Instruction);
+        Assert.Equal(1, cuts);
+    }
+
+    [Fact]
+    public async Task MarkWhoseFrameWasCutIsDroppedAndNoImageGoesOut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var connector = new ScriptedConnector([Reply("Which part should I blur?")]) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        var project = session.Project;
+        session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+            ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+        session.MarkedFrame = (_, _) => throw new InvalidOperationException("A cut mark should not read a frame");
+        Assert.Null(request.Aim!.ResolvingMark(session.Project));
+        await session.SendAsync(request, TestContext.Current.CancellationToken);
+        var prompt = Assert.Single(connector.Requests);
+        Assert.Empty(prompt.Images);
+        Assert.DoesNotContain("\"kind\":\"mark\"", prompt.Instruction);
+        Assert.Equal(AgentAim.Clip(clipId), session.Project.AgentThread!.Turns[^1].Request.Aim);
+    }
+
+    [Fact]
+    public async Task MarkedZoomPunchInAndBRollSaveAndReopenWithTheirRegion()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var region = fixture["region"].Deserialize<ClipEffectRect>(JsonSerializerOptions.Web);
+        var placed = fixture["placed"]!;
+        var connector = new ScriptedConnector([Reply("Placed on the marked screen.", true, placed["call"]!.DeepClone())]);
+        var session = SyntheticSession(connector);
+        var project = ContextDemoProject.UpgradeToV4(session.Project);
+        session.UpdateProject(project with
+        {
+            Media = project.Media with
+            {
+                Source = project.Media.Source with { RecordingHash = placed["recordingHash"]!.GetValue<string>() },
+                AdditionalSources = [placed["companion"].Deserialize<MediaReference>(JsonSerializerOptions.Web)!],
+            },
+        });
+        await session.SendAsync(request, TestContext.Current.CancellationToken);
+        Assert.Equal([region, region], session.Project.MotionCues.Select(cue => cue.Region));
+        Assert.Equal([region], (session.Project.Media.Footage ?? []).Select(entry => entry.Region));
+        var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        Assert.Equal([region, region], reopened.MotionCues.Select(cue => cue.Region));
+        Assert.Equal([region], (reopened.Media.Footage ?? []).Select(entry => entry.Region));
+        Assert.Equal(ProjectSerialization.CurrentVersion, reopened.SchemaVersion);
     }
 
     [Theory]
@@ -476,6 +767,62 @@ public sealed class AgentChatSessionTests
             Assert.Contains("Outside what the creator pointed at", turn.Steps[0].Digest);
             Assert.Equal(["w2"], session.Project.Edits.CutWordIds);
             Assert.Empty(session.Project.Music);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task NoteSavedWhileARevisionPreparesItsTrackSurvives()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/revision-note.json"))!;
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/review-decisions.json"))!;
+        var project = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var directory = Directory.CreateTempSubdirectory("voxclip-revision-music-");
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(directory.FullName, "Calm Piano.wav"), [], Cancellation);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var preparing = 0;
+            var music = new HarnessMusicLibrary(folder: directory.FullName, materialize: async (track, projectId, ct) =>
+            {
+                // The setup prepares the track at once; the revision waits until the note is saved.
+                if (Interlocked.Increment(ref preparing) > 1)
+                {
+                    entered.TrySetResult();
+                    await release.Task.WaitAsync(ct);
+                }
+                return new ProjectMusic(track.Id, null, new($"{projectId}/music-calm.wav", new('a', 64), 15),
+                    track.Source, track.Title, null, track.License, null, null, null, -18, true, 0, 0, 0);
+            });
+            var search = await HarnessTools.Call(HarnessTool.FindMusic, JsonElement.Parse("""{"mood":"calm piano","lengthSeconds":10}"""),
+                project, FixtureLoader.SharedRoot, musicLibrary: music, ct: Cancellation);
+            var trackId = Assert.Single(search.Fields["tracks"]!.AsArray())!["id"]!.GetValue<string>();
+            JsonNode Scripted(string key) => JsonNode.Parse(vector[key]!.ToJsonString().Replace("{trackId}", trackId, StringComparison.Ordinal))!;
+            var session = new AgentChatSession(project, FixtureLoader.SharedRoot, new ScriptedConnector([Scripted("setup"), Scripted("reply")]),
+                "fixture", music: music);
+            await session.SendAsync(new(replay["request"]!.GetValue<string>(), []), Cancellation);
+            var turn = session.Project.AgentThread!.Turns.Last();
+            var change = turn.Changes.Last();
+            Assert.NotEmpty(session.Project.Music);
+            var fields = vector["note"]!;
+            var note = new RecordingNote(fields["id"]!.GetValue<string>(), project.Media.Source.ContentKey, fields["seconds"]!.GetValue<double>(),
+                fields["text"]!.GetValue<string>(), false, DateTimeOffset.Parse(fields["createdAt"]!.GetValue<string>(), CultureInfo.InvariantCulture));
+            var sending = session.SendAsync(new(vector["message"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, change.Id)), Cancellation);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+                session.UpdateProject(session.Project with { Notes = [.. session.Project.Notes ?? [], note] });
+            }
+            finally
+            {
+                release.TrySetResult();
+                await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            }
+            var step = session.Project.AgentThread!.Turns.Last().Steps.Last();
+            Assert.True(step.Ok, step.Digest);
+            Assert.Equal([note.Id], (session.Project.Notes ?? []).Select(item => item.Id));
+            Assert.Equal(2, session.Project.AgentThread.Turns.First().Changes.Last().ReviewVersion);
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -1384,18 +1731,18 @@ public sealed class AgentChatSessionTests
         Assert.Single(session.Project.AgentThread!.Turns);
     }
 
-    private static AgentChatSession SyntheticSession(ScriptedConnector connector)
+    private static AgentChatSession SyntheticSession(ScriptedConnector connector, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
-        var session = Session(connector);
+        var session = Session(connector, delay: delay);
         var project = session.Project;
         var transcript = project.Transcript!;
         session.UpdateProject(project with { Transcript = transcript with { Words = transcript.Words.Select(word => word with { Text = "moon" }).ToArray() } });
         return session;
     }
 
-    private static AgentChatSession Session(ScriptedConnector connector, int budget = 8) => new(
+    private static AgentChatSession Session(ScriptedConnector connector, int budget = 8, Func<TimeSpan, CancellationToken, Task>? delay = null) => new(
         ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip")),
-        FixtureLoader.SharedRoot, connector, "fixture", stepBudget: budget);
+        FixtureLoader.SharedRoot, connector, "fixture", stepBudget: budget, delay: delay);
 
     private static JsonObject Reply(string say, bool done = true, params JsonNode[] calls) =>
         new() { ["say"] = say, ["calls"] = new JsonArray(calls), ["done"] = done };

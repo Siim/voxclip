@@ -8,6 +8,14 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - Recipe fallback notices stay with the clips they affected, even after a retry or revision.
 - Claude mode uses your chosen recipe even when it starts from clips you already found.
 - Choose the recipes Claude mode and Make it postable use in Settings › Clips; chat’s shape chips show which skill they run.
+- Open a chat change above the timeline to hear it before and after, then keep, revise, or undo just that change.
+- Keep a revised chat change and still see its version in Changes.
+- Revise a chat change and only that change moves: no extra titles, no clip, title or zoom sent somewhere else, and notes you add meanwhile stay.
+- Revise a chat change to swap its music track, or to replace one of its effects with a new one in about the same place.
+- Revise one title of a chat proposal with several titles without moving the others.
+- Revise a chat change that moved an earlier title and added another, and both titles move in place.
+- Draw a box, arrow or freehand mark on a paused frame to show chat exactly which part of the picture you mean.
+- A saved mark sends its picture again only while the viewer is paused on that clip's edited picture; otherwise Claude gets the mark's position, so cropped or blurred parts never go out.
 - Recover skill history after an interrupted save without losing the current recipe.
 - Keep Save as skill disabled until the turn’s API key is approved in the current thread, including after reopening or declining.
 - Charge a paid Save as skill request only once the connector starts it.

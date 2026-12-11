@@ -1,0 +1,8 @@
+[
+  {"patch":{"path":"/edits/cutWordIds","before":[],"after":["w2"]},"before":["We","-built","this","for","creators."],"after":["We","this","for","creators."]},
+  {"patch":{"path":"/edits/cutPauseIds","before":[],"after":["pause-synthetic"]},"before":["-Original pause"],"after":["+Shortened pause"]},
+  {"patch":{"path":"/edits/clips[id=clip-main]/parts[id=part-1]/endWordId","before":"w5","after":"w4"},"before":["-End: creators."],"after":["+End: for"]},
+  {"patch":{"path":"/edits/clips[id=clip-main]/parts/@order","before":["part-1","part-2"],"after":["part-2","part-1"]},"before":["-Order: part-1 → part-2"],"after":["+Order: part-2 → part-1"]},
+  {"patch":{"path":"/clipEffects[id=fx-1]/amount","before":1.25,"after":1.5},"before":["-Amount: 1.25"],"after":["+Amount: 1.5"]},
+  {"patch":{"path":"/edits/clips[id=clip-main]/parts[id=part-1]/join","before":"cut","after":"crossfade"},"before":["-Join: cut"],"after":["+Join: crossfade"]}
+]

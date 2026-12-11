@@ -612,15 +612,9 @@ public sealed partial class TranscriptView : UserControl
     }
 }
 
-internal static class InputState
+internal static partial class InputState
 {
     internal static bool Down(Windows.System.VirtualKey key) => (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
-    internal static bool IsTextFocus(object? element)
-    {
-        for (var current = element as DependencyObject; current is not null; current = VisualTreeHelper.GetParent(current))
-            if (current is TextBox or PasswordBox or AutoSuggestBox or RichEditBox or NumberBox) return true;
-        return false;
-    }
     internal static bool DescendsFrom(DependencyObject? element, DependencyObject parent)
     {
         for (var current = element; current is not null; current = VisualTreeHelper.GetParent(current)) if (current == parent) return true;

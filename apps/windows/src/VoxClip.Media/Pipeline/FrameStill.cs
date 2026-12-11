@@ -1,4 +1,5 @@
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Effects;
 
 namespace VoxClip.Media.Pipeline;
 
@@ -7,4 +8,9 @@ namespace VoxClip.Media.Pipeline;
 /// start from. <paramref name="Colour"/>'s look, adjustments and grade replace the clip's; its other controls are ignored.</summary>
 /// <param name="BeforeGrade">Stop before the grade.</param>
 /// <param name="Colour">The colour state to render; null keeps the clip's.</param>
-internal readonly record struct FrameStill(bool BeforeGrade, ProjectClipControls? Colour);
+internal readonly record struct FrameStill(bool BeforeGrade, ProjectClipControls? Colour)
+{
+    internal Action<ProjectClipControls?, ClipEffectRect>? MarkGeometry { get; init; }
+    /// <summary>The edited time to compose; null composes the paused playhead.</summary>
+    internal double? EditedTime { get; init; }
+}

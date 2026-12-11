@@ -1,0 +1,9 @@
+{
+  "wordIndex": 13,
+  "wordId": "w99",
+  "clip": {"id":"clip-b","startWordId":"w13","endWordId":"w15","title":"Synthetic second clip","origin":"manual","aiResultId":null,"aiClipIndex":null,"selected":true},
+  "setup": {"say":"Cut the opening word.","done":true,"calls":[{"tool":"propose_timeline","args":{"clipId":"clip-main","reason":"Shorten the opening.","cuts":[{"startWord":0,"endWord":0,"kind":"other","reason":"Shorten the opening."}]}}]},
+  "message": "Reconsider this specific cut.",
+  "reply": {"say":"Changed a cut.","done":true,"calls":[{"tool":"propose_timeline","args":{"clipId":"clip-b","reason":"Shorten the other clip.","cuts":[{"startWord":13,"endWord":13,"kind":"other","reason":"Shorten the other clip."}]}}]},
+  "refusal": "Outside what the creator pointed at"
+}

@@ -59,29 +59,53 @@ public sealed partial class AgentChatSession
             var timeline = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments) : default;
             if (tool == HarnessTool.ProposeTimeline)
                 AgentAimBounds.Require(turn.Request.Aim, run.Range, snapshot, timeline.Arguments, timeline.Revises, turn.Request.StyleKit is not null);
-            var revision = timeline.Revises;
-            var basis = snapshot;
-            if (revision is not null)
+            var aim = tool == HarnessTool.ProposeTimeline && turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
+            var revision = aim?.TurnId ?? timeline.Revises;
+            // The project without the revised turn or change, where its revision is proposed. The tool runs on the snapshot's
+            // basis; the proposal is then applied again on the live project's, so a note or hand edit saved during the await survives.
+            ClipProject RevisionBasis(ClipProject source)
             {
-                if (snapshot.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.IsPending != true)
-                    throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
-                basis = AgentTurns.Undo(snapshot, AgentTurns.PlanUndo(snapshot, revision));
+                if (revision is null) return source;
+                var basis = AgentTurns.Undo(source, AgentTurns.PlanUndo(source, revision, aim?.ChangeId));
                 var existing = basis.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
                 var targets = HarnessTimeline.ReadSeries(timeline.Arguments).Select(intent => intent.Proposal.Target.ClipId).ToHashSet(StringComparer.Ordinal);
-                var removed = snapshot.Edits.Clips.Where(clip => !existing.Contains(clip.Id)).ToArray();
+                var removed = source.Edits.Clips.Where(clip => !existing.Contains(clip.Id)).ToArray();
                 var discarded = removed.Where(clip => !targets.Contains(clip.Id)).ToArray();
                 if (discarded.Length > 0)
                 {
-                    var windows = StoryClips.LipsyncWindows(snapshot).ToArray();
-                    var words = windows.Length == 0 ? [] : ProjectClock.Build(snapshot).Words;
-                    if (discarded.Any(clip => snapshot.VoiceLab.WholeClipRevoices?.Any(record => record.ClipId == clip.Id) == true ||
+                    var windows = StoryClips.LipsyncWindows(source).ToArray();
+                    var words = windows.Length == 0 ? [] : ProjectClock.Build(source).Words;
+                    if (discarded.Any(clip => source.VoiceLab.WholeClipRevoices?.Any(record => record.ClipId == clip.Id) == true ||
                         windows.Length > 0 && StoryClips.Times(clip, words).Any(span => windows.Any(window => StoryClips.Overlaps(span, window)))))
                         throw new HarnessException("Revising this turn would remove a clip with paid voice work. Propose a new clip instead.");
                 }
-                var restored = removed.Where(clip => targets.Contains(clip.Id)).ToArray();
-                if (restored.Length > 0) basis = basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, .. restored] } };
+                // A restored clip goes back in its place, after the clip that came before it.
+                var clips = basis.Edits.Clips.ToList();
+                var all = source.Edits.Clips;
+                for (var index = 0; index < all.Count; index++)
+                {
+                    if (existing.Contains(all[index].Id) || !targets.Contains(all[index].Id)) continue;
+                    var previous = all.Take(index).LastOrDefault(earlier => clips.Any(clip => clip.Id == earlier.Id));
+                    clips.Insert(previous is null ? 0 : clips.FindIndex(clip => clip.Id == previous.Id) + 1, all[index]);
+                }
+                return clips.Count == basis.Edits.Clips.Count ? basis : basis with { Edits = basis.Edits with { Clips = clips } };
             }
-            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct, styleKit: turn.Request.StyleKit);
+            if (revision is not null)
+            {
+                var original = snapshot.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision);
+                if (aim is not null && ((timeline.Revises is not null && timeline.Revises != revision) || original?.RevisionOf == turn.Id))
+                    throw new HarnessException("Revise only the aimed change once per request.");
+                if (aim is null && original?.IsPending != true)
+                    throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
+            }
+            // The revision's new effects and cues take the aimed change's ids; others get ids outside it.
+            Func<IReadOnlyList<ClipAutopilotOperation>, ClipProject, IReadOnlyList<ClipAutopilotOperation>>? RevisionIds(ClipProject applied, ClipProject without) =>
+                revision is not null && aim?.ChangeId is { } changeId && applied.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?
+                    .Changes.FirstOrDefault(change => change.Id == changeId) is { } original
+                    ? AgentChangeContext.RevisionIds(original, without, applied) : null;
+            var basis = RevisionBasis(snapshot);
+            var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct,
+                styleKit: turn.Request.StyleKit, revisionIds: RevisionIds(snapshot, basis));
             if (stopping || ct.IsCancellationRequested) return null;
             if (tool == HarnessTool.ProposeTimeline)
             {
@@ -92,14 +116,20 @@ public sealed partial class AgentChatSession
             if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, live))
                 throw new HarnessException("stale: the words changed");
             if (tool == HarnessTool.ProposeTimeline)
+            {
+                var currentAim = turn.Request.Aim?.Kind == AgentAimKind.Change ? turn.Request.Aim : null;
+                if (currentAim != aim) throw new HarnessException("The aimed change moved. Try the proposal again.");
                 AgentAimBounds.Require(turn.Request.Aim, run.Range, live, timeline.Arguments, revision, turn.Request.StyleKit is not null);
+            }
             candidate = live;
+            if (tool == HarnessTool.ProposeTimeline) basis = RevisionBasis(live);
             output = result.Fields;
             var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
             if (revision is not null && refusal is not null) throw new HarnessException(refusal);
             var firstOffer = turn.Offers.Count;
             if (result.Proposal is { } wire)
-                (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run);
+                (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run, aim?.ChangeId,
+                    RevisionIds(candidate, basis));
             if (tool == HarnessTool.Offer)
             {
                 var offer = AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", output, candidate);
@@ -139,7 +169,12 @@ public sealed partial class AgentChatSession
             if (stopping || ct.IsCancellationRequested) return null;
             candidate = Project;
             turn = run.Turn;
-            var refusal = error is HarnessException ? error.Message : "The change was refused.";
+            var refusal = error switch
+            {
+                HarnessException => error.Message,
+                AgentTurnException { Error: AgentTurnError.OutsideAim } => AgentAimBounds.ChangeRefusal,
+                _ => "The change was refused.",
+            };
             run.Refusal = refusal;
             run.RefusedTool = call.Tool;
             output = new() { ["refusal"] = refusal };
@@ -251,7 +286,8 @@ public sealed partial class AgentChatSession
     private static string PartKey(int index) => $"part-{index.ToString(CultureInfo.InvariantCulture)}";
 
     private (ClipProject Project, AgentTurn Turn) Apply(HarnessProposal proposal, HarnessResult result, JsonObject fields, ClipProject basis,
-        ClipProject live, AgentTurn turn, string? revision, Run run)
+        ClipProject live, AgentTurn turn, string? revision, Run run, string? replacingChangeId,
+        Func<IReadOnlyList<ClipAutopilotOperation>, ClipProject, IReadOnlyList<ClipAutopilotOperation>>? ids)
     {
         var refused = (fields["refusals"] as JsonArray ?? []).Select(refusal => refusal?["timelineIndex"]?.GetValue<int>()).ToHashSet();
         var labels = fields["labels"] as JsonArray ?? [];
@@ -265,6 +301,7 @@ public sealed partial class AgentChatSession
         for (var index = 0; index < intents.Count; index++)
         {
             if (refused.Contains(index)) continue;
+            var previousChangeCount = turn.Changes.Count;
             var single = proposal.PinTimeline(index, edited);
             var transcript = proposal.RecordingKeyAt(index) is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
             var target = proposal.ClipIdAt(index);
@@ -273,7 +310,8 @@ public sealed partial class AgentChatSession
             var checkpoints = new List<(ClipAutopilotOperation Operation, ClipProject Project)>();
             Action<ClipAutopilotOperation, ClipProject>? capture = checks is { Count: > 0 }
                 ? (operation, project) => checkpoints.Add((operation, project)) : null;
-            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic, styleKit: turn.Request.StyleKit, checkpoint: capture);
+            var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic, styleKit: turn.Request.StyleKit, checkpoint: capture,
+                ids: ids);
             var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
             var previous = edited;
             var effectPrefix = $"{target[..Math.Min(48, target.Length)]}-plan-fx-";
@@ -292,7 +330,12 @@ public sealed partial class AgentChatSession
                     : AppendReviewChange(previous, snapshot, changeLabel, checks?.GetValueOrDefault(reviewKey), turn);
                 previous = snapshot;
             }
-            if (revision is null) turn = AppendReviewChange(previous, review.Project, label, null, turn);
+            if (revision is null)
+            {
+                turn = AppendReviewChange(previous, review.Project, label, null, turn);
+                if (turn.Changes.Count > previousChangeCount)
+                    turn = turn with { Changes = turn.Changes.Select((change, row) => row < previousChangeCount ? change : change with { ClipId = target }).ToArray() };
+            }
             targets.Add(target);
             using var rewrites = review.Pending.Select(operation => operation.Action).OfType<ClipAutopilotAction.Rewrite>().GetEnumerator();
             foreach (var action in fields["pricedActions"] as JsonArray ?? [])
@@ -326,7 +369,7 @@ public sealed partial class AgentChatSession
         if (edited == basis) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
             AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit", ReviewCheck,
-            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou);
+            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou, replacingChangeId);
         if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)
@@ -335,8 +378,10 @@ public sealed partial class AgentChatSession
             turn = turn with { Check = null };
         }
         var changes = revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [];
+        if (replacingChangeId is not null) changes = changes.Where(change => change.Id == replacingChangeId).ToArray();
         fields["changes"] = ChangeList(changes);
-        if (Mode == AgentMode.Claude) return (AgentTurns.Keep(revised, revision), turn);
+        if (Mode == AgentMode.Claude) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision) :
+            AgentTurns.KeepChange(revised, revision, replacingChangeId), turn);
         run.Claims.AddRange(AgentChatMatch.Kinds(changes));
         return (revised, turn);
 

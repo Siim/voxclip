@@ -75,6 +75,14 @@ import VoxClipCore
                 .lineLimit(1)
                 .padding([.top, .horizontal], 6)
             }
+            if let note = chat.markSendNote {
+                Text(note).font(.caption2).foregroundStyle(.secondary)
+                    .padding([.top, .horizontal], 6)
+            }
+            if chat.currentAim.kind == .mark {
+                Button("Undo mark") { chat.undoMark() }.buttonStyle(.plain).font(.caption2)
+                    .padding([.top, .horizontal], 6)
+            }
             field
         }
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
@@ -134,13 +142,14 @@ import VoxClipCore
     private func aimTag(_ label: String) -> some View {
         let icon = switch chat.currentAim.kind {
         case .moment: "clock"
+        case .mark: "rectangle.dashed"
         case .range: "arrow.left.and.right"
         case .words: "quote.opening"
         case .change: "scope"
         case .clip: "film"
         }
         return Button {
-            chat.aim = nil
+            chat.clearAim()
             focused = true
         } label: {
             HStack(spacing: 4) {
@@ -155,6 +164,7 @@ import VoxClipCore
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Clear aim: \(label)")
+        .accessibilityAction(named: Text("Undo mark")) { chat.undoMark() }
         .accessibilityIdentifier("voxclip.chat.aim")
     }
 

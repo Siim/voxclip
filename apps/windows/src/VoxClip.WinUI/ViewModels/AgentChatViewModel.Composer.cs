@@ -54,12 +54,17 @@ internal sealed partial class AgentChatViewModel
     internal Func<bool> CanTopUp { get; set; } = () => true;
     internal event EventHandler<AgentChatAnnouncement>? Announced;
     private const string MissingWordsNotice = "The words you pointed at are gone. Aiming at the clip.";
+    internal const string MarkCutNotice = "The marked frame was cut. Mark it again.";
+    internal const string PictureUnavailableNotice = "Picture not available, so Claude gets the mark’s position.";
+    internal const string PicturesCappedNotice = "Only 3 pictures go at once, so Claude gets the other marks’ positions.";
     internal AgentAim? Aim { get; private set; }
+    internal Action? UndoPictureMark { get; set; }
     internal AgentAim CurrentAim => Aim ?? AgentAim.Clip(project().Edits.ActiveClipId);
     internal IReadOnlyList<AgentContext> Attachments => attachments;
     internal string Placeholder => CurrentAim.Kind switch
     {
         AgentAimKind.Moment => "Ask about this moment…",
+        AgentAimKind.Mark => "Ask about this mark…",
         AgentAimKind.Range => "Ask about this range…",
         AgentAimKind.Words => "Say this more simply…",
         AgentAimKind.Change => "Ask about this change…",
@@ -277,7 +282,7 @@ internal sealed partial class AgentChatViewModel
         session = null;
         lastRequest = null;
         localNotice = null;
-        showAimResetNotice = false;
+        aimResetNotice = null;
     }
 
     internal void ClearUnavailableSessionIfReady(ConnectorStatus availability)
@@ -346,7 +351,7 @@ internal sealed partial class AgentChatViewModel
             }
         }
         if (DraftReason is not null) return null;
-        ValidateWordAim();
+        ValidateAim();
         var text = string.IsNullOrWhiteSpace(Draft) && ChosenSkill is { } skill ? $"/{skill.Name}" :
             string.IsNullOrWhiteSpace(Draft) && ChosenStyleKit is { } kit ? $"Apply @{kit.MentionName()}." :
             SkillQuery is not null ? Draft : Draft.Trim();
@@ -418,17 +423,82 @@ internal sealed partial class AgentChatViewModel
     {
         if (Aim == aim) return;
         Aim = aim;
-        showAimResetNotice = false;
-        ValidateWordAim();
+        aimResetNotice = null;
+        ValidateAim();
         Refresh();
     }
 
-    private void ValidateWordAim()
+    private void ValidateAim()
     {
+        if (Aim is { Kind: AgentAimKind.Mark } mark)
+        {
+            // A mark follows its source frame on the clip clock; a trim or delete that cuts the frame drops it (ADR-R48).
+            if (mark.ResolvingMark(project()) is { } placed)
+            {
+                if (!placed.Equals(mark)) Aim = placed;
+                return;
+            }
+            Aim = null;
+            aimResetNotice = MarkCutNotice;
+            return;
+        }
         if (Aim is not { Kind: AgentAimKind.Words } aim) return;
         if (WordAim(aim.WordIds ?? []) is { } available && available.RecordingKey == aim.RecordingKey) return;
         Aim = null;
-        showAimResetNotice = true;
+        aimResetNotice = MissingWordsNotice;
+    }
+
+    /// <summary>A chat session on the connector the creator chose, looked up among the registered ones. A Send, and any marked
+    /// frame with it, goes only to that connector (ADR-R48).</summary>
+    internal AgentChatSession NewSession(Project project, string root, Func<ConnectorId, ILlmConnector> connectors, ConnectorId chosen,
+        string model, (decimal Minimum, decimal Maximum)? estimate = null, string? projectPath = null, AgentChatWorkers? agentWorkers = null,
+        FrameMarkComposer? marks = null, Func<AgentAim, CancellationToken, Task<LlmImage?>>? recapture = null)
+    {
+        var composer = marks ?? new FrameMarkComposer();
+        return new(project, root, connectors(chosen), model, defaultMode: Mode, estimatedUSD: estimate, projectPath: projectPath,
+            agentWorkers: agentWorkers) { MarkedFrame = (aim, ct) => MarkedImageAsync(aim, composer, recapture, ct) };
+    }
+
+    /// <summary>Undo the latest mark; a mark restored from a saved turn has no earlier aim here, so it returns to the clip.</summary>
+    internal bool UndoMark(FrameMarkComposer composer)
+    {
+        if (composer.Undo(Aim) is { } entry) SetAim(entry.Previous);
+        else if (Aim is { Kind: AgentAimKind.Mark }) SetAim(null);
+        else return false;
+        return true;
+    }
+
+    /// <summary>A restored mark's picture at Send (ADR-R48): the viewer's still through the same pipeline and look as the first
+    /// capture, at the edited time from the Core mapping of the project the viewer shows. Only when the viewer shows the mark's
+    /// clip, is paused and shows the After state; otherwise null, and Claude gets the mark's position. A restored mark never
+    /// reads its recording file directly: that frame would skip the clip's crop, blur and look.</summary>
+    internal static async Task<LlmImage?> RecaptureMarkAsync(AgentAim aim, Project? shown, string? viewerClipId, bool viewerPaused,
+        bool showsAfter, Func<double, FrameMark, CancellationToken, Task<LlmImage?>>? viewer, CancellationToken ct)
+    {
+        if (viewer is null || !viewerPaused || !showsAfter || shown is null || aim.ClipId != viewerClipId ||
+            aim.Shape is not { } shape || aim.FrameTime(shown) is not { } time) return null;
+        try { return await viewer(time.Edited, shape, ct); }
+        catch (Exception error) when (error is not OperationCanceledException) { return null; }
+    }
+
+    /// <summary>The JPEG for a mark at Send: the drawn mark's own, or for a mark restored from a saved turn the same still
+    /// captured again (<paramref name="recapture"/>). Without one, Claude gets the mark's time and coordinates and the
+    /// composer says so.</summary>
+    internal async Task<LlmImage?> MarkedImageAsync(AgentAim aim, FrameMarkComposer composer,
+        Func<AgentAim, CancellationToken, Task<LlmImage?>>? recapture, CancellationToken ct)
+    {
+        var image = composer.Image(aim);
+        if (image is null && recapture is not null)
+        {
+            try { image = await recapture(aim, ct); }
+            catch (Exception error) when (error is InvalidOperationException or VoxClip.Core.Domain.Shared.VoxClipException) { }
+        }
+        if (image is null && !ct.IsCancellationRequested)
+        {
+            localNotice = new(PictureUnavailableNotice);
+            Refresh();
+        }
+        return image;
     }
 
     internal void PointAtPause(string? clipId, double seconds)
@@ -439,7 +509,7 @@ internal sealed partial class AgentChatViewModel
 
     internal string? AimLabel(AgentAim aim) => aim.Kind switch
     {
-        AgentAimKind.Range => aim.Label(clip: AimClipLabel(aim.ClipId)),
+        AgentAimKind.Range or AgentAimKind.Mark => aim.Label(clip: AimClipLabel(aim.ClipId)),
         AgentAimKind.Words => aim.Label(words: AimedWords(aim)),
         AgentAimKind.Change => aim.Label(change: Turns.FirstOrDefault(row => row.Turn.Id == aim.TurnId)?.Turn.Changes
             .FirstOrDefault(change => change.Id == aim.ChangeId)?.Label),
