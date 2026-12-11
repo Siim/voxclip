@@ -169,6 +169,38 @@ public sealed class AgentChatAlternatesTests
     }
 
     [Fact]
+    public async Task APurchaseStillRunningWhenItsVersionIsWithdrawnKeepsItsReceipt()
+    {
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var section = replay["delayedPurchaseAfterWithdraw"]!;
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var change = Assert.Single(turn.Changes);
+        var offerA = turn.Offers.Single(offer => offer.Id == change.Alternates!.Single(alt => alt.Id == "A").OfferId);
+        var offerB = turn.Offers.Single(offer => offer.Id == change.Alternates!.Single(alt => alt.Id == "B").OfferId);
+        AgentOffers.Receipt Receipt(string key) => new(section[key]!["assetId"]!.GetValue<string>(),
+            decimal.Parse(section[key]!["usd"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
+        var boughtA = AgentOffers.RecordPurchase(session.Project, offerA, Receipt("receiptA"), DateTimeOffset.UnixEpoch);
+        // B's purchase started from the offered record and is still running when the creator keeps A, which declines it.
+        var keptA = AgentTurns.ChooseAlternate(boughtA, turn.Id, change.Id, "A");
+        Assert.Equal(AgentOfferState.Declined, keptA.AgentThread!.Turns[0].Offers.Single(offer => offer.Id == offerB.Id).State);
+
+        var settled = AgentOffers.RecordPurchase(keptA, offerB, Receipt("receiptB"), DateTimeOffset.UnixEpoch);
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(settled));
+        var after = saved.AgentThread!.Turns[0];
+        var offer = after.Offers.Single(item => item.Id == offerB.Id);
+        Assert.Equal(AgentOfferState.Bought, offer.State);
+        Assert.Equal(section["receiptB"]!["assetId"]!.GetValue<string>(), offer.AssetId);
+        Assert.Equal(decimal.Parse(section["expectedSpentUSD"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture),
+            AgentOffers.Spent(saved));
+        // The withdrawn version does not come back.
+        Assert.Null(after.Changes[0].Alternates);
+        Assert.Equal(AgentReviewState.Kept, after.ReviewState(after.Changes[0]));
+    }
+
+    [Fact]
     public async Task ChoosingWaitsWhileTheTurnCanStillPublish()
     {
         var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;

@@ -848,6 +848,16 @@ write(replays / "alternates.json", dict(
         expectedVersion=2,
         expectedPreviousLabel="Hook",
     ),
+    # S8: a purchase still running when its version is withdrawn keeps its receipt. A is bought, B's purchase starts,
+    # the creator keeps A (B's offer is declined), then B's receipt arrives.
+    delayedPurchaseAfterWithdraw=dict(
+        request="Try two spoken rewrites for the opening line.",
+        replies=[step("Two voice options are quoted on the card.",
+                      call("propose_timeline", **dict(voice_a, alternates=[voice_b])), done=True)],
+        receiptA=dict(assetId="take-a", usd="0.03"),
+        receiptB=dict(assetId="take-b", usd="0.04"),
+        expectedSpentUSD="0.07",
+    ),
     # S6: no choosing while the turn can still publish. The run parks on a question after publishing A/B.
     chooseWhileParked=dict(
         request="Give me two ways to open this clip.",

@@ -774,6 +774,56 @@
     "expectedVersion": 2,
     "expectedPreviousLabel": "Hook"
   },
+  "delayedPurchaseAfterWithdraw": {
+    "request": "Try two spoken rewrites for the opening line.",
+    "replies": [
+      {
+        "say": "Two voice options are quoted on the card.",
+        "calls": [
+          {
+            "tool": "propose_timeline",
+            "args": {
+              "clipId": "clip-main",
+              "label": "Hook voice",
+              "reason": "Punchier spoken hook.",
+              "rewrites": [
+                {
+                  "startWord": 0,
+                  "endWord": 2,
+                  "text": "Two clients weekly",
+                  "reason": "Shorter phrasing."
+                }
+              ],
+              "alternates": [
+                {
+                  "clipId": "clip-main",
+                  "reason": "Direct spoken hook.",
+                  "rewrites": [
+                    {
+                      "startWord": 0,
+                      "endWord": 2,
+                      "text": "One call changed everything",
+                      "reason": "Direct hook."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done": true
+      }
+    ],
+    "receiptA": {
+      "assetId": "take-a",
+      "usd": "0.03"
+    },
+    "receiptB": {
+      "assetId": "take-b",
+      "usd": "0.04"
+    },
+    "expectedSpentUSD": "0.07"
+  },
   "chooseWhileParked": {
     "request": "Give me two ways to open this clip.",
     "replies": [

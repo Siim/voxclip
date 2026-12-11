@@ -27,14 +27,20 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
         if (project.AgentThread is not { } thread || receipt.ChargeUSD < 0 ||
             (receipt.AssetId is { } asset && string.IsNullOrWhiteSpace(asset))) return project;
         var turns = thread.Turns.ToList();
-        var index = turns.FindLastIndex(turn => turn.Offers.Contains(offer));
-        if (index < 0 || (offer.State != AgentOfferState.Offered && !(continuingRewrite && offer.State == AgentOfferState.Bought))) return project;
+        // The receipt is matched by the offer's stable ID, not the record the purchase started from: a purchase still running
+        // when its version was withdrawn (its offer declined) keeps its receipt. The spend is recorded and the asset kept,
+        // and the withdrawn version stays withdrawn (#114 S8).
+        var index = turns.FindLastIndex(turn => turn.Offers.Any(item => item.Id == offer.Id));
+        if (index < 0) return project;
         var turn = turns[index];
+        var live = turn.Offers.First(item => item.Id == offer.Id);
+        if (live.State is not (AgentOfferState.Offered or AgentOfferState.Declined) &&
+            !(continuingRewrite && live.State == AgentOfferState.Bought)) return project;
         var charge = receipt.ChargeUSD.ToString("0.00##########################", CultureInfo.InvariantCulture);
-        var fulfilled = continuingRewrite && receipt.AssetId is null ? offer : offer with { State = AgentOfferState.Bought, AssetId = receipt.AssetId };
+        var fulfilled = continuingRewrite && receipt.AssetId is null ? live : live with { State = AgentOfferState.Bought, AssetId = receipt.AssetId };
         turns[index] = turn with
         {
-            Offers = turn.Offers.Select(item => item == offer ? fulfilled : item).ToArray(),
+            Offers = turn.Offers.Select(item => item.Id == offer.Id ? fulfilled : item).ToArray(),
             Events = [.. turn.Events, new(AgentEventKind.Bought, $"Bought: {offer.Label} · ${charge}", offer.Id, at)]
         };
         return project with { AgentThread = thread with { Turns = turns } };

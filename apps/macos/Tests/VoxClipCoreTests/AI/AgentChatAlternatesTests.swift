@@ -64,6 +64,7 @@ import VoxClipTestSupport
         let reviseVersionsStayOnChange: JSONValue
         let claudeReviseKeepsOneRow: JSONValue
         let chooseWhileParked: JSONValue
+        let delayedPurchaseAfterWithdraw: JSONValue
         let proposeHooks: ProposeHooks
         let claudePicksFirst: ClaudeFirst
         let claudeSkipsFlaggedMusic: ClaudeMusic
@@ -218,6 +219,47 @@ import VoxClipTestSupport
         #expect(revised.previousLabel == section.expectedPreviousLabel)
         #expect(revised.alternates == nil)
         #expect(revised.chosenAlternate == nil)
+    }
+
+    @Test func aPurchaseStillRunningWhenItsVersionIsWithdrawnKeepsItsReceipt() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.delayedPurchaseAfterWithdraw
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(),
+                                           connector: ScriptedConnector(replies: section[ai: "replies"].aiArray), model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "request"].aiString)))
+        let turn = try #require(session.project.agentThread?.turns.first)
+        let change = try #require(turn.changes.first)
+        let offerA = try #require(change.alternates?.first { $0.id == "A" }?.offerId)
+        let offerB = try #require(change.alternates?.first { $0.id == "B" }?.offerId)
+        func usd(_ key: String) throws -> Decimal {
+            let text = try #require(section[ai: key][ai: "usd"].aiString)
+            return try #require(Decimal(string: text))
+        }
+        let usdA = try usd("receiptA"), usdB = try usd("receiptB")
+        let boughtA = try #require(AgentOffers.recordPurchase(session.project, offerID: offerA, assetID: section[ai: "receiptA"][ai: "assetId"].aiString,
+                                                              title: "Version A", usd: usdA, at: Date()))
+        // B's purchase is still running when the creator keeps A, which declines B's offer.
+        let keptA = try AgentTurns.chooseAlternate(boughtA, turnId: turn.id, changeId: change.id, alternateId: "A")
+        #expect(keptA.agentThread?.turns.first?.offers.first { $0.id == offerB }?.state == .declined)
+
+        let assetB = try #require(section[ai: "receiptB"][ai: "assetId"].aiString)
+        let settled = try #require(AgentOffers.recordPurchase(keptA, offerID: offerB, assetID: assetB, title: "Version B",
+                                                               usd: usdB, at: Date()))
+        let saved = try ProjectJSON.decode(ProjectJSON.encode(settled))
+        let after = try #require(saved.agentThread?.turns.first)
+        let offer = try #require(after.offers.first { $0.id == offerB })
+        #expect(offer.state == .bought)
+        #expect(offer.assetId == assetB)
+        let spent = after.events.filter { $0.kind == .bought }.compactMap { event in
+            event.undoName.lastIndex(of: "$").flatMap { Decimal(string: String(event.undoName[event.undoName.index(after: $0)...])) }
+        }.reduce(0, +)
+        let expectedSpent = section[ai: "expectedSpentUSD"].aiString.flatMap { Decimal(string: $0) }
+        #expect(spent == expectedSpent)
+        // The withdrawn version does not come back.
+        #expect(after.changes.first?.alternates == nil)
+        let row = try #require(after.changes.first)
+        #expect(after.reviewState(for: row) == .kept)
     }
 
     @Test func choosingWaitsWhileTheTurnCanStillPublish() async throws {
