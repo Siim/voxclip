@@ -1489,7 +1489,12 @@ struct EditorRenderSnapshot {
     }
     func cancelPendingPreviewUpdate() { updateTask?.cancel(); previewRevision &+= 1; seekIntent &+= 1 }
     #if DEBUG
-    func waitForPendingPreviewForAudit() async { await updateTask?.value }
+    func waitForPendingPreviewForAudit() async {
+        while let task = updateTask {
+            await task.value
+            if updateTask == nil || updateTask == task { break }
+        }
+    }
     func markMediaCheckedForAudit() { mediaChecked = true }
     #endif
     func recordDocumentChange() {

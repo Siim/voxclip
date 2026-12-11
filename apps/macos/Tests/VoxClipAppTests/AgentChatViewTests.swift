@@ -2529,9 +2529,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         try #require(await TestDeadline.until { editor.project.clipControls.contains { $0.clipId == clip2 } })
         releaseUpdate.open()
         await firstBuild.value
-        await editor.waitForPendingPreviewForAudit()
         await clip2Turn.value
         await chat.waitUntilIdle()
+        await editor.waitForPendingPreviewForAudit()
 
         #expect(editor.activeClip?.id == clip1)
         let installedDuration = try #require(preview.installedTimeline?.duration)
