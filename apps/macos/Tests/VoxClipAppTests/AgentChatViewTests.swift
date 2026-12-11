@@ -104,12 +104,17 @@ private struct ChatTestKeys: ProviderKeyStore {
         var project = try ContextDemoProject.upgradeToV4(ProjectJSON.decode(Data(contentsOf: shared.appendingPathComponent(vector.project))))
         project.clipControls = [ProjectClipControls(clipId: vector.clipId, speed: vector.speed)]
         let mark = try #require(AgentAim.mark(vector.clipId, seconds: vector.seconds, shape: vector.shape, project: project))
-        let seconds = try #require(AgentChatViewModel.viewerRecaptureSeconds(mark, project: project, activeClipID: vector.clipId))
+        let viewer = AgentChatViewModel.MarkViewer(clipID: vector.clipId, paused: true, showsAfter: true)
+        let seconds = try #require(AgentChatViewModel.viewerRecaptureSeconds(mark, project: project, viewer: viewer))
         #expect(abs(seconds - vector.rendered) < 1e-6)
-        #expect(AgentChatViewModel.viewerRecaptureSeconds(mark, project: project, activeClipID: "another-clip") == nil)
+        // Only the paused viewer showing the mark's clip in its After state takes the picture again.
+        for other in [AgentChatViewModel.MarkViewer(clipID: "another-clip", paused: true, showsAfter: true),
+                      .init(clipID: vector.clipId, paused: false, showsAfter: true), .init(clipID: vector.clipId, paused: true, showsAfter: false)] {
+            #expect(AgentChatViewModel.viewerRecaptureSeconds(mark, project: project, viewer: other) == nil)
+        }
     }
 
-    @Test func restoredMarkOnAnotherClipSendsItsRecordingsFrame() async throws {
+    @Test func restoredMarkOnAnotherClipSendsItsPositionAndSaysSo() async throws {
         let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
         await connector.setImageSupport(true)
         let recording = try SharedResources.locate().root.appendingPathComponent("fixtures/media/fillers-chirp.mp4")
@@ -117,12 +122,33 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let chat = editor.agentChat
         let other = try #require(editor.project.edits.clips.first { $0.id != editor.renderedActiveClipID })
-        // As after Ask again: no capture from this session, and the viewer shows another clip.
+        // As after Ask again: no capture from this session, and the viewer shows another clip. The recording is there, but
+        // its raw frame would skip the clip's crop, blur and look, so Claude gets the mark's position (ADR-R48).
         chat.aim = try #require(AgentAim.mark(other.id, seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
         await chat.send("Blur this.")
         let sent = try #require(await connector.requests.first)
+        #expect(sent.images.isEmpty)
+        #expect(chat.notice == AgentChatViewModel.pictureUnavailableNotice)
+    }
+
+    @Test(.timeLimit(.minutes(2))) func restoredMarkOnThePausedActiveClipSendsTheViewersPicture() async throws {
+        let connector = ScriptedConnector(replies: [.object(["say": .string("Blurred it."), "calls": .array([]), "done": .bool(true)])])
+        await connector.setImageSupport(true)
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector }
+        let project = try await PreviewFailureStageTests.project(source: PreviewFailureStageTests.source())
+        let editor = try await PreviewFailureStageTests.editor(project, preview: PreviewPlayerController(), app: app)
+        defer { editor.close() }
+        app.set("llm.connector", .string(connector.id.rawValue))
+        await editor.updatePreview(load: true)
+        let chat = editor.agentChat
+        // As after Ask again on the clip the paused viewer shows: the viewer's composition draws the picture again.
+        chat.aim = try #require(AgentAim.mark("scope", seconds: 1, shape: .box(.init(x: 0.25, y: 0.25, width: 0.5, height: 0.5)), project: editor.project))
+        await chat.send("Blur this.")
+        let sent = try #require(await connector.requests.first)
         #expect(sent.images.count == 1)
-        #expect(sent.images.first?.mediaType == "image/jpeg")
+        #expect(sent.images.first?.label == "Marked frame at 0:01")
         #expect(chat.notice != AgentChatViewModel.pictureUnavailableNotice)
     }
 

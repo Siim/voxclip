@@ -107,20 +107,6 @@ public final class ClipStillFrame: @unchecked Sendable {
         return Self.markedImage(jpeg, seconds: seconds)
     }
 
-    /// A restored mark's picture straight from its recording (ADR-R48): the upright source frame at the mark's
-    /// `sourceSeconds`, with the source-space mark drawn on it. For when the viewer isn't showing the mark's clip; it reads
-    /// neither the viewer nor its playback.
-    public static func sourceMarkedImage(_ recording: URL, aim: AgentAim) async throws -> LLMImage? {
-        guard let shape = aim.shape, let source = aim.sourceSeconds, let seconds = aim.seconds else { return nil }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: recording))
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        let image = try await generator.image(at: CMTime(seconds: max(0, source), preferredTimescale: 60_000)).image
-        let jpeg = try FrameJPEG.encode(image, edge: 320) { context, size in draw(shape, in: context, size: size) }
-        return markedImage(jpeg, seconds: seconds)
-    }
-
     private static func markedImage(_ jpeg: Data, seconds: Double) -> LLMImage? {
         guard let dimensions = FrameJPEG.size(jpeg) else { return nil }
         return .init(label: "Marked frame at \(AgentAim.time(seconds))", mediaType: "image/jpeg", data: jpeg,

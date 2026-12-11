@@ -190,6 +190,8 @@ struct EditorRenderSnapshot {
     var agentPreviewChoice = AgentPreviewMode.proposed
     var agentPreviewNote: String?
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
+    /// The viewer shows the After state: After is chosen and no Before composition is still installed.
+    var viewerShowsAfter: Bool { agentPreviewMode == .proposed && beforePreviewTimeline == nil }
     private var beforePlaybackPosition: (time: Double, duration: Double)?
     @ObservationIgnored var agentPreviewScopes: [String: AgentPreviewScope] = [:]
     /// The Rewrite thread's input, request and fold for the focused change (design.md §6.3 "Talk back to Claude").
