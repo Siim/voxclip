@@ -292,7 +292,10 @@ import VoxClipTestSupport
                 request.skillDraftDispatch?.markSent()
                 throw URLError(.networkConnectionLost)
             },
-            { _, model in RawCompletion(object: replay[ai: "approve"][ai: "edit"], model: model, stop: .complete) },
+            { request, model in
+                request.skillDraftDispatch?.markSent()
+                return RawCompletion(object: replay[ai: "approve"][ai: "edit"], model: model, stop: .complete)
+            },
         ])
         let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5")
         defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
@@ -317,6 +320,47 @@ import VoxClipTestSupport
         await model.confirmQuote()?.value
         #expect(await connector.requests.count == 3)
         #expect(model.learnings.first?.state == .approved)
+        // P2: each request is recorded once, when it is sent: the interrupted one and the fresh Try again.
+        #expect(fixture.editor.project.agentThread?.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount).count == 2)
+    }
+
+    /// P2: a paid learning request is recorded as a purchase on the turn that offered the rule when it is sent, so a reopened
+    /// editor still counts an interrupted one against the video's cap. With earlier purchases leaving just this price, Try
+    /// again is over the cap after reopening.
+    @Test func anInterruptedChargeStillCountsAfterReopening() async throws {
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: .object(["say": .string("Done."), "calls": .array([]), "done": .bool(true)]), model: model, stop: .complete) },
+            { request, _ in
+                request.skillDraftDispatch?.markSent()
+                throw URLError(.networkConnectionLost)
+            },
+        ])
+        let fixture = try fixture(connector: connector, model: "claude-sonnet-5-5")
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        fixture.editor.mediaResolved = true
+        fixture.editor.refresh()
+        fixture.app.set("llm.connector", .string(ConnectorID.anthropic.rawValue))
+        fixture.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        await fixture.chat.send("Approve the key for this thread.")
+        guard case .approvalRequired(let approval) = fixture.chat.status else { Issue.record("Expected key approval"); return }
+        await fixture.chat.respond(approval, allow: true)
+        let model = fixture.app.learnings
+        await model.approve(fixture.learning)?.value
+        let price = try #require(model.quote?.prepared.maximumUSD)
+        await model.confirmQuote()?.value
+        #expect(model.isInterrupted(try #require(model.learnings.first)))
+        let turn = try #require(fixture.editor.project.agentThread?.turns.first { $0.id == fixture.learning.turnId })
+        #expect(turn.events.compactMap(AgentChatViewModel.purchaseAmount) == [price])
+
+        var project = fixture.editor.project
+        let cap = Decimal(fixture.app.settings.clipsAutopilot.capUSD)
+        project.agentThread?.turns[0].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: cap - price).stringValue,
+                                                          target: "Earlier purchase", at: Date()))
+        fixture.editor.close()
+        let reopened = EditorModel(document: VoxClipDocument(project: project, demo: true), app: fixture.app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        #expect(reopened.videoSpendBudget.remaining == 0)
+        #expect(reopened.videoSpendBudget.reservePurchase(price, extra: 0) == nil)
     }
 
     /// N1: reopening Learnings after VoxClip stopped before the reply shows the row as Interrupted.

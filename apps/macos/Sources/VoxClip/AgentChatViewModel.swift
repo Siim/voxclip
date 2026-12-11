@@ -1331,6 +1331,18 @@ import VoxClipMedia
         update(project, name: "Record chat purchase")
     }
 
+    /// A paid learning request, recorded when it is sent as a purchase on the turn that offered the rule (or the last turn),
+    /// so a reopened editor still counts it against this video's cap.
+    func recordLearningCharge(turnID: String, skill: String, usd: Decimal) {
+        guard var thread = editor.project.agentThread,
+              let index = thread.turns.lastIndex(where: { $0.id == turnID }) ?? thread.turns.indices.last else { return }
+        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue,
+                                                target: "Learning for \(skill)", at: Date()))
+        var project = editor.project
+        project.agentThread = thread
+        update(project, name: "Record chat purchase")
+    }
+
     private func attachPurchase(offerID: String, assetID: String) {
         var project = editor.project
         guard var thread = project.agentThread,

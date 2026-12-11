@@ -238,10 +238,13 @@ import VoxClipCore
         let keyApproved = chat.learningKeyApproved(prepared.connectorID)
         let task = Task { [weak self] in
             var captured = false
+            // Charged once, when the request is sent: held against the cap now, and recorded on the project so a reopened
+            // editor still counts it.
             let capture: @MainActor @Sendable () -> Void = {
                 guard !captured else { return }
                 captured = true
                 _ = hold.capture(amount)
+                chat.recordLearningCharge(turnID: learning.turnId, skill: quote.skill, usd: amount)
             }
             let dispatch = AgentSkillDraft.Dispatch { Task { @MainActor in capture() } }
             defer {
