@@ -73,6 +73,9 @@ public sealed partial class AgentChatSession
     private readonly string? cache;
     private readonly Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames;
     public Func<AgentAim, CancellationToken, Task<LlmImage?>>? MarkedFrame { get; set; }
+    /// <summary>Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile; the
+    /// composer then asks the creator to mark it again.</summary>
+    public Action? MarkCut { get; set; }
     private readonly HarnessMusicLibrary? music;
     private readonly Func<ClipProject, string, IReadOnlyList<string>, System.Text.Json.JsonElement>? check;
     private readonly Func<DateTimeOffset> now;
@@ -234,7 +237,8 @@ public sealed partial class AgentChatSession
                 }
                 if (ct.IsCancellationRequested) break;
                 var request = queue.Dequeue();
-                request = request with { Aim = Sendable(request.Aim ?? AgentAim.Clip(OpenClipId)) };
+                request = Outgoing(request);
+                if (request.Aim is null) request = request with { Aim = AgentAim.Clip(OpenClipId) };
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
@@ -269,7 +273,7 @@ public sealed partial class AgentChatSession
                 if (stopping || ct.IsCancellationRequested) break;
                 if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
                 Retarget(run);
-                foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
+                foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(Outgoing(addition), Wire.AgentRequest));
                 steering.Clear();
                 SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
                 var expectedProposalInputs = Project;
@@ -638,6 +642,16 @@ public sealed partial class AgentChatSession
     /// clip aim, with no image or coordinates (ADR-R48).</summary>
     private AgentAim Sendable(AgentAim aim) =>
         aim.Kind != AgentAimKind.Mark ? aim : aim.ResolvingMark(Project) ?? AgentAim.Clip(aim.ClipId);
+
+    /// <summary>A queued message or steer re-checks its mark when it goes out, not when it was queued: a mark whose frame was cut
+    /// meanwhile goes as the clip aim, with no image or coordinates, and the composer says so.</summary>
+    private AgentRequest Outgoing(AgentRequest request)
+    {
+        if (request.Aim is not { Kind: AgentAimKind.Mark } aim) return request;
+        var sendable = Sendable(aim);
+        if (sendable.Kind != AgentAimKind.Mark) MarkCut?.Invoke();
+        return request with { Aim = sendable };
+    }
 
     private JsonNode AimContext(Run run) =>
         run.Range?.Context ?? AgentAimContext.Build(run.Turn.Request.Aim ?? AgentAim.Clip(OpenClipId), Project);

@@ -72,6 +72,9 @@ import Foundation
     let shared: SharedResources
     let connector: any LLMConnector
     public var markedFrame: (@MainActor (AgentAim) async -> LLMImage?)?
+    /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile; the
+    /// composer then asks the creator to mark it again.
+    public var onMarkCut: (@MainActor () -> Void)?
     private let model: String
     private let effort: Effort
     private let stepBudget: Int
@@ -223,7 +226,8 @@ import Foundation
                 break
             }
             var request = queue.removeFirst()
-            request.aim = sendable(request.aim ?? .clip(openClipID))
+            request = outgoing(request)
+            if request.aim == nil { request.aim = .clip(openClipID) }
             let turns = project.agentThread?.turns ?? []
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
             let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
@@ -275,7 +279,7 @@ import Foundation
                     return
                 }
                 try retarget(&run)
-                run.steering += steering.map(AgentChatPrompt.json)
+                run.steering += steering.map { AgentChatPrompt.json(outgoing($0)) }
                 steering.removeAll()
                 let activeStep = index + 1
                 setStatus(.running(run.turn.summary, step: activeStep))
@@ -611,6 +615,16 @@ import Foundation
     private func sendable(_ aim: AgentAim) -> AgentAim {
         guard aim.kind == .mark else { return aim }
         return aim.resolvingMark(in: project) ?? .clip(aim.clipId)
+    }
+
+    /// A queued message or steer re-checks its mark when it goes out, not when it was queued: a mark whose frame was cut
+    /// meanwhile goes as the clip aim, with no image or coordinates, and the composer says so.
+    private func outgoing(_ request: AgentTurn.Request) -> AgentTurn.Request {
+        guard let aim = request.aim, aim.kind == .mark else { return request }
+        var request = request
+        request.aim = sendable(aim)
+        if request.aim?.kind != .mark { onMarkCut?() }
+        return request
     }
 
     private func aimContext(_ run: Run) -> JSONValue {

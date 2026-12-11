@@ -156,6 +156,52 @@ public sealed class AgentChatSessionTests
     }
 
     [Fact]
+    public async Task QueuedSteerRechecksItsMarkWhenItGoesOut()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;
+        var request = fixture["request"].Deserialize<AgentRequest>(JsonSerializerOptions.Web)!;
+        var clipId = fixture["cut"]!["clipId"]!.GetValue<string>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonObject ReadStep() => Reply("Reading the clip.", false, new JsonObject { ["tool"] = "read_clips", ["args"] = new JsonObject() });
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(ReadStep(), model)),
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(ReadStep(), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Which part should I blur?"), model)),
+        }) { SupportsImages = true };
+        var session = SyntheticSession(connector);
+        session.MarkedFrame = (_, _) => throw new InvalidOperationException("A cut mark should not read a frame");
+        var cuts = 0;
+        session.MarkCut = () => cuts++;
+        var sending = session.SendAsync(new("Tidy this clip.", [], AgentAim.Clip(clipId)), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SteerAsync(request, Cancellation);
+            var project = session.Project;
+            session.UpdateProject(project with { Edits = project.Edits with { Clips = project.Edits.Clips.Select(clip => clip.Id == clipId
+                ? clip with { StartWordId = fixture["cut"]!["startWordId"]!.GetValue<string>() } : clip).ToArray() } });
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        Assert.Equal(3, connector.Requests.Count);
+        var steered = connector.Requests[2];
+        var steer = steered.Instruction.Split("The user added while you worked:\n")[^1].Split("\n\n")[0];
+        Assert.Empty(steered.Images);
+        Assert.DoesNotContain("\"kind\":\"mark\"", steered.Instruction);
+        Assert.Contains("Blur this.", steer);
+        Assert.DoesNotContain("\"shape\"", steer);
+        Assert.DoesNotContain("\"sourceSeconds\"", steer);
+        Assert.Equal(1, cuts);
+    }
+
+    [Fact]
     public async Task MarkWhoseFrameWasCutIsDroppedAndNoImageGoesOut()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/mark.json"))!;

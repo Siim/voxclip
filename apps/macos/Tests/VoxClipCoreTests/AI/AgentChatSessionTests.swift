@@ -145,6 +145,50 @@ import VoxClipTestSupport
         #expect(steered.contains("\"kind\":\"mark\""))
     }
 
+    @Test func queuedSteerRechecksItsMarkWhenItGoesOut() async throws {
+        struct Cut: Decodable { let clipId: String; let startWordId: String }
+        struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
+        let replay = try JSONDecoder().decode(Replay.self, from: FixtureLoader.data("fixtures/agent-chat/replays/mark.json"))
+        let read = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"tool":"read_clips","args":{}}"#.utf8))
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let readStep = reply("Reading the clip.", done: false, calls: [read])
+        let askStep = reply("Which part should I blur?")
+        let connector = ScriptedConnector(script: [
+            { _, model in .init(object: readStep, model: model, stop: .complete) },
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: readStep, model: model, stop: .complete)
+            },
+            { _, model in .init(object: askStep, model: model, stop: .complete) }
+        ])
+        await connector.setImageSupport(true)
+        let session = try syntheticSession(connector)
+        session.markedFrame = { _ in Issue.record("A cut mark should not read a frame"); return nil }
+        var cuts = 0
+        session.onMarkCut = { cuts += 1 }
+        let sending = Task { await session.send(.init(text: "Tidy this clip.", aim: .clip(replay.cut.clipId))) }
+        for await _ in entered { break }
+        await session.steer(replay.request)
+        var project = session.project
+        let index = try #require(project.edits.clips.firstIndex { $0.id == replay.cut.clipId })
+        project.edits.clips[index].startWordId = replay.cut.startWordId
+        session.updateProject(project)
+        release.yield(())
+        await sending.value
+        let requests = await connector.requests
+        #expect(requests.count == 3, "Chat stopped at \(session.status)")
+        let steered = requests.last?.instruction ?? ""
+        #expect(requests.last?.images.isEmpty == true)
+        let steer = steered.components(separatedBy: "The user added while you worked:\n").last?.components(separatedBy: "\n\n").first ?? ""
+        #expect(!steered.contains("\"kind\":\"mark\""))
+        #expect(steer.contains("Blur this."))
+        #expect(!steer.contains("\"shape\""))
+        #expect(!steer.contains("\"sourceSeconds\""))
+        #expect(cuts == 1)
+    }
+
     @Test func markWhoseFrameWasCutIsDroppedAndNoImageGoesOut() async throws {
         struct Cut: Decodable { let clipId: String; let startWordId: String }
         struct Replay: Decodable { let request: AgentTurn.Request; let cut: Cut }
