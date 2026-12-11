@@ -478,7 +478,9 @@ import Foundation
     }
 
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
-        guard !isRunning, pendingApproval == approval, approval.threadID == threadID else { return }
+        // Another clip can still be checking its connector when the creator answers; the answer
+        // applies to the thread, so it must not wait for that check or be dropped by it.
+        guard pendingApproval == approval, approval.threadID == threadID else { return }
         pendingApproval = nil
         lastTerminalStatus = .idle
         if !allow {
@@ -699,7 +701,8 @@ import Foundation
                 } else {
                     scheduler.requeueFront(id: entry.id)
                 }
-                pendingApproval = approval
+                // Keep the card already on screen so an Allow aimed at it still matches.
+                pendingApproval = pendingApproval ?? approval
             } else {
                 if pendingApproval == nil && !awaitingResume {
                     nextEntries = scheduler.stop(id: entry.id)
@@ -851,7 +854,7 @@ import Foundation
             while index < stepBudget || live.run.feedback != nil && live.run.didMatchRetry {
                 if live.stopping || Task.isCancelled { break }
                 if index > 0, let blocker = await preflight() {
-                    if case .approvalRequired(let approval) = blocker { pendingApproval = approval }
+                    if case .approvalRequired(let approval) = blocker { pendingApproval = pendingApproval ?? approval }
                     outcome = blocker
                     resumable = true
                     try finish(live, status: blocker)

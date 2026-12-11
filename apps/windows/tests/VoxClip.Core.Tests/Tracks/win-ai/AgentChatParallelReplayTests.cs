@@ -1070,4 +1070,59 @@ public sealed class AgentChatParallelReplayTests
         Assert.Contains(turns, t => t.Request.Text == "Third queued chain" && t.State == AgentTurnState.Kept);
         Assert.DoesNotContain(turns, t => t.Request.Text == "Second fails preflight");
     }
+
+    [Fact]
+    public async Task AllowingSpendWhileAnotherClipIsStillCheckingStartsBothWithoutAskingAgain()
+    {
+        var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture["project"]!.GetValue<string>()));
+        var clip1 = fixture["clip1"]!.GetValue<string>();
+        var clip2 = fixture["clip2"]!.GetValue<string>();
+        var firstChecking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondChecking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var connector = new ScriptedConnector(ConnectorId.Anthropic, (request, model, ct) =>
+        {
+            var say = CurrentMessage(request.Instruction).Contains("Tighten clip one", StringComparison.Ordinal) ? "Clip one done." : "Clip two done.";
+            return Task.FromResult(new RawCompletion(null, Reply(say, true), model, new StopKind.Complete(), null, null));
+        })
+        {
+            StatusProbe = async (callIndex, ct) =>
+            {
+                if (callIndex == 1)
+                {
+                    firstChecking.TrySetResult();
+                    await releaseFirst.Task.WaitAsync(ct);
+                }
+                if (callIndex == 2)
+                {
+                    secondChecking.TrySetResult();
+                    await releaseSecond.Task.WaitAsync(ct);
+                }
+                return new ConnectorStatus.Ready();
+            }
+        };
+
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var first = session.SendAsync(new("Tighten clip one", [], AgentAim.Clip(clip1)), Cancellation);
+        await firstChecking.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.SendAsync(new("Tighten clip two", [], AgentAim.Clip(clip2)), Cancellation);
+        await secondChecking.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        releaseFirst.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+
+        var allowed = session.RespondAsync(approval.Approval, true, Cancellation);
+        releaseSecond.SetResult();
+        await allowed.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.IsNotType<AgentChatSession.SessionStatus.ApprovalRequired>(session.Status);
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Contains(turns, t => t.Request.Text == "Tighten clip one" && t.State == AgentTurnState.Kept);
+        Assert.Contains(turns, t => t.Request.Text == "Tighten clip two" && t.State == AgentTurnState.Kept);
+        Assert.Empty(session.QueuedRequests);
+    }
 }

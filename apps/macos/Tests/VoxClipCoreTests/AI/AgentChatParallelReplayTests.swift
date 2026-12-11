@@ -942,4 +942,60 @@ import VoxClipTestSupport
         #expect(turns.contains { $0.request.text == "Third queued chain" && $0.state == AgentTurn.State.kept })
         #expect(!turns.contains { $0.request.text == "Second fails preflight" })
     }
+
+    @Test func allowingSpendWhileAnotherClipIsStillCheckingStartsBothWithoutAskingAgain() async throws {
+        let fixture = try FixtureLoader.decode(ParallelFixture.self, at: "fixtures/agent-chat/replays/parallel-clips.json")
+        let project = try ProjectJSON.decode(FixtureLoader.data(fixture.project))
+        let firstChecking = AsyncGate()
+        let releaseFirst = AsyncGate()
+        let secondChecking = AsyncGate()
+        let releaseSecond = AsyncGate()
+        let probeCalls = Mutex(0)
+        let firstReply = reply("Clip one done.")
+        let secondReply = reply("Clip two done.")
+
+        let connector = ScriptedConnector(id: .anthropic, script: (0..<2).map { _ in
+            { request, model in
+                let current = Self.currentMessage(in: request.instruction)
+                return RawCompletion(object: current.contains("Tighten clip one") ? firstReply : secondReply,
+                                     model: model, stop: .complete)
+            }
+        }, availability: {
+            let count = probeCalls.withLock { n -> Int in n += 1; return n }
+            if count == 1 {
+                firstChecking.open()
+                await releaseFirst.wait()
+            }
+            if count == 2 {
+                secondChecking.open()
+                await releaseSecond.wait()
+            }
+            return .ready
+        })
+
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let first = Task { await session.send(.init(text: "Tighten clip one", aim: .clip(fixture.clip1))) }
+        await firstChecking.wait()
+        await session.send(.init(text: "Tighten clip two", aim: .clip(fixture.clip2)))
+        await secondChecking.wait()
+        releaseFirst.open()
+        await first.value
+        guard case .approvalRequired(let approval) = session.status else {
+            Issue.record("Expected the first clip to ask for spending approval, got \(session.status)")
+            releaseSecond.open()
+            return
+        }
+
+        let allowed = Task { await session.respond(to: approval, allow: true) }
+        await Task.yield()
+        releaseSecond.open()
+        await allowed.value
+        await session.waitUntilIdle()
+
+        if case .approvalRequired = session.status { Issue.record("Allow was lost: the second clip asked again") }
+        let turns = session.project.agentThread?.turns ?? []
+        #expect(turns.contains { $0.request.text == "Tighten clip one" && $0.state == .kept })
+        #expect(turns.contains { $0.request.text == "Tighten clip two" && $0.state == .kept })
+        #expect(session.queuedRequests.isEmpty)
+    }
 }

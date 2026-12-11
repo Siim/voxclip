@@ -552,7 +552,9 @@ public sealed partial class AgentChatSession : IDisposable
         string[] droppedTurnIds = [];
         lock (gate)
         {
-            if (IsRunningLocked || pendingApproval != approval || approval.ThreadId != ThreadIdLocked) return;
+            // Another clip can still be checking its connector when the creator answers; the answer
+            // applies to the thread, so it must not wait for that check or be dropped by it.
+            if (pendingApproval != approval || approval.ThreadId != ThreadIdLocked) return;
             pendingApproval = null;
             lastTerminalStatus = new SessionStatus.Idle();
             if (!allow)
@@ -881,6 +883,13 @@ public sealed partial class AgentChatSession : IDisposable
                 return;
             }
 
+            if (blocker is SessionStatus.ApprovalRequired)
+            {
+                // The creator may have allowed spending while this probe ran.
+                lock (gate)
+                    if (keyApprovedThreads.Contains(ThreadIdLocked)) blocker = null;
+            }
+
             if (blocker is not null)
             {
                 string? removedTurnId = null;
@@ -898,7 +907,8 @@ public sealed partial class AgentChatSession : IDisposable
                         {
                             scheduler.RequeueFront(entry.Id);
                         }
-                        pendingApproval = approval.Approval;
+                        // Keep the card already on screen so an Allow aimed at it still matches.
+                        pendingApproval ??= approval.Approval;
                     }
                     else
                     {
@@ -1019,7 +1029,7 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     if (blocker is SessionStatus.ApprovalRequired approval)
                     {
-                        lock (gate) pendingApproval = approval.Approval;
+                        lock (gate) pendingApproval ??= approval.Approval;
                     }
                     outcome = blocker;
                     resumable = true;
