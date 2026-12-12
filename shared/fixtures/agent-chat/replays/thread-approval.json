@@ -1,5 +1,5 @@
 {
-  "$comment": "Thread-level spending approval (#112): queueing and parallel work run only on a thread that needs no approval. Both Cores replay every case on the parallel-clips project with a scripted CLI connector. Billing 'plan' needs no approval; 'key' is metered. A connector reply is the first rule whose 'when' text appears in the request outside its THREAD HISTORY line; its steps go out in order. 'billingAfter' switches billing once that step is sent. Ops run one after another; each send, answer, allow, resume and resumeTurn waits until the session is idle. 'resume' is the queue's Resume after reopen; 'resumeTurn' is main's Resume of a stopped turn. 'banner' is the inline approval banner; 'waiting' is the approval the queue header's Allow answers, banner shown or not. 'queue' lists Up next by request text, in order. 'rows' checks saved turns by request text: their state, or null when gone. Nothing about approval is saved in a row.",
+  "$comment": "Thread-level spending approval (#112): queueing and parallel work run only on a thread that needs no approval. Both Cores replay every case on the parallel-clips project with a scripted CLI connector. Billing 'plan' needs no approval; 'key' is metered. A connector reply is the first rule whose 'when' text appears in the request outside its THREAD HISTORY line; its steps go out in order. 'billingAfter' switches billing once that step is sent. Ops run one after another; each send, answer, allow, resume and resumeTurn waits until the session is idle. 'resume' is the queue's Resume after reopen; 'resumeTurn' is main's Resume of a stopped turn; 'stop' is the creator's Stop on a turn, by request text. Allow resumes, in the order they stopped, the turns a check stopped for approval, then runs the queue. 'banner' is the inline approval banner; 'waiting' is the approval the queue header's Allow answers, banner shown or not. 'queue' lists Up next by request text, in order. 'sent' lists the rule each connector call matched, in order. 'rows' checks saved turns by request text: their state, or null when gone. Nothing about approval is saved in a row.",
   "fixture": "fixtures/agent-chat/replays/parallel-clips.json",
   "replies": [
     { "when": "Yes, trim the pause", "steps": [{ "say": "Trimmed the pause.", "done": true }] },
@@ -69,17 +69,33 @@
       ]
     },
     {
-      "name": "a running turn whose next check finds metered billing stops as main stops it, and only Resume continues it",
+      "name": "a running turn whose next check finds metered billing stops at its step boundary, and Allow resumes it before the queue runs",
       "ops": [
         { "op": "billing", "value": "plan" },
         { "op": "send", "text": "Plan clip two", "clip": "clip2" },
         { "op": "expect", "banner": true, "waiting": true, "calls": 1, "queue": [], "rows": { "Plan clip two": "stopped" } },
-        { "op": "send", "text": "Tighten clip one", "clip": "clip1" },
-        { "op": "expect", "banner": true, "calls": 1, "queue": ["Tighten clip one"] },
+        { "op": "send", "text": "Tighten clip two", "clip": "clip2" },
+        { "op": "expect", "banner": true, "calls": 1, "queue": ["Tighten clip two"] },
         { "op": "allow" },
-        { "op": "expect", "banner": false, "waiting": false, "queue": [], "calls": 2, "rows": { "Plan clip two": "stopped", "Tighten clip one": "kept" } },
+        { "op": "expect", "banner": false, "waiting": false, "queue": [], "calls": 3, "sent": ["Plan clip two", "Plan clip two", "Tighten clip"],
+          "rows": { "Plan clip two": "kept", "Tighten clip two": "kept" } },
         { "op": "resumeTurn" },
-        { "op": "expect", "banner": false, "queue": [], "calls": 3, "rows": { "Plan clip two": "kept" } }
+        { "op": "expect", "calls": 3 }
+      ]
+    },
+    {
+      "name": "Allow resumes only turns stopped for approval: a turn the creator stopped stays stopped",
+      "ops": [
+        { "op": "billing", "value": "plan" },
+        { "op": "send", "text": "Ask about clip three", "clip": "clip3" },
+        { "op": "expect", "questions": ["Should I trim?"], "calls": 1 },
+        { "op": "stop", "text": "Ask about clip three" },
+        { "op": "expect", "questions": [], "rows": { "Ask about clip three": "stopped" } },
+        { "op": "send", "text": "Plan clip two", "clip": "clip2" },
+        { "op": "expect", "banner": true, "waiting": true, "calls": 2, "rows": { "Plan clip two": "stopped" } },
+        { "op": "allow" },
+        { "op": "expect", "banner": false, "waiting": false, "questions": [], "calls": 3, "sent": ["Ask about clip three", "Plan clip two", "Plan clip two"],
+          "rows": { "Ask about clip three": "stopped", "Plan clip two": "kept" } }
       ]
     },
     {

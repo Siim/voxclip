@@ -1667,19 +1667,19 @@ public sealed class AgentChatParallelReplayTests
         Assert.Null(await rig.Session.SendAsync(new("Trim clip three", [], AgentAim.Clip(rig.Clip3)), Cancellation));
         Assert.DoesNotContain(rig.Session.Project.AgentThread!.Turns, turn => turn.Id == rig.StoppedId);
 
-        // Allow runs the queue only; the stopped turn waits for Resume, which is refused now that its row is gone.
+        // Allow resumes the turn its check stopped, but its row is gone, so Allow refuses it as a stale Resume and runs the
+        // queue; nothing is left for a later Resume.
         await rig.Session.RespondAsync(approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        lock (rig.Calls) Assert.Equal(1, rig.Calls.Count(call => call.Contains("Plan clip one", StringComparison.Ordinal)));
-        Assert.Empty(rig.Session.TakeRefusedRequests());
+        var refused = rig.Session.TakeRefusedRequests();
+        Assert.Equal(["Plan clip one"], refused.Select(item => item.Request.Text));
+        Assert.Equal([AgentChatSession.StaleResumeReason], refused.Select(item => item.Reason));
         await rig.Session.ResumeAsync(ct: Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         var turns = rig.Session.Project.AgentThread!.Turns;
         Assert.DoesNotContain(turns, turn => turn.Id == rig.StoppedId || turn.Request.Text == "Plan clip one");
         lock (rig.Calls) Assert.Equal(1, rig.Calls.Count(call => call.Contains("Plan clip one", StringComparison.Ordinal)));
         Assert.Contains(turns, turn => turn.Request.Text == "Trim clip three" && turn.State == AgentTurnState.Kept);
-        var refused = rig.Session.TakeRefusedRequests();
-        Assert.Equal(["Plan clip one"], refused.Select(item => item.Request.Text));
-        Assert.Equal([AgentChatSession.StaleResumeReason], refused.Select(item => item.Reason));
+        Assert.Empty(rig.Session.TakeRefusedRequests());
     }
 
     private sealed record ApprovalRig(AgentChatSession Session, List<string> Calls);

@@ -10,8 +10,8 @@ using Xunit;
 namespace VoxClip.Core.Tests.Tracks.WinAi;
 
 /// <summary>Replays the shared thread-approval vector (#112): queueing and parallel work run only on a thread that needs no
-/// approval, queued requests stay ordinary saved rows, and a turn its check stops resumes only on Resume. The Mac replays the
-/// same cases.</summary>
+/// approval, queued requests stay ordinary saved rows, and Allow resumes a turn its check stopped before the queue runs. The
+/// Mac replays the same cases.</summary>
 [Trait("Track", "win-ai")]
 public sealed class AgentChatThreadApprovalTests
 {
@@ -41,6 +41,8 @@ public sealed class AgentChatThreadApprovalTests
     private static async Task ReplayAsync(JsonNode testCase, JsonArray rules, JsonNode clips)
     {
         var used = new Dictionary<string, int>(StringComparer.Ordinal);
+        // Each call's rule, in the order the connector got them.
+        var calledRules = new List<string>();
         ScriptedConnector? connector = null;
         connector = new ScriptedConnector(ConnectorId.ClaudeCode, (request, model, ct) =>
         {
@@ -55,6 +57,7 @@ public sealed class AgentChatThreadApprovalTests
                 {
                     index = used.GetValueOrDefault(when);
                     used[when] = index + 1;
+                    calledRules.Add(when);
                 }
                 var steps = rule["steps"]!.AsArray();
                 var step = steps[Math.Min(index, steps.Count - 1)]!;
@@ -96,6 +99,12 @@ public sealed class AgentChatThreadApprovalTests
                     await Bounded(at, session.RespondAsync(needed, true, Cancellation));
                     await Bounded(at, session.WaitUntilIdleAsync(Cancellation));
                     break;
+                case "stop":
+                    var stopText = op["text"]!.GetValue<string>();
+                    var stopped = session.Project.AgentThread?.Turns.FirstOrDefault(turn => turn.Request.Text == stopText)
+                        ?? throw new Xunit.Sdk.XunitException($"{at}: no {stopText}");
+                    session.Stop(stopped.Id);
+                    break;
                 case "notNow":
                     var banner = session.ApprovalBanner ?? throw new Xunit.Sdk.XunitException($"{at}: no banner");
                     await Bounded(at, session.RespondAsync(banner, false, Cancellation));
@@ -120,7 +129,9 @@ public sealed class AgentChatThreadApprovalTests
                     session = new AgentChatSession(saved, FixtureLoader.SharedRoot, connector, "fixture");
                     break;
                 case "expect":
-                    Expect(op, session, connector, at);
+                    string[] calledSoFar;
+                    lock (used) calledSoFar = [.. calledRules];
+                    Expect(op, session, connector, calledSoFar, at);
                     break;
                 default:
                     throw new Xunit.Sdk.XunitException($"{at}: unknown op");
@@ -129,7 +140,7 @@ public sealed class AgentChatThreadApprovalTests
         session.Close();
     }
 
-    private static void Expect(JsonNode op, AgentChatSession session, ScriptedConnector connector, string at)
+    private static void Expect(JsonNode op, AgentChatSession session, ScriptedConnector connector, string[] called, string at)
     {
         if (op["banner"] is { } banner)
         {
@@ -154,6 +165,8 @@ public sealed class AgentChatThreadApprovalTests
             Assert.True(!session.IsRunning && session.RunningTurns.Count == 0, $"{at}: nothing is left running");
         }
         if (op["calls"] is { } calls) Assert.True(connector.Requests.Count == calls.GetValue<int>(), $"{at}: connector calls {connector.Requests.Count}");
+        if (op["sent"] is JsonArray sent)
+            Assert.True(sent.Select(item => item!.GetValue<string>()).SequenceEqual(called), $"{at}: calls in order [{string.Join(", ", called)}]");
         if (op["rows"] is JsonObject rows)
         {
             var turns = session.Project.AgentThread?.Turns ?? [];

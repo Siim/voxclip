@@ -176,6 +176,9 @@ import Foundation
     private var pausedRuns: [String: LiveRun] = [:]
     private var resumingRuns: [String: LiveRun] = [:]
     private var resumableRun: LiveRun?
+    /// Turns a check stopped at a step boundary because the thread needed spending approval, in the order they stopped.
+    /// Allow resumes them before the queue runs (#112).
+    private var approvalStoppedRuns: [LiveRun] = []
     private var preflightingIDs: Set<String> = []
     private var preflightStoppingIDs: Set<String> = []
     private var preflightTasks: [String: Task<Void, Never>] = [:]
@@ -188,7 +191,7 @@ import Foundation
 
     /// Whether any work waits for the thread's approval: a queued request, an open question, or a turn its check stopped.
     private var hasApprovalWaiters: Bool {
-        !scheduler.queued.isEmpty || !pausedRuns.isEmpty || resumableRun?.stoppedForApproval == true
+        !scheduler.queued.isEmpty || !pausedRuns.isEmpty || !approvalStoppedRuns.isEmpty
     }
 
     /// The approval the thread needs while work waits for it (#112).
@@ -272,8 +275,6 @@ import Foundation
         var pendingAnswer: AgentTurn.Request?
         var answeredQuestion: Question?
         var draftAnswer: AgentTurn.Request?
-        /// Its check found metered billing on the unapproved thread, so it stopped at a step boundary, as main stops a turn.
-        var stoppedForApproval = false
 
         init(run: Run, startedAt: Date) {
             self.run = run
@@ -555,6 +556,7 @@ import Foundation
         pausedRuns.removeAll()
         resumingRuns.removeAll()
         resumableRun = nil
+        approvalStoppedRuns.removeAll()
         pendingRequests.removeAll()
         approvalNeeded = nil
         approvalDeferred = false
@@ -626,8 +628,9 @@ import Foundation
         }
     }
 
-    /// Answers the thread's spending approval (#112). Allow approves the thread and the queue runs in order; a turn its
-    /// check stopped stays stopped until Resume. Not Now closes the banner and drops nothing.
+    /// Answers the thread's spending approval (#112). Allow approves the thread, resumes in the order they stopped the turns
+    /// its check stopped, then runs the queue in order; a turn the creator stopped stays stopped. Not Now closes the banner
+    /// and drops nothing.
     public func respond(to approval: AgentChatApproval, allow: Bool) async {
         // Another clip can still be checking its connector when the creator answers; the answer
         // applies to the thread, so it must not wait for that check or be dropped by it.
@@ -641,11 +644,33 @@ import Foundation
         keyApprovedThreads.insert(approval.threadID)
         approvalNeeded = nil
         approvalDeferred = false
+        resumeApprovalStoppedRuns()
         let started = scheduler.schedule()
         launch(started)
         refreshStatusAndNotify()
         for entry in started {
             await waitForEntry(requestID: entry.id, scope: entry.scope)
+        }
+    }
+
+    /// Puts each turn a check stopped for approval at the front of the queue, in the order they stopped, ahead of every
+    /// queued request. One whose row left the history is refused as a stale Resume, as `resume` refuses it.
+    private func resumeApprovalStoppedRuns() {
+        let stopped = approvalStoppedRuns
+        approvalStoppedRuns.removeAll()
+        var resumes: [LiveRun] = []
+        for live in stopped {
+            if resumableRun === live { resumableRun = nil }
+            guard let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else {
+                refuse(live.run.turn.request, reason: Self.staleResumeReason)
+                continue
+            }
+            live.run.turn = current
+            resumes.append(live)
+        }
+        for live in resumes.reversed() {
+            resumingRuns[live.run.requestID] = live
+            scheduler.enqueueFrontWithoutScheduling(.init(id: live.run.requestID, scope: live.run.scope, isResume: true))
         }
     }
 
@@ -665,13 +690,14 @@ import Foundation
         guard let current = project.agentThread?.turns.first(where: { $0.id == live.run.turn.id }) else {
             // Its row left the history: the Resume is stale, and nothing is saved or put back.
             resumableRun = nil
+            approvalStoppedRuns.removeAll { $0 === live }
             refuse(live.run.turn.request, reason: Self.staleResumeReason)
             refreshStatusAndNotify()
             return
         }
         if case .question = status, answer == nil { return }
         resumableRun = nil
-        live.stoppedForApproval = false
+        approvalStoppedRuns.removeAll { $0 === live }
         live.run.turn = current
         if let answer { live.pendingSteering.append(answer) }
         await resume(live: live)
@@ -846,9 +872,9 @@ import Foundation
                     // An answer goes back to its open question, in the slot it kept, with the answer in its field.
                     reopenQuestion(answering, id: entry.id)
                 } else if let resuming = resumingRuns.removeValue(forKey: entry.id) {
-                    // A Resume stays stopped and resumable, as main does.
+                    // A Resume stays stopped and resumable, as main does, and Allow resumes it.
                     scheduler.stopWithoutScheduling(id: entry.id)
-                    resuming.stoppedForApproval = true
+                    approvalStoppedRuns.append(resuming)
                     resumableRun = resuming
                 } else {
                     scheduler.requeueFront(id: entry.id)
@@ -1018,7 +1044,7 @@ import Foundation
                 refreshStatusAndNotify()
             } else {
                 if resumable && !saveFailed {
-                    live.stoppedForApproval = waitsForApproval
+                    if waitsForApproval { approvalStoppedRuns.append(live) }
                     resumableRun = live
                 }
                 let undelivered = live.pendingSteering
@@ -1067,7 +1093,7 @@ import Foundation
                 if index > 0, let blocker = await preflight(), !isAnswered(blocker) {
                     if case .approvalRequired(let approval) = blocker {
                         // The thread needs spending approval: the turn stops at this step boundary, as main stops it, and
-                        // Resume continues it after Allow (#112).
+                        // Allow resumes it (#112).
                         awaitApproval(approval)
                         waitsForApproval = true
                     }

@@ -5,8 +5,8 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 /// Replays the shared thread-approval vector (#112): queueing and parallel work run only on a thread that needs no
-/// approval, queued requests stay ordinary saved rows, and a turn its check stops resumes only on Resume. Windows replays
-/// the same cases.
+/// approval, queued requests stay ordinary saved rows, and Allow resumes a turn its check stopped before the queue runs.
+/// Windows replays the same cases.
 @Suite(.offlineFixtures) @MainActor struct AgentChatThreadApprovalTests {
     private struct Vector: Decodable {
         struct Step: Decodable {
@@ -43,6 +43,8 @@ import VoxClipTestSupport
             var billing = "plan"
             var available = true
             var used: [String: Int] = [:]
+            /// Each call's rule, in the order the connector got them.
+            var sent: [String] = []
         }
         let state = Mutex(State())
         let rules: [Vector.Rule]
@@ -64,6 +66,7 @@ import VoxClipTestSupport
             let index = state.withLock { s -> Int in
                 let next = s.used[rule.when, default: 0]
                 s.used[rule.when] = next + 1
+                s.sent.append(rule.when)
                 return next
             }
             let step = rule.steps[min(index, rule.steps.count - 1)]
@@ -128,6 +131,10 @@ import VoxClipTestSupport
                     await current.respond(to: approval, allow: true)
                     await current.waitUntilIdle()
                 }
+            case "stop":
+                let text = op[ai: "text"].aiString ?? ""
+                let turn = try #require(session.project.agentThread?.turns.first { $0.request.text == text }, "\(at): no \(text)")
+                session.stop(turnID: turn.id)
             case "notNow":
                 let approval = try #require(session.approvalBanner, "\(at): no banner")
                 await session.respond(to: approval, allow: false)
@@ -152,7 +159,7 @@ import VoxClipTestSupport
                 let saved = AgentTurns.recoveringAfterRelaunch(try ProjectJSON.decode(ProjectJSON.encode(session.project)))
                 session = try AgentChatSession(project: saved, shared: SharedResources.locate(), connector: connector, model: "fixture")
             case "expect":
-                await expect(op, session: session, connector: connector, at: at)
+                await expect(op, session: session, connector: connector, script: script, at: at)
             default:
                 Issue.record("\(at): unknown op")
             }
@@ -160,7 +167,7 @@ import VoxClipTestSupport
         session.close()
     }
 
-    private func expect(_ op: JSONValue, session: AgentChatSession, connector: ScriptedConnector, at: String) async {
+    private func expect(_ op: JSONValue, session: AgentChatSession, connector: ScriptedConnector, script: Script, at: String) async {
         if case .bool(let banner) = op[ai: "banner"] {
             #expect((session.approvalBanner != nil) == banner, "\(at): banner")
             #expect((session.activity.approvalBanner != nil) == banner, "\(at): activity banner")
@@ -181,6 +188,9 @@ import VoxClipTestSupport
         }
         if let calls = op[ai: "calls"].aiInt {
             #expect(await connector.requests.count == calls, "\(at): connector calls")
+        }
+        if case .array(let sent) = op[ai: "sent"] {
+            #expect(script.state.withLock { $0.sent } == sent.compactMap(\.aiString), "\(at): calls in order")
         }
         if case .object(let rows) = op[ai: "rows"] {
             let turns = session.project.agentThread?.turns ?? []

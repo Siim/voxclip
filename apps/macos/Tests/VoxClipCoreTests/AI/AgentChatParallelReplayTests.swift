@@ -1409,19 +1409,19 @@ import VoxClipTestSupport
         #expect(await session.send(.init(text: "Trim clip three", aim: .clip(clip3))) == nil)
         #expect(!(session.project.agentThread?.turns ?? []).contains { $0.id == stoppedID })
 
-        // Allow runs the queue only; the stopped turn waits for Resume, which is refused now that its row is gone.
+        // Allow resumes the turn its check stopped, but its row is gone, so Allow refuses it as a stale Resume and runs
+        // the queue; nothing is left for a later Resume.
         await session.respond(to: approval, allow: true)
         await session.waitUntilIdle()
-        #expect(log.all.filter { $0.contains("Plan clip one") }.count == 1)
-        #expect(session.takeRefusedRequests().isEmpty)
+        let refused = session.takeRefusedRequests()
+        #expect(refused.map(\.request.text) == ["Plan clip one"])
+        #expect(refused.map(\.reason) == [AgentChatSession.staleResumeReason])
         await session.resume()
         let turns = session.project.agentThread?.turns ?? []
         #expect(!turns.contains { $0.id == stoppedID || $0.request.text == "Plan clip one" })
         #expect(log.all.filter { $0.contains("Plan clip one") }.count == 1)
         #expect(turns.contains { $0.request.text == "Trim clip three" && $0.state == .kept })
-        let refused = session.takeRefusedRequests()
-        #expect(refused.map(\.request.text) == ["Plan clip one"])
-        #expect(refused.map(\.reason) == [AgentChatSession.staleResumeReason])
+        #expect(session.takeRefusedRequests().isEmpty)
     }
 
     @Test func sendWithCancellationAlreadyRequestedNeverStartsAParallelTurn() async throws {

@@ -167,6 +167,9 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly Dictionary<string, LiveRun> pausedRuns = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveRun> resumingRuns = new(StringComparer.Ordinal);
     private LiveRun? resumableRun;
+    /// <summary>Turns a check stopped at a step boundary because the thread needed spending approval, in the order they
+    /// stopped. Allow resumes them before the queue runs (#112).</summary>
+    private readonly List<LiveRun> approvalStoppedRuns = [];
     private readonly HashSet<string> preflightingIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> preflightStoppingIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CancellationTokenSource> entryCancellations = new(StringComparer.Ordinal);
@@ -189,7 +192,7 @@ public sealed partial class AgentChatSession : IDisposable
 
     /// <summary>Whether any work waits for the thread's approval: a queued request, an open question, or a turn its check
     /// stopped.</summary>
-    private bool HasApprovalWaitersLocked => scheduler.Queued.Count > 0 || pausedRuns.Count > 0 || resumableRun?.StoppedForApproval == true;
+    private bool HasApprovalWaitersLocked => scheduler.Queued.Count > 0 || pausedRuns.Count > 0 || approvalStoppedRuns.Count > 0;
 
     private AgentChatApproval? NeededApprovalLocked =>
         approvalNeeded is { } needed && !keyApprovedThreads.Contains(ThreadIdLocked) && HasApprovalWaitersLocked ? needed : null;
@@ -307,9 +310,6 @@ public sealed partial class AgentChatSession : IDisposable
         internal AgentRequest? PendingAnswer;
         internal Question? AnsweredQuestion;
         internal AgentRequest? DraftAnswer;
-        /// <summary>Its check found metered billing on the unapproved thread, so it stopped at a step boundary, as main
-        /// stops a turn.</summary>
-        internal bool StoppedForApproval;
     }
 
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
@@ -577,6 +577,7 @@ public sealed partial class AgentChatSession : IDisposable
             pausedRuns.Clear();
             resumingRuns.Clear();
             resumableRun = null;
+            approvalStoppedRuns.Clear();
             pendingRequests.Clear();
             approvalNeeded = null;
             approvalDeferred = false;
@@ -714,8 +715,9 @@ public sealed partial class AgentChatSession : IDisposable
         if (shouldWait) await WaitForEntryAsync(resumed.Id, resumed.Scope, ct);
     }
 
-    /// <summary>Answers the thread's spending approval (#112). Allow approves the thread and the queue runs in order; a
-    /// turn its check stopped stays stopped until Resume. Not Now closes the banner and drops nothing.</summary>
+    /// <summary>Answers the thread's spending approval (#112). Allow approves the thread, resumes in the order they stopped
+    /// the turns its check stopped, then runs the queue in order; a turn the creator stopped stays stopped. Not Now closes
+    /// the banner and drops nothing.</summary>
     public async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
     {
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
@@ -731,6 +733,7 @@ public sealed partial class AgentChatSession : IDisposable
                 keyApprovedThreads.Add(approval.ThreadId);
                 approvalNeeded = null;
                 approvalDeferred = false;
+                ResumeApprovalStoppedRunsLocked();
                 started = scheduler.Schedule();
             }
         }
@@ -743,6 +746,33 @@ public sealed partial class AgentChatSession : IDisposable
         RefreshStatusAndNotify();
         foreach (var entry in started)
             await WaitForEntryAsync(entry.Id, entry.Scope, ct);
+    }
+
+    /// <summary>Puts each turn a check stopped for approval at the front of the queue, in the order they stopped, ahead of
+    /// every queued request. One whose row left the history is refused as a stale Resume, as <see cref="ResumeAsync"/>
+    /// refuses it.</summary>
+    private void ResumeApprovalStoppedRunsLocked()
+    {
+        var stopped = approvalStoppedRuns.ToArray();
+        approvalStoppedRuns.Clear();
+        var resumes = new List<LiveRun>();
+        foreach (var live in stopped)
+        {
+            if (ReferenceEquals(resumableRun, live)) resumableRun = null;
+            if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current)
+            {
+                refusedRequests.Add(new(live.Run.Turn.Request, StaleResumeReason));
+                continue;
+            }
+            live.Run.Turn = current;
+            resumes.Add(live);
+        }
+        for (var index = resumes.Count - 1; index >= 0; index--)
+        {
+            var live = resumes[index];
+            resumingRuns[live.Run.RequestId] = live;
+            scheduler.EnqueueFrontWithoutScheduling(new(live.Run.RequestId, live.Run.Scope, IsResume: true));
+        }
     }
 
     public async Task ResumeAsync(AgentRequest? answer = null, CancellationToken ct = default)
@@ -771,6 +801,7 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     // Its row left the history: the Resume is stale, and nothing is saved or put back.
                     resumableRun = null;
+                    approvalStoppedRuns.Remove(live);
                     refusedRequests.Add(new(live.Run.Turn.Request, StaleResumeReason));
                     refreshOnly = true;
                 }
@@ -778,7 +809,7 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     if (status is SessionStatus.Waiting && answer is null) return;
                     resumableRun = null;
-                    live.StoppedForApproval = false;
+                    approvalStoppedRuns.Remove(live);
                     live.Run.Turn = current;
                     if (answer is not null) live.Run.PendingSteering.Add(answer);
                     resumable = live;
@@ -1132,9 +1163,9 @@ public sealed partial class AgentChatSession : IDisposable
                             }
                             else if (resumingRuns.Remove(entry.Id, out var resuming))
                             {
-                                // A Resume stays stopped and resumable, as main does.
+                                // A Resume stays stopped and resumable, as main does, and Allow resumes it.
                                 scheduler.StopWithoutScheduling(entry.Id);
-                                resuming.StoppedForApproval = true;
+                                approvalStoppedRuns.Add(resuming);
                                 resumableRun = resuming;
                             }
                             else
@@ -1351,7 +1382,7 @@ public sealed partial class AgentChatSession : IDisposable
                             else
                             {
                                 // The thread needs spending approval: the turn stops at this step boundary, as main stops
-                                // it, and Resume continues it after Allow (#112).
+                                // it, and Allow resumes it (#112).
                                 AwaitApprovalLocked(approval.Approval);
                                 waitsForApproval = true;
                             }
@@ -1598,7 +1629,7 @@ public sealed partial class AgentChatSession : IDisposable
                 {
                     if (resumable && !saveFailed)
                     {
-                        live.StoppedForApproval = waitsForApproval;
+                        if (waitsForApproval) approvalStoppedRuns.Add(live);
                         resumableRun = live;
                     }
                     var undelivered = live.Run.PendingSteering.ToArray();
