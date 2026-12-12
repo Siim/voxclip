@@ -617,9 +617,10 @@ public static class AgentTurns
         bool Retained(AgentTurn turn) => turn.IsPending || turn.State is AgentTurnState.Running or AgentTurnState.Queued ||
             pinned?.Contains(turn.Id) == true;
         var turns = source.Turns.ToList();
+        // Count eviction never takes a row that holds a purchase, so its receipt can't vanish (#112; the ledger is #132).
         while (turns.Count > AgentThreadWire.MaxTurns)
         {
-            var index = turns.FindIndex(turn => !Retained(turn));
+            var index = turns.FindIndex(turn => !Retained(turn) && !turn.Events.Any(item => item.Kind == AgentEventKind.Bought));
             if (index < 0) throw new AgentTurnException(AgentTurnError.ThreadFull);
             turns.RemoveAt(index);
         }

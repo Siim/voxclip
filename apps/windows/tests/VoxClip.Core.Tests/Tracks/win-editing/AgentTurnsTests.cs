@@ -179,6 +179,45 @@ public sealed class AgentTurnsTests
         Assert.Empty(project.AgentThread.Turns.Single(turn => turn.Id == "filler-1").Steps);
     }
 
+    /// <summary>Replays the shared receipt-eviction vector (#112): count eviction never evicts a row that holds a
+    /// purchase.</summary>
+    [Fact]
+    public void CountEvictionNeverEvictsARowThatHoldsAPurchase()
+    {
+        var vector = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/receipt-eviction.json"))!;
+        var undoName = vector["boughtUndoName"]!.GetValue<string>();
+        var cases = vector["cases"]!.AsArray();
+        Assert.True(cases.Count >= 3);
+        foreach (var testCase in cases)
+        {
+            var name = testCase!["name"]!.GetValue<string>();
+            AgentTurn Row(string id, AgentTurnState state) => Turn(id, []) with
+            {
+                Request = new($"Tighten {id}", [], null), State = state, CompletedAt = state == AgentTurnState.Kept ? At : null,
+            };
+            var rows = testCase["rows"]!.AsArray().Select(row =>
+            {
+                var kept = Row(row!["id"]!.GetValue<string>(), AgentTurnState.Kept);
+                return row["bought"]?.GetValue<bool>() == true ? kept with { Events = [new(AgentEventKind.Bought, undoName, "music", At)] } : kept;
+            }).ToList();
+            var bought = rows.Count(row => row.Events.Count > 0);
+            rows.AddRange(Enumerable.Range(0, AgentThreadWire.MaxTurns - rows.Count).Select(index => Row($"queued-{index}", AgentTurnState.Queued)));
+            var project = Basis() with { AgentThread = new("th-test", AgentMode.Propose, rows) };
+            var next = Row(testCase["append"]!.GetValue<string>(), AgentTurnState.Queued);
+            if (testCase["refused"]?.GetValue<bool>() == true)
+            {
+                var error = Assert.Throws<AgentTurnException>(() => AgentTurns.Record(next, project, "th-test"));
+                Assert.True(error.Error == AgentTurnError.ThreadFull, name);
+                continue;
+            }
+            var saved = AgentTurns.Record(next, project, "th-test");
+            var ids = saved.AgentThread!.Turns.Select(turn => turn.Id).ToHashSet();
+            foreach (var id in testCase["evicted"]?.AsArray() ?? []) Assert.False(ids.Contains(id!.GetValue<string>()), $"{name}: {id} should be evicted");
+            foreach (var id in testCase["kept"]?.AsArray() ?? []) Assert.True(ids.Contains(id!.GetValue<string>()), $"{name}: {id} should stay");
+            Assert.True(bought == saved.AgentThread.Turns.SelectMany(turn => turn.Events).Count(item => item.Kind == AgentEventKind.Bought), $"{name}: purchases kept");
+        }
+    }
+
     [Fact]
     public void AThreadThatFitsOnlyByStrippingAPinnedRowRefusesTheSave()
     {

@@ -588,8 +588,10 @@ public enum AgentTurns {
         func retained(_ turn: AgentTurn) -> Bool {
             turn.isPending || turn.state == .running || turn.state == .queued || pinned.contains(turn.id)
         }
+        // Count eviction never takes a row that holds a purchase, so its receipt can't vanish (#112; the ledger is #132).
+        func evictable(_ turn: AgentTurn) -> Bool { !retained(turn) && !turn.events.contains { $0.kind == .bought } }
         while thread.turns.count > AgentThreadWire.maxTurns {
-            guard let index = thread.turns.firstIndex(where: { !retained($0) }) else { throw Refusal.threadFull }
+            guard let index = thread.turns.firstIndex(where: evictable) else { throw Refusal.threadFull }
             thread.turns.remove(at: index)
         }
         // Pinned kept rows still count toward the checkpoint limit; the oldest unpinned ones give way.

@@ -205,6 +205,45 @@ import Testing
         #expect(project.agentThread?.turns.first { $0.id == "filler-1" }?.steps.isEmpty == true)
     }
 
+    /// Replays the shared receipt-eviction vector (#112): count eviction never evicts a row that holds a purchase.
+    @Test func countEvictionNeverEvictsARowThatHoldsAPurchase() throws {
+        struct Row: Decodable { let id: String; let bought: Bool? }
+        struct Case: Decodable { let name: String; let rows: [Row]; let append: String; let evicted: [String]?; let kept: [String]?; let refused: Bool? }
+        struct Vector: Decodable { let boughtUndoName: String; let cases: [Case] }
+        let vector = try FixtureLoader.decode(Vector.self, at: "fixtures/agent-chat/receipt-eviction.json")
+        #expect(vector.cases.count >= 3)
+        for testCase in vector.cases {
+            func turn(_ id: String, _ state: AgentTurn.State) -> AgentTurn {
+                var turn = AgentTurn(id: id, createdAt: Self.at, request: .init(text: "Tighten \(id)"), connector: "claude-code",
+                                     model: "default", summary: "Done", state: state)
+                if state == .kept { turn.completedAt = Self.at }
+                return turn
+            }
+            var turns: [AgentTurn] = testCase.rows.map { row in
+                var kept = turn(row.id, .kept)
+                if row.bought == true { kept.events = [.init(kind: .bought, undoName: vector.boughtUndoName, target: "music", at: Self.at)] }
+                return kept
+            }
+            let fill: Int = AgentThreadWire.maxTurns - turns.count
+            turns += (0..<fill).map { turn("queued-\($0)", .queued) }
+            var project = try Self.base()
+            project.agentThread = AgentThread(id: "th-test", turns: turns)
+            let next = turn(testCase.append, .queued)
+            if testCase.refused == true {
+                #expect(throws: AgentTurns.Refusal.threadFull, "\(testCase.name)") {
+                    try AgentTurns.record(next, in: project, threadId: "th-test")
+                }
+                continue
+            }
+            let saved = try AgentTurns.record(next, in: project, threadId: "th-test")
+            let ids = Set(saved.agentThread?.turns.map(\.id) ?? [])
+            for id in testCase.evicted ?? [] { #expect(!ids.contains(id), "\(testCase.name): \(id) should be evicted") }
+            for id in testCase.kept ?? [] { #expect(ids.contains(id), "\(testCase.name): \(id) should stay") }
+            let bought = saved.agentThread?.turns.flatMap(\.events).filter { $0.kind == .bought }.count ?? 0
+            #expect(bought == testCase.rows.filter { $0.bought == true }.count, "\(testCase.name): purchases kept")
+        }
+    }
+
     @Test func aThreadThatFitsOnlyByStrippingAPinnedRowRefusesTheSave() throws {
         let before = try Self.base()
         let after = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: before)
