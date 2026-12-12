@@ -105,6 +105,28 @@ public sealed class AgentChatConsentTests
     }
 
     [Theory]
+    [InlineData(ConnectorId.Ollama, "")]
+    [InlineData(ConnectorId.LmStudio, " ")]
+    public async Task ReadyLocalServerWithNoSelectedModelRefusesBeforeAnyChatRequest(ConnectorId id, string model)
+    {
+        using var handler = new StubHttp((request, _, _) => Task.FromResult(LocalServer(id, request.RequestUri!.AbsolutePath, "{}")));
+        using var http = new HttpClient(handler, disposeHandler: false);
+        var connector = new LlmConnector(id, Catalog(), http, new MemoryKeys(null), new Redactor());
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, model);
+
+        await session.SendAsync(new("Tighten the opening", []), Cancellation);
+
+        Assert.IsType<ConnectorStatus.NoModels>(Assert.IsType<AgentChatSession.SessionStatus.Unavailable>(session.Status).Availability);
+        Assert.Empty(session.Project.AgentThread?.Turns ?? []);
+        Assert.NotEmpty(handler.Requests);
+        Assert.DoesNotContain(handler.Requests, request => new Uri(request.Url).AbsolutePath.Contains("chat", StringComparison.Ordinal));
+        Assert.IsType<ConnectorStatus.NoModels>(AgentChatSession.ChatAvailability(new ConnectorStatus.Ready(), id, model));
+        Assert.IsType<ConnectorStatus.Ready>(AgentChatSession.ChatAvailability(new ConnectorStatus.Ready(), id, "local-chat"));
+        Assert.IsType<ConnectorStatus.NotRunning>(AgentChatSession.ChatAvailability(new ConnectorStatus.NotRunning("http://127.0.0.1:1234"), id, model));
+    }
+
+    [Theory]
     [InlineData(ConnectorId.Ollama, "http://localhost.example.com:11434")]
     [InlineData(ConnectorId.LmStudio, "http://192.168.1.20:1234")]
     public async Task LookAlikeLocalHostStaysAnInvalidServerAddress(ConnectorId id, string baseUrl)
