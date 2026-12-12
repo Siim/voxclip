@@ -4,11 +4,11 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
-- A chat change being revised can't be kept or undone from any key, button or bar until its turn finishes, and says so once; a failed or stopped turn frees it, and on the Mac a tall change card scrolls with its buttons in view.
-- Versions on a chat change are free changes you can hear and keep at once (paid voice and music versions come later), a change being revised waits for its turn, Tab moves on when versions can't be cycled, and a new music bed costs the same on Windows as on Mac.
+- Keep, undo or pick a version of a chat change at any time, even while Claude is still working on it: your choice wins, the chat says when Claude's later update wasn't applied, steers that never went out are quoted as not sent, and on the Mac a tall change card scrolls with only its buttons pinned.
+- Versions on a chat change are free changes you can hear and keep at once (paid voice and music versions come later), and a new music bed costs the same on Windows as on Mac.
 - Hear up to three versions of a taste-call chat edit on the change card, cycle them with Tab or A/B/C pills without saving, and keep the one you want in a single undo step.
 - Tab cycles versions only while focus is inside a multi-version change card, clean versions show no warning from another version, reopening a card resets the preview to the applied version, and Windows keeps focus, wrapping and Narrator selection state on the card.
-- A change's versions wait while its chat turn is still running, and a purchase that finishes after its offer was declined keeps its receipt.
+- A purchase that finishes after its offer was declined keeps its receipt.
 - Find Clips with a local model on the Mac gets its long transcripts ready to send about twice as fast.
 - Keeping or undoing one change from its card counts as your decision when Claude offers a rule for a skill; Claude mode's own keeps don't.
 - Claude can offer a rule for one of your skills when you state a preference or keep undoing the same change; review, reword, approve or decline it in Settings → Learnings, and the skill editor marks each approved rule "← learned, approved <day>".
