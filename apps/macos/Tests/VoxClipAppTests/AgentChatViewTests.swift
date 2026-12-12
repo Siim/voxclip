@@ -2817,6 +2817,28 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.notice == nil)
     }
 
+    @Test func aCLISwitchedToAKeyShowsKeyBillingFromTheNextCheck() async throws {
+        let done = reply([])
+        let a = ScriptedConnector(authMethod: CLISignIn.plan.rawValue, replies: [done, done])
+        let editor = try open(a)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        // Before any probe, the CLI's billing is unknown, never assumed to be its plan (#112).
+        #expect(chat.agentLabel.hasSuffix("billing unknown"))
+        editor.app.knownCLIAuthMethods["claude-code:"] = CLISignIn.plan.rawValue
+        await chat.send("Tighten the open clip")
+        await chat.waitUntilIdle()
+        #expect(chat.agentLabel.hasSuffix("on your plan"))
+
+        // The CLI is now signed in with an API key, which the app's own probe hasn't seen: the next check finds it (#112).
+        await a.setAuthMethod(CLISignIn.apiKey.rawValue)
+        await chat.send("Trim the pause")
+        guard case .approvalRequired = chat.status else { Issue.record("Expected key approval, got \(chat.status)"); return }
+        #expect(chat.approvalBanner != nil)
+        #expect(chat.agentLabel.hasSuffix("billed to your key"))
+        #expect(await a.requests.count == 1)
+    }
+
     @Test func aQuestionAloneStillOffersTheComposerStop() async throws {
         let asking: JSONValue = .object([
             "say": .string("Which tone?"), "calls": .array([]), "done": .bool(false),

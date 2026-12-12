@@ -301,9 +301,13 @@ import VoxClipMedia
         return editor.app.providers.first { $0.id == pinned.connectorID.rawValue }
     }
 
-    /// The agent picker's label, with the billing of the binding the chat shows.
+    /// The agent picker's label, with the billing of the binding the chat shows: what the last check of that binding found,
+    /// or the app's probe before one (#112).
     var agentLabel: String {
-        if let binding = gateBinding, let shown = shownProvider { return "\(shown.choiceName) · \(binding.billing)" }
+        if let binding = gateBinding, let shown = shownProvider {
+            let checked = session?.lastBinding.flatMap { $0.key == binding.key ? $0.billing : nil }
+            return "\(shown.choiceName) · \(checked ?? binding.billing)"
+        }
         return provider.map { "\($0.choiceName) · \(billing($0))" } ?? "No agent chosen"
     }
 
@@ -609,16 +613,10 @@ import VoxClipMedia
             ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
     }
 
+    /// Before detection a CLI's billing is unknown, never assumed to be its plan (#112).
     func billing(_ provider: ProviderChoice) -> String {
-        let connector = ConnectorID(rawValue: provider.id)
-        if let connector, editor.app.cliSignIn(connector) == .apiKey { return "billed to your key" }
-        switch connector {
-        case .claudeCode: return "on your plan"
-        case .codex: return "on your ChatGPT plan"
-        case .anthropic, .openai: return "billed to your key"
-        case .ollama, .lmstudio: return "on this Mac"
-        default: return ""
-        }
+        guard let connector = ConnectorID(rawValue: provider.id) else { return "" }
+        return AgentChatBinding.billingLabel(connector, signIn: editor.app.cliSignIn(connector))
     }
 
     func refreshProviders(all: Bool = false) async {
