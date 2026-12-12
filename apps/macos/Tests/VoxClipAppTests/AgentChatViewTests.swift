@@ -389,7 +389,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
         editor.showsCuts = false
         let timeline = try #require(editor.renderTimeline)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == timeline })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == timeline })
         let join = timeline.mapTime(word.start)
         try #require(join > 0 && join < word.start)
         let scroll = editor.scopeScrollRevision
@@ -1562,7 +1562,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         #expect(editor.setScope(nil))
         await editor.start()
-        try #require(await TestDeadline.until { editor.preview.installedTimeline != nil })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline != nil })
         let before = try #require(editor.preview.installedTimeline)
         let chat = editor.agentChat
         await chat.send("Make a lantern clip")
@@ -1572,11 +1572,11 @@ private struct ChatTestKeys: ProviderKeyStore {
         let edited = try #require(editor.renderTimeline)
         #expect(edited != before)
         editor.setAgentPreviewMode(.before)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == before })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == before })
 
         chat.playClip(card)
 
-        #expect(await TestDeadline.until { editor.preview.isPlaying && editor.preview.installedTimeline == edited })
+        #expect(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.isPlaying && editor.preview.installedTimeline == edited })
         #expect(editor.activeClip?.id == card.id)
         #expect(editor.agentPreviewMode == .proposed)
     }
@@ -1693,7 +1693,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         #expect(editor.setScope(nil))
         await editor.start()
-        try #require(await TestDeadline.until { editor.preview.installedTimeline != nil })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline != nil })
         let before = try #require(editor.preview.installedTimeline)
         await editor.agentChat.send("Reorder the two passages")
         let clip = try #require(editor.project.edits.clips.first { $0.title == "Reordered" })
@@ -1702,9 +1702,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         let target = editor.words[wordIndex]
         #expect(editor.setScope(clip.id))
         let proposed = try #require(editor.renderTimeline)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == proposed })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == proposed })
         editor.setAgentPreviewMode(.before)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == before })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == before })
         let source = target.start + 0.02
         let beforeTime = before.mapTime(source)
         let proposedTime = proposed.mapTime(source)
@@ -1732,23 +1732,23 @@ private struct ChatTestKeys: ProviderKeyStore {
         let clip = try #require(chat.turns.last?.changes.first.flatMap(chat.clip(for:)))
         editor.activate(clip)
         let proposed = try #require(editor.renderTimeline)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == proposed })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == proposed })
         #expect(baseline != proposed)
         let project = editor.project
 
         editor.setAgentPreviewMode(.before)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == baseline })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == baseline })
         #expect(editor.agentPreviewMode == .before)
         #expect(editor.project == project)
         editor.setAgentPreviewMode(.proposed)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == proposed })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == proposed })
         #expect(editor.project == project)
 
         editor.setAgentPreviewMode(.before)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == baseline })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == baseline })
         if keep { chat.keepProposal() } else { chat.undoProposal() }
         let resolved = try #require(editor.renderTimeline)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == resolved })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == resolved })
         #expect(editor.agentPreviewMode == .proposed)
         #expect(chat.pendingCount == (keep ? 0 : 1))
     }
@@ -1862,7 +1862,7 @@ private struct ChatTestKeys: ProviderKeyStore {
                                                         label: "Late title", undoName: "Add title"))
         editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
         let timeline = try #require(editor.renderTimeline)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == timeline })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == timeline })
         let expected = timeline.mapTime(effect.start) - 1.25
         try #require(expected > 0.5)
 
