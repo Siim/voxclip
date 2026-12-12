@@ -220,17 +220,22 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     }
     internal AgentChatNotice? Notice { get; private set; }
     internal AgentChatSession.Question? Question => (session?.Status as Status.Waiting)?.Question;
-    /// <summary>Why the creator can't keep, undo or choose now. A running, parked or queued turn never blocks it: the
-    /// creator's decision wins at the turn's publish (#114).</summary>
-    internal string? DecisionReason => editReason();
-
-    /// <summary>The proposal bar's Keep (or Keep All) is never blocked by a running turn (#114).</summary>
-    internal string? ProposalKeepReason => DecisionReason;
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;
+    /// <summary>A turn can still publish: it is running, checking before it starts, or parked on a question that an answer
+    /// resumes. Every decision on the project (Keep, Undo, choosing a version, effects, offers, settings, clips) waits for it;
+    /// the spinner and Working UI read <see cref="IsRunning"/> instead (#114).</summary>
+    internal bool TurnCanPublish => IsRunning || dispatching && Approval is null || Question is not null;
+
+    /// <summary>Why a decision waits for a turn that can still publish (#114): “Stop the running turn to …” while it runs or
+    /// checks, and “Answer or stop Claude's question to …” while it is parked on a question. Null when no turn can publish.</summary>
+    internal string? PublishReason(string action) => !TurnCanPublish ? null
+        : Question is null || dispatching ? $"Stop the running turn to {action}."
+        : $"Answer or stop {Turns.LastOrDefault()?.Agent ?? "Claude"}'s question to {action}.";
+
     internal const string RunningEditReason = "Stop the running turn to change this proposal.";
-    internal string? EditReason => editReason() ?? (IsRunning ? RunningEditReason : null);
+    internal string? EditReason => editReason() ?? PublishReason("change this proposal");
     internal string? SendReason => sendReason() ?? (session?.Status switch
     {
         Status.ApprovalRequired => "Approve this key for the thread to send.",
@@ -322,7 +327,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal void Refresh()
     {
-        if (WorkspaceEditor is { } editor) editor.AgentChatRunning = IsRunning;
+        if (WorkspaceEditor is { } editor) editor.AgentChatPublishReason = PublishReason("change this proposal");
         if (effectAdjustment is not null && AdjustingEffectCard is null) ClearEffectAdjustmentState();
         var current = project();
         var sameProject = ReferenceEquals(presentedProject, current);
@@ -562,7 +567,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
         session is { } active ? DispatchAsync(() => active.RespondAsync(approval, allow, ct)) : Task.CompletedTask;
 
-    internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId), decision: true);
+    internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
 
     private static bool SameProjectIgnoringScope(Project a, Project b) =>
         ReferenceEquals(a, b) || (a with { Edits = a.Edits with { ActiveClipId = b.Edits.ActiveClipId } }) == b;
@@ -622,10 +627,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Edit("Redo effects", _ => restored);
     }
 
-    internal void KeepAll() => Edit("Keep all turns", current => AgentTurns.KeepAll(current), decision: true);
+    internal void KeepAll() => Edit("Keep all turns", current => AgentTurns.KeepAll(current));
 
     internal void Undo(string turnId, string? changeId = null, bool confirmed = false) =>
-        Edit("Undo turn change", current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed), decision: true);
+        Edit("Undo turn change", current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed));
     internal void Redo(string turnId, string changeId) => Edit("Redo turn change", current => AgentTurns.Redo(current, turnId, changeId));
 
     internal void UndoHandEdit(string turnId, int eventIndex, AgentEvent item) => Edit($"Undo {item.UndoName}",
@@ -647,7 +652,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             if (live.IsPending) current = AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turn.Id));
         }
         return current;
-    }, decision: true);
+    });
 
     internal sealed record ReviewUndo(string Label, string? Reason, AgentTurns.UndoPlan? Plan = null)
     {
@@ -663,7 +668,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal ReviewUndo UndoAction(string turnId, string? changeId = null)
     {
         var label = changeId is null ? "Undo" : "✕";
-        if (DecisionReason is { } reason) return new(label, reason);
+        if (EditReason is { } reason) return new(label, reason);
         try
         {
             var plan = AgentTurns.PlanUndo(project(), turnId, changeId);
@@ -672,11 +677,10 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         catch (AgentTurnException error) { return new(label, UndoReason(error)); }
     }
 
-    /// <summary>A <paramref name="decision"/> (Keep, Undo or choosing a version, alone or in a batch) is never blocked by a
-    /// running turn: the creator's choice wins at the turn's publish (#114). Other proposal edits wait for the turn.</summary>
-    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null, bool decision = false)
+    /// <summary>Every proposal edit, Keep, Undo and choosing a version included, waits while a turn can still publish (#114).</summary>
+    private void Edit(string name, Func<Project, Project> edit, Action<Project, Project>? afterEdit = null)
     {
-        if ((decision ? DecisionReason : EditReason) is not null) return;
+        if (EditReason is not null) return;
         try
         {
             var current = project();

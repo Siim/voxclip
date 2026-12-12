@@ -704,11 +704,13 @@ public sealed partial class EditorViewModel : ObservableObject
         return Announce(ApplyBatch([new EditOperation.AddClip(new(id, start, end, title, ClipOrigin.Manual, null, null, true)), new EditOperation.SetActiveClip(id)],
             range is null ? null : "Make clip"), () => $"Clip {Number(id)} made.") ? id : null;
     }
-    private bool agentChatRunning;
-    internal bool AgentChatRunning { get => agentChatRunning; set => SetProperty(ref agentChatRunning, value); }
+    private string? agentChatPublishReason;
+    /// <summary>Why the chat's proposals wait: a chat turn that can still publish (#114), or null.</summary>
+    internal string? AgentChatPublishReason { get => agentChatPublishReason; set => SetProperty(ref agentChatPublishReason, value); }
 
-    // A running turn holds only its own proposals; other suggestions stay keepable (Rewrite and Export keep first).
-    internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatRunning && AgentClipReference.IsPendingChatClip(project, clip.Id) ? AgentChatViewModel.RunningEditReason
+    // A turn that can still publish holds only the chat's proposals; other suggestions stay keepable (Rewrite and Export keep
+    // first) (#114).
+    internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatPublishReason is { } waiting && AgentClipReference.IsPendingChatClip(project, clip.Id) ? waiting
         : IsReadOnly ? "This project can't be edited."
         : AgentClipReference.IsPending(project, clip) ? null : "This clip is already kept.";
 

@@ -72,12 +72,6 @@ internal sealed partial class AgentChatViewModel
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>The line a row's card shows while a running Revise is aimed at it. Nothing waits: the creator's Keep or Undo wins
-    /// at the revision's publish (#114).</summary>
-    internal const string RevisingNote = "Claude is revising this. If you keep or undo it first, your choice wins.";
-
-    internal static string? RevisingNoteFor(ReviewRow row) => row.DisplayState == AgentReviewState.Revising ? RevisingNote : null;
-
     internal void SelectChangeAlternate(ReviewRow row, string alternateId)
     {
         if (row.Change.Alternates is not { Count: > 1 } alternates) return;
@@ -132,7 +126,7 @@ internal sealed partial class AgentChatViewModel
 
     internal string? KeepCardReason(ReviewRow row)
     {
-        if (DecisionReason is { } reason) return reason;
+        if (EditReason is { } reason) return reason;
         if (row.State == AgentReviewState.Undone) return "This change is undone.";
         if (row.Change.HasAlternates)
         {
@@ -223,7 +217,8 @@ internal sealed partial class AgentChatViewModel
             return;
         }
         ChangeUndoConfirmation = null;
-        // UndoReviewed asks the gate too: a row held since the confirmation opened stays as it is (#114 W1).
+        // The plan was rechecked above. UndoReviewed also waits while a turn can still publish, so a turn that started or
+        // parked on a question since the confirmation opened leaves the row as it is (#114 W1).
         if (confirm && displayed is not null) UndoReviewed(displayed);
         Changed?.Invoke(this, EventArgs.Empty);
     }

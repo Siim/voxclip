@@ -197,7 +197,7 @@ internal sealed partial class AgentChatViewModel
     internal string? DraftReason => SendReason ?? (SkillPickerOpen ? "Choose a skill or enter a message." :
         ChosenSkill is null && ChosenStyleKit is null && string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
-        dispatching ? "Stop the running turn to change this setting." : editReason();
+        PublishReason("change this setting") ?? editReason();
     internal bool CanStop => IsRunning && !stopRequested;
     internal bool StopAvailable => IsRunning;
     internal AgentChatActivity Activity => session?.GetActivity(workerActivity) ??
@@ -276,8 +276,13 @@ internal sealed partial class AgentChatViewModel
     {
         if (session is not null)
         {
+            // A turn parked on a question belongs to this session. Stop ends it, keeping its transcript and quoting the steers
+            // that waited for it, while its callbacks are still attached, so no turn is left running that nothing can answer
+            // (#114 Y13, as on Mac).
+            if (Question is not null) session.Stop();
             session.OnChange = null;
             session.SaveProposal = null;
+            session.NotSent = null;
         }
         session = null;
         lastRequest = null;
@@ -369,6 +374,15 @@ internal sealed partial class AgentChatViewModel
     {
         if (!CanStop || session is not { } current) return;
         stopRequested = true;
+        current.Stop();
+        Refresh();
+    }
+
+    /// <summary>Stop on the question card: ends the turn parked on the question and keeps its transcript, so the changes
+    /// waiting on it can be decided. The session announces that it stopped (#114 X3).</summary>
+    internal void StopQuestion()
+    {
+        if (Question is null || session is not { } current) return;
         current.Stop();
         Refresh();
     }

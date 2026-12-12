@@ -68,7 +68,7 @@ public sealed partial class AgentChatView
         ReviewPanel.Children.Add(new Border { Height = 1, Background = Ui.ThemeBrush(this, "VcTextSecondaryBrush"), Opacity = 0.25 });
         var safeHeader = new Grid();
         safeHeader.Children.Add(ReviewHeading("Safe · Applied", safe.Length));
-        var keepReason = model.DecisionReason ?? (safe.Length == 0 ? "No safe changes to keep." : null);
+        var keepReason = model.EditReason ?? (safe.Length == 0 ? "No safe changes to keep." : null);
         var keep = ActionButton($"Keep all {safe.Length}", keepReason, model.KeepSafeReviewRows);
         keep.HorizontalAlignment = HorizontalAlignment.Right;
         safeHeader.Children.Add(keep);
@@ -187,5 +187,7 @@ public sealed partial class AgentChatView
             var answer = question.Answers[index];
             panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.SendReason, () => _ = send(new(answer, []), false)));
         }
+        // Stop ends the parked turn and keeps its transcript, so the changes waiting on it can be decided (#114 X3).
+        panel.Children.Add(ActionRow("Stop", null, model.StopQuestion, actionId: inbox ? "Chat.Inbox.QuestionStop" : "Chat.QuestionStop"));
     }
 }
