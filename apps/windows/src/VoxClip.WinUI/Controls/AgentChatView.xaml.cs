@@ -119,8 +119,10 @@ public sealed partial class AgentChatView : UserControl
             List<WorkingRowItem> items = new(runningRows.Count + queuedRows.Count + 1);
             foreach (var row in runningRows) items.Add(new($"turn:{row.Id}", Turn: row));
             if (model.QueueWaitsForApproval) items.Add(new("approval", IsApproval: true, ActionReason: model.SendReason));
+            if (queuedRows.Count > 0 && model.QueueRebindHeader is { } rebindHeader && model.QueueRebindAction is { } rebindAction)
+                items.Add(new($"rebind:{rebindAction}", RebindHeader: rebindHeader, RebindAction: rebindAction, ActionReason: model.SendReason));
             foreach (var queued in queuedRows) items.Add(new($"queued:{queued.Id}", Queued: queued));
-            if (model.NeedsResumeQueued && queuedRows.Count > 0)
+            if (model.NeedsResumeQueued && queuedRows.Count > 0 && model.QueueRebindAction is null)
                 items.Add(new("resume", IsResume: true, ActionReason: model.SendReason));
             ChatChipStrip.ReconcileByKey<UIElement, WorkingRowItem>(
                 WorkingTurns.Children,

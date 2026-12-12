@@ -86,7 +86,7 @@ public sealed partial class AgentChatView
         {
             var workingHeader = new Grid();
             workingHeader.Children.Add(ReviewHeading("Working", workingRows.Count));
-            if (model.NeedsResumeQueued && queuedRows.Count > 0)
+            if (model.NeedsResumeQueued && queuedRows.Count > 0 && model.QueueRebindAction is null)
             {
                 var resume = ActionButton("Resume", model.SendReason, () => _ = act("Resume"), "Resume queued requests", "Chat.Working.resume");
                 resume.HorizontalAlignment = HorizontalAlignment.Right;
@@ -95,6 +95,8 @@ public sealed partial class AgentChatView
             ReviewPanel.Children.Add(workingHeader);
             foreach (var row in workingRows) ReviewPanel.Children.Add(RenderWorkingTurnRow(row));
             if (model.QueueWaitsForApproval) ReviewPanel.Children.Add(RenderQueueApprovalHeader(model.SendReason));
+            if (queuedRows.Count > 0 && model.QueueRebindHeader is { } rebindHeader && model.QueueRebindAction is { } rebindAction)
+                ReviewPanel.Children.Add(RenderQueueRebindHeader(rebindHeader, rebindAction, model.SendReason));
             foreach (var item in queuedRows) ReviewPanel.Children.Add(RenderQueuedWorkingRow(item));
         }
         else if (model.Session?.Status is AgentChatSession.SessionStatus.Running running)
@@ -202,7 +204,8 @@ public sealed partial class AgentChatView
     }
 
     private sealed record WorkingRowItem(string Key, AgentWorkingTurnRow? Turn = null, AgentQueuedBubble? Queued = null,
-        bool IsResume = false, bool IsApproval = false, string? ActionReason = null);
+        bool IsResume = false, bool IsApproval = false, string? ActionReason = null, string? RebindHeader = null,
+        string? RebindAction = null);
 
     private sealed record WorkingRowHolder(string Key, TextBlock? Primary = null, TextBlock? Secondary = null,
         TextBlock? Detail = null, Button? Action = null);
@@ -212,6 +215,7 @@ public sealed partial class AgentChatView
         if (item.Turn is { } turn) return RenderWorkingTurnRow(turn, item.Key);
         if (item.Queued is { } queued) return RenderQueuedWorkingRow(queued, item.Key);
         if (item.IsApproval) return RenderQueueApprovalHeader(item.ActionReason, item.Key);
+        if (item is { RebindHeader: { } header, RebindAction: { } runOn }) return RenderQueueRebindHeader(header, runOn, item.ActionReason, item.Key);
         var resume = ActionButton("Resume", item.ActionReason, () => _ = act("Resume"), "Resume queued requests", "Chat.Working.resume");
         resume.Tag = new WorkingRowHolder(item.Key, Action: resume);
         return resume;
@@ -241,7 +245,7 @@ public sealed partial class AgentChatView
             if (holder.Action is { } remove) AutomationProperties.SetName(remove, $"Remove queued request: {queued.Text}");
             return;
         }
-        if ((item.IsResume || item.IsApproval) && holder.Action is { } action)
+        if ((item.IsResume || item.IsApproval || item.RebindAction is not null) && holder.Action is { } action)
             SetAvailable(action, item.ActionReason);
     }
 
@@ -260,6 +264,23 @@ public sealed partial class AgentChatView
         grid.Children.Add(title);
         grid.Children.Add(allow);
         if (key is not null) grid.Tag = new WorkingRowHolder(key, Primary: title, Action: allow);
+        return grid;
+    }
+
+    /// <summary>After a connector switch, the saved queue waits for the creator (#112): one line above the queued rows, with
+    /// the one action that runs it on the new connector, each request checked there before it goes out.</summary>
+    private Grid RenderQueueRebindHeader(string header, string action, string? reason, string? key = null)
+    {
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var title = DetailLine(header);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        var runOn = ActionButton(action, reason, () => _ = act("Resume"), action, "Chat.Queue.runOn");
+        Grid.SetColumn(runOn, 1);
+        grid.Children.Add(title);
+        grid.Children.Add(runOn);
+        if (key is not null) grid.Tag = new WorkingRowHolder(key, Primary: title, Action: runOn);
         return grid;
     }
 

@@ -176,9 +176,12 @@ public sealed partial class EditorPage
             var provider = ChatProvider;
             var key = provider is null ? ChatSelection : ChatProviderKey(provider);
             if (!force && chatProbeKey == key) return;
-            if (agentChatProvider is not null && agentChatProvider != key)
+            // A switch closes the old session; the saved queue then waits for the creator to run it on the new connector.
+            var switched = agentChatProvider is not null ? agentChatProvider != key : chatProbeKey is not null && chatProbeKey != key;
+            if (switched)
             {
-                chat.DetachSession();
+                if (agentChatProvider is not null) chat.DetachSession();
+                chat.RebindForNewConnector(provider?.ShortName);
                 agentChatProvider = null;
             }
             chatProbeKey = key;

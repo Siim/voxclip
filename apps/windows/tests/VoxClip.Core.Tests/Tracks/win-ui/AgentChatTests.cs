@@ -1452,6 +1452,42 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task ChoosingAnotherConnectorGivesTheSavedQueueOneRunOnActionThatRunsItThere()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = FiveQuestions();
+        var keyed = new ScriptedConnector(Array.Empty<JsonNode?>(), ConnectorId.Anthropic);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        var announcements = new List<string>();
+        chat.Announced += (_, line) => announcements.Add(line.Text);
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, keyed, "fixture"));
+        await chat.SendAsync("First attempt", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        await chat.RespondAsync(approval, false, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        // The old session goes with the old choice. The saved queue waits for the creator, with one inline action in its
+        // header that runs it on the new connector, announced once.
+        chat.RebindForNewConnector("Codex");
+        Assert.False(chat.QueueWaitsForApproval);
+        Assert.Equal(["First attempt"], chat.QueuedBubbles.Select(item => item.Text));
+        Assert.Equal("Waiting for you to run these on Codex", chat.QueueRebindHeader);
+        Assert.Equal("Run on Codex", chat.QueueRebindAction);
+        chat.Refresh();
+        Assert.Equal(["Waiting for you to run these on Codex."], announcements.Where(text => text.Contains("run these on Codex", StringComparison.Ordinal)));
+
+        // One click runs it there: the editor attaches the new connector's session, whose check reads the request's billing
+        // just before it goes out.
+        var seat = new ScriptedConnector([JsonNode.Parse("""{"say":"Done.","calls":[],"done":true}""")], ConnectorId.Codex);
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, seat, "fixture"));
+        Assert.Equal("Run on Codex", chat.QueueRebindAction);
+        await chat.ResumeQueuedAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Empty(keyed.Requests);
+        Assert.Single(seat.Requests);
+        Assert.Null(chat.QueueRebindHeader);
+        Assert.Null(chat.QueueRebindAction);
+    }
+
+    [Fact]
     public void AHandEditTheFullChatCantLogStillAppliesAndSaysWhyOnce()
     {
         var basis = TimelineBasis("full");

@@ -273,6 +273,26 @@ internal sealed partial class AgentChatViewModel
     internal string? CapLine => cap() is { } funds ? $"Cap {Dollars(funds.Cap)} · {Dollars(funds.Remaining)} left" : null;
     internal string? CapRemainingLabel => cap() is { } funds ? $"{Dollars(funds.Remaining)} left" : null;
 
+    /// <summary>The connector a switch left the saved queue waiting to run on, until the creator runs it there (#112).</summary>
+    private string? queueRebindConnector;
+
+    /// <summary>Another connector was chosen (#112): the old session closes at once, so nothing it holds (its queue, its
+    /// approval banner or the header's Allow) can send to the connector the creator left. Its queued rows stay saved, and
+    /// the queue header waits for the creator to run them on the new connector, whose check reads each request's billing
+    /// before it goes out.</summary>
+    internal void RebindForNewConnector(string? name)
+    {
+        if (session is not null) DetachSession();
+        if (name is null || project().AgentThread?.Turns.Any(turn => turn.State == AgentTurnState.Queued) != true)
+        {
+            queueRebindConnector = null;
+            return;
+        }
+        if (queueRebindConnector == name) return;
+        queueRebindConnector = name;
+        Announced?.Invoke(this, new($"Waiting for you to run these on {name}.", "chat.queue.rebind"));
+    }
+
     internal void DetachSession()
     {
         leaseWaitCts?.Cancel();

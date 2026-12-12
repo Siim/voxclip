@@ -105,6 +105,14 @@ internal sealed partial class AgentChatViewModel
     /// approval" and offers Allow (#112).</summary>
     internal bool QueueWaitsForApproval => Approval is null && NeededApproval is not null && QueuedBubbles.Count > 0;
 
+    /// <summary>After a connector switch, the saved queue's header waits for the creator to run it on the new connector
+    /// (#112).</summary>
+    internal string? QueueRebindHeader =>
+        queueRebindConnector is { } name && NeedsResumeQueued && QueuedBubbles.Count > 0 ? $"Waiting for you to run these on {name}" : null;
+
+    /// <summary>The header's one action, which runs the saved queue on the new connector.</summary>
+    internal string? QueueRebindAction => QueueRebindHeader is null ? null : $"Run on {queueRebindConnector}";
+
     internal IReadOnlyList<AgentChatActivity.PausedQuestion> OpenQuestions => InClipTabOrder(Activity.PausedQuestions, paused => paused.Scope).ToArray();
 
     internal static AgentQuestionPresentation PresentQuestion(AgentChatSession.Question question, bool inbox, string? scopeLabel)

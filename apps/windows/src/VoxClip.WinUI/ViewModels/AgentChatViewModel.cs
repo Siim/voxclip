@@ -372,6 +372,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal void Refresh()
     {
         if (WorkspaceEditor is { } editor) editor.AgentChatRunning = IsRunning;
+        // The switch's Run on action goes once the saved queue has run or emptied.
+        if (queueRebindConnector is not null && !NeedsResumeQueued) queueRebindConnector = null;
         if (effectAdjustment is not null && AdjustingEffectCard is null) ClearEffectAdjustmentState();
         var current = project();
         var sameProject = ReferenceEquals(presentedProject, current);
@@ -643,6 +645,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal Task ResumeQueuedAsync(CancellationToken ct = default)
     {
         if (SendReason is not null || session is not { } active || !active.NeedsResume) return Task.CompletedTask;
+        queueRebindConnector = null;
         active.ReviewLevel = ReadReviewLevel();
         localNotice = null;
         aimResetNotice = null;
