@@ -366,7 +366,7 @@ public sealed partial class AgentChatSession
             ClipProject RevisionBasis(ClipProject source)
             {
                 if (revision is null) return source;
-                var basis = AgentTurns.Undo(source, AgentTurns.PlanUndo(source, revision, aim?.ChangeId));
+                var basis = AgentTurns.Undo(source, AgentTurns.PlanUndo(source, revision, aim?.ChangeId), pinned: PinnedTurnIds);
                 var existing = basis.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
                 var targets = HarnessTimeline.ReadSeries(timeline.Arguments).Select(intent => intent.Proposal.Target.ClipId).ToHashSet(StringComparer.Ordinal);
                 var removed = source.Edits.Clips.Where(clip => !existing.Contains(clip.Id)).ToArray();
@@ -759,7 +759,7 @@ public sealed partial class AgentChatSession
         if (edited == basis) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
             AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit", ReviewCheck,
-            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou, replacingChangeId);
+            Mode == AgentMode.Claude ? AgentReviewState.Applied : AgentReviewState.NeedsYou, replacingChangeId, PinnedTurnIds);
         if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
             targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)
@@ -770,8 +770,8 @@ public sealed partial class AgentChatSession
         var changes = revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [];
         if (replacingChangeId is not null) changes = changes.Where(change => change.Id == replacingChangeId).ToArray();
         fields["changes"] = ChangeList(changes);
-        if (Mode == AgentMode.Claude) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision, automatic: true) :
-            AgentTurns.KeepChange(revised, revision, replacingChangeId, automatic: true), turn);
+        if (Mode == AgentMode.Claude) return (replacingChangeId is null ? AgentTurns.Keep(revised, revision, automatic: true, pinned: PinnedTurnIds) :
+            AgentTurns.KeepChange(revised, revision, replacingChangeId, automatic: true, pinned: PinnedTurnIds), turn);
         run.Claims.AddRange(AgentChatMatch.Kinds(changes));
         return (revised, turn);
 

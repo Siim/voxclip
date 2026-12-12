@@ -160,6 +160,70 @@ import Testing
         #expect(throws: AgentTurns.Refusal.unavailable(AgentTurns.prunedReason)) { try AgentTurns.planUndo(project, turnId: "kept-1") }
     }
 
+    /// A stopped row with a kept change and a few steps, as a Resume finds it.
+    private static func resumingRow(_ change: AgentChange) -> AgentTurn {
+        var turn = AgentTurn(id: "resuming", createdAt: at, request: .init(text: "Tighten the intro"), connector: "claude-code",
+                             model: "default", summary: "Tightened the intro", state: .stopped, changes: [change])
+        turn.wasKept = true
+        turn.steps = [.init(tool: "read_clip", ok: true, digest: "Read the intro", ms: 12)]
+        return turn
+    }
+
+    @Test func keptCheckpointPressureNeverPrunesAPinnedRow() throws {
+        let before = try Self.base()
+        let after = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: before)
+        let change = try #require(try AgentTurns.change(from: before, to: after, id: "style", label: "Style", undoName: "Style"))
+        var project = try AgentTurns.record(Self.resumingRow(change), in: after, threadId: "th-test")
+        for index in 1...30 {
+            var kept = AgentTurn(id: "kept-\(index)", createdAt: Self.at, request: .init(text: "Edit this"), connector: "claude-code",
+                                 model: "default", summary: "Changed the edit", state: .kept, changes: [change])
+            kept.wasKept = true
+            project = try AgentTurns.record(kept, in: project, threadId: "th-test", pinned: ["resuming"])
+        }
+        let resuming = try #require(project.agentThread?.turns.first { $0.id == "resuming" })
+        #expect(resuming.changes[0].patch == change.patch)
+        #expect(resuming.steps.count == 1)
+        // The oldest unpinned kept row is pruned instead.
+        #expect(project.agentThread?.turns.first { $0.id == "kept-1" }?.changes[0].patch.isEmpty == true)
+    }
+
+    @Test func bytePressureNeverClearsAPinnedRowsStepsOrPatches() throws {
+        let before = try Self.base()
+        let after = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: before)
+        let change = try #require(try AgentTurns.change(from: before, to: after, id: "style", label: "Style", undoName: "Style"))
+        var project = try AgentTurns.record(Self.resumingRow(change), in: after, threadId: "th-test")
+        let digest = String(repeating: "Checked the pacing of the intro. ", count: 1_200)
+        for index in 1...3 {
+            var filler = AgentTurn(id: "filler-\(index)", createdAt: Self.at, request: .init(text: "Edit this"), connector: "claude-code",
+                                   model: "default", summary: "Changed the edit", state: .kept, changes: [change])
+            filler.steps = (0..<24).map { .init(tool: "read_clip", ok: true, digest: "\(index)-\($0) " + digest, ms: 5) }
+            project = try AgentTurns.record(filler, in: project, threadId: "th-test", pinned: ["resuming"])
+        }
+        let resuming = try #require(project.agentThread?.turns.first { $0.id == "resuming" })
+        #expect(resuming.steps.count == 1)
+        #expect(resuming.changes[0].patch == change.patch)
+        #expect(project.agentThread?.turns.first { $0.id == "filler-1" }?.steps.isEmpty == true)
+    }
+
+    @Test func aThreadThatFitsOnlyByStrippingAPinnedRowRefusesTheSave() throws {
+        let before = try Self.base()
+        let after = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: before)
+        let change = try #require(try AgentTurns.change(from: before, to: after, id: "style", label: "Style", undoName: "Style"))
+        var resuming = Self.resumingRow(change)
+        let digest = String(repeating: "Checked the pacing of the intro. ", count: 3_000)
+        resuming.steps = (0..<24).map { .init(tool: "read_clip", ok: true, digest: "\($0) " + digest, ms: 5) }
+        var project = after
+        project.agentThread = AgentThread(id: "th-test", turns: [resuming])
+        let next = AgentTurn(id: "next", createdAt: Self.at, request: .init(text: "Edit this"), connector: "claude-code",
+                             model: "default", summary: "Changed the edit", state: .kept, changes: [change])
+
+        #expect(throws: AgentTurns.Refusal.threadFull) {
+            try AgentTurns.record(next, in: project, threadId: "th-test", pinned: ["resuming"])
+        }
+        let unpinned = try AgentTurns.record(next, in: project, threadId: "th-test")
+        #expect(unpinned.agentThread?.turns.first { $0.id == "resuming" }?.steps.isEmpty == true)
+    }
+
     @Test func queuedSnapshotNeverReplacesAStartedTurn() throws {
         let queued = AgentTurn(id: "t1", createdAt: Self.at, request: .init(text: "Edit this"), connector: "claude-code",
                                model: "default", state: .queued)

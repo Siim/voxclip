@@ -260,7 +260,8 @@ extension AgentChatSession {
             /// proposal is then applied again on the live project's, so a note or hand edit saved during the await survives.
             func revisionBasis(_ source: Project) throws -> Project {
                 guard let revision, let changeID = aim?.changeId else { return source }
-                var basis = try AgentTurns.undo(source, plan: AgentTurns.planUndo(source, turnId: revision, changeId: changeID))
+                var basis = try AgentTurns.undo(source, plan: AgentTurns.planUndo(source, turnId: revision, changeId: changeID),
+                                                pinned: pinnedTurnIDs)
                 // As on Windows, a clip the inverse removes stays in the tool basis, in its place, when the revision names it.
                 if let timeline {
                     let existing = Set(basis.edits.clips.map(\.id))
@@ -584,13 +585,13 @@ extension AgentChatSession {
                 }
             }
             return revisionCheck
-        }, reviewIfChecked: mode == .claude ? .applied : .needsYou, replacingChangeID: replacingChangeID)
+        }, reviewIfChecked: mode == .claude ? .applied : .needsYou, replacingChangeID: replacingChangeID, pinned: pinnedTurnIDs)
         let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
         if let replacingChangeID {
-            return (mode == .claude ? try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID, at: nil) : revised,
+            return (mode == .claude ? try AgentTurns.keepChange(revised, turnId: revision, changeId: replacingChangeID, at: nil, pinned: pinnedTurnIDs) : revised,
                     clipIDs, changes.filter { $0.id == replacingChangeID })
         }
-        return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision, at: nil) : revised, clipIDs, changes)
+        return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision, at: nil, pinned: pinnedTurnIDs) : revised, clipIDs, changes)
     }
 
     func digest(for run: Run) async -> JSONValue {

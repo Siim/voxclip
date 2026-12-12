@@ -132,6 +132,73 @@ public sealed class AgentTurnsTests
         Assert.Equal(AgentTurns.PrunedReason, error.Message);
     }
 
+    // A stopped row with a kept change and a few steps, as a Resume finds it.
+    private static AgentTurn ResumingRow(AgentChange change) => Turn("resuming", [change]) with
+    {
+        Request = new("Tighten the intro", []),
+        Summary = "Tightened the intro",
+        State = AgentTurnState.Stopped,
+        WasKept = true,
+        Steps = [new("read_clip", true, "Read the intro", 12)],
+    };
+
+    private static readonly HashSet<string> Pinned = new(StringComparer.Ordinal) { "resuming" };
+
+    [Fact]
+    public void KeptCheckpointPressureNeverPrunesAPinnedRow()
+    {
+        var before = Basis();
+        var after = Setting(JsonNode.Parse("""{"captions":{"styleId":"off"}}""")!, before);
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(before, after, "style", "Style", "Style"));
+        var project = AgentTurns.Record(ResumingRow(change), after, "th-test");
+        for (var index = 1; index <= 30; index++)
+            project = AgentTurns.Record(Turn($"kept-{index}", [change]) with { State = AgentTurnState.Kept, WasKept = true }, project, "th-test", Pinned);
+        var resuming = project.AgentThread!.Turns.Single(turn => turn.Id == "resuming");
+        Assert.Equal(change.Patch.Count, resuming.Changes[0].Patch.Count);
+        Assert.Single(resuming.Steps);
+        // The oldest unpinned kept row is pruned instead.
+        Assert.Empty(project.AgentThread.Turns.Single(turn => turn.Id == "kept-1").Changes[0].Patch);
+    }
+
+    [Fact]
+    public void BytePressureNeverClearsAPinnedRowsStepsOrPatches()
+    {
+        var before = Basis();
+        var after = Setting(JsonNode.Parse("""{"captions":{"styleId":"off"}}""")!, before);
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(before, after, "style", "Style", "Style"));
+        var project = AgentTurns.Record(ResumingRow(change), after, "th-test");
+        var digest = string.Concat(Enumerable.Repeat("Checked the pacing of the intro. ", 1_200));
+        for (var index = 1; index <= 3; index++)
+        {
+            var steps = Enumerable.Range(0, 24).Select(step => new AgentStep("read_clip", true, $"{index}-{step} {digest}", 5)).ToArray();
+            project = AgentTurns.Record(Turn($"filler-{index}", [change]) with { State = AgentTurnState.Kept, Steps = steps }, project, "th-test", Pinned);
+        }
+        var resuming = project.AgentThread!.Turns.Single(turn => turn.Id == "resuming");
+        Assert.Single(resuming.Steps);
+        Assert.Equal(change.Patch.Count, resuming.Changes[0].Patch.Count);
+        Assert.Empty(project.AgentThread.Turns.Single(turn => turn.Id == "filler-1").Steps);
+    }
+
+    [Fact]
+    public void AThreadThatFitsOnlyByStrippingAPinnedRowRefusesTheSave()
+    {
+        var before = Basis();
+        var after = Setting(JsonNode.Parse("""{"captions":{"styleId":"off"}}""")!, before);
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(before, after, "style", "Style", "Style"));
+        var digest = string.Concat(Enumerable.Repeat("Checked the pacing of the intro. ", 3_000));
+        var resuming = ResumingRow(change) with
+        {
+            Steps = Enumerable.Range(0, 24).Select(step => new AgentStep("read_clip", true, $"{step} {digest}", 5)).ToArray(),
+        };
+        var project = after with { AgentThread = new("th-test", AgentMode.Propose, [resuming]) };
+        var next = Turn("next", [change]) with { State = AgentTurnState.Kept };
+
+        var error = Assert.Throws<AgentTurnException>(() => AgentTurns.Record(next, project, "th-test", Pinned));
+        Assert.Equal(AgentTurnError.ThreadFull, error.Error);
+        var unpinned = AgentTurns.Record(next, project, "th-test");
+        Assert.Empty(unpinned.AgentThread!.Turns.Single(turn => turn.Id == "resuming").Steps);
+    }
+
     [Fact]
     public void UndoSecondProposalKeepsAnEarlierHandEditInTheSameTurn()
     {

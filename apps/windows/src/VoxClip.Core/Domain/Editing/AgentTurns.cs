@@ -55,7 +55,7 @@ public static class AgentTurns
 
     internal static string EffectKeepName(string path) => $"Keep effect: {path}";
 
-    public static Project KeepEffect(Project project, AgentEffectCard card, DateTimeOffset? at = null)
+    public static Project KeepEffect(Project project, AgentEffectCard card, DateTimeOffset? at = null, IReadOnlySet<string>? pinned = null)
     {
         var live = AgentEffectCard.Actionable(project, card) ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
         var history = Thread(project);
@@ -68,10 +68,10 @@ public static class AgentTurns
         {
             Events = [.. turn.Events, .. live.PatchPaths.Select(path => new AgentEvent(AgentEventKind.Keep, EffectKeepName(path), live.Title, at ?? DateTimeOffset.UtcNow))]
         });
-        return Finish(project, history with { Turns = turns }, at ?? DateTimeOffset.UtcNow);
+        return Finish(project, history with { Turns = turns }, at ?? DateTimeOffset.UtcNow, pinned);
     }
 
-    public static Project UpdateEffect(Project project, JsonElement effect, AgentEffectCard card)
+    public static Project UpdateEffect(Project project, JsonElement effect, AgentEffectCard card, IReadOnlySet<string>? pinned = null)
     {
         var live = AgentEffectCard.Actionable(project, card) ?? throw new AgentTurnException(AgentTurnError.UnknownChange);
         if (live.Effect is null || !effect.TryGetProperty("id", out var idProp) || idProp.ValueKind != JsonValueKind.String ||
@@ -91,10 +91,10 @@ public static class AgentTurns
         patches[patchIndex] = patches[patchIndex] with { After = effect.Clone() };
         changes[changeIndex] = changes[changeIndex] with { Patch = patches };
         turns[turnIndex] = turn with { Changes = changes };
-        return Finish(next, history with { Turns = turns });
+        return Finish(next, history with { Turns = turns }, pinned: pinned);
     }
 
-    public static Project UndoEffects(Project project, IReadOnlyList<AgentEffectCard> cards, DateTimeOffset? at = null)
+    public static Project UndoEffects(Project project, IReadOnlyList<AgentEffectCard> cards, DateTimeOffset? at = null, IReadOnlySet<string>? pinned = null)
     {
         foreach (var card in cards.Reverse())
         {
@@ -122,7 +122,7 @@ public static class AgentTurns
             var plan = PlanUndo(project, live.TurnId, changeId);
             if (plan.RequiresConfirmation)
                 throw new AgentTurnException(AgentTurnError.ConfirmationRequired, "A later change depends on this effect. Undo that change first.");
-            project = Undo(project, plan, at: at);
+            project = Undo(project, plan, at: at, pinned: pinned);
         }
         return project;
     }
@@ -218,7 +218,7 @@ public static class AgentTurns
 
     /// Removes a turn that started but did nothing yet (no changes, offers or events), as when a CLI
     /// couldn't reach VoxClip's tools. Any other turn stays.
-    public static Project RemoveUnstarted(Project project, string turnId)
+    public static Project RemoveUnstarted(Project project, string turnId, IReadOnlySet<string>? pinned = null)
     {
         if (project.AgentThread is not { } thread) return project;
         var turns = thread.Turns.ToList();
@@ -227,34 +227,34 @@ public static class AgentTurns
             existing.Changes.Count == 0 && existing.Offers.Count == 0 && existing.Events.Count == 0);
         if (index < 0) return project;
         turns.RemoveAt(index);
-        return Finish(project, thread with { Turns = turns });
+        return Finish(project, thread with { Turns = turns }, pinned: pinned);
     }
 
-    public static Project RemoveQueued(Project project, string turnId)
+    public static Project RemoveQueued(Project project, string turnId, IReadOnlySet<string>? pinned = null)
     {
         if (project.AgentThread is not { } thread) return project;
         var turns = thread.Turns.ToList();
         var index = turns.FindIndex(existing => existing.Id == turnId && existing.State == AgentTurnState.Queued);
         if (index < 0) return project;
         turns.RemoveAt(index);
-        return Finish(project, thread with { Turns = turns });
+        return Finish(project, thread with { Turns = turns }, pinned: pinned);
     }
 
     /// <summary><paramref name="automatic"/> is Claude mode's own keep: it records no creator decision (#113).</summary>
-    public static Project Keep(Project project, string turnId, DateTimeOffset? at = null, bool automatic = false)
+    public static Project Keep(Project project, string turnId, DateTimeOffset? at = null, bool automatic = false, IReadOnlySet<string>? pinned = null)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
         var turns = thread.Turns.ToArray();
         if (!turns[index].IsPending) throw new AgentTurnException(AgentTurnError.NotPending);
         turns[index] = MarkKept(turns[index]);
-        return Finish(project, thread with { Turns = turns }, Decided(at, automatic));
+        return Finish(project, thread with { Turns = turns }, Decided(at, automatic), pinned);
     }
 
-    public static Project KeepAll(Project project, DateTimeOffset? at = null) => project.AgentThread is { } thread
-        ? Finish(project, thread with { Turns = thread.Turns.Select(turn => turn.IsPending ? MarkKept(turn) : turn).ToArray() }, at ?? DateTimeOffset.UtcNow) : project;
+    public static Project KeepAll(Project project, DateTimeOffset? at = null, IReadOnlySet<string>? pinned = null) => project.AgentThread is { } thread
+        ? Finish(project, thread with { Turns = thread.Turns.Select(turn => turn.IsPending ? MarkKept(turn) : turn).ToArray() }, at ?? DateTimeOffset.UtcNow, pinned) : project;
 
-    public static Project KeepSafe(Project project, DateTimeOffset? at = null)
+    public static Project KeepSafe(Project project, DateTimeOffset? at = null, IReadOnlySet<string>? pinned = null)
     {
         if (project.AgentThread is not { } thread) return project;
         var changed = false;
@@ -270,11 +270,11 @@ public static class AgentTurns
             }).ToArray();
             return ResolveKeptClipChanges(turn with { Changes = changes });
         }).ToArray();
-        return changed ? Finish(project, thread with { Turns = turns }, at ?? DateTimeOffset.UtcNow) : project;
+        return changed ? Finish(project, thread with { Turns = turns }, at ?? DateTimeOffset.UtcNow, pinned) : project;
     }
 
     /// <summary><paramref name="automatic"/> is Claude mode's own keep: it records no creator decision (#113).</summary>
-    public static Project KeepChange(Project project, string turnId, string changeId, DateTimeOffset? at = null, bool automatic = false)
+    public static Project KeepChange(Project project, string turnId, string changeId, DateTimeOffset? at = null, bool automatic = false, IReadOnlySet<string>? pinned = null)
     {
         var thread = Thread(project);
         var turns = thread.Turns.ToArray();
@@ -287,14 +287,14 @@ public static class AgentTurns
         turn = AgentClipReference.KeepAddedClips(ref project, turn, change);
         changes[changeIndex] = change with { Review = AgentReviewState.Kept, Version = change.ReviewVersion };
         turns[turnIndex] = ResolveKeptClipChanges(turn with { Changes = changes });
-        return Finish(project, thread with { Turns = turns }, Decided(at, automatic));
+        return Finish(project, thread with { Turns = turns }, Decided(at, automatic), pinned);
     }
 
     public static Project RecoveringAfterRelaunch(Project project) => project.AgentThread is { } thread
         ? project with { AgentThread = thread with { Turns = thread.Turns.Select(turn => turn.State == AgentTurnState.Running
             ? turn with { State = AgentTurnState.Stopped } : turn).ToArray() } } : project;
 
-    public static Project LogHandEdit(Project before, Project after, string undoName, string target, DateTimeOffset at)
+    public static Project LogHandEdit(Project before, Project after, string undoName, string target, DateTimeOffset at, IReadOnlySet<string>? pinned = null)
     {
         if (before.AgentThread is not { Turns.Count: > 0 } thread) return after;
         var watched = thread.Turns.SelectMany(turn => turn.Changes).Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
@@ -305,20 +305,20 @@ public static class AgentTurns
         if (UtcTimestamp.TryRound(at, out var rounded))
             at = LatestHandOrder(turns[^1]) is { } order && rounded <= order ? order.AddMilliseconds(1) : rounded;
         turns[^1] = turns[^1] with { Events = [.. turns[^1].Events, new(AgentEventKind.Hand, undoName, target, at, patch)] };
-        return Finish(after, thread with { Turns = turns });
+        return Finish(after, thread with { Turns = turns }, pinned: pinned);
     }
 
     public static UndoPlan PlanUndo(Project project, string turnId, string? changeId = null) => PrepareUndo(project, turnId, changeId).Plan;
 
-    public static Project Undo(Project project, UndoPlan plan, bool confirmed = false, DateTimeOffset? at = null)
+    public static Project Undo(Project project, UndoPlan plan, bool confirmed = false, DateTimeOffset? at = null, IReadOnlySet<string>? pinned = null)
     {
         var prepared = PrepareUndo(project, plan.TurnId, plan.ChangeId);
         if (!prepared.Plan.Matches(plan)) throw new AgentTurnException(AgentTurnError.StalePlan);
         if (plan.RequiresConfirmation && !confirmed) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
-        return Finish(ProjectFrom(prepared.Document), prepared.Thread, at ?? DateTimeOffset.UtcNow);
+        return Finish(ProjectFrom(prepared.Document), prepared.Thread, at ?? DateTimeOffset.UtcNow, pinned);
     }
 
-    public static Project UndoHandEdit(Project project, string turnId, int eventIndex, AgentEvent expected)
+    public static Project UndoHandEdit(Project project, string turnId, int eventIndex, AgentEvent expected, IReadOnlySet<string>? pinned = null)
     {
         var thread = Thread(project);
         var turnIndex = Index(thread, turnId);
@@ -345,10 +345,10 @@ public static class AgentTurns
         var wire = Document(project);
         foreach (var item in patch.Reverse()) AgentPatchPath.Apply(item, wire, reverse: true);
         turns[turnIndex] = turn with { Events = turn.Events.Where((_, index) => index != eventIndex).ToArray() };
-        return Finish(ProjectFrom(wire), thread with { Turns = turns });
+        return Finish(ProjectFrom(wire), thread with { Turns = turns }, pinned: pinned);
     }
 
-    public static Project Redo(Project project, string turnId, string changeId, DateTimeOffset? at = null)
+    public static Project Redo(Project project, string turnId, string changeId, DateTimeOffset? at = null, IReadOnlySet<string>? pinned = null)
     {
         var thread = Thread(project);
         var turnIndex = Index(thread, turnId);
@@ -363,12 +363,12 @@ public static class AgentTurns
         foreach (var patch in change.Patch) AgentPatchPath.Apply(patch, wire, reverse: false);
         changes[changeIndex] = change with { State = AgentChangeState.Applied };
         turns[turnIndex] = RefreshState(turns[turnIndex] with { Changes = changes });
-        return Finish(ProjectFrom(wire), thread with { Turns = turns }, at ?? DateTimeOffset.UtcNow);
+        return Finish(ProjectFrom(wire), thread with { Turns = turns }, at ?? DateTimeOffset.UtcNow, pinned);
     }
 
     public static Project Revise(Project project, Project proposed, string turnId, string revisionId, string changeId, string label,
         string undoName, Func<Project, string?>? checkFromBasis = null, AgentReviewState reviewIfChecked = AgentReviewState.Applied,
-        string? replacingChangeId = null)
+        string? replacingChangeId = null, IReadOnlySet<string>? pinned = null)
     {
         var thread = Thread(project);
         var index = Index(thread, turnId);
@@ -400,7 +400,7 @@ public static class AgentTurns
                 original.ReviewState(change) == AgentReviewState.Kept && change.Review != AgentReviewState.Kept
                     ? change with { Review = AgentReviewState.Kept } : change).ToArray(),
             WasKept = oldChange is null ? original.WasKept : null, RevisionOf = revisionId, State = AgentTurnState.Pending };
-        return Finish(proposed, thread with { Turns = turns });
+        return Finish(proposed, thread with { Turns = turns }, pinned: pinned);
     }
 
     private sealed record UndoAction(int Turn, int Index, bool Change, IReadOnlyList<AgentPatch> Patch, Dependency? Dependency);
@@ -556,8 +556,8 @@ public static class AgentTurns
     private static DateTimeOffset? Decided(DateTimeOffset? at, bool automatic) => automatic ? null : at ?? DateTimeOffset.UtcNow;
 
     /// <summary>
-    /// Writes the thread back. A change the creator moves into Keep or Undo records <c>DecidedAt</c>; one that leaves them
-    /// (redo, revise) drops it.
+    /// Writes the thread back through <see cref="RetainCheckpoints"/>. A change the creator moves into Keep or Undo records
+    /// <c>DecidedAt</c>; one that leaves them (redo, revise) drops it.
     /// </summary>
     private static Project Finish(Project project, AgentThread source, DateTimeOffset? decidedAt = null, IReadOnlySet<string>? pinned = null)
     {
@@ -569,6 +569,11 @@ public static class AgentTurns
         return result;
     }
 
+    /// <summary>
+    /// The one retention pass every save goes through. <paramref name="pinned"/> rows (those the live session is running or
+    /// resuming) are exempt from every pass: count eviction, kept-checkpoint pruning and byte-limit step clearing. When the
+    /// thread can't fit without touching one, the save is refused as a full thread.
+    /// </summary>
     public static AgentThread RetainCheckpoints(AgentThread source, IReadOnlySet<string>? pinned = null)
     {
         bool Retained(AgentTurn turn) => turn.IsPending || turn.State is AgentTurnState.Running or AgentTurnState.Queued ||
@@ -580,11 +585,15 @@ public static class AgentTurns
             if (index < 0) throw new AgentTurnException(AgentTurnError.ThreadFull);
             turns.RemoveAt(index);
         }
+        // Pinned kept rows still count toward the checkpoint limit; the oldest unpinned ones give way.
         var kept = turns.Index().Where(item => item.Item.State == AgentTurnState.Kept || item.Item.WasKept == true).ToArray();
-        foreach (var (index, turn) in kept.SkipLast(AgentThreadWire.MaxKeptCheckpoints)) turns[index] = Prune(turn);
+        var prunable = kept.Where(item => pinned?.Contains(item.Item.Id) != true).ToArray();
+        var keepCount = Math.Max(0, AgentThreadWire.MaxKeptCheckpoints - (kept.Length - prunable.Length));
+        foreach (var (index, turn) in prunable.SkipLast(keepCount)) turns[index] = Prune(turn);
         var thread = source with { Turns = turns };
         for (var index = 0; index < turns.Count && AgentThreadWire.Size(thread) > AgentThreadWire.MaxBytes; index++)
         {
+            if (pinned?.Contains(turns[index].Id) == true) continue;
             var turn = turns[index] with { Steps = [] };
             turns[index] = !Retained(turn) ? Prune(turn) : turn;
         }

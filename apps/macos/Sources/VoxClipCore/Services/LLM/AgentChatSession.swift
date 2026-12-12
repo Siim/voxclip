@@ -301,8 +301,9 @@ import Foundation
     public static let chatFullReason = "This chat is full. Start a new chat or remove queued requests."
     public static let staleResumeReason = "This request is no longer in the chat history, so it can't resume. Send it again to start over."
 
-    /// Rows history retention must keep: a resume's row from the moment Resume is accepted until its run ends.
-    private var pinnedTurnIDs: Set<String> {
+    /// Rows history retention must keep whole: a resume's row from the moment Resume is accepted until its run ends,
+    /// and every running turn's row. Every save of this thread passes them, the app's edits included.
+    public var pinnedTurnIDs: Set<String> {
         Set(resumingRuns.values.map(\.run.turn.id)).union(activeRuns.values.map(\.run.turn.id))
     }
 
@@ -338,7 +339,7 @@ import Foundation
     }
 
     private func removePersistedQueuedTurn(_ turnID: String) {
-        guard let nextProject = try? AgentTurns.removeQueued(project, turnId: turnID),
+        guard let nextProject = try? AgentTurns.removeQueued(project, turnId: turnID, pinned: pinnedTurnIDs),
               nextProject != project else { return }
         project = nextProject
         projectRevision &+= 1
@@ -1119,7 +1120,7 @@ import Foundation
             toolDiscoveryFailed = true
             outcome = .failed("\(harnessName) couldn't connect to VoxClip's tools. Try again.")
             // A request saved while it queued became a running row at launch; it did nothing, so drop it.
-            if let next = try? AgentTurns.removeUnstarted(project, turnId: live.run.turn.id), next != project {
+            if let next = try? AgentTurns.removeUnstarted(project, turnId: live.run.turn.id, pinned: pinnedTurnIDs), next != project {
                 project = next
                 projectRevision &+= 1
                 onChange?()

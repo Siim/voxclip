@@ -285,7 +285,7 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 try
                 {
-                    var updated = AgentTurns.RemoveQueued(project, turnId);
+                    var updated = AgentTurns.RemoveQueued(project, turnId, PinnedTurnIdsLocked);
                     if (!ReferenceEquals(updated, project))
                     {
                         project = updated;
@@ -1388,7 +1388,7 @@ public sealed partial class AgentChatSession : IDisposable
             lock (commitGate)
             lock (gate)
             {
-                var next = AgentTurns.RemoveUnstarted(project, live.Run.Turn.Id);
+                var next = AgentTurns.RemoveUnstarted(project, live.Run.Turn.Id, PinnedTurnIdsLocked);
                 if (!ReferenceEquals(next, project))
                 {
                     project = next;
@@ -1762,6 +1762,12 @@ public sealed partial class AgentChatSession : IDisposable
     }
 
     /// Rows history retention must keep: a resume's row from the moment Resume is accepted until its run ends.
+    /// <summary>
+    /// Rows history retention must keep whole: a resume's row from the moment Resume is accepted until its run ends, and
+    /// every running turn's row. Every save of this thread passes them, the app's edits included.
+    /// </summary>
+    public IReadOnlySet<string> PinnedTurnIds { get { lock (gate) return PinnedTurnIdsLocked; } }
+
     private HashSet<string> PinnedTurnIdsLocked =>
         resumingRuns.Values.Select(live => live.Run.Turn.Id).Concat(activeRuns.Values.Select(live => live.Run.Turn.Id)).ToHashSet(StringComparer.Ordinal);
 

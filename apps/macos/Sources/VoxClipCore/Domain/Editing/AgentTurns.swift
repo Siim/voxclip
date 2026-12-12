@@ -73,7 +73,7 @@ public enum AgentTurns {
         return AgentChange(id: orderedID, label: label, undoName: undoName, patch: patch)
     }
 
-    /// Records a turn checkpoint. Retention never evicts or prunes a `pinned` row, as a turn that is resuming.
+    /// Records a turn checkpoint. Retention never evicts, prunes or trims a `pinned` row, as a turn that is resuming.
     public static func record(_ turn: AgentTurn, in project: Project, threadId: String, pinned: Set<String> = []) throws -> Project {
         var thread = project.agentThread ?? AgentThread(id: threadId)
         guard thread.id == threadId else { throw Refusal.wrongProject }
@@ -101,43 +101,43 @@ public enum AgentTurns {
         return try finish(project, thread, pinned: pinned)
     }
 
-    public static func removeQueued(_ project: Project, turnId: String) throws -> Project {
+    public static func removeQueued(_ project: Project, turnId: String, pinned: Set<String> = []) throws -> Project {
         guard var thread = project.agentThread,
               let index = thread.turns.firstIndex(where: { $0.id == turnId && $0.state == .queued }) else {
             return project
         }
         thread.turns.remove(at: index)
-        return try finish(project, thread)
+        return try finish(project, thread, pinned: pinned)
     }
 
     /// Removes a turn that started but did nothing yet (no changes, offers or events), as when a CLI
     /// couldn't reach VoxClip's tools. Any other turn stays.
-    public static func removeUnstarted(_ project: Project, turnId: String) throws -> Project {
+    public static func removeUnstarted(_ project: Project, turnId: String, pinned: Set<String> = []) throws -> Project {
         guard var thread = project.agentThread,
               let index = thread.turns.firstIndex(where: {
                   $0.id == turnId && ($0.state == .running || $0.state == .queued)
                       && $0.changes.isEmpty && $0.offers.isEmpty && $0.events.isEmpty
               }) else { return project }
         thread.turns.remove(at: index)
-        return try finish(project, thread)
+        return try finish(project, thread, pinned: pinned)
     }
 
     /// `at` is when the creator decided; Claude mode's automatic keep passes nil, so it records no decision (#113).
-    public static func keep(_ project: Project, turnId: String, at: Date? = Date()) throws -> Project {
+    public static func keep(_ project: Project, turnId: String, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard thread.turns[index].isPending else { throw Refusal.notPending }
         markKept(&thread.turns[index])
-        return try finish(project, thread, decidedAt: at)
+        return try finish(project, thread, pinned: pinned, decidedAt: at)
     }
 
-    public static func keepAll(_ project: Project, at: Date? = Date()) throws -> Project {
+    public static func keepAll(_ project: Project, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
         guard var thread = project.agentThread else { return project }
         for index in thread.turns.indices where thread.turns[index].isPending { markKept(&thread.turns[index]) }
-        return try finish(project, thread, decidedAt: at)
+        return try finish(project, thread, pinned: pinned, decidedAt: at)
     }
 
-    public static func keepSafe(_ project: Project, at: Date? = Date()) throws -> Project {
+    public static func keepSafe(_ project: Project, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
         guard var thread = project.agentThread else { return project }
         var next = project
         var changed = false
@@ -154,10 +154,10 @@ public enum AgentTurns {
             resolveKeptClipChanges(&turn)
             thread.turns[index] = turn
         }
-        return changed ? try finish(next, thread, decidedAt: at) : project
+        return changed ? try finish(next, thread, pinned: pinned, decidedAt: at) : project
     }
 
-    public static func keepChange(_ project: Project, turnId: String, changeId: String, at: Date? = Date()) throws -> Project {
+    public static func keepChange(_ project: Project, turnId: String, changeId: String, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
         var thread = try thread(in: project)
         let turnIndex = try index(of: turnId, in: thread)
         var turn = thread.turns[turnIndex]
@@ -170,10 +170,10 @@ public enum AgentTurns {
         turn.changes[changeIndex].version = change.reviewVersion
         resolveKeptClipChanges(&turn)
         thread.turns[turnIndex] = turn
-        return try finish(next, thread, decidedAt: at)
+        return try finish(next, thread, pinned: pinned, decidedAt: at)
     }
 
-    public static func keepEffect(_ card: AgentEffectCard, in project: Project, at time: Date = Date()) throws -> Project {
+    public static func keepEffect(_ card: AgentEffectCard, in project: Project, at time: Date = Date(), pinned: Set<String> = []) throws -> Project {
         guard let live = AgentEffectCard.actionable(card, in: project) else { throw Refusal.unknownChange }
         var thread = try thread(in: project)
         let turnIndex = try index(of: live.turnID, in: thread)
@@ -181,10 +181,10 @@ public enum AgentTurns {
         guard live.state == .preview, turn.isPending else { throw Refusal.notPending }
         thread.turns[turnIndex].events += live.patchPaths.map { .init(kind: .keep, undoName: "Keep effect: \($0)", target: live.title, at: time) }
         resolveKeptClipChanges(&thread.turns[turnIndex])
-        return try finish(project, thread, decidedAt: time)
+        return try finish(project, thread, pinned: pinned, decidedAt: time)
     }
 
-    public static func updatingEffect(_ effect: ClipEffect, for card: AgentEffectCard, in project: Project) throws -> Project {
+    public static func updatingEffect(_ effect: ClipEffect, for card: AgentEffectCard, in project: Project, pinned: Set<String> = []) throws -> Project {
         guard let live = AgentEffectCard.actionable(card, in: project), let original = live.effect, effect.id == original.id else {
             throw Refusal.unknownChange
         }
@@ -198,10 +198,10 @@ public enum AgentTurns {
         let next = try ClipEffects.adding([effect], to: project)
         let data = try ProjectJSON.encoder().encode(effect)
         thread.turns[turnIndex].changes[changeIndex].patch[patchIndex].after = try ProjectJSON.decoder().decode(JSONValue.self, from: data)
-        return try finish(next, thread)
+        return try finish(next, thread, pinned: pinned)
     }
 
-    public static func undoEffects(_ cards: [AgentEffectCard], in project: Project, at: Date? = Date()) throws -> Project {
+    public static func undoEffects(_ cards: [AgentEffectCard], in project: Project, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
         var next = project
         for card in cards.reversed() {
             guard let live = AgentEffectCard.actionable(card, in: next) else { throw Refusal.unknownChange }
@@ -226,7 +226,7 @@ public enum AgentTurns {
             }
             let plan = try planUndo(next, turnId: live.turnID, changeId: changeID)
             guard !plan.requiresConfirmation else { throw Refusal.unavailable("A later change depends on this effect. Undo that change first.") }
-            next = try undo(next, plan: plan, at: at)
+            next = try undo(next, plan: plan, at: at, pinned: pinned)
         }
         return next
     }
@@ -240,7 +240,7 @@ public enum AgentTurns {
     }
 
     public static func logHandEdit(from before: Project, to after: Project, undoName: String, target: String, at: Date,
-                                   openClipID: String? = nil) throws -> Project {
+                                   openClipID: String? = nil, pinned: Set<String> = []) throws -> Project {
         guard var thread = before.agentThread, let last = thread.turns.indices.last else { return after }
         let watched = thread.turns.flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
         let openClip = openClipID.flatMap { id in
@@ -257,7 +257,7 @@ public enum AgentTurns {
             UTCTimestamp.date(milliseconds: max(milliseconds, latestHandOrder(thread.turns[last]).map { $0 + 1 } ?? milliseconds))
         } ?? at
         thread.turns[last].events.append(.init(kind: .hand, undoName: undoName, target: target, at: orderedAt, patch: patch))
-        return try finish(after, thread)
+        return try finish(after, thread, pinned: pinned)
     }
 
     private static func isOpenClipPatch(_ patch: AgentPatch, clipID: String, wordIDs: Set<String>) -> Bool {
@@ -282,7 +282,7 @@ public enum AgentTurns {
         try prepareUndo(project, turnId: turnId, changeId: changeId).plan
     }
 
-    public static func undoHandEdit(_ project: Project, turnId: String, at eventIndex: Int, event: AgentTurn.Event) throws -> Project {
+    public static func undoHandEdit(_ project: Project, turnId: String, at eventIndex: Int, event: AgentTurn.Event, pinned: Set<String> = []) throws -> Project {
         var thread = try thread(in: project)
         let turnIndex = try index(of: turnId, in: thread)
         let events = thread.turns[turnIndex].events
@@ -307,17 +307,17 @@ public enum AgentTurns {
             catch Refusal.conflict { throw conflict }
         }
         thread.turns[turnIndex].events.remove(at: eventIndex)
-        return try finish(Self.project(from: wire, basedOn: project), thread)
+        return try finish(Self.project(from: wire, basedOn: project), thread, pinned: pinned)
     }
 
-    public static func undo(_ project: Project, plan: UndoPlan, confirmed: Bool = false, at: Date? = Date()) throws -> Project {
+    public static func undo(_ project: Project, plan: UndoPlan, confirmed: Bool = false, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
         let prepared = try prepareUndo(project, turnId: plan.turnId, changeId: plan.changeId)
         guard prepared.plan == plan else { throw Refusal.stalePlan }
         guard confirmed || !plan.requiresConfirmation else { throw Refusal.confirmationRequired }
-        return try finish(Self.project(from: prepared.document, basedOn: project), prepared.thread, decidedAt: at)
+        return try finish(Self.project(from: prepared.document, basedOn: project), prepared.thread, pinned: pinned, decidedAt: at)
     }
 
-    public static func redo(_ project: Project, turnId: String, changeId: String, at: Date? = Date()) throws -> Project {
+    public static func redo(_ project: Project, turnId: String, changeId: String, at: Date? = Date(), pinned: Set<String> = []) throws -> Project {
         var thread = try thread(in: project)
         let turnIndex = try index(of: turnId, in: thread)
         guard let changeIndex = thread.turns[turnIndex].changes.firstIndex(where: { $0.id == changeId }) else { throw Refusal.unknownChange }
@@ -328,14 +328,14 @@ public enum AgentTurns {
         for patch in change.patch { try AgentPatchPath.apply(patch, to: &wire, reverse: false) }
         thread.turns[turnIndex].changes[changeIndex].state = .applied
         refreshState(&thread.turns[turnIndex])
-        return try finish(Self.project(from: wire, basedOn: project), thread, decidedAt: at)
+        return try finish(Self.project(from: wire, basedOn: project), thread, pinned: pinned, decidedAt: at)
     }
 
     public static func revise(_ project: Project, proposed: Project, turnId: String, revisionId: String,
                               changeId: String, label: String, undoName: String,
                               checkFromBasis: ((Project) -> String?)? = nil,
                               reviewIfChecked: AgentChange.Review = .applied,
-                              replacingChangeID: String? = nil) throws -> Project {
+                              replacingChangeID: String? = nil, pinned: Set<String> = []) throws -> Project {
         var thread = try thread(in: project)
         let index = try index(of: turnId, in: thread)
         guard replacingChangeID != nil || thread.turns[index].isPending else { throw Refusal.notPending }
@@ -377,7 +377,7 @@ public enum AgentTurns {
         }
         thread.turns[index].revisionOf = revisionId
         thread.turns[index].state = .pending
-        return try finish(proposed, thread)
+        return try finish(proposed, thread, pinned: pinned)
     }
 
     private struct Action {
@@ -535,8 +535,10 @@ public enum AgentTurns {
         return index
     }
 
-    /// Writes the thread back. A change the creator moves into Keep or Undo records `decidedAt`; one that leaves
-    /// them (redo, revise) drops it.
+    /// Writes the thread back: the one retention pass every save goes through. A change the creator moves into Keep
+    /// or Undo records `decidedAt`; one that leaves them (redo, revise) drops it. `pinned` rows (those the live session
+    /// is running or resuming) are exempt from every pass: count eviction, kept-checkpoint pruning and byte-limit step
+    /// clearing. When the thread can't fit without touching one, the save is refused as a full thread.
     private static func finish(_ project: Project, _ source: AgentThread, pinned: Set<String> = [],
                                decidedAt: Date? = nil) throws -> Project {
         var thread = source
@@ -548,9 +550,13 @@ public enum AgentTurns {
             guard let index = thread.turns.firstIndex(where: { !retained($0) }) else { throw Refusal.threadFull }
             thread.turns.remove(at: index)
         }
+        // Pinned kept rows still count toward the checkpoint limit; the oldest unpinned ones give way.
         let kept = thread.turns.indices.filter { thread.turns[$0].state == .kept || thread.turns[$0].wasKept == true }
-        for index in kept.dropLast(min(kept.count, AgentThreadWire.maxKeptCheckpoints)) { prune(&thread.turns[index]) }
+        let prunable = kept.filter { !pinned.contains(thread.turns[$0].id) }
+        let keepCount = max(0, AgentThreadWire.maxKeptCheckpoints - (kept.count - prunable.count))
+        for index in prunable.dropLast(min(prunable.count, keepCount)) { prune(&thread.turns[index]) }
         for index in thread.turns.indices where try AgentThreadWire.size(thread) > AgentThreadWire.maxBytes {
+            guard !pinned.contains(thread.turns[index].id) else { continue }
             thread.turns[index].steps = []
             if !retained(thread.turns[index]) { prune(&thread.turns[index]) }
         }
