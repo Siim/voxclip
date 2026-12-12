@@ -668,6 +668,41 @@ import VoxClipTestSupport
         #expect(notices.count == 1)
     }
 
+    /// X2: Resume reads the live thread after its preflight and never writes back one captured before it. A Keep made while
+    /// the preflight waited stays.
+    @Test func resumeKeepsAKeepMadeWhileItsPreflightWaited() async throws {
+        let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
+        let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))
+        let section = replay.steerNotSent
+        let availability = Availability()
+        let replies = section[ai: "initialReplies"].aiArray + section[ai: "musicReplies"].aiArray + [section[ai: "reviseQuestion"]]
+            + section[ai: "nextReplies"].aiArray
+        let connector = ScriptedConnector(script: replies.map { reply in { _, model in RawCompletion(object: reply, model: model, stop: .complete) } },
+                                          availability: { await availability.status() })
+        let session = try AgentChatSession(project: basis, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        await session.send(.init(text: try #require(section[ai: "initialRequest"].aiString)))
+        await session.send(.init(text: try #require(section[ai: "musicRequest"].aiString)))
+        let turns = try #require(session.project.agentThread?.turns)
+        let hook = try #require(turns.first?.changes.first)
+        let music = try #require(turns.last?.changes.first)
+        await session.send(.init(text: try #require(section[ai: "reviseRequest"].aiString), aim: .change(turns[0].id, change: hook.id)))
+        guard case .question = session.status else { Issue.record("Expected a waiting question, got \(session.status)"); return }
+
+        let (entered, enter) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        await availability.holdNextCheck(entered: enter, released: released)
+        let answering = Task { await session.send(.init(text: "Takeaway")) }
+        for await _ in entered { break }
+        let kept = try AgentTurns.keepChange(session.project, turnId: turns[1].id, changeId: music.id)
+        session.updateProject(kept)
+        release.yield(())
+        await answering.value
+
+        let musicTurn = session.project.agentThread?.turns.first { $0.id == turns[1].id }
+        #expect(musicTurn?.changes.first?.review == .kept)
+        #expect(musicTurn?.changes.first == kept.agentThread?.turns.first { $0.id == turns[1].id }?.changes.first)
+    }
+
     @Test func claudeModeRevisionKeepsOnlyTheRevisedRow() async throws {
         let replay = try FixtureLoader.decode(ReplayFixture.self, at: "fixtures/agent-chat/replays/alternates.json")
         let basis = try ProjectJSON.decode(JSONEncoder().encode(replay.project))

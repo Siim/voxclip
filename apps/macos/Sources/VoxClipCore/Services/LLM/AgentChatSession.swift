@@ -269,20 +269,25 @@ import Foundation
     }
 
     public func resume(with answer: AgentTurn.Request? = nil) async {
-        guard !active, var run = suspended, var thread = project.agentThread,
-              let last = thread.turns.last, last.id == run.turn.id else { return }
+        guard !active, let parked = suspended, project.agentThread?.turns.last?.id == parked.turn.id else { return }
         if case .question = status, answer == nil { return }
-        run.turn = last
         if let answer { accept(steer: answer) }
         active = true; stopping = false
         if let blocker = await preflight() { dropUnsent(); setStatus(blocker); active = false; return }
+        // The live thread after the preflight: the creator may have kept, chosen or undone rows while it waited, so nothing
+        // read before it is written back (#114 X2). The aim's stale baseline stays the one the run held at Resume.
+        guard var thread = project.agentThread, let current = thread.turns.last, current.id == parked.turn.id else {
+            dropUnsent(); active = false; return
+        }
+        var run = parked
         suspended = nil
+        run.turn = current
         run.turn.state = .running
         thread.turns[thread.turns.count - 1].state = .running
         project.agentThread = thread
         let notes = [AgentTurns.revisionNotApplied, AgentTurns.updateNotApplied]
-        publication = Publication(turnID: last.id, baselines: AgentTurns.RowDecision.rows(of: run.turn),
-                                  notes: (last.check?.lines ?? []).filter { notes.contains($0) })
+        publication = Publication(turnID: current.id, baselines: AgentTurns.RowDecision.rows(of: run.turn),
+                                  notes: (current.check?.lines ?? []).filter { notes.contains($0) })
         await execute(run)
         active = false
         await drain()
