@@ -142,7 +142,8 @@ import Foundation
     public var learnings: LearningsStore?
 
     let shared: SharedResources
-    let connector: any LLMConnector
+    /// The connector of the pinned binding, or of the latest busy period while idle.
+    private(set) var connector: any LLMConnector
     public var markedFrame: (@MainActor (AgentAim) async -> LLMImage?)?
     /// Called when a queued message or steer goes out without its mark because the marked frame was cut meanwhile; the
     /// composer then asks the creator to mark it again.
@@ -152,12 +153,24 @@ import Foundation
     public var onPicturesCapped: (@MainActor () -> Void)?
     /// The most marked pictures one request carries (ADR-R48).
     public static let maxMarkPictures = 3
-    private let model: String
-    private let effort: Effort
+    private var model: String
+    private var effort: Effort
     private let stepBudget: Int
-    private let defaultMode: AgentThread.Mode
-    private let estimatedUSD: ClosedRange<Decimal>?
-    private var keyApprovedThreads: Set<String> = []
+    private var defaultMode: AgentThread.Mode
+    private var estimatedUSD: ClosedRange<Decimal>?
+    /// Spending approval, kept per thread and binding (#112): allowing one connector never allows another.
+    private var keyApprovedBindings: Set<String> = []
+    /// The app's provider, read only at the idle → busy edge (#112).
+    private let provider: @MainActor () -> AgentChatProvision
+    /// The binding pinned for the current busy period; nil while idle (#112). While busy the app shows it.
+    public private(set) var binding: AgentChatBinding?
+    /// The binding of the latest busy period, or the provider's when the session was made: what approval checks read.
+    private var lastBinding: AgentChatBinding?
+
+    /// Whether the thread allowed metered billing for the binding approval checks read.
+    private var keyApproved: Bool { keyApprovedBindings.contains(approvalKey(lastBinding?.key ?? "")) }
+
+    private func approvalKey(_ bindingKey: String) -> String { threadID + "\n" + bindingKey }
     let projectURL: URL?
     let decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])?
     let music: HarnessMusicLibrary?
@@ -196,7 +209,7 @@ import Foundation
 
     /// The approval the thread needs while work waits for it (#112).
     public var neededApproval: AgentChatApproval? {
-        guard let approvalNeeded, !keyApprovedThreads.contains(threadID), hasApprovalWaiters else { return nil }
+        guard let approvalNeeded, !keyApprovedBindings.contains(approvalKey(approvalNeeded.bindingKey)), hasApprovalWaiters else { return nil }
         return approvalNeeded
     }
 
@@ -282,25 +295,89 @@ import Foundation
         }
     }
 
-    public init(project: Project, shared: SharedResources, connector: any LLMConnector, model: String,
-                effort: Effort = .high, stepBudget: Int = 8, defaultMode: AgentThread.Mode = .propose,
-                estimatedUSD: ClosedRange<Decimal>? = nil,
-                context: Context = .init(), projectURL: URL? = nil,
+    /// One session per chat (#112): the app makes it when the chat attaches and never replaces it. `provider` is read only
+    /// at each idle → busy edge, and its binding is pinned until the session is idle again.
+    public init(project: Project, shared: SharedResources, provider: @escaping @MainActor () -> AgentChatProvision,
+                stepBudget: Int = 8, context: Context = .init(), projectURL: URL? = nil,
                 decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
                 music: HarnessMusicLibrary? = nil,
                 check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
                 now: @Sendable @escaping () -> Date = { Date() },
                 delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 agentWorkers: AgentChatWorkers = .init()) throws {
-        self.project = project; self.shared = shared; self.connector = connector; self.model = model
+        self.project = project; self.shared = shared; self.provider = provider
+        switch provider() {
+        case .bound(let first, let firstConnector):
+            connector = firstConnector; model = first.model; effort = first.effort; defaultMode = first.defaultMode
+            estimatedUSD = first.estimatedUSD; lastBinding = first
+        case .refused(let reason):
+            connector = UnboundConnector(reason: reason); model = ""; effort = .high; defaultMode = .propose; estimatedUSD = nil
+        }
         self.agentWorkers = agentWorkers
         self.scheduler = AgentChatScheduler(maxConcurrent: AgentChatScheduler.defaultMaxConcurrent)
-        self.estimatedUSD = estimatedUSD
-        self.effort = effort; self.stepBudget = max(1, stepBudget); self.defaultMode = defaultMode; self.context = context
+        self.stepBudget = max(1, stepBudget); self.context = context
         self.projectURL = projectURL; self.decodeFrames = decodeFrames
         self.music = music; self.check = check; self.delay = delay; self.now = now
         prompt = try AgentChatPrompt(shared: shared)
         restorePersistedQueuedTurns()
+    }
+
+    /// A session whose every busy period runs on one connector: the provider always gives this binding.
+    public convenience init(project: Project, shared: SharedResources, connector: any LLMConnector, model: String,
+                            effort: Effort = .high, stepBudget: Int = 8, defaultMode: AgentThread.Mode = .propose,
+                            estimatedUSD: ClosedRange<Decimal>? = nil,
+                            context: Context = .init(), projectURL: URL? = nil,
+                            decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])? = nil,
+                            music: HarnessMusicLibrary? = nil,
+                            check: (@Sendable (Project, String, [String]) async throws -> JSONValue)? = nil,
+                            now: @Sendable @escaping () -> Date = { Date() },
+                            delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                            agentWorkers: AgentChatWorkers = .init()) throws {
+        let fixed = AgentChatBinding(connectorID: connector.id, model: model, effort: effort, estimatedUSD: estimatedUSD,
+                                     defaultMode: defaultMode)
+        try self.init(project: project, shared: shared, provider: { .bound(fixed, connector) }, stepBudget: stepBudget,
+                      context: context, projectURL: projectURL, decodeFrames: decodeFrames, music: music, check: check,
+                      now: now, delay: delay, agentWorkers: agentWorkers)
+    }
+
+    /// Busy (#112): work runs, checks its connector, resumes, waits unheld in the queue, or a question is open. Held work
+    /// (waiting for approval or for Run on) isn't busy and pins nothing.
+    public var isBusy: Bool {
+        !activeRuns.isEmpty || !preflightingIDs.isEmpty || !resumingRuns.isEmpty || !pausedRuns.isEmpty
+            || (!scheduler.queued.isEmpty && !scheduler.holdsPromotion)
+    }
+
+    /// Refused when the agent changed between what the banner or queue header showed and what it would run on.
+    public static let agentChangedReason = "The agent changed. Check where these will run, then try again."
+
+    /// The idle → busy edge (#112): reads the app's provider and pins its binding until the session is idle again. While
+    /// busy the pinned binding stands, whatever the provider says. An action that showed a binding (Allow, Run on) carries
+    /// its key and is refused on any mismatch. A stale Unavailable status clears here.
+    private func admitBinding(expecting expected: String? = nil) -> String? {
+        if isBusy, let binding {
+            if let expected, expected != binding.key { return Self.agentChangedReason }
+            return nil
+        }
+        switch provider() {
+        case .refused(let reason):
+            return reason
+        case .bound(let next, let nextConnector):
+            if let expected, expected != next.key { return Self.agentChangedReason }
+            binding = next; lastBinding = next; connector = nextConnector
+            model = next.model; effort = next.effort; defaultMode = next.defaultMode; estimatedUSD = next.estimatedUSD
+            if case .unavailable = lastTerminalStatus { lastTerminalStatus = .idle }
+            return nil
+        }
+    }
+
+    /// Not Now, or an Allow for an agent that changed (#112): the hold ends. Turns their check stopped stay ordinary stopped
+    /// rows, queued requests stay saved and wait for Run on, and the approval clears so the next check asks again.
+    private func endApprovalHold() {
+        for live in approvalStoppedRuns where resumableRun === live { resumableRun = nil }
+        approvalStoppedRuns.removeAll()
+        if !scheduler.queued.isEmpty { awaitingResume = true }
+        approvalNeeded = nil
+        approvalDeferred = false
     }
 
     private func restorePersistedQueuedTurns() {
@@ -334,7 +411,7 @@ import Foundation
 
     /// Whether a check's approval blocker is already answered: Allow can land while the check runs.
     private func isAnswered(_ blocker: Status) -> Bool {
-        if case .approvalRequired = blocker { return keyApprovedThreads.contains(threadID) }
+        if case .approvalRequired = blocker { return keyApproved }
         return false
     }
 
@@ -343,7 +420,7 @@ import Foundation
     /// plan billing; an approval Allow already answered starts it.
     private func heldBlocker(_ blocker: Status?) -> Status? {
         if let blocker, isAnswered(blocker) { return nil }
-        if blocker == nil, let held = approvalNeeded, !keyApprovedThreads.contains(threadID) { return .approvalRequired(held) }
+        if blocker == nil, let held = approvalNeeded, !keyApproved { return .approvalRequired(held) }
         return blocker
     }
 
@@ -440,6 +517,8 @@ import Foundation
 
         // Cancellation can arrive from another thread while the scope resolves: check again before admitting it.
         guard !Task.isCancelled else { return nil }
+        // The idle → busy edge reads the provider; a send while the queue is held is saved without it (#112).
+        if approvalNeeded == nil && !awaitingResume, let refusal = admitBinding() { return refusal }
         let requestID = allocateRequestID()
         pendingRequests[requestID] = (stamped, nil)
         let entry = AgentChatScheduler.Entry(id: requestID, scope: scope)
@@ -518,8 +597,15 @@ import Foundation
         return true
     }
 
-    public func resumeQueued() {
-        guard awaitingResume else { return }
+    /// Run on (#112): the saved queue's one action. It carries the key of the binding its header named, and is refused when
+    /// the agent changed since, so the header shows the new one.
+    @discardableResult
+    public func resumeQueued(binding expected: String? = nil) -> String? {
+        guard awaitingResume else { return nil }
+        if approvalNeeded == nil, let refusal = admitBinding(expecting: expected) {
+            refreshStatusAndNotify()
+            return refusal
+        }
         awaitingResume = false
         for item in scheduler.queued {
             if let pending = pendingRequests[item.id] {
@@ -529,11 +615,12 @@ import Foundation
         }
         guard approvalNeeded == nil else {
             refreshStatusAndNotify()
-            return
+            return nil
         }
         let started = scheduler.schedule()
         launch(started)
         refreshStatusAndNotify()
+        return nil
     }
 
     public func stop() {
@@ -665,17 +752,24 @@ import Foundation
     /// Answers the thread's spending approval (#112). Allow approves the thread, resumes in the order they stopped the turns
     /// its check stopped, then runs the queue in order; a turn the creator stopped stays stopped. Not Now closes the banner
     /// and drops nothing.
-    public func respond(to approval: AgentChatApproval, allow: Bool) async {
+    @discardableResult
+    public func respond(to approval: AgentChatApproval, allow: Bool) async -> String? {
         // Another clip can still be checking its connector when the creator answers; the answer
         // applies to the thread, so it must not wait for that check or be dropped by it.
-        guard approvalNeeded == approval, approval.threadID == threadID else { return }
+        guard approvalNeeded == approval, approval.threadID == threadID else { return nil }
         guard allow else {
-            approvalDeferred = true
+            endApprovalHold()
             refreshStatusAndNotify()
-            return
+            return nil
+        }
+        // Allow is the edge that releases held work: it carries the binding the banner showed (#112).
+        if let refusal = admitBinding(expecting: approval.bindingKey) {
+            endApprovalHold()
+            refreshStatusAndNotify()
+            return refusal
         }
         lastTerminalStatus = .idle
-        keyApprovedThreads.insert(approval.threadID)
+        keyApprovedBindings.insert(approvalKey(approval.bindingKey))
         approvalNeeded = nil
         approvalDeferred = false
         resumeApprovalStoppedRuns()
@@ -685,6 +779,7 @@ import Foundation
         for entry in started {
             await waitForEntry(requestID: entry.id, scope: entry.scope)
         }
+        return nil
     }
 
     /// Puts each turn a check stopped for approval at the front of the queue, in the order they stopped, ahead of every
@@ -718,6 +813,12 @@ import Foundation
         if approvalNeeded != nil {
             // Nothing starts while the thread needs spending approval: the banner asks again and the turn stays resumable.
             approvalDeferred = false
+            refreshStatusAndNotify()
+            return
+        }
+        if let refusal = admitBinding() {
+            // The agent the creator now has can't start: the turn stays resumable and the reason shows.
+            lastTerminalStatus = .unavailable(.unavailable(reason: refusal))
             refreshStatusAndNotify()
             return
         }
@@ -1340,7 +1441,7 @@ import Foundation
                                                             projectKit: self.project.styleKit, learnings: self.learningsBlock(live.run.turn)),
                 schemaName: "agent_turn", schema: self.prompt.harnessSchema, maxOutputTokens: 4096, effort: self.effort,
                 timeout: .seconds(120), tag: "agent-chat-session-v1")
-            request.agentChatKeyApproved = self.keyApprovedThreads.contains(self.threadID)
+            request.agentChatKeyApproved = self.keyApproved
             request.harnessConnection = host.connection
             if !current.isEmpty { request.images = current.map(\.image) }
             return try await self.sendWithThoughts(request, in: live)
@@ -1412,7 +1513,7 @@ import Foundation
     private var threadID: String { project.agentThread?.id ?? "agent-\(project.id)" }
 
     public func hasKeyApproval(for id: ConnectorID) -> Bool {
-        connector.id == id && keyApprovedThreads.contains(threadID)
+        connector.id == id && keyApproved
     }
 
     private func preflight() async -> Status? {
@@ -1431,8 +1532,9 @@ import Foundation
             signIn = billing
         default: signIn = .apiKey
         }
-        guard signIn == .apiKey, !keyApprovedThreads.contains(threadID) else { return nil }
-        return .approvalRequired(.init(connector: connector.id, model: model, estimatedUSD: estimatedUSD, threadID: threadID))
+        guard signIn == .apiKey, !keyApproved else { return nil }
+        return .approvalRequired(.init(connector: connector.id, model: model, estimatedUSD: estimatedUSD, threadID: threadID,
+                                       bindingKey: lastBinding?.key ?? ""))
     }
 
     /// Saves a new or promoted turn's running row now, on the actor and before anything is sent, on both the step loop and
@@ -1507,6 +1609,8 @@ import Foundation
 
     private func refreshStatusAndNotify() {
         clearApprovalIfIdle()
+        // The busy period ended: the next edge reads the provider again (#112).
+        if binding != nil, !isBusy { binding = nil }
         let computed: Status
         if let primary = primaryLiveRun {
             computed = .running(primary.progress, step: primary.step)
@@ -1726,7 +1830,7 @@ import Foundation
         var request = LLMRequest(feature: .agentChat, system: prompt.system, instruction: instruction, schemaName: prompt.schemaName,
                                  schema: prompt.schema, maxOutputTokens: 4096, effort: effort, timeout: .seconds(120),
                                  tag: "agent-chat-v3", images: run.images)
-        request.agentChatKeyApproved = keyApprovedThreads.contains(threadID)
+        request.agentChatKeyApproved = keyApproved
         return request
     }
 }

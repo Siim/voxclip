@@ -127,11 +127,12 @@ public sealed partial class AgentChatSession : IDisposable
     public LearningsStore? Learnings { get; set; }
 
     private readonly string sharedRoot;
-    private readonly ILlmConnector connector;
-    private readonly string model;
-    private readonly Effort effort;
+    // The pinned binding's connector and settings, or the latest busy period's while idle (#112).
+    private ILlmConnector connector;
+    private string model;
+    private Effort effort;
     private readonly int stepBudget;
-    private readonly AgentMode defaultMode;
+    private AgentMode defaultMode;
     private readonly string? projectPath;
     private readonly string? cache;
     private readonly Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames;
@@ -149,8 +150,23 @@ public sealed partial class AgentChatSession : IDisposable
     private readonly Func<DateTimeOffset> now;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly AgentChatPrompt prompt;
-    private readonly (decimal Minimum, decimal Maximum)? estimatedUSD;
-    private readonly HashSet<string> keyApprovedThreads = [];
+    private (decimal Minimum, decimal Maximum)? estimatedUSD;
+    /// <summary>Spending approval, kept per thread and binding (#112): allowing one connector never allows another.</summary>
+    private readonly HashSet<string> keyApprovedBindings = new(StringComparer.Ordinal);
+    /// <summary>The app's provider, read only at the idle → busy edge, under <c>gate</c> (#112).</summary>
+    private readonly Func<AgentChatProvision> provider;
+    private AgentChatBinding? binding;
+    /// <summary>The binding of the latest busy period, or the provider's when the session was made: what approval checks
+    /// read.</summary>
+    private AgentChatBinding? lastBinding;
+
+    /// <summary>The binding pinned for the current busy period; null while idle (#112). While busy the app shows it.</summary>
+    public AgentChatBinding? Binding { get { lock (gate) return binding; } }
+
+    /// <summary>Whether the thread allowed metered billing for the binding approval checks read.</summary>
+    private bool KeyApprovedLocked => keyApprovedBindings.Contains(ApprovalKeyLocked(lastBinding?.Key ?? ""));
+
+    private string ApprovalKeyLocked(string bindingKey) => ThreadIdLocked + "\n" + bindingKey;
 
     private readonly AgentChatScheduler scheduler;
     private int nextRequestOrdinal;
@@ -195,7 +211,7 @@ public sealed partial class AgentChatSession : IDisposable
     private bool HasApprovalWaitersLocked => scheduler.Queued.Count > 0 || pausedRuns.Count > 0 || approvalStoppedRuns.Count > 0;
 
     private AgentChatApproval? NeededApprovalLocked =>
-        approvalNeeded is { } needed && !keyApprovedThreads.Contains(ThreadIdLocked) && HasApprovalWaitersLocked ? needed : null;
+        approvalNeeded is { } needed && !keyApprovedBindings.Contains(ApprovalKeyLocked(needed.BindingKey)) && HasApprovalWaitersLocked ? needed : null;
 
     private AgentChatApproval? ApprovalBannerLocked => approvalDeferred ? null : NeededApprovalLocked;
 
@@ -312,8 +328,29 @@ public sealed partial class AgentChatSession : IDisposable
         internal AgentRequest? DraftAnswer;
     }
 
+    /// <summary>A session whose every busy period runs on one connector: the provider always gives this binding.</summary>
     public AgentChatSession(ClipProject project, string sharedRoot, ILlmConnector connector, string model, Effort effort = Effort.High,
         int stepBudget = 8, AgentMode defaultMode = AgentMode.Propose, (decimal Minimum, decimal Maximum)? estimatedUSD = null,
+        Context? context = null, string? projectPath = null, string? cache = null,
+        Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames = null,
+        HarnessMusicLibrary? music = null, Func<ClipProject, string, IReadOnlyList<string>, JsonElement>? check = null,
+        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, AgentChatWorkers? agentWorkers = null)
+        : this(project, sharedRoot, Fixed(connector, new(connector.Id, model, Effort: effort, EstimatedUSD: estimatedUSD, DefaultMode: defaultMode)),
+            stepBudget, context, projectPath, cache, decodeFrames, music, check, now, delay, agentWorkers)
+    {
+    }
+
+    private static Func<AgentChatProvision> Fixed(ILlmConnector connector, AgentChatBinding binding)
+    {
+        var bound = new AgentChatProvision.Bound(binding, connector);
+        return () => bound;
+    }
+
+    /// <summary>
+    /// One session per chat (#112): the app makes it when the chat attaches and never replaces it. <paramref name="provider"/>
+    /// is read only at each idle → busy edge, and its binding is pinned until the session is idle again.
+    /// </summary>
+    public AgentChatSession(ClipProject project, string sharedRoot, Func<AgentChatProvision> provider, int stepBudget = 8,
         Context? context = null, string? projectPath = null, string? cache = null,
         Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames = null,
         HarnessMusicLibrary? music = null, Func<ClipProject, string, IReadOnlyList<string>, JsonElement>? check = null,
@@ -323,12 +360,27 @@ public sealed partial class AgentChatSession : IDisposable
         this.agentWorkers = agentWorkers ?? new();
         scheduler = new(AgentChatScheduler.DefaultMaxConcurrent);
         this.sharedRoot = sharedRoot;
-        this.connector = connector;
-        this.model = model;
-        this.effort = effort;
+        this.provider = provider;
+        switch (provider())
+        {
+            case AgentChatProvision.Bound first:
+                connector = first.Connector;
+                model = first.Binding.Model;
+                effort = first.Binding.Effort;
+                defaultMode = first.Binding.DefaultMode;
+                estimatedUSD = first.Binding.EstimatedUSD;
+                lastBinding = first.Binding;
+                break;
+            case AgentChatProvision.Refused refused:
+                connector = new UnboundConnector(refused.Reason);
+                model = "";
+                effort = Effort.High;
+                defaultMode = AgentMode.Propose;
+                break;
+            default:
+                throw new ArgumentException("Unknown provision.", nameof(provider));
+        }
         this.stepBudget = Math.Max(1, stepBudget);
-        this.defaultMode = defaultMode;
-        this.estimatedUSD = estimatedUSD;
         LiveContext = context ?? new();
         this.projectPath = projectPath;
         this.cache = cache;
@@ -414,6 +466,11 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 answerTurnId = paused.Run.Turn.Id;
                 request = stamped;
+            }
+            // The idle → busy edge reads the provider; a send while the queue is held is saved without it (#112).
+            else if (approvalNeeded is null && !awaitingResume && AdmitBindingLocked() is { } refused)
+            {
+                refusal = refused;
             }
             else
             {
@@ -533,25 +590,36 @@ public sealed partial class AgentChatSession : IDisposable
         return true;
     }
 
-    public void ResumeQueued()
+    /// <summary>
+    /// Run on (#112): the saved queue's one action. It carries the key of the binding its header named, and is refused when
+    /// the agent changed since, so the header shows the new one. Returns the refusal, or null.
+    /// </summary>
+    public string? ResumeQueued(string? binding = null)
     {
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
+        string? refusal = null;
         lock (gate)
         {
-            if (!awaitingResume) return;
-            awaitingResume = false;
-            foreach (var item in scheduler.Queued.ToArray())
+            if (!awaitingResume) return null;
+            // The edge, the busy check and the schedule share this one critical section (#112).
+            if (approvalNeeded is null) refusal = AdmitBindingLocked(binding);
+            if (refusal is null)
             {
-                if (pendingRequests.TryGetValue(item.Id, out var pending))
+                awaitingResume = false;
+                foreach (var item in scheduler.Queued.ToArray())
                 {
-                    var scope = AgentChatScope.Resolve(pending.Request, project, OpenClipIdLocked);
-                    scheduler.UpdateQueuedEntry(item.Id, scope);
+                    if (pendingRequests.TryGetValue(item.Id, out var pending))
+                    {
+                        var scope = AgentChatScope.Resolve(pending.Request, project, OpenClipIdLocked);
+                        scheduler.UpdateQueuedEntry(item.Id, scope);
+                    }
                 }
+                if (approvalNeeded is null) started = scheduler.Schedule();
             }
-            if (approvalNeeded is null) started = scheduler.Schedule();
         }
         Launch(started);
         RefreshStatusAndNotify();
+        return refusal;
     }
 
     public void Stop() => StopInternal(cancelActiveStepTokens: false);
@@ -760,34 +828,46 @@ public sealed partial class AgentChatSession : IDisposable
     /// <summary>Answers the thread's spending approval (#112). Allow approves the thread, resumes in the order they stopped
     /// the turns its check stopped, then runs the queue in order; a turn the creator stopped stays stopped. Not Now closes
     /// the banner and drops nothing.</summary>
-    public async Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
+    /// <summary>
+    /// Allow or Not Now on the thread's approval banner. Returns the reason when Allow is refused because the agent changed
+    /// since the banner showed it (#112); the hold then ends and the queue header shows the new agent.
+    /// </summary>
+    public async Task<string?> RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct = default)
     {
         IReadOnlyList<AgentChatScheduler.Entry> started = [];
+        string? refusal = null;
         lock (gate)
         {
             // Another clip can still be checking its connector when the creator answers; the answer
             // applies to the thread, so it must not wait for that check or be dropped by it.
-            if (approvalNeeded != approval || approval.ThreadId != ThreadIdLocked) return;
-            if (!allow) approvalDeferred = true;
+            if (approvalNeeded != approval || approval.ThreadId != ThreadIdLocked) return null;
+            if (!allow) EndApprovalHoldLocked();
+            // Allow is the edge that releases held work: it carries the binding the banner showed (#112).
+            else if (AdmitBindingLocked(approval.BindingKey) is { } refused)
+            {
+                EndApprovalHoldLocked();
+                refusal = refused;
+            }
             else
             {
                 lastTerminalStatus = new SessionStatus.Idle();
-                keyApprovedThreads.Add(approval.ThreadId);
+                keyApprovedBindings.Add(ApprovalKeyLocked(approval.BindingKey));
                 approvalNeeded = null;
                 approvalDeferred = false;
                 ResumeApprovalStoppedRunsLocked();
                 started = scheduler.Schedule();
             }
         }
-        if (!allow)
+        if (!allow || refusal is not null)
         {
             RefreshStatusAndNotify();
-            return;
+            return refusal;
         }
         Launch(started);
         RefreshStatusAndNotify();
         foreach (var entry in started)
             await WaitForEntryAsync(entry.Id, entry.Scope, ct);
+        return null;
     }
 
     /// <summary>Puts each turn a check stopped for approval at the front of the queue, in the order they stopped, ahead of
@@ -821,7 +901,9 @@ public sealed partial class AgentChatSession : IDisposable
     {
         string? pausedTurnId = null;
         LiveRun? resumable = null;
+        IReadOnlyList<AgentChatScheduler.Entry> started = [];
         var refreshOnly = false;
+        // One critical section (#112, W5): the edge, the checks and the enqueue happen together.
         lock (gate)
         {
             if (SnapshotOpenQuestionsLocked().FirstOrDefault() is { } firstQuestion)
@@ -837,6 +919,12 @@ public sealed partial class AgentChatSession : IDisposable
                     // Nothing starts while the thread needs spending approval: the banner asks again and the turn stays
                     // resumable.
                     approvalDeferred = false;
+                    refreshOnly = true;
+                }
+                else if (AdmitBindingLocked() is { } refused)
+                {
+                    // The agent the creator now has can't start: the turn stays resumable and the reason shows.
+                    lastTerminalStatus = new SessionStatus.Unavailable(new ConnectorStatus.Unavailable(refused));
                     refreshOnly = true;
                 }
                 else if (project.AgentThread?.Turns.FirstOrDefault(item => item.Id == live.Run.Turn.Id) is not { } current)
@@ -855,12 +943,19 @@ public sealed partial class AgentChatSession : IDisposable
                     live.Run.Turn = current;
                     if (answer is not null) live.Run.PendingSteering.Add(answer);
                     resumable = live;
+                    resumingRuns[live.Run.RequestId] = live;
+                    started = scheduler.EnqueueFront(new(live.Run.RequestId, live.Run.Scope, IsResume: true));
                 }
             }
         }
         if (refreshOnly) RefreshStatusAndNotify();
         else if (pausedTurnId is not null && answer is not null) await AnswerAsync(pausedTurnId, answer, ct);
-        else if (resumable is not null) await ResumeLiveAsync(resumable, ct);
+        else if (resumable is not null)
+        {
+            Launch(started);
+            RefreshStatusAndNotify();
+            if (started.Any(item => item.Id == resumable.Run.RequestId)) await WaitForEntryAsync(resumable.Run.RequestId, resumable.Run.Scope, ct);
+        }
     }
 
     public async Task WaitUntilIdleAsync(CancellationToken ct = default)
@@ -973,21 +1068,60 @@ public sealed partial class AgentChatSession : IDisposable
         await waiter.Completion.Task;
     }
 
-    private async Task ResumeLiveAsync(LiveRun live, CancellationToken ct)
+    private bool IsRunningLocked => activeRuns.Count > 0 || preflightingIds.Count > 0;
+
+    /// <summary>Busy (#112): work runs, checks its connector, resumes, waits unheld in the queue, or a question is open.
+    /// Held work (waiting for approval or for Run on) isn't busy and pins nothing.</summary>
+    private bool IsBusyLocked => activeRuns.Count > 0 || preflightingIds.Count > 0 || resumingRuns.Count > 0 || pausedRuns.Count > 0
+        || (scheduler.Queued.Count > 0 && !scheduler.HoldsPromotion);
+
+    /// <summary>Whether the session is busy; while it is, the pinned <see cref="Binding"/> stands (#112).</summary>
+    public bool IsBusy { get { lock (gate) return IsBusyLocked; } }
+
+    /// <summary>Refused when the agent changed between what the banner or queue header showed and what it would run on.</summary>
+    public const string AgentChangedReason = "The agent changed. Check where these will run, then try again.";
+
+    /// <summary>
+    /// The idle → busy edge (#112), under <c>gate</c>: reads the app's provider and pins its binding until the session is idle
+    /// again. While busy the pinned binding stands, whatever the provider says. An action that showed a binding (Allow,
+    /// Run on) carries its key and is refused on any mismatch. A stale Unavailable status clears here.
+    /// </summary>
+    private string? AdmitBindingLocked(string? expected = null)
     {
-        IReadOnlyList<AgentChatScheduler.Entry> started;
-        var entry = new AgentChatScheduler.Entry(live.Run.RequestId, live.Run.Scope, IsResume: true);
-        lock (gate)
+        if (IsBusyLocked && binding is { } pinned)
+            return expected is not null && expected != pinned.Key ? AgentChangedReason : null;
+        switch (provider())
         {
-            resumingRuns[entry.Id] = live;
-            started = scheduler.EnqueueFront(entry);
+            case AgentChatProvision.Refused refused:
+                return refused.Reason;
+            case AgentChatProvision.Bound next:
+                if (expected is not null && expected != next.Binding.Key) return AgentChangedReason;
+                binding = next.Binding;
+                lastBinding = next.Binding;
+                connector = next.Connector;
+                model = next.Binding.Model;
+                effort = next.Binding.Effort;
+                defaultMode = next.Binding.DefaultMode;
+                estimatedUSD = next.Binding.EstimatedUSD;
+                if (lastTerminalStatus is SessionStatus.Unavailable) lastTerminalStatus = new SessionStatus.Idle();
+                return null;
+            default:
+                return AgentChangedReason;
         }
-        Launch(started);
-        RefreshStatusAndNotify();
-        if (started.Any(item => item.Id == entry.Id)) await WaitForEntryAsync(entry.Id, entry.Scope, ct);
     }
 
-    private bool IsRunningLocked => activeRuns.Count > 0 || preflightingIds.Count > 0;
+    /// <summary>Not Now, or an Allow for an agent that changed (#112): the hold ends. Turns their check stopped stay ordinary
+    /// stopped rows, queued requests stay saved and wait for Run on, and the approval clears so the next check asks
+    /// again.</summary>
+    private void EndApprovalHoldLocked()
+    {
+        foreach (var live in approvalStoppedRuns)
+            if (ReferenceEquals(resumableRun, live)) resumableRun = null;
+        approvalStoppedRuns.Clear();
+        if (scheduler.Queued.Count > 0) awaitingResume = true;
+        approvalNeeded = null;
+        approvalDeferred = false;
+    }
     // Requests Stop cancels: running turns and those still in preflight.
     private int StoppableRequestCountLocked => activeRuns.Keys.Union(preflightingIds, StringComparer.Ordinal).Count();
 
@@ -1155,7 +1289,7 @@ public sealed partial class AgentChatSession : IDisposable
             {
                 // The creator may have allowed spending while this probe ran.
                 lock (gate)
-                    if (keyApprovedThreads.Contains(ThreadIdLocked)) blocker = null;
+                    if (KeyApprovedLocked) blocker = null;
             }
 
             if (blocker is not null)
@@ -1187,7 +1321,7 @@ public sealed partial class AgentChatSession : IDisposable
                             }
                             shown = new SessionStatus.Stopped();
                         }
-                        else if (keyApprovedThreads.Contains(ThreadIdLocked))
+                        else if (KeyApprovedLocked)
                         {
                             // Allow landed while this check waited for the commit gate: it runs without asking.
                             approvedMeanwhile = true;
@@ -1258,7 +1392,7 @@ public sealed partial class AgentChatSession : IDisposable
                     resumingRuns.Remove(entry.Id);
                     entryCancellations.Remove(entry.Id);
                 }
-                else if (approvalNeeded is { } held && !keyApprovedThreads.Contains(ThreadIdLocked))
+                else if (approvalNeeded is { } held && !KeyApprovedLocked)
                 {
                     // Read under the start's own locks: while the thread needs approval nothing starts, even when this
                     // request's own check found plan billing (#112).
@@ -1401,7 +1535,7 @@ public sealed partial class AgentChatSession : IDisposable
                         // Checked again where the wait is published: Allow can land while the check runs.
                         lock (gate)
                         {
-                            if (keyApprovedThreads.Contains(ThreadIdLocked)) approvedMeanwhile = true;
+                            if (KeyApprovedLocked) approvedMeanwhile = true;
                             else
                             {
                                 // The thread needs spending approval: the turn stops at this step boundary, as main stops
@@ -1738,7 +1872,7 @@ public sealed partial class AgentChatSession : IDisposable
                     var learnings = LearningsBlock(live.Run.Turn);
                     lock (gate)
                     {
-                        keyApproved = keyApprovedThreads.Contains(ThreadIdLocked);
+                        keyApproved = KeyApprovedLocked;
                         var aim = AimContext(live.Run);
                         instruction = prompt.HarnessInstruction(live.Run.Turn, History(live.Run.Turn.Id), aim, SteeringJson(live.Run),
                             ReviewLevel, ModeLocked == AgentMode.Claude, NotesBlock(live.Run.Turn.Request, aim), project.StyleKit, learnings);
@@ -1982,7 +2116,7 @@ public sealed partial class AgentChatSession : IDisposable
     {
         if (blocker is not null) return blocker;
         lock (gate)
-            return approvalNeeded is { } held && !keyApprovedThreads.Contains(ThreadIdLocked) ? new SessionStatus.ApprovalRequired(held) : null;
+            return approvalNeeded is { } held && !KeyApprovedLocked ? new SessionStatus.ApprovalRequired(held) : null;
     }
 
     private async Task<SessionStatus?> PreflightAsync(CancellationToken ct)
@@ -1996,7 +2130,9 @@ public sealed partial class AgentChatSession : IDisposable
         if (usesKey is null) return new SessionStatus.Unavailable(new ConnectorStatus.Unavailable("VoxClip couldn't tell how this connector is signed in."));
         lock (gate)
         {
-            return usesKey == true && !keyApprovedThreads.Contains(ThreadIdLocked) ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadIdLocked)) : null;
+            return usesKey == true && !KeyApprovedLocked
+                ? new SessionStatus.ApprovalRequired(new(connector.Id, model, estimatedUSD, ThreadIdLocked, lastBinding?.Key ?? ""))
+                : null;
         }
     }
 
@@ -2179,7 +2315,7 @@ public sealed partial class AgentChatSession : IDisposable
 
     public bool HasKeyApproval(ConnectorId id)
     {
-        lock (gate) return connector.Id == id && keyApprovedThreads.Contains(ThreadIdLocked);
+        lock (gate) return connector.Id == id && KeyApprovedLocked;
     }
 
     private string? OpenClipId { get { lock (gate) return OpenClipIdLocked; } }
@@ -2206,6 +2342,8 @@ public sealed partial class AgentChatSession : IDisposable
         lock (gate)
         {
             ClearApprovalIfIdleLocked();
+            // The busy period ended: the next edge reads the provider again (#112).
+            if (binding is not null && !IsBusyLocked) binding = null;
             if (PrimaryLiveRunLocked() is { } primary)
                 status = new SessionStatus.Running(primary.Progress, primary.Step);
             else if (ApprovalBannerLocked is { } banner)
@@ -2427,7 +2565,7 @@ public sealed partial class AgentChatSession : IDisposable
         var message = run.Turn.Request with { StyleKit = run.Turn.Request.StyleKit ?? snapshot.StyleKit };
         var digest = await DigestAsync(run, ct);
         bool keyApproved;
-        lock (gate) keyApproved = keyApprovedThreads.Contains(ThreadIdLocked);
+        lock (gate) keyApproved = KeyApprovedLocked;
         var aim = AimContext(run);
         var instruction = prompt.Instruction(digest, History(run.Turn.Id), message,
             aim, run.Results, SteeringJson(run), run.Feedback, ReviewLevel, Mode == AgentMode.Claude, NotesBlock(run.Turn.Request, aim),

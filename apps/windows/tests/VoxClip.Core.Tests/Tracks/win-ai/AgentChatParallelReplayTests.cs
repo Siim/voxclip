@@ -1838,22 +1838,26 @@ public sealed class AgentChatParallelReplayTests
     }
 
     [Fact]
-    public async Task NotNowKeepsEveryWaitingRequestAndAllowStillRunsThem()
+    public async Task NotNowKeepsEveryWaitingRequestAndRunOnChecksThemAgain()
     {
         var rig = await ApprovalPendingWhenClipOneFinishesAsync(Cancellation);
         var approval = Assert.IsType<AgentChatSession.SessionStatus.ApprovalRequired>(rig.Session.Status);
         await rig.Session.RespondAsync(approval.Approval, false, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
 
-        // Not Now closes the banner and drops nothing: both requests wait, saved, for the thread's approval.
-        Assert.Equal(["Tighten clip two", "Clip one follow-up"], rig.Session.QueuedRequests.Select(item => item.Request.Text));
+        // Not Now closes the banner and drops nothing: both requests wait, saved and in the order they were sent, for Run on.
+        Assert.Equal(["Clip one follow-up", "Tighten clip two"], rig.Session.QueuedRequests.Select(item => item.Request.Text));
+        Assert.True(rig.Session.NeedsResume);
         Assert.Equal(["Clip one follow-up", "Tighten clip two"], rig.Session.Project.AgentThread!.Turns
             .Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Request.Text).Order(StringComparer.Ordinal));
         Assert.IsNotType<AgentChatSession.SessionStatus.ApprovalRequired>(rig.Session.Status);
         Assert.False(rig.Session.IsRunning);
         lock (rig.Calls) Assert.Single(rig.Calls);
 
-        // A waiting row's Allow answers the same thread approval.
-        await rig.Session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        // Not Now ended the hold (#112): Run on starts the saved queue, whose check asks again, and Allow runs it.
+        rig.Session.ResumeQueued();
+        await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var again = Assert.IsType<AgentChatApproval>(rig.Session.ApprovalBanner);
+        await rig.Session.RespondAsync(again, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await rig.Session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         var turns = rig.Session.Project.AgentThread!.Turns;
         Assert.Contains(turns, turn => turn.Request.Text == "Clip one follow-up" && turn.State == AgentTurnState.Kept);
@@ -2082,7 +2086,12 @@ public sealed class AgentChatParallelReplayTests
             .Where(turn => turn.State == AgentTurnState.Queued).Select(turn => turn.Request.Text).Order(StringComparer.Ordinal).ToArray());
         lock (calls) Assert.Empty(calls);
 
-        await session.RespondAsync(approval.Approval, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        // Not Now ended the hold (#112): Run on starts the saved queue, whose check asks again, and Allow runs both.
+        Assert.True(session.NeedsResume);
+        session.ResumeQueued();
+        await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        var again = Assert.IsType<AgentChatApproval>(session.ApprovalBanner);
+        await session.RespondAsync(again, true, Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         await session.WaitUntilIdleAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
         Assert.Equal(["Tighten clip one", "Tighten clip two"], session.Project.AgentThread!.Turns
             .Where(turn => turn.State == AgentTurnState.Kept).Select(turn => turn.Request.Text).Order(StringComparer.Ordinal).ToArray());

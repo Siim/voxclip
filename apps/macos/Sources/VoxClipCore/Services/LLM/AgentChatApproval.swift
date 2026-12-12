@@ -8,6 +8,8 @@ public struct AgentChatApproval: Sendable, Equatable {
     public let model: String
     public let estimatedUSD: ClosedRange<Decimal>?
     let threadID: String
+    /// The binding this approval is for (#112): Allow carries it, and approval is kept per thread and binding.
+    var bindingKey: String = ""
     let nonce = UUID()
 
     public var billing: String {

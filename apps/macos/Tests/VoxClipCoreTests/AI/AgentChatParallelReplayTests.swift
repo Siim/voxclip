@@ -1105,7 +1105,7 @@ import VoxClipTestSupport
         #expect(log.all.count == 3)
     }
 
-    @Test func notNowKeepsEveryWaitingRequestAndAllowStillRunsThem() async throws {
+    @Test func notNowKeepsEveryWaitingRequestAndRunOnChecksThemAgain() async throws {
         let (session, log) = try await approvalPendingWhenClipOneFinishes()
         guard case .approvalRequired(let approval) = session.status else {
             Issue.record("Expected spending approval after clip one, got \(session.status)")
@@ -1113,16 +1113,20 @@ import VoxClipTestSupport
         }
         await session.respond(to: approval, allow: false)
 
-        // Not Now closes the banner and drops nothing: both requests wait, saved, for the thread's approval.
-        #expect(session.queuedRequests.map(\.request.text) == ["Tighten clip two", "Clip one follow-up"])
+        // Not Now closes the banner and drops nothing: both requests wait, saved and in the order they were sent, for Run on.
+        #expect(session.queuedRequests.map(\.request.text) == ["Clip one follow-up", "Tighten clip two"])
+        #expect(session.needsResume)
         let waiting = session.project.agentThread?.turns ?? []
         #expect(waiting.filter { $0.state == .queued }.map(\.request.text).sorted() == ["Clip one follow-up", "Tighten clip two"])
         if case .approvalRequired = session.status { Issue.record("Not Now left the banner open") }
         #expect(!session.isRunning)
         #expect(log.all.count == 1)
 
-        // A waiting row's Allow answers the same thread approval.
-        await session.respond(to: approval, allow: true)
+        // Not Now ended the hold (#112): Run on starts the saved queue, whose check asks again, and Allow runs it.
+        session.resumeQueued()
+        await session.waitUntilIdle()
+        let again = try #require(session.approvalBanner)
+        await session.respond(to: again, allow: true)
         await session.waitUntilIdle()
         let turns = session.project.agentThread?.turns ?? []
         #expect(turns.contains { $0.request.text == "Clip one follow-up" && $0.state == .kept })
@@ -1739,7 +1743,11 @@ import VoxClipTestSupport
         #expect(turns.filter { $0.state == .queued }.map(\.request.text).sorted() == ["Tighten clip one", "Tighten clip two"])
         #expect(log.all.isEmpty)
 
-        await session.respond(to: approval, allow: true)
+        // Not Now ended the hold (#112): Run on starts the saved queue, whose check asks again, and Allow runs both.
+        session.resumeQueued()
+        await session.waitUntilIdle()
+        let again = try #require(session.approvalBanner)
+        await session.respond(to: again, allow: true)
         await session.waitUntilIdle()
         let finished = session.project.agentThread?.turns ?? []
         #expect(finished.filter { $0.state == .kept }.map(\.request.text).sorted() == ["Tighten clip one", "Tighten clip two"])

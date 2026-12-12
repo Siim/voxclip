@@ -1,0 +1,157 @@
+#pragma warning disable CS1591
+using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinAi;
+
+/// <summary>The connector is pinned for a busy period (#112): the session reads the app's provider only at the idle → busy
+/// edge, and keeps its binding until it is idle again. The Mac runs the same cases.</summary>
+[Trait("Track", "win-ai")]
+public sealed class AgentChatBindingTests
+{
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    private static JsonObject Done() => new() { ["say"] = "Done.", ["calls"] = new JsonArray(), ["done"] = true };
+
+    /// <summary>The app's provider: the test changes what it says, as a Settings change would.</summary>
+    private sealed class Choice(AgentChatProvision current)
+    {
+        public AgentChatProvision Current { get; set; } = current;
+    }
+
+    private static (AgentChatSession Session, string Clip1, string Clip2) Make(Choice choice)
+    {
+        var clips = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/parallel-clips.json"))!;
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(clips["project"]!.GetValue<string>()));
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, () => choice.Current);
+        return (session, clips["clip1"]!.GetValue<string>(), clips["clip2"]!.GetValue<string>());
+    }
+
+    private static AgentChatProvision Bound(ScriptedConnector connector, string model) => new AgentChatProvision.Bound(new(connector.Id, model), connector);
+
+    private static string Key(ScriptedConnector connector, string model) => new AgentChatBinding(connector.Id, model).Key;
+
+    private static AgentRequest Ask(string text, string clip) => new(text, [], AgentAim.Clip(clip));
+
+    [Fact]
+    public async Task EveryStartInABusyPeriodRunsOnTheBindingItBeganWith()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = new ScriptedConnector([
+            async (_, model, _) => { await gate.Task; return new RawCompletion(null, Done(), model, new StopKind.Complete(), null, null); },
+            (_, model, _) => Task.FromResult(new RawCompletion(null, Done(), model, new StopKind.Complete(), null, null)),
+            (_, model, _) => Task.FromResult(new RawCompletion(null, Done(), model, new StopKind.Complete(), null, null)),
+        ]);
+        var b = new ScriptedConnector([Done()], ConnectorId.Codex);
+        var choice = new Choice(Bound(a, "model-a"));
+        var (session, clip1, clip2) = Make(choice);
+        var first = session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (a.Requests.Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(2, Cancellation);
+        Assert.True(session.IsBusy);
+        Assert.Equal("model-a", session.Binding?.Model);
+
+        // The provider changes mid-busy: a follower on the same clip and a request on another clip stay on A.
+        choice.Current = Bound(b, "model-b");
+        Assert.Null(await session.SendAsync(Ask("Then trim clip one", clip1), Cancellation));
+        Assert.Null(await session.SendAsync(Ask("Tighten clip two", clip2), Cancellation));
+        Assert.Equal("model-a", session.Binding?.Model);
+        gate.SetResult();
+        await first;
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Equal(3, a.Requests.Count);
+        Assert.Empty(b.Requests);
+        Assert.False(session.IsBusy);
+        Assert.Null(session.Binding);
+
+        // The first request after idle reads the provider again.
+        Assert.Null(await session.SendAsync(Ask("Tighten clip two again", clip2), Cancellation));
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Single(b.Requests);
+        Assert.Equal(3, a.Requests.Count);
+    }
+
+    [Fact]
+    public async Task AnIdleStartTheProviderRefusesReturnsItsReasonAndKeepsNothing()
+    {
+        var choice = new Choice(new AgentChatProvision.Refused("Choose an agent in Settings."));
+        var (session, clip1, _) = Make(choice);
+        Assert.Equal("Choose an agent in Settings.", await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation));
+        Assert.Empty(session.QueuedRequests);
+        Assert.False(session.IsBusy);
+        Assert.Empty(session.Project.AgentThread?.Turns ?? []);
+    }
+
+    [Fact]
+    public async Task KeyApprovalBelongsToTheBindingNotTheThread()
+    {
+        var a = new ScriptedConnector([Done()], authMethod: "api_key");
+        var b = new ScriptedConnector([Done()], ConnectorId.Codex, "api_key");
+        var choice = new Choice(Bound(a, "model-a"));
+        var (session, clip1, clip2) = Make(choice);
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        var approval = Assert.IsType<AgentChatApproval>(session.ApprovalBanner);
+        Assert.Null(await session.RespondAsync(approval, true, Cancellation));
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Single(a.Requests);
+
+        // Idle, the agent changes. B was never allowed: its banner shows and nothing reaches it.
+        choice.Current = Bound(b, "model-b");
+        await session.SendAsync(Ask("Tighten clip two", clip2), Cancellation);
+        Assert.NotNull(session.ApprovalBanner);
+        Assert.Empty(b.Requests);
+    }
+
+    [Fact]
+    public async Task NotNowThenAnotherAgentRunsTheQueueOnlyAfterItsOwnCheck()
+    {
+        var a = new ScriptedConnector([Done()], authMethod: "api_key");
+        var b = new ScriptedConnector([Done()], ConnectorId.Codex, "api_key");
+        var choice = new Choice(Bound(a, "model-a"));
+        var (session, clip1, _) = Make(choice);
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        var approval = Assert.IsType<AgentChatApproval>(session.ApprovalBanner);
+        await session.RespondAsync(approval, false, Cancellation);
+        // Not now ends the hold: the request stays saved for Run on, nothing is busy and nothing is pinned.
+        Assert.Null(session.ApprovalBanner);
+        Assert.Null(session.NeededApproval);
+        Assert.True(session.NeedsResume);
+        Assert.False(session.IsBusy);
+        Assert.Null(session.Binding);
+
+        choice.Current = Bound(b, "model-b");
+        // Run on carries the binding its header named: the old one is refused, and B's own check asks again.
+        Assert.Equal(AgentChatSession.AgentChangedReason, session.ResumeQueued(Key(a, "model-a")));
+        Assert.True(session.NeedsResume);
+        Assert.Null(session.ResumeQueued(Key(b, "model-b")));
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.NotNull(session.ApprovalBanner);
+        Assert.Empty(a.Requests);
+        Assert.Empty(b.Requests);
+    }
+
+    [Fact]
+    public async Task AnAllowForAnAgentThatChangedIsRefusedAndTheQueueWaitsForTheNewOne()
+    {
+        var a = new ScriptedConnector([Done()], authMethod: "api_key");
+        var b = new ScriptedConnector([Done()], ConnectorId.Codex);
+        var choice = new Choice(Bound(a, "model-a"));
+        var (session, clip1, _) = Make(choice);
+        await session.SendAsync(Ask("Tighten clip one", clip1), Cancellation);
+        var approval = Assert.IsType<AgentChatApproval>(session.ApprovalBanner);
+
+        choice.Current = Bound(b, "model-b");
+        Assert.Equal(AgentChatSession.AgentChangedReason, await session.RespondAsync(approval, true, Cancellation));
+        Assert.Null(session.ApprovalBanner);
+        Assert.True(session.NeedsResume);
+        Assert.Null(session.ResumeQueued(Key(b, "model-b")));
+        await session.WaitUntilIdleAsync(Cancellation);
+        Assert.Empty(a.Requests);
+        Assert.Single(b.Requests);
+    }
+}
