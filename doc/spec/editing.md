@@ -170,7 +170,7 @@ Preview and export use the same picture composition for joins on both platforms.
 
 In the recorded voice path, J/L offsets use the quiet handle on one side of the edit, with an equal-power crossfade up to 10 ms in place of the usual seam fade. The recording bounds, kept spans, neighboring words and seated cut edges constrain the handle so a join neither restores a removed word nor replaces kept speech. Picture timing and total duration stay the same. `check` notes when a picture transition or audio offset is shorter than requested. The intended fields remain saved so the author can change the join or its parts without losing those settings.
 
-Choose **Join into part N** on the clip track to open the inline row below the timeline. Set the kind, duration, or audio offset there; each committed change is one **Edit join** undo step. Duration is only available when a picture transition is selected. Zero audio offset leaves the ordinary audio seam in place.
+Choose a join in the **Joins** row below Voice (for example "J · 0.4 s", which reads "J-cut, voice leads by 0.4 s into Part 2"; design.md §5.2) to open the inline row below the timeline. Set the kind, duration, or audio offset there; each committed change is one **Edit join** undo step. Duration is only available when a picture transition is selected. Zero audio offset leaves the ordinary audio seam in place.
 
 The Windows audio render test uses different tones for the quiet handle and the cut word. It checks that both a J cut and an L cut play the handle without bringing back the word.
 

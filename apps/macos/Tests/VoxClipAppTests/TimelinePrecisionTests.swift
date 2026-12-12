@@ -988,8 +988,11 @@ private actor PrecisionTestSettings: SettingsStore {
         return project
     }
 
+    /// An editor with All tracks on: these checks place lanes at their full heights (issue #136 tests the defaults).
     private func editor(_ app: AppModel, project: Project) -> EditorModel {
-        EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        let model = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        model.timelineAllTracks = true
+        return model
     }
 
     /// The lanes as the panel sizes them, in a dark window that is never shown.

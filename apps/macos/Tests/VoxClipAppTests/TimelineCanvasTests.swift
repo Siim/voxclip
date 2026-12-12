@@ -1308,8 +1308,11 @@ private actor TimelineTestSettings: SettingsStore {
         return project
     }
 
+    /// An editor with All tracks on: these checks place lanes at their full heights (issue #136 tests the defaults).
     private func editor(_ app: AppModel, project: Project, demo: Bool = true) -> EditorModel {
-        EditorModel(document: VoxClipDocument(project: project, demo: demo), app: app, preview: DemoPreviewEngine())
+        let model = EditorModel(document: VoxClipDocument(project: project, demo: demo), app: app, preview: DemoPreviewEngine())
+        model.timelineAllTracks = true
+        return model
     }
 
     /// The lanes as the panel sizes them, in a dark window that is never shown.
@@ -1735,7 +1738,7 @@ private actor TimelineTestSettings: SettingsStore {
         let seam = TimelineMetrics.header + CGFloat(canvas.viewport.x(pieces[after].edited.lowerBound))
         let y = TimelineMetrics.audio.y + 10
         let steps = model.undoSteps
-        canvas.mouseDown(with: try mouse(.leftMouseDown, NSPoint(x: seam + TimelineMetrics.reach + 3, y: y), in: canvas, clicks: 2))
+        canvas.mouseDown(with: try mouse(.leftMouseDown, NSPoint(x: seam + TimelineMetrics.seamReach + 3, y: y), in: canvas, clicks: 2))
         #expect(model.cutWordIDs == ["t14", "t15"] && model.undoSteps == steps)
         canvas.mouseDown(with: try mouse(.leftMouseDown, NSPoint(x: seam - 3, y: y), in: canvas, clicks: 2))
         canvas.mouseUp(with: try mouse(.leftMouseUp, NSPoint(x: seam - 3, y: y), in: canvas))
@@ -1796,8 +1799,8 @@ private actor TimelineTestSettings: SettingsStore {
         canvas.overlay.playhead.isHidden = false
         let viewport = canvas.viewport
         let play = TimelineMetrics.header + CGFloat(viewport.x(model.timelinePlayhead(on: axis)))
-        #expect(try pixels.showsLine(play, TimelineMetrics.audio.y + 10, "tint.default", ground: ground))
-        #expect(try pixels.shows(play, TimelineMetrics.ruler.y + 14, "tint.default"))
+        #expect(try pixels.showsLine(play, TimelineMetrics.audio.y + 10, "timeline.playhead", ground: ground))
+        #expect(try pixels.shows(play, TimelineMetrics.ruler.y + 14, "timeline.playhead"))
         let inOut = try #require(model.timelineInOut(on: axis))
         let inX = TimelineMetrics.header + CGFloat(viewport.x(inOut.lowerBound))
         #expect(try pixels.shows(inX + 0.75, TimelineMetrics.ruler.y + 12, "clip.label"))
@@ -1880,10 +1883,10 @@ private actor TimelineTestSettings: SettingsStore {
         return ranges.filter { $0.upperBound - $0.lowerBound > 0.02 }
     }
 
-    /// notes.md §6, Edited: pieces butt on `timeline.audioPiece`, each cut in the clip is one
-    /// `timeline.seam`, words draw the waveform's core and the silence between them draws
-    /// nothing, not even a centre line.
-    @Test func editedA1DrawsASeamPerCutAndNothingInSilence() throws {
+    /// notes.md §6 and issue #136, Edited: pieces butt on `timeline.audioPiece`, each cut in the clip is one
+    /// coral `cut.stroke` seam, words draw the waveform's core and the silence between them stays flat on the
+    /// `timeline.tick` zero line.
+    @Test func editedA1DrawsACoralSeamPerCutAndAFlatZeroLineInSilence() throws {
         let app = try app()
         let model = try audioModel(app)
         defer { model.close() }
@@ -1902,7 +1905,7 @@ private actor TimelineTestSettings: SettingsStore {
         let pixels = try Pixels(canvas)
         let viewport = canvas.viewport, top = TimelineMetrics.audio.y, mid = top + TimelineMetrics.audio.height / 2
         func x(_ time: Double) -> CGFloat { TimelineMetrics.header + CGFloat(viewport.x(time)) }
-        for seam in canvas.audio.drawn.seams { #expect(try pixels.shows(seam - 0.5, mid, "timeline.seam")) }
+        for seam in canvas.audio.drawn.seams { #expect(try pixels.shows(seam - 0.5, mid, "cut.stroke")) }
         // Word 22 is spoken: its loudest column shows the core in timeline.wave and the peak
         // around it at 62%. The 0.2 s after it is silence inside the same piece.
         let waveform = try #require(model.waveform)
@@ -1919,7 +1922,9 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(try pixels.shows(voiced, mid - core + 1, "timeline.wave"))
         #expect(try pixels.shows(voiced, mid - (core + peak) / 2, "timeline.wave", alpha: TimelineAudioLane.peakOpacity, over: "timeline.audioPiece"))
         let silent = x(model.timelineTime(source: 22.9, on: .edited)).rounded(.down) + 0.5
-        #expect(try pixels.shows(silent, mid, "timeline.audioPiece"))
+        // The zero line's own pixel rows, as the lane draws them at this scale (H1).
+        let line = TimelineAudioLane.zeroLine(height: TimelineMetrics.audio.height, scale: pixels.scale)
+        #expect(try pixels.shows(silent, top + line.y + line.height / 2, "timeline.tick"))
         #expect(try pixels.shows(silent, top + 2.25, "timeline.audioPiece"))
         // The waveform keeps 2.5 pt of the piece clear above and below it.
         #expect(try pixels.shows(voiced, top + 2.25, "timeline.audioPiece"))
@@ -1979,14 +1984,14 @@ private actor TimelineTestSettings: SettingsStore {
         let pixels = try Pixels(canvas)
         let viewport = canvas.viewport, top = TimelineMetrics.audio.y, mid = top + TimelineMetrics.audio.height / 2
         func x(_ time: Double) -> CGFloat { TimelineMetrics.header + CGFloat(viewport.x(time)) }
-        // The silence between the cut words 14 and 15 is empty lane; the words show ghosted.
-        #expect(try pixels.shows(x(14.9), mid, "timeline.lane"))
-        #expect(try pixels.shows(x(14.9), top + 2.25, "timeline.lane"))
+        // Issue #136: each removed range is hatched in coral over a 16% fill, never colour alone; the words show ghosted.
+        let gap = try #require(expected.first)
+        #expect(canvas.audio.marks.hatches.contains { $0.lowerBound <= x(gap.lowerBound) + 0.5 && $0.upperBound >= x(gap.upperBound) - 0.5 })
+        #expect(try !pixels.shows(x(14.9), mid, "timeline.lane"))
+        let stripes = stride(from: x(gap.lowerBound) + 1, to: x(gap.upperBound) - 1, by: 0.5).filter { (try? pixels.shows($0, mid, "cut.stroke")) == true }
+        #expect(stripes.count > 4, "coral stripes across the gap")
         let ghosted = stride(from: x(14.05).rounded(.down) + 0.5, to: x(14.75), by: 1).filter { (try? pixels.shows($0, mid, "timeline.lane")) == false }
         #expect(ghosted.count > 5)
-        let gap = try #require(expected.first)
-        let dashes = stride(from: x(gap.lowerBound) + 1, to: x(gap.upperBound) - 2, by: 0.5).filter { (try? pixels.shows($0, top + 1.5, "timeline.cutOutline")) == true }
-        #expect(dashes.count > 4)
         // A kept piece in take time, and the take before In at 32%.
         #expect(try pixels.shows(x(12.4), top + 2.25, "timeline.audioPiece"))
         #expect(try pixels.shows(x(scope.lowerBound) - 4, top + 2.25, "timeline.audioPiece", alpha: TimelineAudioLane.outsideOpacity, over: "timeline.lane"))
@@ -2077,8 +2082,15 @@ private actor TimelineTestSettings: SettingsStore {
         lane.frame = NSRect(x: 0, y: 0, width: 1056, height: 44)
         lane.state = TimelineAudioLane.State(viewport: TimelineViewport(axis: .edited, ptPerSecond: 20, origin: -1, width: 944),
                                              pieces: TimelinePieces(pieces), waveform: WaveformData(fine: [Float](repeating: 0.05, count: 1_000)), takeLength: 10)
+        lane.marks = TimelineLaneMarks(cuts: sharedCuts(lane.state.pieces, lane.state.viewport, header: lane.headerWidth))
         lane.layer?.displayIfNeeded()
         return (lane, window)
+    }
+
+    /// The closed cuts the canvas hands a lane to draw: the shared rule's selection (G18, L2), in lane points.
+    private func sharedCuts(_ pieces: TimelinePieces, _ viewport: TimelineViewport, header: CGFloat) -> [CGFloat] {
+        TimelineGraphics.seamMarks(pieces, origin: viewport.origin, pointsPerSecond: viewport.ptPerSecond, width: viewport.width)
+            .map { header + CGFloat($0.x) }
     }
 
     /// The lane point a cut falls inside is one column, drawn once: the pieces either side
@@ -2104,9 +2116,9 @@ private actor TimelineTestSettings: SettingsStore {
         defer { window.close() }
         #expect(lane.drawn.boxes == 1)
         #expect(lane.drawn.columns == 60)
-        // Between the seams (each the point left of a cut), above the waveform.
+        // Between the seams (each a 2 pt coral stroke left of a cut between 1 pt edges), above the waveform.
         let pixels = try Pixels(lane)
-        let seams = lane.drawn.seams.map { $0 - 1..<$0 }
+        let seams = lane.drawn.seams.map { $0 - 3..<$0 + 1 }
         let clear = stride(from: TimelineMetrics.header + 22, to: TimelineMetrics.header + 78, by: 1).filter { point in
             !seams.contains { $0.overlaps(point..<point + 1) }
         }
@@ -2149,8 +2161,8 @@ private actor TimelineTestSettings: SettingsStore {
 
     // MARK: The waveform pyramid
 
-    /// notes.md §6: nothing is drawn in silence, down to one silent 10 ms frame at a zoom
-    /// where a point is 10 ms; the column beside it draws.
+    /// notes.md §6 and issue #136: silence stays flat on the zero line, down to one silent 10 ms frame
+    /// at a zoom where a point is 10 ms; the column beside it draws.
     @Test func aSilentTenMillisecondRunDrawsNothing() throws {
         var fine = [Float](repeating: 0.08, count: 1_000)
         fine[300] = 0
@@ -2174,7 +2186,15 @@ private actor TimelineTestSettings: SettingsStore {
         lane.layer?.displayIfNeeded()
         let pixels = try Pixels(lane)
         let silent = TimelineMetrics.header + 50.5
-        #expect(try pixels.shows(silent, 22, "timeline.audioPiece"))
+        let line = TimelineAudioLane.zeroLine(height: 44, scale: pixels.scale)
+        #expect(try pixels.shows(silent, line.y + line.height / 2, "timeline.tick"))
+        // At 1x, as on a hosted runner, the line still fills whole pixel rows rather than blending into two (H1).
+        let flat = try Pixels(lane, backingScale: 1)
+        let row = TimelineAudioLane.zeroLine(height: 44, scale: 1)
+        #expect(row.height == 1 && row.y == row.y.rounded())
+        #expect(try flat.shows(silent, row.y + row.height / 2, "timeline.tick"))
+        #expect(try flat.shows(silent, row.y - 1.5, "timeline.audioPiece") && flat.shows(silent, row.y + 1.5, "timeline.audioPiece"))
+        #expect(try pixels.shows(silent, 20, "timeline.audioPiece"))
         #expect(try pixels.shows(silent - 1, 22, "timeline.wave"))
         #expect(try pixels.shows(silent + 1, 22, "timeline.wave"))
     }
@@ -2407,6 +2427,7 @@ private actor TimelineTestSettings: SettingsStore {
         lane.state = .init(viewport: .init(axis: .edited, ptPerSecond: 30, origin: 0, width: 388), pieces: TimelinePieces([
             TimelinePiece(source: 10..<13, edited: 0..<3), TimelinePiece(source: 14..<15, edited: 3..<4)
         ]), takeLength: 30)
+        lane.marks = TimelineLaneMarks(cuts: sharedCuts(lane.state.pieces, lane.state.viewport, header: lane.headerWidth))
         _ = try Pixels(lane)
         #expect(lane.names == 1)
         #expect(lane.seams == [202])

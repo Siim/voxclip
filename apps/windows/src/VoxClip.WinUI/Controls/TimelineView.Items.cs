@@ -447,7 +447,7 @@ public sealed partial class TimelineView
                 itemDrag = new(new(model, model.Project.Edits.ActiveClipId), hit, gesture, point, ids, key, add, band, audioBand, audioBandItem);
             if (selectedGainPoint != previousPoint) RedrawItems();
         }
-        animation.Stop(); slider.Focus(FocusState.Pointer); slider.CapturePointer(args.Pointer); args.Handled = true;
+        InterruptScopeAnimation(); slider.Focus(FocusState.Pointer); slider.CapturePointer(args.Pointer); args.Handled = true;
         return true;
     }
 
