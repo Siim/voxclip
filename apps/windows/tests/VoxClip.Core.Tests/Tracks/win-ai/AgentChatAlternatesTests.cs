@@ -222,48 +222,67 @@ public sealed class AgentChatAlternatesTests
             AgentOffers.Spent(saved));
     }
 
-    /// <summary>#114 T4: a Revise turn aimed at a version row protects it while it runs (<c>RevisingAims</c>). A revision
-    /// whose row was kept anyway before it arrived is refused as stale, and the kept row stays as the creator left it.</summary>
-    [Fact]
-    public async Task ARevisionOfARowKeptWhileItRanIsRefusedAsStale()
+    private static RawCompletion Completion(JsonNode reply, string model) => new(null, reply.DeepClone(), model, new StopKind.Complete(), null, null);
+
+    /// <summary>A script whose reply at <paramref name="gate"/> signals <c>Entered</c>, then waits for <c>Release</c>, so a test
+    /// can act while the turn runs.</summary>
+    private static (ScriptedConnector.Reply[] Script, TaskCompletionSource Entered, TaskCompletionSource Release) Gated(
+        IEnumerable<JsonNode?> replies, int gate)
     {
-        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
-        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
-        var section = replay["reviseAfterKeep"]!;
-        var cancellation = TestContext.Current.CancellationToken;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        static RawCompletion Completion(JsonNode reply, string model) => new(null, reply.DeepClone(), model, new StopKind.Complete(), null, null);
-        var revision = section["reviseReplies"]![0]!;
-        var script = section["initialReplies"]!.AsArray()
-            .Select(reply => (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply!, model))))
-            .Append(async (_, model, token) =>
+        var script = replies.Select((reply, index) => index != gate
+            ? (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply!, model)))
+            : async (_, model, token) =>
             {
                 entered.SetResult();
                 await release.Task.WaitAsync(token);
-                return Completion(revision, model);
+                return Completion(reply!, model);
             }).ToArray();
-        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(script), "fixture");
-        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
-        var turn = Assert.Single(session.Project.AgentThread!.Turns);
-        var row = Assert.Single(turn.Changes);
-        Assert.Equal(2, row.Alternates?.Count);
+        return (script, entered, release);
+    }
 
+    private static int NoteCount(JsonNode section, AgentTurn? turn) =>
+        (turn?.Check?.Lines ?? []).Count(line => line == section["expectedNote"]?.GetValue<string>());
+
+    /// <summary>Runs a Revise of the first turn's first row and calls <paramref name="decide"/> while it waits for its reply.</summary>
+    private static async Task<(AgentChatSession Session, AgentTurn Turn, AgentChange Row, Project Decided)> ReviseWhileDeciding(
+        JsonNode section, Func<Project, AgentTurn, AgentChange, Project> decide)
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        var initial = section["initialReplies"]!.AsArray().ToArray();
+        var gated = Gated(initial.Concat(section["reviseReplies"]!.AsArray()), initial.Length);
+        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
+        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
+        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(gated.Script), "fixture");
+        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        var turn = session.Project.AgentThread!.Turns[0];
+        var row = turn.Changes[0];
         var revising = session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, row.Id)),
             cancellation);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
-        Project kept;
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Project decided;
         try
         {
-            // While T2 runs, the row it revises is protected; the apps disable its Keep, choose and Undo with this reason.
-            Assert.Equal([AgentAim.Change(turn.Id, row.Id)], session.RevisingAims);
-            Assert.Equal(AgentTurns.WaitForTurn, section["expectedWait"]!.GetValue<string>());
-            // A race the guard prevents: the creator keeps A before the revision arrives.
-            kept = AgentTurns.ChooseAlternate(session.Project, turn.Id, row.Id, section["keep"]!.GetValue<string>());
-            session.UpdateProject(kept);
+            decided = decide(session.Project, turn, row);
+            session.UpdateProject(decided);
         }
-        finally { release.TrySetResult(); }
+        finally { gated.Release.TrySetResult(); }
         await revising.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        return (session, turn, row, decided);
+    }
+
+    /// <summary>The creator's choice wins at a Revise turn's publish (#114 T4). Keeping the aimed row while the revision runs is
+    /// never blocked: the revision is refused as stale, the kept row stays, and the Revise turn says why once.</summary>
+    [Fact]
+    public async Task KeepingTheAimedRowDuringARevisionWins()
+    {
+        var section = Section("reviseAfterKeep");
+        var (session, _, row, kept) = await ReviseWhileDeciding(section, (project, turn, change) =>
+        {
+            Assert.Equal(2, change.Alternates?.Count);
+            return AgentTurns.ChooseAlternate(project, turn.Id, change.Id, section["keep"]!.GetValue<string>());
+        });
 
         var after = Assert.Single(session.Project.AgentThread!.Turns[0].Changes);
         Assert.Equal(JsonSerializer.Serialize(kept.AgentThread!.Turns[0].Changes[0]), JsonSerializer.Serialize(after));
@@ -271,62 +290,157 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal(AgentReviewState.Kept, after.Review);
         Assert.Equal(section["expectedStartWordId"]!.GetValue<string>(), session.Project.Edits.Clips[0].Parts![0].StartWordId);
         var refusal = section["expectedRefusal"]!.GetValue<string>();
-        Assert.Contains(session.Project.AgentThread!.Turns[^1].Steps, step => !step.Ok && step.Digest.Contains(refusal, StringComparison.Ordinal));
-        Assert.Empty(session.RevisingAims);
+        var revision = session.Project.AgentThread!.Turns[^1];
+        Assert.Contains(revision.Steps, step => !step.Ok && step.Digest.Contains(refusal, StringComparison.Ordinal));
+        Assert.Equal(1, NoteCount(section, revision));
     }
 
+    /// <summary>Undo during Revise: the row stays undone, the revision is refused, and the Revise turn says why once.</summary>
     [Fact]
-    public async Task ChoosingWaitsWhileTheTurnCanStillPublish()
+    public async Task UndoingTheAimedRowDuringARevisionWins()
     {
-        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
-        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
-        var section = replay["chooseWhileParked"]!;
-        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(section["replies"]!.AsArray()), "fixture");
-        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        var section = Section("reviseAfterUndo");
+        var (session, _, _, undone) = await ReviseWhileDeciding(section, (project, turn, change) =>
+            AgentTurns.Undo(project, AgentTurns.PlanUndo(project, turn.Id, change.Id)));
+
+        Assert.Equal(AgentChangeState.Undone, session.Project.AgentThread!.Turns[0].Changes[0].State);
+        Assert.Equal(JsonSerializer.Serialize(undone.Edits.Clips), JsonSerializer.Serialize(session.Project.Edits.Clips));
+        var refusal = section["expectedRefusal"]!.GetValue<string>();
+        var revision = session.Project.AgentThread!.Turns[^1];
+        Assert.Contains(revision.Steps, step => !step.Ok && step.Digest.Contains(refusal, StringComparison.Ordinal));
+        Assert.Equal(1, NoteCount(section, revision));
+    }
+
+    /// <summary>Keep All during a turn is never blocked. A Revise of a row it kept is refused; the row stays kept.</summary>
+    [Fact]
+    public async Task KeepAllDuringARevisionWins()
+    {
+        var section = Section("keepAllDuringRevise");
+        var (session, _, _, _) = await ReviseWhileDeciding(section, (project, _, _) => AgentTurns.KeepAll(project));
+
+        var first = session.Project.AgentThread!.Turns[0];
+        Assert.Equal(AgentTurnState.Kept, first.State);
+        Assert.Equal(AgentReviewState.Kept, first.ReviewState(first.Changes[0]));
+        Assert.Equal(section["expectedMusicTitle"]!.GetValue<string>(), MusicProject.Entry("clip-main", session.Project)?.Title);
+        Assert.Equal(1, NoteCount(section, session.Project.AgentThread!.Turns[^1]));
+    }
+
+    /// <summary>Undo Both during a turn: the running turn made the dependant. Its next publish writes its other rows, leaves the
+    /// undone row as the creator set it, keeps running to the end, and says so once.</summary>
+    [Fact]
+    public async Task UndoBothDuringATurnLeavesTheRunningTurnsDependantUndone()
+    {
+        var section = Section("undoBothDuringTurn");
+        var cancellation = TestContext.Current.CancellationToken;
+        var initial = section["initialReplies"]!.AsArray().ToArray();
+        var gated = Gated(initial.Concat(section["laterReplies"]!.AsArray()), initial.Length + 1);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(gated.Script), "fixture");
+        await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
+        var first = session.Project.AgentThread!.Turns[0];
+        var hook = first.Changes[0];
+
+        var running = session.SendAsync(new AgentRequest(section["laterRequest"]!.GetValue<string>(), []), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        AgentTurn later;
+        AgentChange dependant;
+        try
+        {
+            later = session.Project.AgentThread!.Turns[^1];
+            Assert.Equal(AgentTurnState.Running, later.State);
+            dependant = later.Changes[0];
+            var plan = AgentTurns.PlanUndo(session.Project, first.Id, hook.Id);
+            Assert.True(plan.RequiresConfirmation);
+            session.UpdateProject(AgentTurns.Undo(session.Project, plan, confirmed: true));
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        var turns = session.Project.AgentThread!.Turns;
+        Assert.Equal(AgentChangeState.Undone, turns[0].Changes[0].State);
+        var published = turns[^1];
+        Assert.Equal(later.Id, published.Id);
+        Assert.Equal(2, published.Changes.Count);
+        Assert.Equal(AgentChangeState.Undone, published.Changes.Single(change => change.Id == dependant.Id).State);
+        Assert.Equal(section["expectedMusicTitle"]!.GetValue<string>(), MusicProject.Entry("clip-main", session.Project)?.Title);
+        Assert.Equal(1, NoteCount(section, published));
+    }
+
+    /// <summary>Choosing B while the turn that made the versions still runs is never blocked. The turn's next publish leaves the
+    /// chosen row as the creator set it and says so once.</summary>
+    [Fact]
+    public async Task ChoosingAVersionWhileItsTurnRunsSurvivesTheTurnsNextPublish()
+    {
+        var section = Section("chooseWhileRunning");
+        var cancellation = TestContext.Current.CancellationToken;
+        var gated = Gated(section["replies"]!.AsArray(), 1);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(gated.Script), "fixture");
+        var running = session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        Project chosen;
+        try
+        {
+            var turn = session.Project.AgentThread!.Turns[^1];
+            var row = Assert.Single(turn.Changes);
+            Assert.Equal(2, row.Alternates?.Count);
+            chosen = AgentTurns.ChooseAlternate(session.Project, turn.Id, row.Id, section["choose"]!.GetValue<string>());
+            session.UpdateProject(chosen);
+        }
+        finally { gated.Release.TrySetResult(); }
+        await running.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        var published = session.Project.AgentThread!.Turns[^1];
+        Assert.Equal(AgentTurnState.Pending, published.State);
+        Assert.Equal(JsonSerializer.Serialize(chosen.AgentThread!.Turns[^1].Changes), JsonSerializer.Serialize(published.Changes));
+        Assert.Equal(section["hookBStartWordId"]!.GetValue<string>(), session.Project.Edits.Clips[0].Parts![0].StartWordId);
+        Assert.Equal(1, NoteCount(section, published));
+    }
+
+    /// <summary>Choosing while the turn that made the versions is parked on a question is never blocked. The answer resumes the
+    /// turn from the live thread, so its later publish keeps the choice, with no note.</summary>
+    [Fact]
+    public async Task ChoosingWhileTheTurnIsParkedIsNeverBlocked()
+    {
+        var section = Section("chooseWhileParked");
+        var cancellation = TestContext.Current.CancellationToken;
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector([.. section["replies"]!.AsArray()]), "fixture");
+        await session.SendAsync(new AgentRequest(section["request"]!.GetValue<string>(), []), cancellation);
         Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
         var turn = Assert.Single(session.Project.AgentThread!.Turns);
         var change = Assert.Single(turn.Changes);
-        Assert.Equal(2, change.Alternates!.Count);
-        // Parked on a question, the turn can still publish a checkpoint over a choice made now.
-        Assert.Equal(turn.Id, session.PublishingTurnId);
-        var error = Assert.Throws<AgentTurnException>(() =>
-            AgentTurns.ChooseAlternate(session.Project, turn.Id, change.Id, "B", session.PublishingTurnId));
-        Assert.Equal(AgentTurnError.Unavailable, error.Error);
-        Assert.Equal(section["expectedRefusal"]!.GetValue<string>(), error.Message);
+        var chosen = AgentTurns.ChooseAlternate(session.Project, turn.Id, change.Id, "B");
+        session.UpdateProject(chosen);
 
-        await session.SendAsync(new AgentRequest(section["answer"]!.GetValue<string>(), []), TestContext.Current.CancellationToken);
+        await session.SendAsync(new AgentRequest(section["answer"]!.GetValue<string>(), []), cancellation);
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
-        Assert.Null(session.PublishingTurnId);
-        var kept = AgentTurns.ChooseAlternate(session.Project, turn.Id, change.Id, "B", session.PublishingTurnId);
-        Assert.Equal(section["hookBStartWordId"]!.GetValue<string>(), kept.Edits.Clips[0].Parts![0].StartWordId);
+        var after = session.Project.AgentThread!.Turns[0];
+        Assert.Equal(JsonSerializer.Serialize(chosen.AgentThread!.Turns[0].Changes[0]), JsonSerializer.Serialize(after.Changes[0]));
+        Assert.Equal(section["hookBStartWordId"]!.GetValue<string>(), session.Project.Edits.Clips[0].Parts![0].StartWordId);
+        Assert.Equal(0, NoteCount(Section("chooseWhileRunning"), after));
     }
 
-    /// <summary>#114 V1: a Revise turn that fails holds nothing, even though it is saved for a retry. A retry after the row was
-    /// kept is refused as stale, and the kept row stays.</summary>
+    /// <summary>#114 V1: a failed Revise turn is saved for a retry. A retry after the creator kept the aimed row is refused as
+    /// stale, and the kept row stays.</summary>
     [Fact]
-    public async Task AFailedRevisionHoldsNothingAndItsRetryAfterAKeepIsRefused()
+    public async Task ARetriedRevisionOfARowKeptAfterItFailedIsRefused()
     {
-        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
-        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
-        var section = replay["reviseAfterKeep"]!;
+        var section = Section("reviseAfterKeep");
         var cancellation = TestContext.Current.CancellationToken;
-        static RawCompletion Completion(JsonNode reply, string model) => new(null, reply.DeepClone(), model, new StopKind.Complete(), null, null);
         var revision = section["reviseReplies"]![0]!;
         var script = section["initialReplies"]!.AsArray()
             .Select(reply => (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply!, model))))
             .Append((_, _, _) => Task.FromException<RawCompletion>(new InvalidOperationException("The scripted connector failed.")))
             .Append((_, model, _) => Task.FromResult(Completion(revision, model))).ToArray();
-        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(script), "fixture");
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(script), "fixture");
         await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
         var turn = Assert.Single(session.Project.AgentThread!.Turns);
         var row = Assert.Single(turn.Changes);
 
-        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, row.Id)), cancellation);
+        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, row.Id)),
+            cancellation);
         Assert.IsType<AgentChatSession.SessionStatus.Failed>(session.Status);
-        // The failed turn can't publish until it is retried, so the row is free.
-        Assert.Null(session.PublishingTurnId);
-        Assert.Empty(session.RevisingAims);
-        var kept = AgentTurns.ChooseAlternate(session.Project, turn.Id, row.Id, section["keep"]!.GetValue<string>(), session.PublishingTurnId);
+        var kept = AgentTurns.ChooseAlternate(session.Project, turn.Id, row.Id, section["keep"]!.GetValue<string>());
         session.UpdateProject(kept);
 
         await session.ResumeAsync(ct: cancellation);
@@ -334,91 +448,80 @@ public sealed class AgentChatAlternatesTests
         Assert.Equal(JsonSerializer.Serialize(kept.AgentThread!.Turns[0].Changes[0]), JsonSerializer.Serialize(after));
         Assert.Equal(AgentReviewState.Kept, after.Review);
         var refusal = section["expectedRefusal"]!.GetValue<string>();
-        Assert.Contains(session.Project.AgentThread!.Turns[^1].Steps, step => !step.Ok && step.Digest.Contains(refusal, StringComparison.Ordinal));
+        var retried = session.Project.AgentThread!.Turns[^1];
+        Assert.Contains(retried.Steps, step => !step.Ok && step.Digest.Contains(refusal, StringComparison.Ordinal));
+        Assert.Equal(1, NoteCount(section, retried));
     }
 
-    /// <summary>#114 V1: Stop on a Revise turn parked on a question ends the turn and its hold; the turn's transcript stays.</summary>
+    /// <summary>#114 V1: Stop on a Revise turn parked on a question ends the turn; its transcript stays.</summary>
     [Fact]
-    public async Task StopOnAParkedRevisionEndsItsHold()
+    public async Task StopOnAParkedRevisionEndsTheTurn()
     {
-        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
-        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
-        var section = replay["reviseAfterKeep"]!;
+        var section = Section("reviseAfterKeep");
         var cancellation = TestContext.Current.CancellationToken;
-        var replies = new JsonArray([.. section["initialReplies"]!.AsArray().Select(reply => reply!.DeepClone()), section["reviseQuestion"]!.DeepClone()]);
-        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(replies), "fixture");
+        var replies = section["initialReplies"]!.AsArray().Append(section["reviseQuestion"]).ToArray();
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(replies!), "fixture");
         await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
         var turn = Assert.Single(session.Project.AgentThread!.Turns);
         var row = Assert.Single(turn.Changes);
-        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, row.Id)), cancellation);
+        await session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turn.Id, row.Id)),
+            cancellation);
         Assert.IsType<AgentChatSession.SessionStatus.Waiting>(session.Status);
         var parked = session.Project.AgentThread!.Turns[^1];
-        Assert.Equal([AgentAim.Change(turn.Id, row.Id)], session.RevisingAims);
 
         session.Stop();
         Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
-        Assert.Null(session.PublishingTurnId);
-        Assert.Empty(session.RevisingAims);
         var stopped = session.Project.AgentThread!.Turns[^1];
         Assert.Equal(parked.Id, stopped.Id);
         Assert.Equal(parked.Summary, stopped.Summary);
         Assert.Equal(AgentTurnState.Stopped, stopped.State);
-        _ = AgentTurns.ChooseAlternate(session.Project, turn.Id, row.Id, "B", session.PublishingTurnId);
     }
 
-    /// <summary>#114 V3: a steer holds its new row from the moment it is accepted. Keeping that row before the steer goes out
-    /// makes the steered revision stale: it is refused and the kept row stays.</summary>
+    /// <summary>#114 V3: a steer's row is recorded when the steer is accepted. Keeping that row before the steer goes out makes
+    /// the steered revision stale: it is refused, the kept row stays, and the turn says why once.</summary>
     [Fact]
     public async Task ARowKeptBetweenSteerAcceptanceAndConsumptionIsNotRevised()
     {
-        var replay = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!;
-        var basis = ProjectSerialization.Deserialize(replay["project"]!.ToJsonString());
-        var section = replay["steerAfterKeep"]!;
+        var section = Section("steerAfterKeep");
         var cancellation = TestContext.Current.CancellationToken;
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        static RawCompletion Completion(JsonNode reply, string model) => new(null, reply.DeepClone(), model, new StopKind.Complete(), null, null);
-        var revise = section["reviseReplies"]!.AsArray();
-        var script = section["initialReplies"]!.AsArray().Concat(section["musicReplies"]!.AsArray())
-            .Select(reply => (ScriptedConnector.Reply)((_, model, _) => Task.FromResult(Completion(reply!, model))))
-            .Append(async (_, model, token) =>
-            {
-                entered.SetResult();
-                await release.Task.WaitAsync(token);
-                return Completion(revise[0]!, model);
-            })
-            .Append((_, model, _) => Task.FromResult(Completion(revise[1]!, model))).ToArray();
-        var session = new AgentChatSession(basis, FixtureLoader.SharedRoot, new ScriptedConnector(script), "fixture");
+        var initial = section["initialReplies"]!.AsArray().Concat(section["musicReplies"]!.AsArray()).ToArray();
+        var gated = Gated(initial.Concat(section["reviseReplies"]!.AsArray()), initial.Length);
+        var session = new AgentChatSession(Basis(), FixtureLoader.SharedRoot, new ScriptedConnector(gated.Script), "fixture");
         await session.SendAsync(new AgentRequest(section["initialRequest"]!.GetValue<string>(), []), cancellation);
         await session.SendAsync(new AgentRequest(section["musicRequest"]!.GetValue<string>(), []), cancellation);
         var turns = session.Project.AgentThread!.Turns;
         var hook = turns[0].Changes[0];
         var musicTurn = turns[^1];
-        var music = Assert.Single(musicTurn.Changes);
+        var music = musicTurn.Changes[0];
 
         var revising = session.SendAsync(new AgentRequest(section["reviseRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(turns[0].Id, hook.Id)),
             cancellation);
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        await gated.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Project kept;
         try
         {
             await session.SteerAsync(new AgentRequest(section["steerRequest"]!.GetValue<string>(), [], Aim: AgentAim.Change(musicTurn.Id, music.Id)),
                 cancellation);
-            // Until the steer goes out, both the current aim and the steered row are held.
-            Assert.Equal([AgentAim.Change(turns[0].Id, hook.Id), AgentAim.Change(musicTurn.Id, music.Id)], session.RevisingAims);
-            // A race the hold prevents: the creator keeps the steered row before the steer goes out.
             kept = AgentTurns.KeepChange(session.Project, musicTurn.Id, music.Id);
             session.UpdateProject(kept);
         }
-        finally { release.TrySetResult(); }
+        finally { gated.Release.TrySetResult(); }
         await revising.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
 
         var after = session.Project.AgentThread!.Turns.Single(turn => turn.Id == musicTurn.Id).Changes[0];
         Assert.Equal(JsonSerializer.Serialize(kept.AgentThread!.Turns.Single(turn => turn.Id == musicTurn.Id).Changes[0]), JsonSerializer.Serialize(after));
         Assert.Equal(AgentReviewState.Kept, after.Review);
         var refusal = section["expectedRefusal"]!.GetValue<string>();
-        Assert.Contains(session.Project.AgentThread!.Turns[^1].Steps, step => !step.Ok && step.Digest.Contains(refusal, StringComparison.Ordinal));
+        var revision = session.Project.AgentThread!.Turns[^1];
+        Assert.Contains(revision.Steps, step => !step.Ok && step.Digest.Contains(refusal, StringComparison.Ordinal));
+        Assert.Equal(1, NoteCount(section, revision));
     }
+
+    private static JsonNode Section(string name) =>
+        JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))![name]!;
+
+    private static Project Basis() =>
+        ProjectSerialization.Deserialize(JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/replays/alternates.json"))!["project"]!.ToJsonString());
 
     [Fact]
     public async Task ClaudeModeRevisionKeepsOnlyTheRevisedRow()

@@ -255,6 +255,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session.OnChange = SessionChanged;
         session.MarkCut = QueuedMarkCut;
         session.PicturesCapped = PicturesCapped;
+        announcedNotes.Clear();
+        announcedNotes.UnionWith(CreatorNotes());
         stepLabels = LoadStepLabels(activitySharedRoot);
         announcedActivityStep = null;
         announcedStatus = null;
@@ -288,6 +290,21 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
+    /// <summary>The notes turns showed when the creator's choice won at their publish, already announced (#114).</summary>
+    private readonly HashSet<string> announcedNotes = [];
+
+    /// <summary>Each note a turn shows on its row because the creator's choice won at its publish, keyed by turn (#114).</summary>
+    private IEnumerable<string> CreatorNotes() =>
+        (project().AgentThread?.Turns ?? []).SelectMany(turn => (turn.Check?.Lines ?? [])
+            .Where(line => line is AgentTurns.RevisionNotApplied or AgentTurns.UpdateNotApplied).Select(line => $"{turn.Id} {line}"));
+
+    /// <summary>Says each new note once; the line stays on the turn's row in the chat (#114).</summary>
+    private void AnnounceCreatorNotes()
+    {
+        foreach (var key in CreatorNotes().Where(key => announcedNotes.Add(key)).ToArray())
+            Announced?.Invoke(this, new(key[(key.IndexOf(' ') + 1)..], "chat.change.note"));
+    }
+
     private void SessionChanged()
     {
         if (session is not { } current) return;
@@ -308,6 +325,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Refresh();
         AnnounceActivityStep();
         AnnounceSessionChange(current);
+        AnnounceCreatorNotes();
     }
 
     internal void Refresh()

@@ -27,6 +27,8 @@ extension AgentChatSession {
         var ok = false
         do {
             guard let tool = HarnessTool(rawValue: call.tool) else { throw HarnessError.invalid("Unknown tool: \(call.tool)") }
+            // The creator decided the aimed row first: that is the reason, before any other (#114 T4).
+            if tool == .proposeTimeline { try Self.requireAimedChange(run.aimBaseline, aim: turn.request.aim, in: snapshot) }
             if tool == .proposeTimeline, !Self.proposalInputsMatch(expectedProposalInputs, snapshot) {
                 throw HarnessError.invalid("stale: the words changed")
             }
@@ -75,7 +77,7 @@ extension AgentChatSession {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
                 }
             }
-            try Self.requireAimedChange(run.aimedChange, aim: aim, in: snapshot)
+            try Self.requireAimedChange(run.aimBaseline, aim: aim, in: snapshot)
             /// The revision's new effects and cues take the aimed change's ids; others get ids outside it.
             func revisionIDs(_ applied: Project, basis: Project) -> (@Sendable ([ClipAutopilotOperation], Project) -> [ClipAutopilotOperation])? {
                 guard let revision, let changeID = aim?.changeId,
@@ -99,7 +101,7 @@ extension AgentChatSession {
             guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
-            try Self.requireAimedChange(run.aimedChange, aim: aim, in: live)
+            try Self.requireAimedChange(run.aimBaseline, aim: aim, in: live)
             if let timeline {
                 try AgentAimBounds.require(turn.request.aim, range: run.range, project: live, arguments: timeline.0,
                                            revision: revision, appliesStyleKit: turn.request.styleKit != nil)
@@ -164,8 +166,12 @@ extension AgentChatSession {
             turn = run.turn
             let refusal = (error as? AgentTurns.Refusal) == .outsideAim ? AgentAimBounds.changeRefusal
                 : ((error as? LocalizedError)?.errorDescription ?? "The change was refused.")
-            run.refusal = refusal
-            run.refusedTool = call.tool
+            // The creator decided the aimed row first: the turn says so on its row instead of a refusal line (#114).
+            if case HarnessError.invalid(AgentTurns.staleRevision) = error { noteForCreator(AgentTurns.revisionNotApplied) }
+            else {
+                run.refusal = refusal
+                run.refusedTool = call.tool
+            }
             output = .object(["refusal": .string(refusal)])
         }
         let seconds = start.duration(to: .now).components
@@ -182,10 +188,12 @@ extension AgentChatSession {
     }
 
     /// A revision replaces its aimed row, so the row must still be as it was when the turn took aim: one kept, chosen or
-    /// undone meanwhile is the creator's decision, and the revision is refused with no change (#114 T4).
-    nonisolated static func requireAimedChange(_ expected: AgentChange?, aim: AgentAim?, in project: Project) throws {
+    /// undone meanwhile is the creator's decision, and it wins. The revision is refused with no change (#114 T4).
+    nonisolated static func requireAimedChange(_ expected: AgentTurns.RowDecision?, aim: AgentAim?, in project: Project) throws {
         guard aim?.changeId != nil else { return }
-        guard let expected, aimedChange(aim, in: project) == expected else { throw HarnessError.invalid(AgentTurns.staleRevision) }
+        guard let expected, AgentTurns.RowDecision(aim: aim, in: project) == expected else {
+            throw HarnessError.invalid(AgentTurns.staleRevision)
+        }
     }
 
     private func appendReviewChange(from before: Project, to after: Project, label: String, check: String?, turn: inout AgentTurn) throws {

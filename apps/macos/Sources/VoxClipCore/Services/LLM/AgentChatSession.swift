@@ -39,7 +39,6 @@ import Foundation
     }
     private let agentWorkers: AgentChatWorkers
     private var activityTurnID: String?
-    private var activeAim: AgentAim?
     private var activityStartedAt: Date?
     private var activityEndedAt: Date?
     private var activeStep: AgentChatActivity.Step?
@@ -99,21 +98,30 @@ import Foundation
     private let prompt: AgentChatPrompt
     var active = false
     var stopping = false
-    /// Requests waiting for a turn. A steer that didn't go out before its run ended waits here with its held row.
+    /// Requests waiting for a turn. A steer that didn't go out before its run finished waits here with its baseline.
     private var queue: [(request: AgentTurn.Request, startsNewTurn: Bool, steer: Steer?)] = []
     private var steering: [Steer] = []
-    /// The retry snapshot of a turn that parked on a question, ran out of steps, was blocked or failed. It holds nothing by
-    /// itself: `parkedTurnID` is the live hold (#114 V1).
+    /// The retry snapshot of a turn that parked on a question, ran out of steps, was blocked or failed.
     private var suspended: Run?
-    /// The turn parked on a question that an answer resumes. Like a running turn it can still publish, so its rows are held.
-    /// A failed, stopped or cancelled turn holds nothing, even when it is saved for a retry (#114 V1).
+    /// The turn parked on a question that an answer resumes. Stop ends it (#114 V1).
     private var parkedTurnID: String?
+    /// What the turn that can still publish last saw of its rows, and the notes it owes the creator (#114).
+    private var publication: Publication?
 
-    /// An accepted steer and its aimed row as it was then. The row is held until the steer goes out or is dropped, and the
-    /// steered revision is checked against it: a row kept, chosen or undone meanwhile makes the revision stale (#114 V3).
+    /// An accepted steer and its aimed row's decision as it was then. The steered revision is checked against it: a row
+    /// kept, chosen or undone meanwhile makes the revision stale (#114 V3).
     struct Steer {
         var request: AgentTurn.Request
-        var row: AgentChange?
+        var baseline: AgentTurns.RowDecision?
+    }
+
+    /// The creator's choice wins at a turn's publish (#114). `baselines` holds each of the turn's rows as the turn last saw
+    /// it (when it resumed, or after its own last save of the row); a row whose decision differs at the next save is the
+    /// creator's, and it is written as they left it. `notes` are the lines the turn shows the creator about that.
+    struct Publication {
+        let turnID: String
+        var baselines: [String: AgentTurns.RowDecision] = [:]
+        var notes: [String] = []
     }
 
     struct CheckInput: Equatable {
@@ -148,14 +156,9 @@ import Foundation
         var sentMarks: [AgentAim] = []
         /// The marks on the messages going out with the next request, in order: the turn's own, then each steer's.
         var outgoingMarks: [AgentAim] = []
-        /// The aimed change as it was when the turn (or its latest steer) took aim. A revision of a row kept, chosen or
-        /// undone since then is stale (#114 T4).
-        var aimedChange: AgentChange?
-    }
-
-    nonisolated static func aimedChange(_ aim: AgentAim?, in project: Project) -> AgentChange? {
-        guard let aim, aim.kind == .change, let turnID = aim.turnId, let changeID = aim.changeId else { return nil }
-        return project.agentThread?.turns.first { $0.id == turnID }?.changes.first { $0.id == changeID }
+        /// The aimed row's decision as it was when the turn (or its latest steer) took aim. A revision of a row kept,
+        /// chosen or undone since then is stale (#114 T4).
+        var aimBaseline: AgentTurns.RowDecision?
     }
 
     public init(project: Project, shared: SharedResources, connector: any LLMConnector, model: String,
@@ -213,15 +216,15 @@ import Foundation
         else { await send(request) }
     }
 
-    /// Takes the steer's aimed row now, while the creator can still act on it, not when the steer goes out (#114 V3).
+    /// Records the steer's aimed row now, while the creator can still act on it, not when the steer goes out (#114 V3).
     private func accept(steer request: AgentTurn.Request) {
-        steering.append(.init(request: request, row: Self.aimedChange(request.aim, in: project)))
+        steering.append(.init(request: request, baseline: AgentTurns.RowDecision(aim: request.aim, in: project)))
     }
 
     public func stop() {
         guard active else {
-            // Stop on a parked question ends the turn, keeping its transcript: it can no longer publish, so its rows and any
-            // steers that were waiting for it are released (#114 V1).
+            // Stop on a parked question ends the turn, keeping its transcript. Steers that were waiting for it are dropped
+            // (#114 V1).
             guard parkedTurnID != nil else { return }
             queue.removeAll { $0.steer != nil }
             _ = stopWaitingTurn(status: .stopped)
@@ -252,6 +255,9 @@ import Foundation
         run.turn.state = .running
         thread.turns[thread.turns.count - 1].state = .running
         project.agentThread = thread
+        let notes = [AgentTurns.revisionNotApplied, AgentTurns.updateNotApplied]
+        publication = Publication(turnID: last.id, baselines: AgentTurns.RowDecision.rows(of: run.turn),
+                                  notes: (last.check?.lines ?? []).filter { notes.contains($0) })
         await execute(run)
         active = false
         await drain()
@@ -286,8 +292,9 @@ import Foundation
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
             let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
             var run = Run(turn: turn, range: AgentAimBounds.resolveRange(request.aim, project: project))
-            // A steer that waited here keeps the row it held since it was accepted (#114 V3).
-            run.aimedChange = next.steer.map(\.row) ?? Self.aimedChange(request.aim, in: project)
+            // A steer that waited here keeps the baseline it took when it was accepted (#114 V3).
+            run.aimBaseline = next.steer.map(\.baseline) ?? AgentTurns.RowDecision(aim: request.aim, in: project)
+            publication = Publication(turnID: turn.id)
             await execute(run)
         }
     }
@@ -320,7 +327,6 @@ import Foundation
         var run = initial
         if run.sentMarks.isEmpty, run.outgoingMarks.isEmpty, let aim = run.turn.request.aim, aim.kind == .mark { run.outgoingMarks = [aim] }
         next = []
-        activeAim = run.turn.request.aim
         if activityTurnID != run.turn.id {
             activityTurnID = run.turn.id
             activityStartedAt = now()
@@ -614,11 +620,24 @@ import Foundation
         var basis = candidate ?? project
         let thread = basis.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
         var checkpoint = turn
+        var publishing = publication?.turnID == turn.id ? publication : nil
         if let current = thread.turns.last, current.id == turn.id {
             checkpoint.events = current.events
             let currentOffers = Dictionary(uniqueKeysWithValues: current.offers.map { ($0.id, $0) })
             checkpoint.offers = turn.offers.map { currentOffers[$0.id] ?? $0 }
+            // The creator's choice wins (#114): a row they kept, chose or undid since this turn last saw it is written as
+            // they left it. The compare and the write below run on the main actor with no await between them, so no
+            // creator action can land in between.
+            if var next = publishing {
+                let published = AgentTurns.publishing(checkpoint, over: current, baselines: next.baselines)
+                checkpoint = published.turn
+                if !published.leftAlone.isEmpty, !next.notes.contains(AgentTurns.updateNotApplied) {
+                    next.notes.append(AgentTurns.updateNotApplied)
+                }
+                publishing = next
+            }
         }
+        for note in publishing?.notes ?? [] where checkpoint.check?.lines.contains(note) != true { appendCheck(note, to: &checkpoint) }
         basis.agentThread = thread
         let previous = project
         let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id)
@@ -626,28 +645,22 @@ import Foundation
         let saved: Project?
         if appliedProposal, let saveProposal { saved = saveProposal(next) } else { saved = next }
         if project == next { project = saved ?? previous }
+        if var publishing, let written = saved?.agentThread?.turns.last, written.id == turn.id {
+            publishing.baselines = AgentTurns.RowDecision.rows(of: written)
+            publication = publishing
+        }
         onChange?()
         return saved
     }
 
-    var mode: AgentThread.Mode { project.agentThread?.mode ?? defaultMode }
-
-    /// The turn that can still publish a checkpoint: the one running, or the one parked on a question. Its next save
-    /// rewrites its rows, so a version chosen on them now would be lost or brought back (#114 S6).
-    public var publishingTurnID: String? { active ? activityTurnID : parkedTurnID }
-
-    /// The changes a Revise turn that can still publish is aimed at (#114 T4): its current aim, and the row of each steer
-    /// accepted but not yet gone out (#114 V3). A revision replaces its row, so the row's Keep, choose and Undo wait for the
-    /// turn (`AgentTurns.waitForTurn`).
-    public var revisingAims: [AgentAim] {
-        var aims: [AgentAim?] = []
-        if publishingTurnID != nil { aims.append(active ? activeAim : suspended?.turn.request.aim) }
-        aims += steering.map(\.request.aim) + queue.map { $0.steer?.request.aim }
-        return aims.compactMap { aim in
-            guard let aim, aim.kind == .change, aim.turnId != nil, aim.changeId != nil else { return nil }
-            return aim
-        }
+    /// Adds a line the turn shows the creator about their choice winning, once (#114).
+    func noteForCreator(_ note: String) {
+        guard var current = publication, !current.notes.contains(note) else { return }
+        current.notes.append(note)
+        publication = current
     }
+
+    var mode: AgentThread.Mode { project.agentThread?.mode ?? defaultMode }
 
     var openClipID: String? { context.clipID ?? project.edits.clips.first(where: \.selected)?.id }
 
@@ -703,8 +716,7 @@ import Foundation
         run.turn.request.aim = aim
         run.range = AgentAimBounds.resolveRange(aim, project: project)
         // The row as it was when the steer was accepted: one kept, chosen or undone since makes the revision stale (#114 V3).
-        run.aimedChange = steered.row
-        if active { activeAim = aim }
+        run.aimBaseline = steered.baseline
         if publish { try save(run.turn) }
     }
 
