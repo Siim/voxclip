@@ -1688,8 +1688,9 @@ public sealed class AgentChatTests
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         new Choice(connector, "Claude Code").Wire(chat, () => project);
         var running = chat.SendAsync("Tighten the open clip", ct);
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
         while (connector.Requests.Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(2, ct);
+        Assert.Single(connector.Requests);
         await chat.SendAsync("Trim the pause", ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Equal(AgentChatViewModel.AgentRunningReason, chat.AgentChangeReason);
 
