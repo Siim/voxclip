@@ -63,7 +63,7 @@ internal sealed partial class AgentChatViewModel : ILearningsChat
     void ILearningsChat.RecordCharge(string turnId, string skill, decimal amount)
     {
         var live = project();
-        var next = AgentOffers.RecordCharge(live, turnId, $"Learning for {skill}", amount, DateTimeOffset.UtcNow);
+        var next = AgentOffers.RecordCharge(live, turnId, $"Learning for {skill}", amount, DateTimeOffset.UtcNow, Mode);
         if (!ReferenceEquals(live, next)) replaceProject(next, "Chat purchase");
     }
 
