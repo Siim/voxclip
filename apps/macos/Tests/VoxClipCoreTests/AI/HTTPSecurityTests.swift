@@ -143,6 +143,21 @@ extension HTTPConnectorTests {
         #expect(HTTPStubProtocol.requests.isEmpty)
     }
 
+    @Test(arguments: [(ConnectorID.lmstudio, "Authorization"), (.ollama, "x-api-key"), (.lmstudio, "API-Key"), (.ollama, "proxy-authorization"),
+                      (.lmstudio, "X-Goog-Api-Key")])
+    func keylessCatalogHeadersCannotCarryACredential(_ id: ConnectorID, header: String) async throws {
+        let catalog = try aiSecurityCatalog(id, changes: ["auth": .object(["type": .string("none")]),
+                                                         "headers": .object([header: .string("synthetic")])])
+        let harness = try HTTPHarness(id, replies: [], key: nil, catalog: catalog)
+        defer { harness.finish() }
+        let reason = "VoxClip is missing its AI configuration. Reinstall VoxClip."
+        #expect(await harness.connector.status() == .unavailable(reason: reason))
+        var request = try catalog.connectionTest(for: id)
+        request.feature = .agentChat
+        await #expect(throws: LLMError.unavailable(reason: reason)) { try await harness.connector.send(request, model: "local-chat") }
+        #expect(HTTPStubProtocol.requests.isEmpty)
+    }
+
     @Test(arguments: [ConnectorID.ollama, .lmstudio])
     func localCatalogAuthIsUnavailableWithoutReadingOrSendingAKey(_ id: ConnectorID) async throws {
         let auth = try HTTPFixtures.catalog().connector(.openai)[ai: "auth"]

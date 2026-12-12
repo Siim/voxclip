@@ -33,7 +33,7 @@ Code lives in the cross-platform cores: `VoxClipCore/AI/` (Swift) and `VoxClip.C
    | `xai` | `llm-api-key-xai` | `api.x.ai` | `Authorization: Bearer {key}` |
    | `gemini` | `llm-api-key-gemini` | `generativelanguage.googleapis.com` | `x-goog-api-key: {key}` |
 
-   No other connector ever receives a stored key. Nothing can change where a key goes: not a catalog file (for example one found through `VOXCLIP_SHARED_DIR`, architecture 2.4), not settings, not an injected HTTP client, not a redirect. Key-bearing requests go through a transport the connector owns, which never follows a redirect. A catalog entry that disagrees with this table makes the connector `unavailable` with "VoxClip is missing its AI configuration. Reinstall VoxClip." That includes an `auth` block on any connector the table does not list (Ollama, LM Studio, Apple, the CLI connectors): it is never ignored.
+   No other connector ever receives a stored key. Nothing can change where a key goes: not a catalog file (for example one found through `VOXCLIP_SHARED_DIR`, architecture 2.4), not settings, not an injected HTTP client, not a redirect. Key-bearing requests go through a transport the connector owns, which never follows a redirect. A catalog entry that disagrees with this table makes the connector `unavailable` with "VoxClip is missing its AI configuration. Reinstall VoxClip." That includes an `auth` block on any connector the table does not list (Ollama, LM Studio, Apple, the CLI connectors): it is never ignored. On macOS, where the connector sends a keyless entry's catalog `headers`, the same holds when those `headers` name a credential, in any case: a header a pinned connector above carries its key in (`x-api-key`, `Authorization`, `x-goog-api-key`), `Proxy-Authorization` or `api-key`. Windows sends no catalog `headers` for keyless connectors, so such a header is ignored there, never sent.
 6. **Plain HTTP on both platforms.** Every HTTP connector is implemented directly on `URLSession` (Swift) and `HttpClient` (C#), with no vendor SDK. Swift has no official SDK for most of these APIs, and one wire implementation per platform lets the same request and response fixtures test both apps.
 7. **Capabilities drive the UI, not provider names.** Each connector declares its group, privacy class, structured-output mode and limits in the catalog.
 
@@ -1111,9 +1111,11 @@ These keys live in the one settings file of architecture §2 (`<data>/settings.j
 
 The model is stored **per connector**, so switching connector never keeps another connector's model id. On launch, a stored model id that appears in the connector's `retiredModels` is replaced by `defaultModel`.
 
-A non-loopback base URL for Ollama or LM Studio is allowed. The Settings row then shows "Transcripts are sent to {host}". The URL must be `http` or `https`.
+On macOS, a non-loopback base URL for Ollama or LM Studio is allowed. The Settings row then shows "Transcripts are sent to {host}". The URL must be `http` or `https`. On Windows, Ollama and LM Studio accept only a loopback address. Any other address is rejected as an invalid server address and never called.
 
 On macOS, non-loopback Ollama and LM Studio servers require the same first-use request consent as cloud connectors. The consent and Find clips footnote name the receiving host, not an API key. Changing the host clears that connector's consent; changing only its port or path does not. Loopback means `localhost`, `127.0.0.0/8`, or `::1`. An unreadable host never qualifies as loopback.
+
+Ollama and LM Studio are keyless local servers. Agent chat's Core preflight and HTTP send gate go by connector type: a ready Ollama or LM Studio connector with a selected model never needs API-key approval, whatever its host or send flags. With no model selected, preflight refuses with “Choose a model for {AI} in Settings › AI.” and the composer shows that reason on a disabled Send, so the draft stays. Mac Chat itself offers only a server on this Mac: with a non-loopback address it is disabled with “For chat, use a server on this Mac or choose another connector.” The first-use host consent above covers the other features that reach a non-loopback server; Chat never shows it.
 
 ---
 

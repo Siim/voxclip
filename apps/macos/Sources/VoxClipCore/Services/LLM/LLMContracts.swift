@@ -13,6 +13,13 @@ public enum ConnectorID: String, Codable, Sendable, Hashable, CaseIterable {
     case codex
 }
 
+extension ConnectorID {
+    /// Ollama or LM Studio at the server address validated in Settings: a keyless local server. Agent chat preflight
+    /// and the HTTP send gate both use this one test, by connector type, so a ready local model never needs API-key
+    /// approval (AI §8). Mac Chat offers only loopback servers; that restriction is the app's, not this gate's.
+    var isLocalServer: Bool { self == .ollama || self == .lmstudio }
+}
+
 /// Who pays for an installed CLI's sends, as its sign-in check reports it: Claude Code's `authMethod` (AI §6.8) or
 /// whether `codex login status` says "API key" (AI §6.9). The raw values are the billing keys the app derives from
 /// those reports today. A method the app does not recognise has no value; it never counts as a plan.

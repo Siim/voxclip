@@ -389,7 +389,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
         editor.showsCuts = false
         let timeline = try #require(editor.renderTimeline)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == timeline })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == timeline })
         let join = timeline.mapTime(word.start)
         try #require(join > 0 && join < word.start)
         let scroll = editor.scopeScrollRevision
@@ -577,6 +577,62 @@ private struct ChatTestKeys: ProviderKeyStore {
         editor.openAskClaude(.init(scope: .time(first.start...max(first.end, first.start + 0.1)), clipID: nil))
         #expect(editor.agentChat.currentAim.kind == .range)
         #expect(editor.agentChat.focusRevision == 3)
+    }
+
+    @Test func localServerWithNoSelectedModelKeepsTheDraftAndSendsNothing() async throws {
+        let connector = ScriptedConnector(id: .lmstudio, replies: [.object(["say": .string("Ready"), "calls": .array([]), "done": .bool(true)])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        editor.app.detectedConnectorStatus[ConnectorID.lmstudio.rawValue] = .ready
+        editor.agentChat.draft = "Tighten the opening"
+        #expect(editor.agentChat.disabledReason == "Choose a model for LM Studio in Settings › AI.")
+
+        await editor.agentChat.submitDraft()
+
+        #expect(editor.agentChat.draft == "Tighten the opening")
+        #expect(await connector.requests.isEmpty)
+        #expect(editor.project.agentThread?.turns.isEmpty ?? true)
+        editor.app.set("llm.model.lmstudio", .string("local-chat"))
+        #expect(editor.agentChat.disabledReason != "Choose a model for LM Studio in Settings › AI.")
+    }
+
+    @Test func blankLocalModelBlocksSendBeforeTheFirstProbeAnswers() async throws {
+        let connector = ScriptedConnector(id: .lmstudio, replies: [.object(["say": .string("Ready"), "calls": .array([]), "done": .bool(true)])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        #expect(editor.app.detectedConnectorStatus[ConnectorID.lmstudio.rawValue] == nil)
+        editor.agentChat.draft = "Tighten the opening"
+        #expect(editor.agentChat.disabledReason == "Choose a model for LM Studio in Settings › AI.")
+
+        await editor.agentChat.submitDraft()
+
+        #expect(editor.agentChat.draft == "Tighten the opening")
+        #expect(await connector.requests.isEmpty)
+        #expect(editor.project.agentThread?.turns.isEmpty ?? true)
+    }
+
+    @Test func choosingAModelAfterANoModelsRefusalReenablesSend() async throws {
+        let server = ChatServerStatus(.noModels)
+        let connector = ScriptedConnector(id: .lmstudio, script: [], availability: { await server.value })
+        await connector.append(.object(["say": .string("Ready"), "calls": .array([]), "done": .bool(true)]))
+        let editor = try open(connector)
+        defer { editor.close() }
+        editor.app.set("llm.model.lmstudio", .string("first-chat"))
+        editor.agentChat.draft = "Tighten the opening"
+        await editor.agentChat.submitDraft()
+        #expect(editor.agentChat.status == .unavailable(.noModels))
+        #expect(editor.agentChat.disabledReason == "Choose a model for LM Studio in Settings › AI.")
+
+        await server.set(.ready)
+        editor.app.set("llm.model.lmstudio", .string("second-chat"))
+
+        #expect(editor.agentChat.disabledReason == nil)
+        editor.agentChat.draft = "Tighten the opening"
+        #expect(editor.agentChat.draftReason == nil)
+        await editor.agentChat.submitDraft()
+        let sent = await connector.requests
+        #expect(sent.count == 1)
+        #expect(editor.project.agentThread?.turns.last?.model == "second-chat")
     }
 
     @Test func localConnectorAskClaudeFocusesChatWithWordsClipAndRange() throws {
@@ -1562,7 +1618,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         #expect(editor.setScope(nil))
         await editor.start()
-        try #require(await TestDeadline.until { editor.preview.installedTimeline != nil })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline != nil })
         let before = try #require(editor.preview.installedTimeline)
         let chat = editor.agentChat
         await chat.send("Make a lantern clip")
@@ -1572,11 +1628,11 @@ private struct ChatTestKeys: ProviderKeyStore {
         let edited = try #require(editor.renderTimeline)
         #expect(edited != before)
         editor.setAgentPreviewMode(.before)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == before })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == before })
 
         chat.playClip(card)
 
-        #expect(await TestDeadline.until { editor.preview.isPlaying && editor.preview.installedTimeline == edited })
+        #expect(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.isPlaying && editor.preview.installedTimeline == edited })
         #expect(editor.activeClip?.id == card.id)
         #expect(editor.agentPreviewMode == .proposed)
     }
@@ -1693,7 +1749,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         #expect(editor.setScope(nil))
         await editor.start()
-        try #require(await TestDeadline.until { editor.preview.installedTimeline != nil })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline != nil })
         let before = try #require(editor.preview.installedTimeline)
         await editor.agentChat.send("Reorder the two passages")
         let clip = try #require(editor.project.edits.clips.first { $0.title == "Reordered" })
@@ -1702,9 +1758,9 @@ private struct ChatTestKeys: ProviderKeyStore {
         let target = editor.words[wordIndex]
         #expect(editor.setScope(clip.id))
         let proposed = try #require(editor.renderTimeline)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == proposed })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == proposed })
         editor.setAgentPreviewMode(.before)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == before })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == before })
         let source = target.start + 0.02
         let beforeTime = before.mapTime(source)
         let proposedTime = proposed.mapTime(source)
@@ -1732,23 +1788,23 @@ private struct ChatTestKeys: ProviderKeyStore {
         let clip = try #require(chat.turns.last?.changes.first.flatMap(chat.clip(for:)))
         editor.activate(clip)
         let proposed = try #require(editor.renderTimeline)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == proposed })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == proposed })
         #expect(baseline != proposed)
         let project = editor.project
 
         editor.setAgentPreviewMode(.before)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == baseline })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == baseline })
         #expect(editor.agentPreviewMode == .before)
         #expect(editor.project == project)
         editor.setAgentPreviewMode(.proposed)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == proposed })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == proposed })
         #expect(editor.project == project)
 
         editor.setAgentPreviewMode(.before)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == baseline })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == baseline })
         if keep { chat.keepProposal() } else { chat.undoProposal() }
         let resolved = try #require(editor.renderTimeline)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == resolved })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == resolved })
         #expect(editor.agentPreviewMode == .proposed)
         #expect(chat.pendingCount == (keep ? 0 : 1))
     }
@@ -1862,7 +1918,7 @@ private struct ChatTestKeys: ProviderKeyStore {
                                                         label: "Late title", undoName: "Add title"))
         editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
         let timeline = try #require(editor.renderTimeline)
-        try #require(await TestDeadline.until { editor.preview.installedTimeline == timeline })
+        try #require(await TestDeadline.until(timeout: TestDeadline.previewInstall) { editor.preview.installedTimeline == timeline })
         let expected = timeline.mapTime(effect.start) - 1.25
         try #require(expected > 0.5)
 
@@ -2556,4 +2612,11 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(chat.turns.map(\.request.text) == ["Start", "Queued separately"])
         #expect(chat.draft.isEmpty)
     }
+}
+
+/// A local server whose status the test changes, as when a model finishes loading.
+private actor ChatServerStatus {
+    private(set) var value: ConnectorStatus
+    init(_ value: ConnectorStatus) { self.value = value }
+    func set(_ value: ConnectorStatus) { self.value = value }
 }

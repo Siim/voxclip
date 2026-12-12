@@ -143,6 +143,8 @@ import VoxClipMedia
     private(set) var hasMusicKey: Bool?
     @ObservationIgnored private var session: AgentChatSession?
     @ObservationIgnored private var sessionKey: String?
+    /// The configuration key of the session whose status `status` mirrors; an `unavailable` status applies only to it.
+    @ObservationIgnored private var statusConfiguration: String?
 
     init(editor: EditorModel) {
         self.editor = editor
@@ -477,7 +479,7 @@ import VoxClipMedia
     }
 
     func providerReason(_ provider: ProviderChoice) -> String? {
-        optionReason ?? localChatReason(provider) ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+        optionReason ?? localChatReason(provider) ?? chatStatus(provider).flatMap { connectorReason($0, provider: provider) }
     }
 
     func billing(_ provider: ProviderChoice) -> String {
@@ -524,13 +526,38 @@ import VoxClipMedia
             return "Choose a chat connector in Settings › AI. Find Clips still uses \(editor.app.harnessModelName(provider))."
         }
         if let reason = localChatReason(provider) { return reason }
-        if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
-        if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
+        if let status = chatStatus(provider), let reason = connectorReason(status, provider: provider) { return reason }
+        if case .unavailable(let status) = self.status, statusConfiguration == configurationKey(provider) {
+            return connectorReason(status, provider: provider)
+        }
         return nil
     }
 
+    /// The provider, model, CLI path and server address a chat session is built for. It keys the session, the composer's
+    /// status refresh, and which session status still applies, so choosing another model re-enables Send.
+    func configurationKey(_ provider: ProviderChoice) -> String {
+        [provider.id, editor.app.effectiveModel(for: provider), editor.app.string("llm.cliPath.\(provider.id)"),
+         editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
+    }
+
+    var statusRefreshKey: String? { provider.map(configurationKey) }
+
     static func supports(_ provider: ProviderChoice) -> Bool {
         [ConnectorID.claudeCode, .codex, .anthropic, .openai, .ollama, .lmstudio].contains { $0.rawValue == provider.id }
+    }
+
+    /// The detected connector status as the chat session's preflight reads it, so Send is disabled, and the draft kept,
+    /// for a send the session would refuse.
+    private func chatStatus(_ provider: ProviderChoice) -> ConnectorStatus? {
+        let detected = editor.app.detectedConnectorStatus[provider.id]
+        guard let id = ConnectorID(rawValue: provider.id) else { return detected }
+        let model = editor.app.effectiveModel(for: provider)
+        guard let detected else {
+            // Before the first probe answers, a blank local selection is already refused whatever the server says.
+            let ifReady = AgentChatSession.chatAvailability(.ready, connector: id, model: model)
+            return ifReady == .ready ? nil : ifReady
+        }
+        return AgentChatSession.chatAvailability(detected, connector: id, model: model)
     }
 
     private func localChatReason(_ provider: ProviderChoice) -> String? {
@@ -911,7 +938,7 @@ import VoxClipMedia
         if isRunning || status.isApprovalRequired { return session }
         guard let shared = editor.app.shared, let provider, localChatReason(provider) == nil else { return nil }
         let model = editor.app.effectiveModel(for: provider)
-        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)"), editor.app.string("llm.baseUrl.\(provider.id)")].joined(separator: "\n")
+        let key = configurationKey(provider)
         if sessionKey == key { return session }
         do {
             let connector = editor.app.connector(provider.id)
@@ -936,6 +963,7 @@ import VoxClipMedia
                 let previousStatus = self.status
                 let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
                 self.status = session.status
+                self.statusConfiguration = key
                 self.refreshActivity()
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")

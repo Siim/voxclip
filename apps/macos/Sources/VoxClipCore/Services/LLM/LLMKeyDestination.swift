@@ -22,11 +22,18 @@ struct LLMKeyDestination: Sendable {
 }
 
 extension LLMCatalog {
+    /// Header names that carry a credential, lowercased: every header a pinned connector sends its key in, plus the
+    /// generic ones no pinned connector uses. A keyless entry may not set one in `headers`; AI §1.5.
+    static let credentialHeaders = Set(LLMKeyDestination.pinned.values.map { $0.header.lowercased() })
+        .union(["authorization", "proxy-authorization", "api-key"])
+
     func validateKeylessAuth(for id: ConnectorID) throws {
         guard LLMKeyDestination.pinned[id] == nil else { return }
-        let auth = connector(id)[ai: "auth"]
-        if auth == .null { return }
-        guard let fields = auth.aiObject, fields["type"] == .string("none"),
+        let entry = connector(id)
+        let auth = entry[ai: "auth"]
+        let credentialHeader = (entry[ai: "headers"].aiObject ?? [:]).keys.contains { Self.credentialHeaders.contains($0.lowercased()) }
+        if auth == .null, !credentialHeader { return }
+        guard !credentialHeader, let fields = auth.aiObject, fields["type"] == .string("none"),
               ["keyAccount", "header", "valueTemplate", "debugEnvVar"].allSatisfy({ fields[$0] == nil }) else {
             throw LLMError.unavailable(reason: "VoxClip is missing its AI configuration. Reinstall VoxClip.")
         }

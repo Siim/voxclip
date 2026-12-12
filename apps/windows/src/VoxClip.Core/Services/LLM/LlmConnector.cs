@@ -141,8 +141,7 @@ public sealed partial class LlmConnector
         if (ct.IsCancellationRequested) throw Error(LlmErrorKind.Cancelled, model, request.Feature);
         EnsureAvailable(model, request.Feature);
         if (cli is not null) return await cli.SendAsync(request, model, ct).ConfigureAwait(false);
-        if (request.Feature == LlmFeature.AgentChat && !request.AgentChatKeyApproved &&
-            !(request.ExactSingleSend && Id is (ConnectorId.Ollama or ConnectorId.LmStudio)))
+        if (request.Feature == LlmFeature.AgentChat && !request.AgentChatKeyApproved && !Id.IsLocalServer())
             throw Error(LlmErrorKind.Unavailable, model, request.Feature, detail: "Approve the API key before sending an agent chat request.");
         if (Id == ConnectorId.AppleFoundation) throw Error(LlmErrorKind.Unavailable, model, request.Feature, detail: "Apple Intelligence is available only on macOS.");
         try
