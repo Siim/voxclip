@@ -16,9 +16,9 @@ public static class TimelineGraphics
     /// <summary>The smallest hit area for a join or a seam on Windows, in epx (Mac: 24 pt).</summary>
     public const double MinimumHitTarget = 32;
 
-    /// <summary>Seams closer than this to the last one drawn are left out (design §5.2): a coral seam covers 2 epx, so
-    /// each keeps lane beside it.</summary>
-    public const double SeamSpacing = 4;
+    /// <summary>Seams closer than this to the last one drawn are left out (design §5.2): a seam covers 4 epx (its coral and
+    /// an edge each side), so each keeps an epx of lane beside it.</summary>
+    public const double SeamSpacing = 5;
 
     /// <summary>Join controls on one line of the join row keep this much lane between them.</summary>
     public const double JoinGap = 2;

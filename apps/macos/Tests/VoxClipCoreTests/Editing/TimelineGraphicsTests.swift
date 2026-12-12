@@ -116,7 +116,7 @@ import Testing
         }
     }
 
-    /// G18: one rule picks the seams a lane draws and a double-click restores: in view first, then 4 points apart.
+    /// G18: one rule picks the seams a lane draws and a double-click restores: in view first, then 5 points apart.
     @Test func denseSeamsDrawAndRestoreOnlyTheCutTheyName() throws {
         let dense = try vectors().denseSeams
         let kept = dense.kept.map { MediaInterval(startSample: $0[0], endSample: $0[1]) }

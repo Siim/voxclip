@@ -10,9 +10,9 @@ public enum TimelineGraphics {
     public static let defaultLanes: [TimelineItemLane] = [.captions, .video, .voice]
     /// The smallest hit area for a join or a seam on the Mac, in points (Windows: 32 epx).
     public static let minimumHitTarget = 24.0
-    /// Seams closer than this to the last one drawn are left out (design §5.2): a coral seam covers 3 points, so
-    /// each keeps a point of lane beside it.
-    public static let seamSpacing = 4.0
+    /// Seams closer than this to the last one drawn are left out (design §5.2): a seam covers 4 points (its coral and
+    /// an edge each side), so each keeps a point of lane beside it.
+    public static let seamSpacing = 5.0
     /// Join controls on one line of the join row keep this much lane between them.
     public static let joinGap = 2.0
 

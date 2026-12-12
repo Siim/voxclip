@@ -89,7 +89,7 @@ public sealed class TimelineGraphicsTests
         }
     }
 
-    /// <summary>G18: one rule picks the seams a lane draws and a double-click restores: in view first, then 4 epx
+    /// <summary>G18: one rule picks the seams a lane draws and a double-click restores: in view first, then 5 epx
     /// apart.</summary>
     [Fact]
     public void DenseSeamsDrawAndRestoreOnlyTheCutTheyName()
