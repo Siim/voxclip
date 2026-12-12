@@ -324,12 +324,15 @@ extension TimelineCanvasView {
             let lane = trackLanes[item.lane.index]
             let height = trackHeight.heights[item.lane.index]
             let isSpeech = item.lane == .video || item.lane == .voice
-            let y = trackClip.frame.minY + lane.frame.minY + 2 + (isSpeech ? 0 : height * CGFloat(item.row))
+            // A collapsed lane draws every row in its sliver, where the pointer never reaches them (G5).
+            let collapsed = collapsedItemLanes.contains(item.lane)
+            let y = trackClip.frame.minY + lane.frame.minY + 2 + (isSpeech || collapsed ? 0 : height * CGFloat(item.row))
+            let rowHeight: CGFloat = isSpeech ? 15 : collapsed ? max(2, lane.frame.height - 4) : height - 4
             let ranges = display.marker.map { [TimeRange(start: $0, end: $0)] } ?? display.ranges
             for (index, range) in ranges.enumerated() {
                 let lower = headerWidth + viewport.x(range.start)
                 let upper = headerWidth + viewport.x(range.end)
-                let rect = NSRect(x: lower, y: y, width: max(item.hidden ? 5 : 1, upper - lower - 1), height: isSpeech ? 15 : height - 4)
+                let rect = NSRect(x: lower, y: y, width: max(item.hidden ? 5 : 1, upper - lower - 1), height: rowHeight)
                 guard rect.intersects(itemClip) else { continue }
                 var edited: TimeRange?
                 if display.audio != nil, content.axis == .source, let plan = itemPlan {
@@ -365,7 +368,7 @@ extension TimelineCanvasView {
     var itemEdgeCursorRects: [NSRect] {
         guard model.capabilities.edit else { return [] }
         return itemFragments.flatMap { fragment -> [NSRect] in
-            guard fragment.display.movable else { return [] }
+            guard fragment.display.movable, !collapsedItemLanes.contains(fragment.display.item.lane) else { return [] }
             let edges = [(TimelineEdge.start, fragment.hasStart), (.end, fragment.hasEnd)].compactMap { edge, exists -> NSRect? in
                 guard exists else { return nil }
                 let rect = fragment.grip(edge).intersection(itemClip)
@@ -383,12 +386,14 @@ extension TimelineCanvasView {
         guard itemClip.contains(point) else { return nil }
         return itemFragments.last { fragment in
             if case .clip = fragment.display.item.id { return false }
-            return fragment.rect.contains(point)
+            return !collapsedItemLanes.contains(fragment.display.item.lane) && fragment.rect.contains(point)
         }
     }
 
     func isConnectedLane(at point: NSPoint) -> Bool {
-        itemClip.contains(point) && connectedLanes.contains { $0.frame.contains(convert(point, to: trackClip)) }
+        itemClip.contains(point) && connectedLanes.contains { lane in
+            !collapsedItemLanes.contains(lane.kind) && lane.frame.contains(convert(point, to: trackClip))
+        }
     }
 
     func openItem(_ id: TimelineItemID) {

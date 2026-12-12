@@ -280,6 +280,8 @@ private actor MotionCueTestSettings: SettingsStore {
         let model = try editor(); defer { model.close() }
         let value = try draft(model, start: 12, end: 13)
         #expect(model.applyMotionCue(value))
+        // A collapsed lane takes no clicks (issue #136), so FX is open here.
+        model.timelineAllTracks = true
         let canvas = TimelineCanvasView(model: model)
         defer { canvas.tearDown() }
         let fragment = try #require(canvas.itemFragments.first { $0.display.item.id == .motion(value.id) })

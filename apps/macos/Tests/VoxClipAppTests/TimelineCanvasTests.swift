@@ -2107,9 +2107,9 @@ private actor TimelineTestSettings: SettingsStore {
         defer { window.close() }
         #expect(lane.drawn.boxes == 1)
         #expect(lane.drawn.columns == 60)
-        // Between the seams (each a 2 pt coral stroke left of a cut and a 1 pt edge after it), above the waveform.
+        // Between the seams (each a 2 pt coral stroke left of a cut between 1 pt edges), above the waveform.
         let pixels = try Pixels(lane)
-        let seams = lane.drawn.seams.map { $0 - 2..<$0 + 1 }
+        let seams = lane.drawn.seams.map { $0 - 3..<$0 + 1 }
         let clear = stride(from: TimelineMetrics.header + 22, to: TimelineMetrics.header + 78, by: 1).filter { point in
             !seams.contains { $0.overlaps(point..<point + 1) }
         }

@@ -27,6 +27,8 @@ enum TimelineMetrics {
     static let seamReach = CGFloat(TimelineGraphics.minimumHitTarget / 2)
     /// The join row below A1 while a story clip has joins: a 24 pt control with a point above and below.
     static let joinRowHeight = CGFloat(TimelineGraphics.minimumHitTarget) + 2
+    /// The join row with `lines` lines of controls (G3): each 24 pt with a point between and around them.
+    static func joinRowHeight(lines: Int) -> CGFloat { CGFloat(max(1, lines)) * (CGFloat(TimelineGraphics.minimumHitTarget) + 1) + 1 }
     static let trimReach: CGFloat = 12
     static let overview = Row(y: 0, height: 24)
     static let ruler = Row(y: 24, height: 22)
@@ -133,7 +135,7 @@ struct TimelineContent: Equatable {
 
     mutating func useStorySource(_ story: StoryTimelineLayout) {
         showsSurroundingContext = false
-        let takeCuts = story.parts.flatMap { pieces.gaps(within: $0.take) }.sorted { $0.lowerBound < $1.lowerBound }
+        let takeCuts = story.parts.flatMap { pieces.gaps(within: $0.take, minimum: TimelineContent.removedFloor) }.sorted { $0.lowerBound < $1.lowerBound }
         removed = takeCuts.flatMap { story.ranges(forSource: $0) }.sorted { $0.lowerBound < $1.lowerBound }
         pieces = story.sourcePieces(pieces)
         cues = cues.flatMap { cue in
@@ -147,6 +149,9 @@ struct TimelineContent: Equatable {
         }.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
     var removed: [Range<Double>] = []
+    /// Removed take shorter than this is sample rounding, not a cut: a real cut of any length is kept and the lanes
+    /// cull what is under half a point at the zoom (G13).
+    static let removedFloor = 0.0001
     /// The scope's kept words in take time while there is no waveform (design §5.4.10).
     var words: [Range<Double>] = []
 }
@@ -177,17 +182,26 @@ struct TimelineContent: Equatable {
         for ghost in content.agentGhosts where ghost.row > 0 {
             counts[ghost.lane] = max(counts[ghost.lane, default: 1], ghost.row + 1)
         }
-        var slivers = collapsedLanes
-        if compactChat {
-            var occupied = Set(content.items.map(\.item.lane) + content.agentGhosts.map(\.lane))
-            if !content.cues.isEmpty { occupied.insert(.captions) }
-            if !content.pieces.pieces.isEmpty { occupied.formUnion([.video, .voice]) }
-            slivers.formUnion(Set(TimelineItemLane.allCases).subtracting(occupied))
-        }
-        let joins: CGFloat = content.joins.isEmpty ? 0 : TimelineMetrics.joinRowHeight
-        return TimelineMetrics.rows(trackHeight, counts: counts, slivers: slivers, joins: joins)
+        let joins: CGFloat = content.joins.isEmpty ? 0 : TimelineMetrics.joinRowHeight(lines: joinLines)
+        return TimelineMetrics.rows(trackHeight, counts: counts, slivers: sliverLanes, joins: joins)
             .map { .init(y: $0.y + overviewExtraHeight, height: $0.height) }
     }
+    /// The lanes drawn as 10 pt slivers: the collapsed ones until All tracks, an empty Words row (G19), and in a
+    /// compact chat every empty lane.
+    var sliverLanes: Set<TimelineItemLane> {
+        var slivers = collapsedLanes
+        var occupied = Set(content.items.map(\.item.lane) + content.agentGhosts.map(\.lane))
+        if !content.cues.isEmpty { occupied.insert(.captions) }
+        if !content.pieces.pieces.isEmpty { occupied.formUnion([.video, .voice]) }
+        if !model.timelineAllTracks, !occupied.contains(.captions) { slivers.insert(.captions) }
+        if compactChat { slivers.formUnion(Set(TimelineItemLane.allCases).subtracting(occupied)) }
+        return slivers
+    }
+    /// The lanes the last layout collapsed (G5): their items are drawn in the sliver and take no pointer; VoiceOver and
+    /// the keyboard still reach them, and selecting one opens its lane.
+    private(set) var collapsedItemLanes: Set<TimelineItemLane> = []
+    /// The rows the last layout placed the lanes in, so any change of rows (a selection opening a lane, G6) lays out again.
+    private var laidOutRows: [TimelineMetrics.Row] = []
     /// The lanes collapsed to slivers until All tracks (issue #136): all but the words, the parts and the voice, and
     /// any lane holding a selected item or a proposal. A sliver keeps its items, editing and accessibility.
     private var collapsedLanes: Set<TimelineItemLane> {
@@ -203,8 +217,10 @@ struct TimelineContent: Equatable {
     var joinRow: TimelineMetrics.Row? {
         guard !content.joins.isEmpty else { return nil }
         let voice = trackRows[TimelineItemLane.voice.index]
-        return .init(y: voice.maxY + 1, height: TimelineMetrics.joinRowHeight)
+        return .init(y: voice.maxY + 1, height: TimelineMetrics.joinRowHeight(lines: joinLines))
     }
+    /// The join row's lines at the current zoom (G3), from the last placement of its controls.
+    private(set) var joinLines = 1
     /// All tracks (issue #136), inline in the header column beside the ruler: a checkbox, so its state is a shape.
     let allTracksToggle = NSButton(checkboxWithTitle: "All tracks", target: nil, action: nil)
     /// The join row's lane and its header.
@@ -361,6 +377,8 @@ struct TimelineContent: Equatable {
         ruler.frame = NSRect(x: 0, y: rulerRow.y, width: width, height: rulerRow.height)
         bed.frame = NSRect(x: 0, y: rulerRow.maxY, width: width, height: max(0, bounds.height - rulerRow.maxY))
         let rows = trackRows
+        laidOutRows = rows
+        collapsedItemLanes = sliverLanes.subtracting([.video, .voice])
         let trackRoom = max(0, bounds.height - rulerRow.maxY - 10)
         trackClip.frame = NSRect(x: 0, y: rulerRow.maxY, width: width, height: trackRoom)
         verticalOffset = verticalOffset.clamped(to: 0...verticalMaximum)
@@ -384,8 +402,8 @@ struct TimelineContent: Equatable {
         allTracksToggle.frame = NSRect(x: 8, y: rulerRow.y + rulerRow.height / 2 - target / 2, width: headerWidth - 14, height: target)
         overlay.headerWidth = headerWidth
         overlay.head.frame.origin.y = rulerRow.y + 11
-        overlay.line.frame.origin.y = rulerRow.maxY - 1
-        overlay.line.frame.size.height = max(0, min(trackClip.frame.maxY, rows.last!.maxY - verticalOffset) - rulerRow.maxY + 1)
+        let lineHeight: CGFloat = max(0, min(trackClip.frame.maxY, rows.last!.maxY - verticalOffset) - rulerRow.maxY + 1)
+        overlay.placeLine(y: rulerRow.maxY - 1, height: lineHeight)
         overlay.frame = bounds
         itemOverlay.frame = bounds
         if abs(viewport.width - laneWidth) > 0.5 {
@@ -425,11 +443,11 @@ struct TimelineContent: Equatable {
         next.pieces = model.timelinePieces
         next.story = model.storyTimeline
         next.partMarkers = next.story?.markers(on: axis, pieces: next.pieces) ?? []
-        if let parts = model.activeClip?.parts {
-            next.joins = next.partMarkers.compactMap { marker in
-                guard marker.position > 0, parts.indices.contains(marker.position) else { return nil }
-                return TimelineJoinGraphic(part: parts[marker.position], position: marker.position, at: marker.range.lowerBound)
-            }
+        if let parts = model.activeClip?.parts, let story = next.story {
+            // Only parts the edit keeps join, and only to the kept part before them (G11).
+            let kept = Set(story.parts.filter { $0.edited != nil }.map(\.position))
+            next.joins = TimelineGraphics.joins(parts: parts, kept: next.partMarkers.filter { kept.contains($0.position) }
+                .map { (position: $0.position, time: $0.range.lowerBound) })
         }
         if model.hasSeveralRecordings, let clock = model.recordingClock {
             next.recordingRegions = clock.regions
@@ -437,7 +455,8 @@ struct TimelineContent: Equatable {
             next.recordingGaps = clock.guardGaps.map { Double($0.lowerBound) / next.recordingRate..<Double($0.upperBound) / next.recordingRate }
         }
         next.waveform = model.waveform
-        next.removed = axis == .source ? model.timelineRemovedRanges(next.pieces) : []
+        // A gap between recordings holds no take, so it is never hatched as removed (G12).
+        next.removed = axis == .source ? TimelineGraphics.removed(model.timelineRemovedRanges(next.pieces), excluding: next.recordingGaps) : []
         next.words = next.waveform == nil ? model.timelineKeptWords : []
         next.cues = model.timelineCaptionCues(on: axis, removed: next.removed)
         let sameItems = itemLayoutRevision?.project == revision && itemLayoutRevision?.effects == effectsRevision
@@ -472,7 +491,6 @@ struct TimelineContent: Equatable {
         video.setSource(model.timelineFilmstripSource)
         video.mediaName = model.timelineMediaName
         let previous = content
-        let previousRows = trackRows
         if previous.scope != next.scope && rendered {
             model.selectTimelineItems([])
         } else if !model.timelineItemSelection.isEmpty {
@@ -493,9 +511,7 @@ struct TimelineContent: Equatable {
         } else if next.displayRange != previous.displayRange, !next.showsSurroundingContext {
             viewport = fitted ? fittedViewport(for: next) : viewport.panned(by: 0, within: next.displayRange)
         }
-        if trackRows != previousRows {
-            layoutLanes()
-        } else { apply() }
+        apply()
     }
     /// The first content has been taken, so later ones keep the viewport unless the scope changes.
     private var rendered = false
@@ -541,6 +557,9 @@ struct TimelineContent: Equatable {
 
     /// Gives each lane what it draws. A lane redraws only when its own input changed.
     func apply() {
+        planJoinRow()
+        // A selection that opens or closes a lane, or a join row that gains a line, lays the lanes out again (G3, G6).
+        guard trackRows == laidOutRows else { layoutLanes(); return }
         let window: ClosedRange<Double>
         let visible = viewport.visible
         if let story = content.story {
@@ -608,51 +627,103 @@ struct TimelineContent: Equatable {
         placePlayhead()
         layoutAccessibility()
         layoutItemAccessibility()
+        layoutSeamElements()
         layoutStoryJoinMarkers()
     }
 
-    /// One control per join in the join row (issue #136): its silhouette and "J · 0.4 s", at least 24 pt each way,
-    /// centred on the picture edit. VoiceOver reads "J-cut, voice leads by 0.4 s into Part 2"; a click opens the join.
+    /// A join's row text, spoken label, glyph and control widths, kept while the joins stay the same (G16).
+    private struct JoinText {
+        let join: TimelineJoinGraphic
+        let full: String
+        let short: String
+        let spoken: String
+        let image: NSImage
+        let fullWidth: Double
+        let shortWidth: Double
+    }
+    private var joinTexts: [JoinText] = []
+    /// The joins in view and where their controls sit, from the last `planJoinRow`.
+    private var joinPlan: [(text: JoinText, slot: TimelineJoinSlot)] = []
+    private lazy var joinSizer = Self.joinButton(target: nil)
+
+    private static func joinButton(target: AnyObject?) -> NSButton {
+        let button = NSButton(title: "", target: target, action: #selector(TimelineCanvasView.openStoryJoin(_:)))
+        button.bezelStyle = .accessoryBarAction
+        button.controlSize = .small
+        button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        button.imagePosition = .imageLeading
+        return button
+    }
+
+    private func joinText(_ join: TimelineJoinGraphic) -> JoinText {
+        let speech = TimelineSpeech.localized
+        let full = join.rowLabel(speech), short = join.label(speech)
+        let image = TimelineJoinGlyph.image(for: join)
+        joinSizer.image = image
+        joinSizer.title = full
+        let fullWidth = Double(joinSizer.fittingSize.width)
+        joinSizer.title = short
+        let shortWidth = Double(joinSizer.fittingSize.width)
+        return JoinText(join: join, full: full, short: short, spoken: join.accessibilityLabel(speech), image: image,
+                        fullWidth: fullWidth, shortWidth: shortWidth)
+    }
+
+    /// Places the join controls in view (G3, G16): each centred on its picture edit, on the first line of the join row
+    /// it clears, with its incoming part unless only its short text clears a line (G9). Sets the row's lines.
+    private func planJoinRow() {
+        if joinTexts.map(\.join) != content.joins { joinTexts = content.joins.map(joinText) }
+        let lane = laneWidth
+        let shown = joinTexts.filter { text in
+            let x = viewport.x(text.join.pictureTime)
+            return x >= 0 && x <= lane
+        }
+        let controls = shown.map { TimelineJoinControl(centre: viewport.x($0.join.pictureTime), width: $0.fullWidth, short: $0.shortWidth) }
+        let slots = TimelineGraphics.joinRow(controls, laneWidth: lane)
+        joinPlan = Array(zip(shown, slots))
+        let highest: Int = slots.map(\.line).max() ?? 0
+        joinLines = highest + 1
+    }
+
+    /// One control per join in view in the join row (issue #136): its silhouette and "J · 0.4 s → Part 2", at least
+    /// 24 pt each way, never over another. VoiceOver reads "J-cut, voice leads by 0.4 s into Part 2"; a click opens it.
     private func layoutStoryJoinMarkers() {
-        let joins = content.joins
-        while storyJoinButtons.count > joins.count { storyJoinButtons.removeLast().removeFromSuperview() }
-        while storyJoinButtons.count < joins.count {
-            let button = NSButton(title: "", target: self, action: #selector(openStoryJoin(_:)))
-            button.bezelStyle = .accessoryBarAction
-            button.controlSize = .small
-            button.font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
-            button.imagePosition = .imageLeading
+        let plan = joinPlan
+        while storyJoinButtons.count > plan.count { storyJoinButtons.removeLast().removeFromSuperview() }
+        while storyJoinButtons.count < plan.count {
+            let button = Self.joinButton(target: self)
             trackClip.addSubview(button)
             storyJoinButtons.append(button)
         }
         guard let row = joinRow else { return }
         let top: CGFloat = row.y - rulerRow.maxY - verticalOffset + 1
         let target = CGFloat(TimelineGraphics.minimumHitTarget)
-        for (join, button) in zip(joins, storyJoinButtons) {
-            button.tag = join.position
-            if button.title != join.label || button.image == nil {
-                button.title = join.label
-                button.image = TimelineJoinGlyph.image(for: join)
+        for (item, button) in zip(plan, storyJoinButtons) {
+            button.tag = item.text.join.position
+            let title = item.slot.short ? item.text.short : item.text.full
+            if button.title != title { button.title = title }
+            if button.image !== item.text.image { button.image = item.text.image }
+            if button.toolTip != item.text.spoken {
+                button.setAccessibilityLabel(item.text.spoken)
+                button.toolTip = item.text.spoken
             }
-            button.setAccessibilityLabel(join.accessibilityLabel)
-            button.toolTip = join.accessibilityLabel
-            let picture: Double = Double(headerWidth) + viewport.x(join.pictureTime)
-            let span = TimelineGraphics.hitSpan(centre: picture, extent: Double(button.fittingSize.width))
-            button.frame = NSRect(x: max(headerWidth, CGFloat(span.lowerBound)), y: top, width: CGFloat(span.upperBound - span.lowerBound), height: target)
-            button.isHidden = picture < Double(headerWidth) || picture > Double(bounds.width) || !button.frame.intersects(trackClip.bounds)
+            let y: CGFloat = top + CGFloat(item.slot.line) * (target + 1)
+            button.frame = NSRect(x: headerWidth + CGFloat(item.slot.left), y: y, width: CGFloat(item.slot.width), height: target)
+            button.isHidden = !button.frame.intersects(trackClip.bounds)
         }
     }
 
     /// The Source hatch on V1 and A1, a J or L join's step on A1 (the join row's control draws it too), and a picture
-    /// transition's ramps on V1 (issue #136), in lane points.
+    /// transition's ramps on V1 (issue #136), in lane points. Only marks that reach the view are built (G16).
     private func applyMarks() {
         let origin = viewport.origin, pps = viewport.ptPerSecond
         let header = headerWidth
-        let spans = content.axis == .source ? TimelineGraphics.hatchSpans(content.removed, origin: origin, pointsPerSecond: pps, width: viewport.width) : []
+        let visible = viewport.visible
+        let shown = content.axis == .source ? content.removed.filter { $0.upperBound > visible.lowerBound && $0.lowerBound < visible.upperBound } : []
+        let spans = TimelineGraphics.hatchSpans(shown, origin: origin, pointsPerSecond: pps, width: viewport.width)
         let hatches: [ClosedRange<CGFloat>] = spans.map { (header + CGFloat($0.lowerBound))...(header + CGFloat($0.upperBound)) }
         var steps: [TimelineLaneMarks.Step] = []
         var ramps: [TimelineLaneMarks.Ramp] = []
-        for join in content.joins {
+        for join in content.joins where join.extent.overlaps(visible) {
             let xs = join.xs(origin: origin, pointsPerSecond: pps)
             if join.audioOffset != 0 {
                 steps.append(.init(picture: header + CGFloat(xs.picture), voice: header + CGFloat(xs.voice)))
@@ -666,25 +737,44 @@ struct TimelineContent: Equatable {
         video.marks = TimelineLaneMarks(hatches: hatches, ramps: ramps)
     }
 
-    /// Each closed cut in view as an element that says what it removed ("Cut, 1.2 s removed"), 24 pt wide across V1
-    /// and A1 (issue #136). Edited only: Source shows the removed take itself, hatched.
-    private func cutSeamElements() -> [Any] {
-        guard content.axis == .edited else { return [] }
+    /// The closed cuts the lanes draw at this zoom (G18), from the shared rule: what a double-click restores and what
+    /// VoiceOver reads.
+    private(set) var seamMarks: [TimelineSeamMark] = []
+    /// The seam elements by the cut they name (G17), so VoiceOver keeps its place across redraws.
+    private var seamElements: [Double: NSAccessibilityElement] = [:]
+
+    /// The drawn seam within reach of `point`, on Edited.
+    func seamMark(at point: NSPoint) -> TimelineSeamMark? {
+        guard content.axis == .edited else { return nil }
+        return TimelineGraphics.seamMark(near: Double(point.x - headerWidth), in: seamMarks, reach: Double(TimelineMetrics.seamReach))
+    }
+
+    /// Each drawn closed cut as an element that says what it removed ("Cut, 1.2 s removed"), 24 pt wide across V1 and
+    /// A1 where they show (issue #136, G17). Edited only: Source shows the removed take itself, hatched.
+    private func layoutSeamElements() {
+        seamMarks = content.axis == .edited
+            ? TimelineGraphics.seamMarks(content.pieces, origin: viewport.origin, pointsPerSecond: viewport.ptPerSecond, width: viewport.width) : []
         let rows = trackRows
         let video = rows[TimelineItemLane.video.index], voice = rows[TimelineItemLane.voice.index]
-        let lane = Double(headerWidth)...Double(bounds.width)
-        return TimelineGraphics.closedCuts(content.pieces).compactMap { cut -> NSAccessibilityElement? in
-            let x: Double = Double(headerWidth) + viewport.x(cut.time)
-            guard lane.contains(x) else { return nil }
-            let span = TimelineGraphics.hitSpan(centre: x, extent: 0)
-            let element = NSAccessibilityElement()
+        let shownRows = NSRect(x: 0, y: video.y - verticalOffset, width: bounds.width, height: voice.maxY - video.y).intersection(trackClip.frame)
+        let speech = TimelineSpeech.localized
+        var next: [Double: NSAccessibilityElement] = [:]
+        for mark in seamMarks where !shownRows.isEmpty {
+            let span = TimelineGraphics.hitSpan(centre: Double(headerWidth) + mark.x, extent: 0)
+            let element = seamElements[mark.cut.time] ?? NSAccessibilityElement()
             element.setAccessibilityParent(self)
             element.setAccessibilityRole(.staticText)
-            element.setAccessibilityLabel(cut.accessibilityLabel)
-            element.setAccessibilityFrameInParentSpace(NSRect(x: span.lowerBound, y: Double(video.y - verticalOffset),
-                                                              width: span.upperBound - span.lowerBound, height: Double(voice.maxY - video.y)))
-            return element
+            element.setAccessibilityLabel(mark.accessibilityLabel(speech))
+            element.setAccessibilityFrameInParentSpace(NSRect(x: span.lowerBound, y: Double(shownRows.minY),
+                                                              width: span.upperBound - span.lowerBound, height: Double(shownRows.height)))
+            next[mark.cut.time] = element
         }
+        seamElements = next
+    }
+
+    /// The seam elements in time order.
+    private func cutSeamElements() -> [Any] {
+        seamMarks.compactMap { seamElements[$0.cut.time] }
     }
 
     @objc private func toggleAllTracks() {
@@ -1309,6 +1399,8 @@ struct TimelineOverviewLabel: Equatable {
 /// selection bar over the pending changes' bars, In/Out brackets the full height, and darker
 /// ground outside In/Out. The playhead's head is the overlay's.
 @MainActor final class TimelineRulerLane: TimelineLane {
+    /// The timecode labels the last draw placed, in lane points, for the checks.
+    private(set) var labels: [ClosedRange<CGFloat>] = []
     struct State: Equatable {
         var viewport = TimelineViewport(axis: .edited, ptPerSecond: 20, origin: -1, width: 944)
         var inOut: ClosedRange<Double>?
@@ -1342,7 +1434,10 @@ struct TimelineOverviewLabel: Equatable {
         context.saveGState()
         context.clip(to: lane)
         let laneEnd = headerWidth + CGFloat(state.viewport.width) - TimelineMetrics.trailing
-        let brackets = [inX, outX].compactMap { $0 }.map(Double.init)
+        // A part boundary's stroke runs through the ruler, so a timecode keeps clear of it as of In and Out (G1).
+        let boundaries: [Double] = state.partMarkers.filter { $0.seamLabel != nil }.map { Double(x($0.range.lowerBound)) }
+        let brackets = [inX, outX].compactMap { $0 }.map(Double.init) + boundaries
+        labels = []
         let major = DesignValues.nsColor("text.disabled"), minor = DesignValues.nsColor("timeline.tick"), label = DesignValues.nsColor("timeline.rulerLabel")
         for tick in TimelineRuler.ticks(visible: state.viewport.visible, ptPerSecond: state.viewport.ptPerSecond) where tick.time >= 0 {
             let tickX = x(tick.time)
@@ -1352,6 +1447,7 @@ struct TimelineOverviewLabel: Equatable {
                 let text = SMPTETimecode.format(seconds: state.storySource?.sourceTime(tick.time) ?? tick.time)
                 let width = Double(Self.width(text.dimPrefix + text.value, font: Self.labelFont))
                 guard let start = TimelineRuler.labelX(tickX: Double(tickX), width: width, brackets: brackets, inBracket: inX.map(Double.init), laneEnd: Double(laneEnd)) else { continue }
+                labels.append(CGFloat(start)...CGFloat(start + width))
                 Self.draw(text.dimPrefix, font: Self.labelFont, color: major, x: CGFloat(start), baseline: 10)
                 Self.draw(text.value, font: Self.labelFont, color: label, x: CGFloat(start) + Self.width(text.dimPrefix, font: Self.labelFont), baseline: 10)
             } else {
@@ -1482,26 +1578,44 @@ struct TimelineOverviewLabel: Equatable {
     nonisolated static let pieceInset: CGFloat = 1
     static let waveInset: CGFloat = 1.5
     /// Seams closer than this to the last one drawn are left out, so a zoomed-out take with
-    /// cuts every few points stays a waveform rather than a row of seams. A coral seam covers
-    /// 3 pt (issue #136), so each keeps at least a point of lane beside it.
-    static let seamSpacing: CGFloat = 4
+    /// cuts every few points stays a waveform rather than a row of seams (the shared rule, G18).
+    static let seamSpacing = CGFloat(TimelineGraphics.seamSpacing)
     /// Pieces narrower than this join the box before them (or the box after a narrower one)
     /// when less than a point of lane separates them, so a fitted hour of short pieces stays
     /// one box rather than none.
     nonisolated static let narrowPiece: CGFloat = 3
-    /// A closed cut's seam (issue #136): 2 pt of `cut.stroke` ending at `x`, then a 1 pt `timeline.seam` edge, so
-    /// a cut reads as a coral stroke with a light or dark rule, never as colour alone.
+    /// A closed cut's seam (issue #136): 2 pt of `cut.stroke` ending at `x` between 1 pt `timeline.seam` edges, so a
+    /// cut reads as a coral stroke with a light or dark rule, never as colour alone, and the rule keeps the coral 3:1
+    /// apart from the waveform under it (G14). Edge, stroke, edge.
     nonisolated static func cutSeam(at x: CGFloat, height: CGFloat) -> [CGRect] {
-        [CGRect(x: x - 2, y: 0, width: 2, height: height), CGRect(x: x, y: 0, width: 1, height: height)]
+        [CGRect(x: x - 3, y: 0, width: 1, height: height), CGRect(x: x - 2, y: 0, width: 2, height: height),
+         CGRect(x: x, y: 0, width: 1, height: height)]
     }
     static func fillCutSeams(_ rects: [CGRect], in context: CGContext) {
         guard !rects.isEmpty else { return }
-        let strokes = stride(from: 0, to: rects.count, by: 2).map { rects[$0] }
-        let edges = stride(from: 1, to: rects.count, by: 2).map { rects[$0] }
-        context.setFillColor(DesignValues.nsColor("cut.stroke").cgColor)
-        context.fill(strokes)
+        let strokes = stride(from: 1, to: rects.count, by: 3).map { rects[$0] }
+        let edges = rects.indices.filter { $0 % 3 != 1 }.map { rects[$0] }
         context.setFillColor(DesignValues.nsColor("timeline.seam").cgColor)
         context.fill(edges)
+        context.setFillColor(DesignValues.nsColor("cut.stroke").cgColor)
+        context.fill(strokes)
+    }
+    /// The seams a lane draws on Edited, in lane points: the closed cuts the shared rule keeps (G18) and each change of
+    /// recording (a 1 pt rule just left of it).
+    static func editedSeams(_ pieces: TimelinePieces, viewport: TimelineViewport, header: CGFloat) -> (cuts: [CGFloat], recordings: [CGFloat]) {
+        let marks = TimelineGraphics.seamMarks(pieces, origin: viewport.origin, pointsPerSecond: viewport.ptPerSecond, width: viewport.width)
+        let visible = viewport.visible
+        let recordings: [CGFloat] = pieces.indices(overlapping: visible.lowerBound..<max(visible.lowerBound, visible.upperBound), on: .edited)
+            .filter { pieces.isSeam(at: $0) && !pieces.isPartSeam(at: $0) && pieces.isRecordingSeam(at: $0) }
+            .map { header + CGFloat(viewport.x(pieces.pieces[$0].edited.lowerBound)) }
+        return (marks.map { header + CGFloat($0.x) }, recordings)
+    }
+    /// Fills an Edited lane's seams across `height`; returns every seam's x in order.
+    static func drawEditedSeams(_ seams: (cuts: [CGFloat], recordings: [CGFloat]), height: CGFloat, in context: CGContext) -> [CGFloat] {
+        context.setFillColor(DesignValues.nsColor("timeline.seam").cgColor)
+        context.fill(seams.recordings.map { CGRect(x: $0 - 1, y: 0, width: 1, height: height) })
+        fillCutSeams(seams.cuts.flatMap { cutSeam(at: $0, height: height) }, in: context)
+        return (seams.cuts + seams.recordings).sorted()
     }
     /// The zoom, in points per second, from which A1 ticks each word's start and end.
     static let wordTickZoom = 100.0
@@ -1564,22 +1678,8 @@ struct TimelineOverviewLabel: Equatable {
             guard var regionPaint = recordings.removeValue(forKey: region.key) else { continue }
             draw(&regionPaint, in: context, wave: "recording.\(region.colourIndex + 1)")
         }
-        var seams: [CGRect] = [], cuts: [CGRect] = []
-        var last = -CGFloat.infinity
-        for index in shown where pieces.isSeam(at: index) && !pieces.isPartSeam(at: index) {
-            let seamX = x(pieces.pieces[index].edited.lowerBound)
-            guard seamX - last >= Self.seamSpacing else { continue }
-            last = seamX
-            if pieces.isRecordingSeam(at: index) {
-                seams.append(CGRect(x: seamX - 1, y: 0, width: 1, height: bounds.height))
-            } else {
-                cuts.append(contentsOf: Self.cutSeam(at: seamX, height: bounds.height))
-            }
-            drawn.seams.append(seamX)
-        }
-        context.setFillColor(DesignValues.nsColor("timeline.seam").cgColor)
-        context.fill(seams)
-        Self.fillCutSeams(cuts, in: context)
+        let seams = Self.editedSeams(pieces, viewport: state.viewport, header: headerWidth)
+        drawn.seams = Self.drawEditedSeams(seams, height: bounds.height, in: context)
     }
 
     /// Take time: kept pieces where they are, removed ranges as empty lane with a dashed
@@ -1821,6 +1921,10 @@ struct TimelineOverviewLabel: Equatable {
     let overviewPlayhead = CALayer()
     /// The selected range's brackets: a 1.5 pt edge with 6 pt ticks at each end, over the wash (issue #136).
     let brackets = CAShapeLayer()
+    /// Window-coloured halos a point either side of the needle and the brackets, so each stays 3:1 over the waveform
+    /// and the wash (G14).
+    let lineHalo = CALayer()
+    let bracketHalo = CAShapeLayer()
     static let bracketStroke: CGFloat = 1.5
     static let bracketTick: CGFloat = 6
     /// Moves of the playhead layers, for the per-tick budget checks.
@@ -1832,10 +1936,14 @@ struct TimelineOverviewLabel: Equatable {
         root.isGeometryFlipped = true
         layer = root
         wantsLayer = true
-        for layer in [laneClip, wash, brackets, playhead, head, line, overviewPlayhead] { layer.actions = ["position": NSNull(), "bounds": NSNull(), "transform": NSNull(), "hidden": NSNull(), "frame": NSNull(), "path": NSNull()] }
+        for layer in [laneClip, wash, bracketHalo, brackets, playhead, head, lineHalo, line, overviewPlayhead] { layer.actions = ["position": NSNull(), "bounds": NSNull(), "transform": NSNull(), "hidden": NSNull(), "frame": NSNull(), "path": NSNull()] }
         brackets.isHidden = true
+        bracketHalo.isHidden = true
         brackets.fillColor = nil
+        bracketHalo.fillColor = nil
         brackets.lineWidth = Self.bracketStroke
+        bracketHalo.lineWidth = Self.bracketStroke + 2
+        bracketHalo.lineJoin = .miter
         brackets.lineJoin = .miter
         laneClip.masksToBounds = true
         // The head: 10.5 × 10.6 in the ruler's lower half; the line: 1 pt from the ruler's
@@ -1846,12 +1954,14 @@ struct TimelineOverviewLabel: Equatable {
         path.addLine(to: CGPoint(x: 0, y: 10.6)); path.addLine(to: CGPoint(x: -5.25, y: 4.6)); path.closeSubpath()
         head.path = path
         head.frame = CGRect(x: 0, y: top, width: 0, height: 10.6)
-        line.frame = CGRect(x: -0.5, y: TimelineMetrics.ruler.maxY - 1, width: 1, height: TimelineMetrics.tracksEnd - TimelineMetrics.ruler.maxY + 1)
+        placeLine(y: TimelineMetrics.ruler.maxY - 1, height: TimelineMetrics.tracksEnd - TimelineMetrics.ruler.maxY + 1)
+        playhead.addSublayer(lineHalo)
         playhead.addSublayer(line)
         playhead.addSublayer(head)
         playhead.frame = CGRect(x: 0, y: 0, width: 0, height: TimelineMetrics.tracksEnd)
         overviewPlayhead.frame = CGRect(x: -0.75, y: TimelineMetrics.overview.y + 1, width: 1.5, height: 22)
         laneClip.addSublayer(wash)
+        laneClip.addSublayer(bracketHalo)
         laneClip.addSublayer(brackets)
         laneClip.addSublayer(playhead)
         root.addSublayer(laneClip)
@@ -1887,8 +1997,16 @@ struct TimelineOverviewLabel: Equatable {
             overviewPlayhead.backgroundColor = needle
             wash.backgroundColor = DesignValues.nsColor("tint.wash").cgColor
             brackets.strokeColor = DesignValues.nsColor("accent.text").cgColor
+            let halo = DesignValues.nsColor("bg.window").cgColor
+            lineHalo.backgroundColor = halo
+            bracketHalo.strokeColor = halo
         }
         for (layer, label) in zip(labelLayers, labels) { layer.foregroundColor = labelColor(open: label.open) }
+    }
+    /// The needle from `y`, `height` tall, with its halo.
+    func placeLine(y: CGFloat, height: CGFloat) {
+        line.frame = CGRect(x: -0.5, y: y, width: 1, height: height)
+        lineHalo.frame = CGRect(x: -1.5, y: y, width: 3, height: height)
     }
     /// The playhead `laneX` into the ruler and tracks (off them, clipped away) and at
     /// `overviewX` in the overview.
@@ -1947,6 +2065,7 @@ struct TimelineOverviewLabel: Equatable {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         brackets.isHidden = rect == nil
+        bracketHalo.isHidden = rect == nil
         if let rect {
             let inset: CGFloat = Self.bracketStroke / 2
             let tick: CGFloat = min(Self.bracketTick, rect.width / 2)
@@ -1956,6 +2075,7 @@ struct TimelineOverviewLabel: Equatable {
             path.addLines(between: [CGPoint(x: left + tick, y: top), CGPoint(x: left, y: top), CGPoint(x: left, y: bottom), CGPoint(x: left + tick, y: bottom)])
             path.addLines(between: [CGPoint(x: right - tick, y: top), CGPoint(x: right, y: top), CGPoint(x: right, y: bottom), CGPoint(x: right - tick, y: bottom)])
             brackets.path = path
+            bracketHalo.path = path
         }
         CATransaction.commit()
     }
@@ -2320,22 +2440,9 @@ enum TrackHeight: String, CaseIterable {
         }
         context.setStrokeColor(DesignValues.nsColor("timeline.piece").cgColor); context.setLineWidth(1); context.addPath(borders); context.strokePath()
         if state.viewport.axis == .edited {
-            var last = -CGFloat.infinity
-            let visible = state.viewport.visible
-            var cuts: [CGRect] = []
-            for index in state.pieces.indices(overlapping: visible.lowerBound..<visible.upperBound, on: .edited)
-                where state.pieces.isSeam(at: index) && !state.pieces.isPartSeam(at: index) {
-                let point = x(state.pieces.pieces[index].edited.lowerBound)
-                guard point - last >= TimelineAudioLane.seamSpacing else { continue }
-                seams.append(point); last = point
-                if state.pieces.isRecordingSeam(at: index) {
-                    context.setFillColor(DesignValues.nsColor("timeline.seam").cgColor)
-                    context.fill(CGRect(x: point - 1, y: 0, width: 1, height: bounds.height))
-                } else {
-                    cuts.append(contentsOf: TimelineAudioLane.cutSeam(at: point, height: bounds.height))
-                }
-            }
-            TimelineAudioLane.fillCutSeams(cuts, in: context)
+            // Over the thumbnails, as on A1 (G7, G18).
+            let edited = TimelineAudioLane.editedSeams(state.pieces, viewport: state.viewport, header: headerWidth)
+            seams = TimelineAudioLane.drawEditedSeams(edited, height: bounds.height, in: context)
         }
         drawStoryParts(state.partMarkers, viewport: state.viewport, context: context, tint: true, labels: true)
         drawRecordingGaps(state.recordingGaps, viewport: state.viewport, context: context)

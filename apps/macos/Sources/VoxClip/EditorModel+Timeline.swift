@@ -116,7 +116,8 @@ extension EditorModel {
     /// or in the whole take on Full Take, that no piece plays: cut words, and the cut part of
     /// a cut pause (the planner keeps a little of it, so one can end just inside Out).
     func timelineRemovedRanges(_ pieces: TimelinePieces) -> [Range<Double>] {
-        pieces.gaps(within: scopeSourceRange.map { $0.lowerBound..<$0.upperBound } ?? 0..<max(0, recordingTimelineDuration))
+        pieces.gaps(within: scopeSourceRange.map { $0.lowerBound..<$0.upperBound } ?? 0..<max(0, recordingTimelineDuration),
+                    minimum: TimelineContent.removedFloor)
     }
 
     /// The scope's kept words in take time, in order: A1's stand-in when there is no
