@@ -1551,7 +1551,6 @@ member VoxClip.App.Controls.TimelineView :: field private hoverWord
 member VoxClip.App.Controls.TimelineView :: field private hoveredItem
 member VoxClip.App.Controls.TimelineView :: field private ink
 member VoxClip.App.Controls.TimelineView :: field private inkHalo
-member VoxClip.App.Controls.TimelineView :: field private inkKey
 member VoxClip.App.Controls.TimelineView :: field private itemActions
 member VoxClip.App.Controls.TimelineView :: field private itemAxis
 member VoxClip.App.Controls.TimelineView :: field private itemBar
@@ -1577,6 +1576,7 @@ member VoxClip.App.Controls.TimelineView :: field private itemStartField
 member VoxClip.App.Controls.TimelineView :: field private itemWaveformRequest
 member VoxClip.App.Controls.TimelineView :: field private itemWaveforms
 member VoxClip.App.Controls.TimelineView :: field private joinButtons
+member VoxClip.App.Controls.TimelineView :: field private joinCache
 member VoxClip.App.Controls.TimelineView :: field private joinClipId
 member VoxClip.App.Controls.TimelineView :: field private joinDuration
 member VoxClip.App.Controls.TimelineView :: field private joinHeaderId
@@ -1681,7 +1681,6 @@ member VoxClip.App.Controls.TimelineView :: field private stagedDuckingTiming
 member VoxClip.App.Controls.TimelineView :: field private startHandle
 member VoxClip.App.Controls.TimelineView :: field private stateMessage
 member VoxClip.App.Controls.TimelineView :: field private story
-member VoxClip.App.Controls.TimelineView :: field private storyJoins
 member VoxClip.App.Controls.TimelineView :: field private storyLane
 member VoxClip.App.Controls.TimelineView :: field private storyOverview
 member VoxClip.App.Controls.TimelineView :: field private storyRendering
@@ -1781,6 +1780,7 @@ member VoxClip.App.Controls.TimelineView :: method private CommitKeyframe(VoxCli
 member VoxClip.App.Controls.TimelineView :: method private ConfigureTrim(VoxClip.App.Controls.TimelineRangeControl,bool)
 member VoxClip.App.Controls.TimelineView :: method private CreateRetained(int)
 member VoxClip.App.Controls.TimelineView :: method private CutEdgesChanged(object,System.EventArgs)
+member VoxClip.App.Controls.TimelineView :: method private DevicePixels()
 member VoxClip.App.Controls.TimelineView :: method private DragRect(Windows.Foundation.Point,Windows.Foundation.Point)
 member VoxClip.App.Controls.TimelineView :: method private Draw()
 member VoxClip.App.Controls.TimelineView :: method private DrawAskRange(double)
@@ -1906,6 +1906,7 @@ member VoxClip.App.Controls.TimelineView :: method private UpdateViewport(System
 member VoxClip.App.Controls.TimelineView :: method private UpdateWorkerShimmer(bool)
 member VoxClip.App.Controls.TimelineView :: method private VolumeY(VoxClip.App.Controls.TimelineView+ItemHit,double)
 member VoxClip.App.Controls.TimelineView :: method private WheelChanged(object,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
+member VoxClip.App.Controls.TimelineView :: method private XamlRootChanged(Microsoft.UI.Xaml.XamlRoot,Microsoft.UI.Xaml.XamlRootChangedEventArgs)
 member VoxClip.App.Controls.TimelineView :: method private get_AllTracks()
 member VoxClip.App.Controls.TimelineView :: method private get_AxisDuration()
 member VoxClip.App.Controls.TimelineView :: method private get_CanEditItems()
@@ -1919,6 +1920,7 @@ member VoxClip.App.Controls.TimelineView :: method private get_RecordingOverview
 member VoxClip.App.Controls.TimelineView :: method private get_ShowCutsPlayhead()
 member VoxClip.App.Controls.TimelineView :: method private get_SnapsSelection()
 member VoxClip.App.Controls.TimelineView :: method private get_SourceDuration()
+member VoxClip.App.Controls.TimelineView :: method private get_StoryJoins()
 member VoxClip.App.Controls.TimelineView :: method private get_ThemeKey()
 member VoxClip.App.Controls.TimelineView :: method public .ctor()
 member VoxClip.App.Controls.TimelineView :: method public Attach(VoxClip.App.ViewModels.EditorViewModel)
@@ -11951,6 +11953,17 @@ member VoxClip.App.ViewModels.TimelineItemGesture :: field public Slip
 member VoxClip.App.ViewModels.TimelineItemGesture :: field public Start
 member VoxClip.App.ViewModels.TimelineItemGesture :: field public Volume
 member VoxClip.App.ViewModels.TimelineItemGesture :: field public value__
+member VoxClip.App.ViewModels.TimelineJoinCache :: field private edited
+member VoxClip.App.ViewModels.TimelineJoinCache :: field private inkKey
+member VoxClip.App.ViewModels.TimelineJoinCache :: field private parts
+member VoxClip.App.ViewModels.TimelineJoinCache :: field private story
+member VoxClip.App.ViewModels.TimelineJoinCache :: method internal Clear()
+member VoxClip.App.ViewModels.TimelineJoinCache :: method internal Joins(object,bool,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>,System.Func`1<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TimelineJoinGraphic>>)
+member VoxClip.App.ViewModels.TimelineJoinCache :: method internal NeedsInk(object)
+member VoxClip.App.ViewModels.TimelineJoinCache :: method internal get_Index()
+member VoxClip.App.ViewModels.TimelineJoinCache :: method private SameParts(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>)
+member VoxClip.App.ViewModels.TimelineJoinCache :: method private set_Index(VoxClip.Core.Domain.Editing.TimelineJoinIndex)
+member VoxClip.App.ViewModels.TimelineJoinCache :: method public .ctor()
 member VoxClip.App.ViewModels.TimelineJoinPlace :: method private .ctor(VoxClip.App.ViewModels.TimelineJoinPlace)
 member VoxClip.App.ViewModels.TimelineJoinPlace :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.TimelineJoinPlace :: method private get_EqualityContract()
@@ -11970,6 +11983,10 @@ member VoxClip.App.ViewModels.TimelineJoinPlace :: method public set_Join(VoxCli
 member VoxClip.App.ViewModels.TimelineJoinPlace :: method public set_Slot(VoxClip.Core.Domain.Editing.TimelineJoinSlot)
 member VoxClip.App.ViewModels.TimelineJoinPlace :: method public set_Spoken(string)
 member VoxClip.App.ViewModels.TimelineJoinPlace :: method public set_Text(string)
+member VoxClip.App.ViewModels.TimelineKeyedTargets`2 :: field private targets
+member VoxClip.App.ViewModels.TimelineKeyedTargets`2 :: method internal Update(System.Collections.Generic.IReadOnlyCollection`1<!0>,System.Func`2<!0,!1>,System.Action`1<!1>)
+member VoxClip.App.ViewModels.TimelineKeyedTargets`2 :: method internal get_Targets()
+member VoxClip.App.ViewModels.TimelineKeyedTargets`2 :: method public .ctor()
 member VoxClip.App.ViewModels.TimelineKeys :: method internal Resolve(int,bool,bool,bool,bool)
 member VoxClip.App.ViewModels.TimelineLayout :: field internal BadgeTop
 member VoxClip.App.ViewModels.TimelineLayout :: field internal BracketTop
@@ -12032,20 +12049,23 @@ member VoxClip.App.ViewModels.TimelineMarksLayout :: field internal JoinRowHeigh
 member VoxClip.App.ViewModels.TimelineMarksLayout :: field private speech
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal AllTracksSetting(string)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Brackets(double,double,double,double)
-member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Build(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TimelineJoinGraphic>,VoxClip.App.ViewModels.TimelineWindow,double,System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.TimelineMark>)
+member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Build(VoxClip.Core.Domain.Editing.TimelineJoinIndex,VoxClip.App.ViewModels.TimelineWindow,double,System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.TimelineMark>)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Collapsed(bool,System.Collections.Generic.IReadOnlySet`1<VoxClip.Core.Domain.Editing.TimelineLane>,bool)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal HatchStripes(double,double,double,double)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Join(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>,int,double)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal JoinButton(double,double,double,double)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal JoinButtonWidth(double)
+member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal JoinContentKey(string,string)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal JoinRowHeightFor(int)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Joins(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>,System.Collections.Generic.IEnumerable`1<System.ValueTuple`2<int,double>>,System.Collections.Generic.IReadOnlySet`1<int>)
-member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal PlanJoins(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TimelineJoinGraphic>,VoxClip.App.ViewModels.TimelineWindow,double,VoxClip.Core.Domain.Editing.TimelineSpeech,System.Func`2<string,double>)
+member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal PlanJoins(VoxClip.Core.Domain.Editing.TimelineJoinIndex,VoxClip.App.ViewModels.TimelineWindow,double,VoxClip.Core.Domain.Editing.TimelineSpeech,System.Func`2<string,double>)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal RampLines(double,double,VoxClip.Core.Domain.Editing.JoinTransition,double,double)
-member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Range(double,double,double,double,double)
+member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Range(double,double,double,double,double,double)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Seams(VoxClip.Core.Domain.Editing.TimelinePieces,VoxClip.App.ViewModels.TimelineWindow,double,VoxClip.Core.Domain.Editing.TimelineSpeech)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal Speech(System.Globalization.CultureInfo)
 member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal StepLines(double,double,double,double)
+member VoxClip.App.ViewModels.TimelineMarksLayout :: method internal get_LaneLayers()
+member VoxClip.App.ViewModels.TimelineMarksLayout :: method private .cctor()
 member VoxClip.App.ViewModels.TimelineMediaGeometry`1 :: method internal .ctor(VoxClip.App.ViewModels.TimelineMediaTile,System.Func`3<VoxClip.App.ViewModels.TimelineMark[],bool,!0>)
 member VoxClip.App.ViewModels.TimelineMediaGeometry`1 :: method internal get_Baseline()
 member VoxClip.App.ViewModels.TimelineMediaGeometry`1 :: method internal get_Capsules()
@@ -12129,6 +12149,26 @@ member VoxClip.App.ViewModels.TimelinePartSeam :: method public set_Position(dou
 member VoxClip.App.ViewModels.TimelinePartSeam :: method public set_Recording(string)
 member VoxClip.App.ViewModels.TimelinePartSeam :: method public set_TakeTime(double)
 member VoxClip.App.ViewModels.TimelinePartSeam :: method public set_UsesLocalClock(bool)
+member VoxClip.App.ViewModels.TimelinePixels :: method internal At(double,double,double,double,double)
+member VoxClip.App.ViewModels.TimelinePixels :: method internal get_Logical()
+member VoxClip.App.ViewModels.TimelinePixels :: method private .cctor()
+member VoxClip.App.ViewModels.TimelinePixels :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.TimelinePixels :: method public .ctor(double,double,double,double)
+member VoxClip.App.ViewModels.TimelinePixels :: method public Deconstruct(double&,double&,double&,double&)
+member VoxClip.App.ViewModels.TimelinePixels :: method public Equals(VoxClip.App.ViewModels.TimelinePixels)
+member VoxClip.App.ViewModels.TimelinePixels :: method public Equals(object)
+member VoxClip.App.ViewModels.TimelinePixels :: method public GetHashCode()
+member VoxClip.App.ViewModels.TimelinePixels :: method public ToString()
+member VoxClip.App.ViewModels.TimelinePixels :: method public get_AudioHeight()
+member VoxClip.App.ViewModels.TimelinePixels :: method public get_AudioTop()
+member VoxClip.App.ViewModels.TimelinePixels :: method public get_Left()
+member VoxClip.App.ViewModels.TimelinePixels :: method public get_Scale()
+member VoxClip.App.ViewModels.TimelinePixels :: method public op_Equality(VoxClip.App.ViewModels.TimelinePixels,VoxClip.App.ViewModels.TimelinePixels)
+member VoxClip.App.ViewModels.TimelinePixels :: method public op_Inequality(VoxClip.App.ViewModels.TimelinePixels,VoxClip.App.ViewModels.TimelinePixels)
+member VoxClip.App.ViewModels.TimelinePixels :: method public set_AudioHeight(double)
+member VoxClip.App.ViewModels.TimelinePixels :: method public set_AudioTop(double)
+member VoxClip.App.ViewModels.TimelinePixels :: method public set_Left(double)
+member VoxClip.App.ViewModels.TimelinePixels :: method public set_Scale(double)
 member VoxClip.App.ViewModels.TimelinePrecision :: method internal FrameStep(double,double,int)
 member VoxClip.App.ViewModels.TimelinePrecision :: method internal StepOrigin(double,double,System.Nullable`1<System.ValueTuple`2<double,double>>)
 member VoxClip.App.ViewModels.TimelineRange :: method private PrintMembers(System.Text.StringBuilder)
@@ -12277,21 +12317,22 @@ member VoxClip.App.ViewModels.TimelineTileCache :: field private entries
 member VoxClip.App.ViewModels.TimelineTileCache :: field private piecePlan
 member VoxClip.App.ViewModels.TimelineTileCache :: field private pieces
 member VoxClip.App.ViewModels.TimelineTileCache :: method internal Clear()
-member VoxClip.App.ViewModels.TimelineTileCache :: method internal Get(VoxClip.Core.Domain.Editing.EditPlan,VoxClip.App.ViewModels.TimelineWaveform,VoxClip.App.ViewModels.TimelineWindow,double,bool,VoxClip.App.ViewModels.TimelineStory,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>)
+member VoxClip.App.ViewModels.TimelineTileCache :: method internal Get(VoxClip.Core.Domain.Editing.EditPlan,VoxClip.App.ViewModels.TimelineWaveform,VoxClip.App.ViewModels.TimelineWindow,double,bool,VoxClip.App.ViewModels.TimelineStory,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,System.Nullable`1<VoxClip.App.ViewModels.TimelinePixels>)
 member VoxClip.App.ViewModels.TimelineTileCache :: method internal get_Builds()
 member VoxClip.App.ViewModels.TimelineTileCache :: method internal get_Count()
 member VoxClip.App.ViewModels.TimelineTileCache :: method private Removed(VoxClip.Core.Domain.Editing.EditPlan,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>)
 member VoxClip.App.ViewModels.TimelineTileCache :: method private set_Builds(int)
 member VoxClip.App.ViewModels.TimelineTileCache :: method public .ctor()
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method private PrintMembers(System.Text.StringBuilder)
-member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public .ctor(VoxClip.Core.Domain.Editing.EditPlan,VoxClip.App.ViewModels.TimelineWaveform,VoxClip.App.ViewModels.TimelineWindow,double,bool,VoxClip.App.ViewModels.TimelineStory,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>)
-member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public Deconstruct(VoxClip.Core.Domain.Editing.EditPlan&,VoxClip.App.ViewModels.TimelineWaveform&,VoxClip.App.ViewModels.TimelineWindow&,double&,bool&,VoxClip.App.ViewModels.TimelineStory&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>&)
+member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public .ctor(VoxClip.Core.Domain.Editing.EditPlan,VoxClip.App.ViewModels.TimelineWaveform,VoxClip.App.ViewModels.TimelineWindow,double,bool,VoxClip.App.ViewModels.TimelineStory,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,VoxClip.App.ViewModels.TimelinePixels)
+member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public Deconstruct(VoxClip.Core.Domain.Editing.EditPlan&,VoxClip.App.ViewModels.TimelineWaveform&,VoxClip.App.ViewModels.TimelineWindow&,double&,bool&,VoxClip.App.ViewModels.TimelineStory&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>&,VoxClip.App.ViewModels.TimelinePixels&)
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public Equals(VoxClip.App.ViewModels.TimelineTileCache+Key)
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public Equals(object)
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public GetHashCode()
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public ToString()
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public get_Edited()
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public get_GuardGaps()
+member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public get_Pixels()
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public get_Plan()
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public get_Story()
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public get_View()
@@ -12302,6 +12343,7 @@ member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public op_Equality
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public op_Inequality(VoxClip.App.ViewModels.TimelineTileCache+Key,VoxClip.App.ViewModels.TimelineTileCache+Key)
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public set_Edited(bool)
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public set_GuardGaps(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>)
+member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public set_Pixels(VoxClip.App.ViewModels.TimelinePixels)
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public set_Plan(VoxClip.Core.Domain.Editing.EditPlan)
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public set_Story(VoxClip.App.ViewModels.TimelineStory)
 member VoxClip.App.ViewModels.TimelineTileCache+Key :: method public set_View(VoxClip.App.ViewModels.TimelineWindow)
@@ -13911,7 +13953,9 @@ type VoxClip.App.ViewModels.TimelineItemDetails
 type VoxClip.App.ViewModels.TimelineItemEditing
 type VoxClip.App.ViewModels.TimelineItemEditor
 type VoxClip.App.ViewModels.TimelineItemGesture
+type VoxClip.App.ViewModels.TimelineJoinCache
 type VoxClip.App.ViewModels.TimelineJoinPlace
+type VoxClip.App.ViewModels.TimelineKeyedTargets`2
 type VoxClip.App.ViewModels.TimelineKeys
 type VoxClip.App.ViewModels.TimelineLayout
 type VoxClip.App.ViewModels.TimelineMark
@@ -13921,6 +13965,7 @@ type VoxClip.App.ViewModels.TimelineMediaGeometry`1
 type VoxClip.App.ViewModels.TimelineMediaTile
 type VoxClip.App.ViewModels.TimelinePartBand
 type VoxClip.App.ViewModels.TimelinePartSeam
+type VoxClip.App.ViewModels.TimelinePixels
 type VoxClip.App.ViewModels.TimelinePrecision
 type VoxClip.App.ViewModels.TimelineRange
 type VoxClip.App.ViewModels.TimelineRetainedPool`1
