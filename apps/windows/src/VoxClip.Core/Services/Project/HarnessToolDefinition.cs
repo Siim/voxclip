@@ -22,7 +22,7 @@ public static class HarnessToolDefinition
         return new([.. AgentTools.Select(tool =>
         {
             if (definitions[tool.Key] is not JsonObject schema) return Create(tool.Key, tool.Value, sharedRoot);
-            var definition = new JsonObject { ["name"] = tool.Key, ["inputSchema"] = schema.DeepClone() };
+            var definition = new JsonObject { ["name"] = tool.Key, ["inputSchema"] = WithoutRepeatedAlternates(schema.DeepClone()) };
             if (tool.Value == HarnessTool.ProposeTimeline)
             {
                 var fonts = ClipAutopilotFonts.Load(sharedRoot).Keys
@@ -31,6 +31,30 @@ public static class HarnessToolDefinition
             }
             return definition;
         })]);
+    }
+
+    /// <summary>The wording that stands in for an alternate's schema in what the model reads.</summary>
+    internal const string AlternateShape = "One complete version: the same object shape as the timeline that holds it (label, reason, parts, cuts and the rest), with no alternates of its own.";
+
+    /// <summary>
+    /// An alternate is a whole timeline, so the schema file repeats the timeline inside every <c>alternates</c> list and
+    /// doubles the tool list in every chat prompt; a 32K local model then has no room left. What the model reads names
+    /// that shape once. Dispatch still checks every alternate in full.
+    /// </summary>
+    private static JsonNode WithoutRepeatedAlternates(JsonNode node)
+    {
+        switch (node)
+        {
+            case JsonObject value:
+                foreach (var child in value.Select(pair => pair.Value).OfType<JsonNode>().ToArray()) WithoutRepeatedAlternates(child);
+                if (value["properties"]?["alternates"] is JsonObject alternates && alternates.ContainsKey("items"))
+                    alternates["items"] = new JsonObject { ["type"] = "object", ["description"] = AlternateShape };
+                break;
+            case JsonArray items:
+                foreach (var child in items.OfType<JsonNode>().ToArray()) WithoutRepeatedAlternates(child);
+                break;
+        }
+        return node;
     }
 
     /// <summary>

@@ -14,6 +14,25 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class AgentChatAlternatesTests
 {
     [Fact]
+    public void TheModelReadsTheTimelineShapeOnce()
+    {
+        var file = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "schemas", "agent-tools.schema.json"));
+        var proposal = HarnessToolDefinition.AgentDefinitions(FixtureLoader.SharedRoot)
+            .Single(tool => tool?["name"]?.GetValue<string>() == "propose_timeline")!["inputSchema"]!;
+        static int Timelines(string text) => text.Split("VoxClip harness timeline v2").Length - 1;
+        Assert.Equal(4, Timelines(file));
+        Assert.Equal(2, Timelines(proposal.ToJsonString()));
+        var branches = proposal["oneOf"]!.AsArray();
+        foreach (var timeline in new[] { branches[0]!, branches[1]!["properties"]!["timelines"]!["items"]! })
+        {
+            var alternates = timeline["properties"]!["alternates"]!;
+            Assert.Equal(2, alternates["maxItems"]!.GetValue<int>());
+            Assert.Equal(HarnessToolDefinition.AlternateShape, alternates["items"]!["description"]!.GetValue<string>());
+            Assert.Null(alternates["items"]!["properties"]);
+        }
+    }
+
+    [Fact]
     public async Task AlternatesValidationVectors()
     {
         var fixture = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/alternates-cases.json"))!;

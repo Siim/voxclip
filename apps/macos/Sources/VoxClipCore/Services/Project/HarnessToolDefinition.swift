@@ -7,7 +7,7 @@ extension HarnessTool {
         return try allCases.map { tool in
             let name = tool.rawValue
             guard let schema = definitions[ai: name].aiObject else { return try tool.definition(shared: shared) }
-            var definition: [String: JSONValue] = ["name": .string(name), "inputSchema": .object(schema)]
+            var definition: [String: JSONValue] = ["name": .string(name), "inputSchema": withoutRepeatedAlternates(.object(schema))]
             if tool == .proposeTimeline {
                 let fonts = try ClipAutopilotFonts.load(shared: shared).keys.map { "\($0.family) (\($0.weight))" }.sorted()
                 definition["description"] = .string(
@@ -15,6 +15,30 @@ extension HarnessTool {
                 )
             }
             return .object(definition)
+        }
+    }
+
+    /// The wording that stands in for an alternate's schema in what the model reads.
+    package static let alternateShape = "One complete version: the same object shape as the timeline that holds it (label, reason, parts, cuts and the rest), with no alternates of its own."
+
+    /// An alternate is a whole timeline, so the schema file repeats the timeline inside every `alternates` list and doubles
+    /// the tool list in every chat prompt; a 32K local model then has no room left. What the model reads names that shape
+    /// once. Dispatch still checks every alternate in full.
+    private static func withoutRepeatedAlternates(_ value: JSONValue) -> JSONValue {
+        switch value {
+        case .object(var object):
+            for (key, child) in object { object[key] = withoutRepeatedAlternates(child) }
+            if case .object(var properties)? = object["properties"], case .object(var alternates)? = properties["alternates"],
+               alternates["items"] != nil {
+                alternates["items"] = .object(["type": .string("object"), "description": .string(alternateShape)])
+                properties["alternates"] = .object(alternates)
+                object["properties"] = .object(properties)
+            }
+            return .object(object)
+        case .array(let items):
+            return .array(items.map(withoutRepeatedAlternates))
+        default:
+            return value
         }
     }
 

@@ -74,6 +74,24 @@ import VoxClipTestSupport
         let reviseReplacesSet: ReviseSet
     }
 
+    @Test func theModelReadsTheTimelineShapeOnce() throws {
+        let shared = try SharedResources.locate()
+        let file = try String(contentsOf: shared.root.appendingPathComponent("schemas/agent-tools.schema.json"), encoding: .utf8)
+        let proposal = try #require(HarnessTool.agentDefinitions(shared: shared).first { $0[ai: "name"].aiString == "propose_timeline" })[ai: "inputSchema"]
+        func timelines(_ text: String) -> Int { text.components(separatedBy: "VoxClip harness timeline v2").count - 1 }
+        #expect(timelines(file) == 4)
+        let read = String(decoding: try JSONEncoder().encode(proposal), as: UTF8.self)
+        #expect(timelines(read) == 2)
+        let branches = proposal[ai: "oneOf"].aiArray
+        try #require(branches.count == 2)
+        for timeline in [branches[0], branches[1][ai: "properties"][ai: "timelines"][ai: "items"]] {
+            let alternates = timeline[ai: "properties"][ai: "alternates"]
+            #expect(alternates[ai: "maxItems"] == .number(2))
+            #expect(alternates[ai: "items"][ai: "description"].aiString == HarnessTool.alternateShape)
+            #expect(alternates[ai: "items"][ai: "properties"] == .null)
+        }
+    }
+
     @Test func alternatesValidationVectors() async throws {
         let fixture = try FixtureLoader.decode(ValidationCases.self, at: "fixtures/agent-chat/alternates-cases.json")
         let project = try ProjectJSON.decode(JSONEncoder().encode(fixture.project))
@@ -1328,7 +1346,7 @@ import VoxClipTestSupport
         final class Notices { var said: [String] = [] }
         let notices = Notices()
         session.onNotice = { notices.said.append($0) }
-        let running = Task { await session.send(.init(text: "Tighten the opening.")) }
+        let running = Task { _ = await session.send(.init(text: "Tighten the opening.")) }
         for await _ in gated.entered { break }
         await session.steer(.init(text: "S1: use the first hook."))
         await session.steer(.init(text: "S2: keep the pause."))
